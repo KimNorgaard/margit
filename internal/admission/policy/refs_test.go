@@ -12,10 +12,12 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// refPolicy lets refs/heads/open move by fast-forward pushes, and
-// refs/heads/reviewed only through a merge with one approval.
+// refPolicy lets refs/heads/open move by fast-forward pushes. The other two
+// branches move only through a merge, refs/heads/checked with a successful check
+// and no approval, and refs/heads/reviewed with one approval.
 func refPolicy() *margitv1.RefPolicy {
 	return &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{
+		{Ref: []byte("refs/heads/checked"), RequiredChecks: []*margitv1.RequiredCheck{{Context: "ci/build", Reporter: "serviceaccount:ci"}}},
 		{Ref: []byte("refs/heads/open")},
 		{Ref: []byte("refs/heads/reviewed"), RequiredApprovals: 1},
 	}}
@@ -30,7 +32,8 @@ func ref(old, next, name string) *margitv1.RefUpdate {
 	return &margitv1.RefUpdate{Ref: []byte(name), OldOid: old, NewOid: next}
 }
 
-// Each push row of the rules table in docs/adr/0093-ref-policy.md.
+// Each push row of the rules table in docs/adr/0093-ref-policy.md, and the rule
+// for branches with required checks in docs/adr/0098-required-status-checks.md.
 func TestCheckRefs(t *testing.T) {
 	for name, tc := range map[string]struct {
 		updates []*margitv1.RefUpdate
@@ -46,6 +49,14 @@ func TestCheckRefs(t *testing.T) {
 		"1 approval, not a fast-forward":   {[]*margitv1.RefUpdate{ref("new", "old", "refs/heads/reviewed")}, "only through a merge"},
 		"1 approval, delete":               {[]*margitv1.RefUpdate{ref("old", "", "refs/heads/reviewed")}, "only through a merge"},
 		"1 approval, delete when missing":  {[]*margitv1.RefUpdate{ref("", "", "refs/heads/reviewed")}, "only through a merge"},
+		"check, fast-forward":              {[]*margitv1.RefUpdate{ref("old", "new", "refs/heads/checked")}, `"refs/heads/checked" moves only through a merge`},
+		"check, create":                    {[]*margitv1.RefUpdate{ref("", "new", "refs/heads/checked")}, `"refs/heads/checked" moves only through a merge`},
+		"check, not a fast-forward":        {[]*margitv1.RefUpdate{ref("new", "old", "refs/heads/checked")}, `"refs/heads/checked" moves only through a merge`},
+		"check, delete":                    {[]*margitv1.RefUpdate{ref("old", "", "refs/heads/checked")}, `"refs/heads/checked" moves only through a merge`},
+		"check, delete when missing":       {[]*margitv1.RefUpdate{ref("", "", "refs/heads/checked")}, `"refs/heads/checked" moves only through a merge`},
+		"check, refused after allowed":     {[]*margitv1.RefUpdate{ref("old", "new", "refs/heads/open"), ref("old", "new", "refs/heads/checked")}, `"refs/heads/checked" moves only through a merge`},
+		"check, refused before allowed":    {[]*margitv1.RefUpdate{ref("", "new", "refs/heads/checked"), ref("old", "new", "refs/heads/open")}, `"refs/heads/checked" moves only through a merge`},
+		"check, refused after no rule":     {[]*margitv1.RefUpdate{ref("new", "old", "refs/heads/other"), ref("", "new", "refs/heads/checked")}, `"refs/heads/checked" moves only through a merge`},
 		"no rule, not a fast-forward":      {[]*margitv1.RefUpdate{ref("new", "old", "refs/heads/other")}, ""},
 		"no rule, delete":                  {[]*margitv1.RefUpdate{ref("old", "", "refs/heads/other")}, ""},
 		"names match exactly":              {[]*margitv1.RefUpdate{ref("old", "", "refs/heads/Open"), ref("old", "", "refs/heads/open/x"), ref("old", "", "refs/tags/open")}, ""},
@@ -92,7 +103,7 @@ func TestCheckRefsNoAncestry(t *testing.T) {
 
 // An invalid policy refuses every push, also one to a branch without a rule.
 func TestCheckRefsInvalidPolicy(t *testing.T) {
-	unknown := []byte{0x18, 1} // Field 3, which a later release can define.
+	unknown := []byte{0x20, 1} // Field 4, which a later release can define.
 	for name, edit := range map[string]func(p *margitv1.RefPolicy){
 		"empty":                   func(p *margitv1.RefPolicy) { p.Reset() },
 		"invalid rule":            func(p *margitv1.RefPolicy) { p.Rules[1].Ref = []byte("refs/heads/*") },

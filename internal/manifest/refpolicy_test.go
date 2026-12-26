@@ -23,6 +23,35 @@ func rule(ref string, approvals uint64) *margitv1.RefPolicyRule {
 	return &margitv1.RefPolicyRule{Ref: []byte(ref), RequiredApprovals: approvals}
 }
 
+func checked(ref string, checks ...*margitv1.RequiredCheck) *margitv1.RefPolicyRule {
+	r := rule(ref, 0)
+	r.RequiredChecks = checks
+	return r
+}
+
+func check(checkContext, reporter string) *margitv1.RequiredCheck {
+	return &margitv1.RequiredCheck{Context: checkContext, Reporter: "serviceaccount:" + reporter}
+}
+
+// checks returns n valid checks in order, starting with number first.
+func checks(first, n int) []*margitv1.RequiredCheck {
+	out := make([]*margitv1.RequiredCheck, n)
+	for i := range out {
+		out[i] = check(fmt.Sprintf("ci/%04d", first+i), "ci")
+	}
+	return out
+}
+
+// checkedRules returns n rules with 20 checks each. The checks repeat after every
+// 5 rules, so there are at most 100 distinct pairs.
+func checkedRules(n int) []*margitv1.RefPolicyRule {
+	out := rules(n)
+	for i, r := range out {
+		r.RequiredChecks = checks(i%5*20, 20)
+	}
+	return out
+}
+
 // rules returns n valid rules in order.
 func rules(n int) []*margitv1.RefPolicyRule {
 	out := make([]*margitv1.RefPolicyRule, n)
@@ -47,6 +76,13 @@ func TestCheckRefPolicy(t *testing.T) {
 		// git refuses these as arguments of git branch, but a push can create them.
 		"leading dash": policy(rule("refs/heads/-x", 1)),
 		"HEAD":         policy(rule("refs/heads/HEAD", 1)),
+
+		"one check":               policy(checked("refs/heads/a", check("ci/build", "ci"))),
+		"two reporters":           policy(checked("refs/heads/a", check("ci", "a"), check("ci", "b"))),
+		"contexts in byte order":  policy(checked("refs/heads/a", check("CI", "z"), check("ci", "b"), check("ci ", "a"), check("ci/\u00e6", "a"))),
+		"longest names":           policy(checked("refs/heads/a", check(strings.Repeat("c", 255), strings.Repeat("s", 39)))),
+		"20 checks":               policy(checked("refs/heads/a", checks(0, 20)...)),
+		"100 pairs, each 6 times": policy(checkedRules(30)...),
 	} {
 		if err := manifest.CheckRefPolicy(p); err != nil {
 			t.Errorf("%s: CheckRefPolicy = %v, want nil", name, err)
@@ -60,6 +96,9 @@ func TestCheckRefPolicyInvalid(t *testing.T) {
 		badApprovals = "rule 0: required_approvals isn't 0 to 100"
 		badOrder     = "rule 1: ref isn't after the one before it"
 		badRevision  = "revision isn't a ULID"
+		badContext   = "rule 0: required check 0: invalid context"
+		badReporter  = "rule 0: required check 0: reporter isn't a service account"
+		badPairOrder = "rule 0: required check 1: pair isn't after the one before it"
 	)
 	revision := func(s string) *margitv1.RefPolicy {
 		p := policy(rule("refs/heads/main", 1))
@@ -70,6 +109,8 @@ func TestCheckRefPolicyInvalid(t *testing.T) {
 	unknown.ProtoReflect().SetUnknown(unknownField())
 	unknownInRule := policy(rule("refs/heads/a", 1), rule("refs/heads/b", 1))
 	unknownInRule.GetRules()[1].ProtoReflect().SetUnknown(unknownField())
+	unknownInCheck := policy(checked("refs/heads/a", checks(0, 2)...))
+	unknownInCheck.GetRules()[0].GetRequiredChecks()[1].ProtoReflect().SetUnknown(unknownField())
 
 	for name, tc := range map[string]struct {
 		p    *margitv1.RefPolicy
@@ -89,6 +130,23 @@ func TestCheckRefPolicyInvalid(t *testing.T) {
 		"most approvals":         {policy(rule("refs/heads/a", math.MaxUint64)), badApprovals},
 		"duplicate":              {policy(rule("refs/heads/a", 0), rule("refs/heads/a", 1)), badOrder},
 		"unsorted":               {policy(rule("refs/heads/b", 1), rule("refs/heads/a", 1)), badOrder},
+		"21 checks":              {policy(checked("refs/heads/a", checks(0, 21)...)), "rule 0: more than 20 required checks"},
+		"101 pairs":              {policy(append(checkedRules(5), checked("refs/heads/c", checks(100, 1)...))...), "more than 100 distinct required checks"},
+		"101 pairs by reporter":  {policy(append(checkedRules(5), checked("refs/heads/c", check("ci/0000", "other")))...), "more than 100 distinct required checks"},
+		"duplicate pair":         {policy(checked("refs/heads/a", check("ci", "a"), check("ci", "a"))), badPairOrder},
+		"unsorted contexts":      {policy(checked("refs/heads/a", check("b", "a"), check("a", "b"))), badPairOrder},
+		"unsorted reporters":     {policy(checked("refs/heads/a", check("ci", "b"), check("ci", "a"))), badPairOrder},
+		"nil check":              {policy(checked("refs/heads/a", nil)), badContext},
+		"no context":             {policy(checked("refs/heads/a", check("", "ci"))), badContext},
+		"long context":           {policy(checked("refs/heads/a", check(strings.Repeat("c", 256), "ci"))), badContext},
+		"newline in context":     {policy(checked("refs/heads/a", check("ci\n", "ci"))), badContext},
+		"context isn't UTF-8":    {policy(checked("refs/heads/a", check("ci\xff", "ci"))), badContext},
+		"no reporter":            {policy(checked("refs/heads/a", &margitv1.RequiredCheck{Context: "ci"})), badReporter},
+		"reporter isn't full":    {policy(checked("refs/heads/a", &margitv1.RequiredCheck{Context: "ci", Reporter: "ci"})), badReporter},
+		"human reporter":         {policy(checked("refs/heads/a", &margitv1.RequiredCheck{Context: "ci", Reporter: "https://idp.example#alice"})), badReporter},
+		"reporter pattern":       {policy(checked("refs/heads/a", check("ci", "*"))), badReporter},
+		"unknown field in check": {unknownInCheck, "rule 0: required check 1: unknown field"},
+		"check in a later rule":  {policy(rule("refs/heads/a", 1), checked("refs/heads/b", check("", "ci"))), "rule 1: required check 0: invalid context"},
 		"invalid after valid":    {policy(rule("refs/heads/a", 1), rule("refs/heads/b*", 1)), "rule 1: ref isn't a valid name under refs/heads/"},
 	} {
 		checkRefPolicyRefused(t, name, tc.p, tc.want)
@@ -128,6 +186,19 @@ func TestCheckRefPolicySize(t *testing.T) {
 	}
 	checkRefPolicyRefused(t, "one byte over", p, "rules are over 61440 bytes as JSON")
 
+	// Required checks count too. A name of 3 bytes takes 7 in ref and ref_raw, and
+	// the context takes up the rest of the limit.
+	free := limit - len(`[{"ref":"","ref_raw":"","required_approvals":0,"required_checks":[{"context":"","reporter":"serviceaccount:s"}]}]`) - 1
+	withCheck := func(contextSize int) *margitv1.RefPolicy {
+		letters := free/7*3 - len("refs/heads/")
+		return policy(checked("refs/heads/"+strings.Repeat("a", letters), check(strings.Repeat("c", contextSize), "s")))
+	}
+	if err := manifest.CheckRefPolicy(withCheck(1 + free%7)); err != nil {
+		t.Errorf("largest policy with a check: CheckRefPolicy = %v, want nil", err)
+	}
+	checkRefPolicyRefused(t, "one byte over in a check", withCheck(2+free%7), "rules are over 61440 bytes as JSON")
+	checkRefPolicyRefused(t, "100 rules with 20 checks", policy(checkedRules(100)...), "rules are over 61440 bytes as JSON")
+
 	// Each rule fits alone.
 	many := rules(100)
 	for _, r := range many {
@@ -155,7 +226,16 @@ func TestCheckRefPolicySizeAllocation(t *testing.T) {
 		r.Ref = shared[:len(shared)-len(prefixes)+i]
 	}
 
+	// Every check is valid, and the pairs are distinct only within a rule.
+	longChecks := checkedRules(100)
+	for _, r := range longChecks {
+		for i, c := range r.GetRequiredChecks() {
+			c.Context = fmt.Sprintf("%02d", i) + strings.Repeat("c", 253)
+		}
+	}
+
 	for name, p := range map[string]*margitv1.RefPolicy{
+		"long checks":     policy(longChecks...),
 		"one long name":   policy(rule("refs/heads/"+strings.Repeat("a", 8<<20), 1)),
 		"many long names": policy(many...),
 		"shared prefixes": policy(prefixes...),
@@ -167,8 +247,15 @@ func TestCheckRefPolicySizeAllocation(t *testing.T) {
 		if !errors.Is(err, manifest.ErrRefPolicy) || !strings.HasSuffix(err.Error(), ": rules are over 61440 bytes as JSON") {
 			t.Errorf("%s: CheckRefPolicy = %v, want ErrRefPolicy for the size", name, err)
 		}
-		if got := after.TotalAlloc - before.TotalAlloc; got > 1<<20 {
-			t.Errorf("%s: CheckRefPolicy allocated %d bytes, want at most 1 MiB", name, got)
+
+		// With -race, sync.Pool drops buffers, so matching the reporters of the long
+		// checks allocates about 2 MiB. Encoding the checks would take over 20 MiB.
+		limit := uint64(1 << 20)
+		if name == "long checks" {
+			limit = 4 << 20
+		}
+		if got := after.TotalAlloc - before.TotalAlloc; got > limit {
+			t.Errorf("%s: CheckRefPolicy allocated %d bytes, want at most %d", name, got, limit)
 		}
 	}
 }
@@ -190,7 +277,9 @@ func TestCheckRefPolicyStored(t *testing.T) {
 
 		// A field with the wrong wire type decodes as an unknown one.
 		"approvals as bytes": protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), []byte{1}),
-		"later field":        protowire.AppendVarint(protowire.AppendTag(nil, 3, protowire.VarintType), 1),
+		"checks as varint":   protowire.AppendVarint(protowire.AppendTag(nil, 3, protowire.VarintType), 1),
+		"empty check":        protowire.AppendBytes(protowire.AppendTag(nil, 3, protowire.BytesType), nil),
+		"later field":        protowire.AppendVarint(protowire.AppendTag(nil, 4, protowire.VarintType), 1),
 	} {
 		b, err := proto.Marshal(policy())
 		if err != nil {

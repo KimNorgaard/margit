@@ -9,17 +9,20 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// Field numbers of Manifest and RefPolicy.
+// Field numbers of Manifest, RefPolicy and RefPolicyRule.
 const (
 	schemaVersionField = 1
 	sha384Field        = 10
 	refPolicyField     = 12
 
 	policyRulesField = 2
+
+	ruleChecksField = 3
 )
 
 // header is what open checks in the stored bytes before it decodes them,
-// because decoding allocates every rule of a policy and copies its names.
+// because decoding allocates every rule and check of a policy and copies their
+// names.
 type header struct {
 	version     uint32
 	sha384      []byte
@@ -27,6 +30,7 @@ type header struct {
 	hasPolicy   bool // also if the policy is empty
 	policyBytes int
 	rules       int
+	checks      int // in all rules
 }
 
 // readHeader reads b without allocating for its fields. Like a protobuf
@@ -50,11 +54,18 @@ func readHeader(b []byte) (header, error) {
 			policy, _ := protowire.ConsumeBytes(value)
 			h.hasPolicy = true
 			h.policyBytes += len(policy)
-			return eachField(policy, func(num protowire.Number, typ protowire.Type, _ []byte) error {
-				if num == policyRulesField && typ == protowire.BytesType {
-					h.rules++
+			return eachField(policy, func(num protowire.Number, typ protowire.Type, value []byte) error {
+				if num != policyRulesField || typ != protowire.BytesType {
+					return nil
 				}
-				return nil
+				h.rules++
+				rule, _ := protowire.ConsumeBytes(value)
+				return eachField(rule, func(num protowire.Number, typ protowire.Type, _ []byte) error {
+					if num == ruleChecksField && typ == protowire.BytesType {
+						h.checks++
+					}
+					return nil
+				})
 			})
 		}
 		return nil

@@ -699,10 +699,12 @@ A ref policy is a list of rules that protect branches of one repository ([ADR 00
 Pushes enforce a policy, but nothing can set one yet ([planned design](planned-design.md#ref-policy)).
 
 - Each rule names one exact branch and the number of approvals it requires, from 0 to 100.
+- A rule can also require up to 20 checks, each a name and the service account that reports it, and a policy at most 100 distinct pairs ([ADR 0098](adr/0098-required-status-checks.md#rule)).
 - A policy has at most 100 rules, one per branch and sorted by name, and a revision that is new on every write.
 - The rules take at most 60 KiB as JSON, so an admin can send every policy back in one Storage API request ([ADR 0098](adr/0098-required-status-checks.md)).
 - One invalid rule or unknown field refuses the whole policy, because skipping a rule would unprotect its branch.
-- The hash is a SHA-384 of the revision and the rules in a fixed byte form.
+- The hash is a SHA-384 of the revision and the rules, with their checks, in a fixed byte form.
+  A policy without checks has the same hash as before rules could have them.
   An invalid policy has no hash.
 - Every WAL entry signs the hash of the policy in the manifest it commits, and pods and `verify` compare them, also when there is no policy.
 - A `SetRefPolicy` entry records the old and the new policy, and `verify` replays these entries.
@@ -712,8 +714,8 @@ Pushes enforce a policy, but nothing can set one yet ([planned design](planned-d
 
 `admission.RefChecker` is the interface of the check, and `policy.RefChecker` implements it.
 
-- A branch whose rule requires no approvals can be created and fast-forwarded by a push, but not force-pushed or deleted.
-  A branch whose rule requires approvals refuses every push.
+- A branch whose rule requires neither approvals nor checks can be created and fast-forwarded by a push, but not force-pushed or deleted.
+  A branch whose rule requires approvals or checks refuses every push, also one that creates it.
 - One refused update refuses the whole push, and no role bypasses a rule.
 - `git merge-base --is-ancestor` decides whether an update is a fast-forward, so a push runs one more git process per existing branch with a rule that it updates.
 - An error, an invalid policy or a missing checker refuses the push.
@@ -725,7 +727,7 @@ Pushes enforce a policy, but nothing can set one yet ([planned design](planned-d
 ### Check result format
 
 A check result records what a service account reported about one commit ([ADR 0098](adr/0098-required-status-checks.md)).
-The record format in the [review index](adr/0089-review-index.md) and the WAL entry that records a report exist with their validation (`internal/reviewindex`, `internal/wal`), but nothing accepts a report or requires a check yet ([planned design](planned-design.md#ref-policy)).
+The record format in the [review index](adr/0089-review-index.md) and the WAL entry that records a report exist with their validation (`internal/reviewindex`, `internal/wal`), but nothing accepts a report or looks up a required result yet ([planned design](planned-design.md#ref-policy)).
 
 - The index holds one result for each commit, check name and reporter, so two reporters that use one name can't replace each other's result.
 - The key holds the commit and a digest of the name and the reporter, and the value holds both in full.

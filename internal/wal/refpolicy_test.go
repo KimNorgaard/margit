@@ -32,6 +32,24 @@ const (
 	threeRulesHash   = "6ff595f89c2f227cfb3699d04439681d7bf2c69f5a463a0dd0f65d572926094c99aba32be0fcdd28ab409ad703a8d574"
 )
 
+// The encoding and hash of checkedRules, computed in the same way.
+const (
+	checkedRulesStored = "0a1a30314152595a3653343154535634525246465136394735464156126b0a0e726566732f68656164732f612d311a1d0a0863692f6275696c641211736572766963656163636f756e743a63691a1e0a0863692f6275696c641212736572766963656163636f756e743a6369321a1a0a0563692fc3a91211736572766963656163636f756e743a636912120a0e726566732f68656164732f612f621001122b0a0c726566732f68656164732fe910641a190a046c696e741211736572766963656163636f756e743a6369"
+	checkedRulesHash   = "d814abab66bfa30810af7d0081b259d52b071c4ef28da3fc16b63651407b34240838e1575ba9ed6dbcdb83f081fb0ac7"
+)
+
+// checkedRules returns threeRules with checks in the first and the last rule.
+func checkedRules() *margitv1.RefPolicy {
+	p := threeRules()
+	p.Rules[0].RequiredChecks = []*margitv1.RequiredCheck{
+		{Context: "ci/build", Reporter: "serviceaccount:ci"},
+		{Context: "ci/build", Reporter: "serviceaccount:ci2"},
+		{Context: "ci/\u00e9", Reporter: "serviceaccount:ci"},
+	}
+	p.Rules[2].RequiredChecks = []*margitv1.RequiredCheck{{Context: "lint", Reporter: "serviceaccount:ci"}}
+	return p
+}
+
 func threeRules() *margitv1.RefPolicy {
 	return &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{
 		{Ref: []byte("refs/heads/a-1")},
@@ -49,6 +67,7 @@ func TestRefPolicyHash(t *testing.T) {
 	}{
 		"no rules":    {noRules, noRulesStored, noRulesHash},
 		"three rules": {threeRules(), threeRulesStored, threeRulesHash},
+		"with checks": {checkedRules(), checkedRulesStored, checkedRulesHash},
 	} {
 		p := &margitv1.RefPolicy{}
 		if err := proto.Unmarshal(unhex(t, tc.stored), p); err != nil {
@@ -79,12 +98,39 @@ func TestRefPolicyHashDiffers(t *testing.T) {
 	}
 }
 
+// Every part of a required check changes the hash, and so does the rule it is in.
+func TestRefPolicyHashChecksDiffer(t *testing.T) {
+	seen := map[string]string{checkedRulesHash: "unchanged", threeRulesHash: "no checks"}
+	for name, edit := range map[string]func(rules []*margitv1.RefPolicyRule){
+		"context":        func(rules []*margitv1.RefPolicyRule) { rules[2].RequiredChecks[0].Context = "lins" },
+		"reporter":       func(rules []*margitv1.RefPolicyRule) { rules[2].RequiredChecks[0].Reporter = "serviceaccount:cj" },
+		"removed check":  func(rules []*margitv1.RefPolicyRule) { rules[0].RequiredChecks = rules[0].GetRequiredChecks()[:2] },
+		"removed checks": func(rules []*margitv1.RefPolicyRule) { rules[2].RequiredChecks = nil },
+		"other rule": func(rules []*margitv1.RefPolicyRule) {
+			rules[1].RequiredChecks, rules[2].RequiredChecks = rules[2].GetRequiredChecks(), nil
+		},
+	} {
+		p := checkedRules()
+		edit(p.GetRules())
+		hash, err := wal.RefPolicyHash(p)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if other, ok := seen[hex.EncodeToString(hash)]; ok {
+			t.Errorf("%s: same hash as %s", name, other)
+		}
+		seen[hex.EncodeToString(hash)] = name
+	}
+}
+
 func TestRefPolicyHashInvalid(t *testing.T) {
 	unknown := protowire.AppendVarint(protowire.AppendTag(nil, 99, protowire.VarintType), 1)
 	inPolicy, inRule, unsorted := threeRules(), threeRules(), threeRules()
 	inPolicy.ProtoReflect().SetUnknown(unknown)
 	inRule.GetRules()[2].ProtoReflect().SetUnknown(unknown)
 	slices.Reverse(unsorted.GetRules())
+	unsortedChecks := checkedRules()
+	slices.Reverse(unsortedChecks.GetRules()[0].GetRequiredChecks())
 	large := threeRules()
 	large.Rules[0].Ref = append(large.GetRules()[0].GetRef(), bytes.Repeat([]byte("a"), 60<<10)...)
 	for name, p := range map[string]*margitv1.RefPolicy{
@@ -93,6 +139,7 @@ func TestRefPolicyHashInvalid(t *testing.T) {
 		"unknown field":         inPolicy,
 		"unknown field in rule": inRule,
 		"unsorted":              unsorted,
+		"unsorted checks":       unsortedChecks,
 		"over 60 KiB":           large,
 	} {
 		if got, err := wal.RefPolicyHash(p); got != nil || !errors.Is(err, manifest.ErrRefPolicy) {
@@ -108,6 +155,11 @@ func FuzzRefPolicy(f *testing.F) {
 	}
 	f.Add(three)
 	f.Add(three[:28])
+	checked, err := hex.DecodeString(checkedRulesStored)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(checked)
 
 	// The rest are invalid.
 	f.Add([]byte{})
@@ -129,13 +181,25 @@ func FuzzRefPolicy(f *testing.F) {
 		if len(p.GetRules()) > 100 {
 			t.Fatalf("accepted %d rules", len(p.GetRules()))
 		}
-		seen := map[string]bool{}
+		seen, pairs := map[string]bool{}, map[[2]string]bool{}
 		for _, r := range p.GetRules() {
 			ref := string(r.GetRef())
 			if seen[ref] || r.GetRequiredApprovals() > 100 || !bytes.HasPrefix(r.GetRef(), []byte("refs/heads/")) {
 				t.Fatalf("accepted rule %v of %v", r, p)
 			}
 			seen[ref] = true
+
+			inRule := map[[2]string]bool{}
+			for _, c := range r.GetRequiredChecks() {
+				pair := [2]string{c.GetContext(), c.GetReporter()}
+				if inRule[pair] || pair[0] == "" || !strings.HasPrefix(pair[1], "serviceaccount:") {
+					t.Fatalf("accepted check %v of %v", c, r)
+				}
+				inRule[pair], pairs[pair] = true, true
+			}
+			if len(inRule) > 20 || len(pairs) > 100 {
+				t.Fatalf("accepted %d checks in a rule and %d pairs", len(inRule), len(pairs))
+			}
 		}
 
 		// The hash depends only on the decoded policy, so a rewrite keeps it.
@@ -176,6 +240,9 @@ func TestCheckRefPolicyHash(t *testing.T) {
 		"no rules added":   {with(noRules), "", "signs no ref policy, and the manifest has one"},
 		"rules removed":    {with(noRules), threeRulesHash, "signs another ref policy"},
 		"other revision":   {with(func(p *margitv1.RefPolicy) { p.Revision = "01ARYZ6S41TSV4RRFFQ69G5FAW" }), threeRulesHash, "signs another ref policy"},
+		"checks match":     {&margitv1.Manifest{RefPolicy: checkedRules()}, checkedRulesHash, ""},
+		"checks removed":   {with(same), checkedRulesHash, "signs another ref policy"},
+		"checks added":     {&margitv1.Manifest{RefPolicy: checkedRules()}, threeRulesHash, "signs another ref policy"},
 		"lower approvals":  {with(func(p *margitv1.RefPolicy) { p.Rules[1].RequiredApprovals = 0 }), threeRulesHash, "signs another ref policy"},
 		"truncated hash":   {with(same), threeRulesHash[:94], "signs another ref policy"},
 		"hash with a tail": {with(same), threeRulesHash + "00", "signs another ref policy"},
@@ -264,10 +331,14 @@ func TestSetRefPolicyFormat(t *testing.T) {
 func TestSetRefPolicy(t *testing.T) {
 	verifier := signingtest.Verifier(t, fake.New(time.Now))
 	for name, edit := range map[string]func(set *margitv1.SetRefPolicy){
-		"equal rules":   func(*margitv1.SetRefPolicy) {},
-		"first policy":  func(set *margitv1.SetRefPolicy) { set.Old = nil },
-		"emptied":       func(set *margitv1.SetRefPolicy) { set.New.Rules = nil },
-		"after emptied": func(set *margitv1.SetRefPolicy) { set.Old.Rules = nil },
+		"equal rules":  func(*margitv1.SetRefPolicy) {},
+		"first policy": func(set *margitv1.SetRefPolicy) { set.Old = nil },
+		"checks set": func(set *margitv1.SetRefPolicy) {
+			set.New.Rules = checkedRules().GetRules()
+		},
+		"checks removed": func(set *margitv1.SetRefPolicy) { set.Old = checkedRules() },
+		"emptied":        func(set *margitv1.SetRefPolicy) { set.New.Rules = nil },
+		"after emptied":  func(set *margitv1.SetRefPolicy) { set.Old.Rules = nil },
 	} {
 		e := setPolicy(t)
 		edit(e.GetSetRefPolicy())
@@ -311,6 +382,13 @@ func TestSetRefPolicyInvalid(t *testing.T) {
 		},
 		"unknown field in rule": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) {
 			set.GetNew().GetRules()[1].ProtoReflect().SetUnknown(varintField(99))
+		},
+		"unknown field in check": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) {
+			set.Old = checkedRules()
+			set.GetOld().GetRules()[0].GetRequiredChecks()[0].ProtoReflect().SetUnknown(varintField(99))
+		},
+		"invalid check": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) {
+			set.New.Rules[0].RequiredChecks = []*margitv1.RequiredCheck{{Context: "ci", Reporter: "ci"}}
 		},
 		"kept revision": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) { set.Old.Revision = nextRevision },
 		"no hash":       func(e *margitv1.Entry, _ *margitv1.SetRefPolicy) { e.RefPolicySha384 = nil },
@@ -466,6 +544,7 @@ func TestSetRefPolicyWireType(t *testing.T) {
 		"old policy": bytesField(26, varintField(1)),
 		"new policy": bytesField(26, varintField(2)),
 		"rules":      bytesField(26, bytesField(2, varintField(2))),
+		"checks":     bytesField(26, bytesField(2, bytesField(2, varintField(3)))),
 	} {
 		if _, got, err := wal.Decode(signedBytes(t, slices.Concat(eb, extra))); got != nil || !errors.Is(err, wal.ErrCorrupt) {
 			t.Errorf("%s: Decode = %v, %v, want ErrCorrupt", name, got, err)
@@ -503,6 +582,38 @@ func TestSetRefPolicyRuleLimit(t *testing.T) {
 	many := signedBytes(t, set(2, 100_000))
 	if n := testing.AllocsPerRun(1, func() { _, _, err = wal.Decode(many) }); n > 1000 || !errors.Is(err, manifest.ErrRefPolicy) {
 		t.Errorf("Decode of 100,000 rules = %v after %v allocations, want ErrRefPolicy after few", err, n)
+	}
+}
+
+// The limit on required checks applies to the stored bytes too.
+func TestSetRefPolicyCheckLimit(t *testing.T) {
+	set := func(policy protowire.Number, rules, checks int) []byte {
+		rule := bytesField(2, bytes.Repeat(bytesField(3, nil), checks))
+		return bytesField(26, bytesField(policy, bytes.Repeat(rule, rules)))
+	}
+	pushed, err := proto.Marshal(push())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		entry   []byte
+		refused bool
+	}{
+		"2,000 in each":          {slices.Concat(set(1, 100, 20), set(2, 100, 20), pushed), false},
+		"2,001 in old":           {slices.Concat(set(1, 1, 2001), pushed), true},
+		"2,001 in new":           {slices.Concat(set(2, 3, 667), pushed), true},
+		"2,001 in joined bodies": {slices.Concat(set(2, 1, 1000), set(2, 1, 1001), pushed), true},
+	} {
+		_, _, err := wal.Decode(signedBytes(t, tc.entry))
+		if refused := errors.Is(err, wal.ErrCorrupt) && errors.Is(err, manifest.ErrRefPolicy); refused != tc.refused || (err != nil) != tc.refused {
+			t.Errorf("%s: Decode = %v, want refused %t", name, err, tc.refused)
+		}
+	}
+
+	// These fit within the size limit, and decoding them takes an allocation each.
+	many := signedBytes(t, set(2, 1, 30_000))
+	if n := testing.AllocsPerRun(1, func() { _, _, err = wal.Decode(many) }); n > 1000 || !errors.Is(err, manifest.ErrRefPolicy) {
+		t.Errorf("Decode of 30,000 checks = %v after %v allocations, want ErrRefPolicy after few", err, n)
 	}
 }
 

@@ -13,13 +13,14 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - The code that maintains the review index and the GC of its nodes are merged, and production code reads and writes manifests with review state.
   Nothing can enable review before S9, so no repository can use the index.
   `serve` turns on that GC for repositories in its marker file, but until S9 is done it can delete only the nodes of an abandoned enable.
-- Pushes check the ref policy, without required checks, and production code reads and writes manifests with a policy.
+- Pushes check the ref policy, and production code reads and writes manifests with a policy, also one with required checks.
   No route sets one before P3, so no repository can have a policy.
 - Storage can load forge clients and verify their credential, but no route accepts it until S12 adds registration.
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
   In the browser they can do the same.
 - The Forge API refuses to open, refresh, comment, close, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
-- Required checks have an accepted ADR, [0098], but only the format of a result in the review index and its WAL entry are built, and nothing writes them.
+- Required checks have an accepted ADR, [0098], but only the formats and the refusal of direct pushes are built.
+  Nothing writes a result or a rule with checks, and no merge looks up a result.
 
 ## How to update
 
@@ -47,12 +48,12 @@ These items can proceed at the same time.
 |---|---|---|---|
 | Review storage | R1 | S9 | Policy, in `internal/manifest` and `internal/wal` |
 | Review messages | S12 | S13, S14, B1 | Policy, in `wal.proto` |
-| Ref policy | C4 | P3, C3 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
+| Ref policy | None until R1 or S14 | P3 after R1, C3 after S14 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
 
 B3 and B4 wait for S13 and B1, and B3 also waits for S15.
 B9 can start when the server API of D1 is merged, before D1 is checked.
-C3 waits for C4 and S14.
+C3 waits for S14.
 Release M (R8) waits for C3, and C2 and C5 wait for release M.
 
 Release N (R1) joins the first three lanes.
@@ -195,6 +196,7 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
     - Needs S13 and P2.
     - Done when a merge passes `Admit` and the ref policy on every attempt, merge and cancel can't both win, and the merge tests of ADRs 0076, 0086, 0087 and 0093 pass in storage.
       Other items own the merge tests for required checks (C3), for the forge's reservation (B5), and for restores and policy changes through PUT (R3).
+      Until C3, a merge into a branch with required checks is refused.
 - [ ] **S15. Session registration.** `/-/sessions/register-pull-request` and `/-/sessions/register-version`.
   [#53], ADR [0090].
     - Needs S12.
@@ -216,10 +218,11 @@ All items belong to [#36] and ADR [0093].
 - [x] **P2. Enforcement on pushes.** `RefChecker` runs after `Admit` and git's object checks.
     - Evidence: PRs 969 and 972.
       `TestCheckRefs` in `internal/admission/policy` covers every push row of ADR 0093 and a push that mixes refused and allowed branches.
+      It also covers a rule with `required_checks`, which refuses every push to its branch, also one that creates it, even at 0 approvals ([ADR 0098](adr/0098-required-status-checks.md#rule)).
       `TestRefPolicy`, `TestNoRefChecker`, `TestRefPolicyAncestryStatus` and `TestRefPolicySandboxFails` in `internal/usecases/push` cover the refusal of the whole push, a missing checker and errors.
       `TestRetryRefPolicy` in `internal/usecases/push` loses the CAS to another policy, to equal rules under a new revision and to an emptied policy, and expects `ErrConflict` without a second CAS.
       It also commits on the retry when the revision is the same.
-      `TestPushRefPolicy` in `internal/transport/smarthttp` pushes with a git client to a stored policy.
+      `TestPushRefPolicy` in `internal/transport/smarthttp` pushes with a git client to a stored policy, also one with a required check.
       `TestWriterKeepsRefPolicy` in `internal/wal`, `TestCompactKeepsReview` in `internal/compact`, `TestVerifyStoredReview` in `internal/transport/storageapi` and `TestMaintainerReviewNodes` in `cmd/margit-store` cover stored, signed version 4 manifests with and without `review`.
       The crash, restart and restore drills on version 4 manifests stay with R1.
 - [ ] **P3. Policy routes.** GET and PUT `/-/api/v1/repos/{org}/{repo}/ref-policy`.
@@ -236,12 +239,18 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 - [x] **C1. ADR for required checks.** Decide who may report a check, how it is stored and how a rule requires it.
     - Evidence: PR 920 at `8ebc63e`, which was merged to accept the ADR.
       A decision has no tests of its own, and C2 to C5, R7 and R8 own those that the ADR lists.
-- [ ] **C4. Check formats.** The entry body `ReportCheck`, record kind 9 in the review index and `required_checks` in a rule.
-    - Needs C1 and P1.
-    - Merged so far: record kind 9 in the review index, with a fuzz target for its decoder (`FuzzDecodeCheckResult`).
-      The entry body `ReportCheck`, which WAL read shows without its content and `verify` handles.
-      `required_checks` and its hash are missing.
-    - Done when `ref_policy_sha384` covers the checks and a rule without any keeps its byte form, the limits on pairs hold, the record decoder has a fuzz target, and WAL read and `verify` handle the body.
+- [x] **C4. Check formats.** The entry body `ReportCheck`, record kind 9 in the review index and `required_checks` in a rule.
+    - Evidence: PR 970 for the record, PR 971 for the entry body, and PR 973 for `required_checks`.
+      `TestCheckResultBytes`, `TestCheckResultLimits`, `TestCheckResultValues`, `TestCheckResultStateTruncated` and `TestCheckResultRefused` in `internal/reviewindex` cover the record.
+      `TestReportCheck`, `TestReportCheckRefused` and `TestReportCheckStored` in `internal/wal` cover the entry body.
+      `TestRefPolicyHash` and `TestRefPolicyHashChecksDiffer` in `internal/wal` cover the hash, with the vectors from before the field for rules without checks.
+      `TestCheckRefPolicy`, `TestCheckRefPolicyInvalid` and `TestCheckRefPolicySize` in `internal/manifest` cover the limits on pairs and on the size.
+      `TestRefPolicyCheckCount` in `internal/manifest` and `TestSetRefPolicyCheckLimit` in `internal/wal` cover the limit on the stored bytes.
+      `FuzzDecodeCheckResult` in `internal/reviewindex` fuzzes the record decoder.
+      `TestWALReportCheck`, `TestVerifyReportCheckCorrupt` and `TestVerifyRefPolicyHash` in `internal/transport/storageapi` cover the body in WAL read and `verify`.
+      `TestRefPolicyStoredBytes` in `internal/manifest` covers a stored version 4 manifest with a required check.
+      `TestCheckRefs` in `internal/admission/policy` and `TestPushRefPolicy` in `internal/transport/smarthttp` cover the refusal of pushes to a branch with required checks.
+      Merges check the results from C3.
 - [ ] **C3. Enforce required checks.** A branch with required checks moves only through a merge, which needs `success` from the named reporter for the exact source commit.
     - Needs C4, P2 and S14.
       Tests write the results and the policy as fixtures, because C2 and C5 come in a later release.

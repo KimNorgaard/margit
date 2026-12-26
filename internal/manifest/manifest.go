@@ -154,6 +154,8 @@ func open(b []byte) (*margitv1.Manifest, error) {
 		return nil, fmt.Errorf("%w: ref policy in schema version %d", ErrCorrupt, h.version)
 	case h.rules > MaxRefPolicyRules:
 		return nil, fmt.Errorf("%w: %w: more than %d rules", ErrCorrupt, ErrRefPolicy, MaxRefPolicyRules)
+	case h.checks > MaxRefPolicyChecks:
+		return nil, fmt.Errorf("%w: %w: more than %d required checks", ErrCorrupt, ErrRefPolicy, MaxRefPolicyChecks)
 	case h.policyBytes > MaxRefPolicyJSON:
 		return nil, fmt.Errorf("%w: %w: over %d stored bytes", ErrCorrupt, ErrRefPolicy, MaxRefPolicyJSON)
 	}

@@ -990,12 +990,13 @@ A secret in the path of the link, in the value of an allowed parameter, under a 
 - A reporter MUST NOT put a credential in `context`, `description` or `target_url`, because storage can't recognize every credential in text that the caller chose.
 
 A refused record is not an absent one.
-How storage accepts, orders and limits reports, and how a rule requires a check, are not specified yet, and no commit writes these records yet.
+A rule names the checks it requires as Section 3.6 describes.
+How storage accepts, orders and limits reports, and how a merge looks up the required results, are not specified yet, and no commit writes these records yet.
 
 ### 3.6. Ref policy
 
 A ref policy protects branches of one repository ([ADR 0093](../adr/0093-ref-policy.md)).
-It is a list of rules, and each rule names one branch and how many approvals a merge to it needs.
+It is a list of rules, and each rule names one branch, how many approvals a merge to it needs and which checks must succeed first.
 No operation sets a policy yet.
 Readers accept and enforce one first, because the release that sets it has to be a later one (Section 6.2).
 
@@ -1029,6 +1030,17 @@ A push, a settings change and a compaction keep the policy as it is.
 | --- | --- | --- | --- |
 | 1 | `ref` | `bytes` | Full ref name under `refs/heads/`, matched byte for byte. |
 | 2 | `required_approvals` | `uint64` | Number of approvals that a merge needs, `0` to `100`. |
+| 3 | `required_checks` | `repeated RequiredCheck` | Checks that must succeed before a merge, in ascending order. |
+
+`RequiredCheck` is one check that a rule requires ([ADR 0098](../adr/0098-required-status-checks.md#rule)).
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `context` | `string` | Name of the check, as in a check result (Section 3.5.12). |
+| 2 | `reporter` | `string` | The only service account whose result counts. |
+
+The rule names the reporter because a check name doesn't show who reported it.
+A branch with a required check moves only through a merge, also if `required_approvals` is `0`.
 
 `required_approvals` is a `uint64` because protobuf decoders cut a varint that is too large for a `uint32` down to its low 32 bits.
 The value 4,294,967,296 would then read as `0` and leave the branch open to direct pushes.
@@ -1036,7 +1048,7 @@ An absent `required_approvals` is `0`, because `proto3` decodes both to the same
 
 A policy is valid if it follows these rules.
 
-- It has no unknown field, including in a rule.
+- It has no unknown field, including in a rule or a required check.
   A newer release can add a condition in such a field, and a reader that ignored it would allow an update that the policy forbids.
 - `revision` is a ULID as Section 3.5.1 spells it.
 - `rules` has at most 100 rules.
@@ -1046,6 +1058,12 @@ A policy is valid if it follows these rules.
   Names that `--branch` refuses, such as `refs/heads/-x`, are valid, because a push can create them.
 - Each `ref` is greater than the one before it, so no branch has two rules and equal lists of rules have one form.
 - Each `required_approvals` is at most `100`.
+- Each `context` and `reporter` follows the rules of Section 3.5.1.
+  A `reporter` is a full subject, so it can't be a pattern.
+- A rule has at most 20 `required_checks`.
+  Each is greater than the one before it, first by the bytes of `context` and then by those of `reporter`, so no rule names a pair twice.
+  Two checks with the same `context` and different reporters are both required.
+- The rules of a policy name at most 100 distinct pairs of `context` and `reporter` together.
 - `rules` takes at most 61,440 bytes (60 KiB) in the JSON form below.
 
 A request to the Storage API holds at most 64 KiB ([Spec 13, Storage API](13-storage-api.md), section 3.1).
@@ -1059,6 +1077,9 @@ It is an array with one object per rule, in order and without whitespace, such a
 - In `ref`, `"` is written as `\"`, U+2028 as `\u2028` and U+2029 as `\u2029`.
   Every other character is written as its UTF-8 bytes.
 - `required_approvals` is a decimal number and is present when it is `0`.
+- `required_checks` follows it as an array with one object per check, such as `[{"context":"ci/build","reporter":"serviceaccount:ci"}]`.
+  It is absent when the rule has no checks, so the size of such a rule is the same as before the field existed.
+  `context` is written like `ref`, and `\` as `\\`.
 
 Skipping one invalid rule would unprotect its branch without a sign that anything is wrong.
 
@@ -1066,6 +1087,9 @@ Skipping one invalid rule would unprotect its branch without a sign that anythin
 - A reader MUST refuse a manifest whose stored bytes hold more than 100 `rules` in `ref_policy`, before it decodes the policy.
   An empty rule takes two stored bytes and far more memory once decoded.
   If `ref_policy` occurs more than once, the limit applies to all occurrences together, because decoders join them.
+- A reader MUST refuse a manifest whose stored bytes hold more than 2,000 `required_checks` in `ref_policy`, before it decodes the policy.
+  An empty check takes two stored bytes too, and 100 rules with 20 checks each have 2,000.
+  The limit applies to all rules and all occurrences of `ref_policy` together.
 - A reader MUST refuse a manifest whose stored `ref_policy` takes more than 61,440 bytes, before it decodes the policy.
   Decoders copy every name, even one that is far too long to be valid.
   The size is that of the encoded `RefPolicy` without the tag and length of `ref_policy`, and all occurrences count together here too.
@@ -1078,6 +1102,12 @@ The hash of a policy is SHA-384 over these bytes, in order:
 1. One zero byte (`0x00`).
 1. `revision`, as a 4-byte big-endian length followed by its bytes.
 1. Each rule in order, as the 4-byte big-endian length of `ref`, its bytes, and `required_approvals` as 8 big-endian bytes.
+   A rule with `required_checks` continues with four zero bytes, the number of checks as 4 big-endian bytes, and each check in order.
+   A check is the 4-byte big-endian length of `context`, its bytes, the 4-byte big-endian length of `reporter` and its bytes.
+
+A rule without checks adds nothing after `required_approvals`, so a policy without any has the hash it had before the field existed.
+The four zero bytes can't be the start of another rule, because the length of a `ref` is never zero.
+Two different policies therefore never give the same bytes.
 
 The hash covers the decoded fields and not the stored bytes, because protobuf can encode one policy in several ways.
 
@@ -1496,6 +1526,8 @@ An entry that breaks a rule can't say which policy applied, so nothing may use t
 - A reader MUST reject an entry as corrupt if its stored bytes hold more than 100 `rules` in `old` or more than 100 in `new`, before it decodes the entry.
   The reason is that of Section 3.6, and the limit applies to all occurrences of `set_ref_policy`, `old` and `new` together.
   The reader also rejects the entry if any of these fields has another wire type than in the tables.
+- A reader MUST reject an entry as corrupt if its stored bytes hold more than 2,000 `required_checks` in `old` or more than 2,000 in `new`, before it decodes the entry.
+  The checks are counted as in Section 3.6, for `old` and `new` separately, and another wire type is refused here too.
 - A reader MUST reject an entry as corrupt if `old` or `new` takes more than 61,440 stored bytes, before it decodes the entry.
   The size is counted as in Section 3.6, for `old` and `new` separately, and all occurrences of each count together here too.
 - A writer MUST NOT sign an entry that a reader rejects under these rules.
@@ -2114,6 +2146,18 @@ message RefPolicyRule {
   // It is uint64 because decoders truncate a larger varint to fit a uint32,
   // which could turn it into 0.
   uint64 required_approvals = 2;
+  // At most 20, sorted by context and then reporter, no duplicates. With any,
+  // only a merge moves the branch, also at 0 approvals. A policy has at most 100
+  // distinct pairs. See docs/adr/0098-required-status-checks.md.
+  repeated RequiredCheck required_checks = 3;
+}
+
+// RequiredCheck names a check that must succeed before a merge.
+message RequiredCheck {
+  // Check name, matched byte for byte.
+  string context = 1;
+  // The only service account whose result counts, as serviceaccount:<name>.
+  string reporter = 2;
 }
 
 // Visibility decides who may read a repository. Readers treat every value

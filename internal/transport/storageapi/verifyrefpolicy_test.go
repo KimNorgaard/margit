@@ -91,7 +91,10 @@ func TestVerifyRefPolicyHash(t *testing.T) {
 		"match":           {func(*testing.T, *reviewVerify, []byte) {}, nil},
 		"removed":         {func(_ *testing.T, v *reviewVerify, _ []byte) { removePolicy(v.m) }, []problem{{0, removed}}},
 		"other approvals": {func(_ *testing.T, v *reviewVerify, _ []byte) { v.m.RefPolicy.Rules[0].RequiredApprovals = 0 }, []problem{{0, other}}},
-		"other revision":  {func(_ *testing.T, v *reviewVerify, _ []byte) { v.m.RefPolicy.Revision = next }, []problem{{0, other}}},
+		"other checks": {func(_ *testing.T, v *reviewVerify, _ []byte) {
+			v.m.RefPolicy.Rules[0].RequiredChecks = []*margitv1.RequiredCheck{{Context: "ci", Reporter: "serviceaccount:ci"}}
+		}, []problem{{0, other}}},
+		"other revision": {func(_ *testing.T, v *reviewVerify, _ []byte) { v.m.RefPolicy.Revision = next }, []problem{{0, other}}},
 		"unsigned": {func(t *testing.T, v *reviewVerify, _ []byte) {
 			t.Helper()
 			v.resign(t, 0, func(e *margitv1.Entry) { e.RefPolicySha384 = nil })

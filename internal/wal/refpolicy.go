@@ -17,17 +17,18 @@ import (
 // refPolicyPrefix separates ref policy hashes from other SHA-384 digests.
 const refPolicyPrefix = "margit.v1.RefPolicy\x00"
 
-// Field numbers on the way from Entry to the rules in its SetRefPolicy.
+// Field numbers on the way from Entry to the required checks in its SetRefPolicy.
 const (
 	setRefPolicyField = 26
 	oldPolicyField    = 1
 	newPolicyField    = 2
 	policyRulesField  = 2
+	ruleChecksField   = 3
 )
 
 // RefPolicyHash returns the SHA-384 of p's revision and rules, or
 // manifest.ErrRefPolicy if p is missing or invalid. See
-// docs/adr/0093-ref-policy.md.
+// docs/adr/0093-ref-policy.md and docs/spec/04-formats.md, section 3.6.
 func RefPolicyHash(p *margitv1.RefPolicy) ([]byte, error) {
 	if err := manifest.CheckRefPolicy(p); err != nil {
 		return nil, err
@@ -43,6 +44,27 @@ func RefPolicyHash(p *margitv1.RefPolicy) ([]byte, error) {
 			return nil, fmt.Errorf("rule %d: %w", i, err)
 		}
 		h.Write(binary.BigEndian.AppendUint64(nil, r.GetRequiredApprovals()))
+
+		// Signed hashes depend on a rule without checks adding nothing here.
+		checks := r.GetRequiredChecks()
+		if len(checks) == 0 {
+			continue
+		}
+
+		// The next rule would start with the length of its ref, which is never 0.
+		h.Write(make([]byte, 4))
+		n, err := fieldLength(uint64(len(checks)), math.MaxUint32)
+		if err != nil {
+			return nil, fmt.Errorf("rule %d: required checks: %w", i, err)
+		}
+		h.Write(n)
+		for _, c := range checks {
+			for _, s := range []string{c.GetContext(), c.GetReporter()} {
+				if err := writeField(h, []byte(s), math.MaxUint32); err != nil {
+					return nil, fmt.Errorf("rule %d: required check: %w", i, err)
+				}
+			}
+		}
 	}
 	return h.Sum(nil), nil
 }
@@ -108,8 +130,8 @@ func checkSetRefPolicy(e *margitv1.Entry) error {
 }
 
 // checkStoredPolicies returns an error if the old or the new policy in the encoded
-// entry b has too many rules or bytes. It allocates nothing for them, and decoding
-// allocates every rule and copies its name.
+// entry b has too many rules, required checks or bytes. It allocates nothing for
+// them, and decoding allocates every rule and check and copies their names.
 func checkStoredPolicies(b []byte) error {
 	for _, policy := range []protowire.Number{oldPolicyField, newPolicyField} {
 		rules, _, err := countFields(b, setRefPolicyField, policy, policyRulesField)
@@ -118,6 +140,14 @@ func checkStoredPolicies(b []byte) error {
 		}
 		if rules > manifest.MaxRefPolicyRules {
 			return fmt.Errorf("%w: more than %d rules", manifest.ErrRefPolicy, manifest.MaxRefPolicyRules)
+		}
+
+		checks, _, err := countFields(b, setRefPolicyField, policy, policyRulesField, ruleChecksField)
+		if err != nil {
+			return err
+		}
+		if checks > manifest.MaxRefPolicyChecks {
+			return fmt.Errorf("%w: more than %d required checks", manifest.ErrRefPolicy, manifest.MaxRefPolicyChecks)
 		}
 
 		_, size, err := countFields(b, setRefPolicyField, policy)
