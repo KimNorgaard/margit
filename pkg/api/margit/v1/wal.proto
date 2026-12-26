@@ -57,6 +57,8 @@ message Entry {
     RegisterVersion register_version = 22;
     Approve approve = 23;
     Withdraw withdraw = 24;
+    // ADR 0089 assigns 25 to CancelMerge.
+    SetRefPolicy set_ref_policy = 26;
   }
 }
 
@@ -163,4 +165,14 @@ message Withdraw {
   // The account whose approval is withdrawn, a ULID.
   string reviewer_account_id = 5;
   ReviewWithdrawal withdrawal = 6;
+}
+
+// SetRefPolicy replaces the ref policy of the repository. Nothing writes one
+// yet. Readers refuse unknown fields anywhere in it, and an entry whose
+// ref_policy_sha384 isn't the hash of new. See docs/adr/0093-ref-policy.md.
+message SetRefPolicy {
+  // Unset if the repository had no policy.
+  RefPolicy old = 1;
+  // Never unset, and its revision differs from the one of old.
+  RefPolicy new = 2;
 }

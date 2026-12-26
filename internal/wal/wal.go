@@ -8,7 +8,10 @@ import (
 	"errors"
 	"fmt"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protopath"
+	"google.golang.org/protobuf/reflect/protorange"
 
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
@@ -29,6 +32,10 @@ type Verifier interface {
 	Verify(ctx context.Context, scope string, msg []byte, sigs []*margitv1.Signature) error
 }
 
+// errKnownField means that the unknown fields of a message hold one that the
+// message defines.
+var errKnownField = errors.New("known field among the unknown fields")
+
 // messagePrefix separates signed WAL entries from other data signed with the
 // same keys.
 const messagePrefix = "margit.v1.Entry\x00"
@@ -38,27 +45,18 @@ func Message(entry []byte) []byte {
 	return append([]byte(messagePrefix), entry...)
 }
 
-// Encode encodes e, signs it with s and wraps both in a SignedEntry. It refuses
-// a review body that Decode would refuse, and an entry whose unknown fields add
-// or remove such a body or change an entry that has one.
+// Encode encodes e, signs it with s and wraps both in a SignedEntry. It signs no
+// entry that Decode refuses.
 func Encode(e *margitv1.Entry, s Signer) ([]byte, error) {
 	if err := checkBody(e); err != nil {
+		return nil, fmt.Errorf("wal: encode entry: %w", err)
+	}
+	if err := protorange.Range(e.ProtoReflect(), checkUnknown); err != nil {
 		return nil, fmt.Errorf("wal: encode entry: %w", err)
 	}
 	eb, err := proto.Marshal(e)
 	if err != nil {
 		return nil, fmt.Errorf("wal: encode entry: %w", err)
-	}
-
-	// Unknown fields are encoded last, so they can replace the checked body.
-	if isReview(e) || len(e.ProtoReflect().GetUnknown()) > 0 {
-		got := &margitv1.Entry{}
-		if err := proto.Unmarshal(eb, got); err != nil {
-			return nil, fmt.Errorf("wal: encode entry: %w", err)
-		}
-		if (isReview(e) || isReview(got)) && !proto.Equal(got, e) {
-			return nil, errors.New("wal: encode entry: unknown fields change a review entry")
-		}
 	}
 
 	sigs, err := s.Sign(Message(eb))
@@ -70,6 +68,34 @@ func Encode(e *margitv1.Entry, s Signer) ([]byte, error) {
 		return nil, fmt.Errorf("wal: encode signed entry: %w", err)
 	}
 	return b, nil
+}
+
+// checkUnknown is called for each value in a message. It returns an error if the
+// value is the unknown fields of a message and they are malformed or hold a field
+// that the message defines. Encoding writes unknown fields last, so such a field
+// could replace a value that was checked.
+func checkUnknown(p protopath.Values) error {
+	last := p.Index(-1)
+	if last.Step.Kind() != protopath.UnknownAccessStep {
+		return nil
+	}
+	desc := p.Index(-2).Value.Message().Descriptor()
+	for b := last.Value.Bytes(); len(b) > 0; {
+		num, _, n := protowire.ConsumeField(b)
+		if n < 0 {
+			return fmt.Errorf("unknown fields of %s: %w", desc.Name(), protowire.ParseError(n))
+		}
+
+		// ConsumeField accepts larger numbers than decoders do.
+		if !num.IsValid() {
+			return fmt.Errorf("unknown fields of %s: invalid field number %d", desc.Name(), num)
+		}
+		if desc.Fields().ByNumber(num) != nil {
+			return fmt.Errorf("%w: field %d of %s", errKnownField, num, desc.Name())
+		}
+		b = b[n:]
+	}
+	return nil
 }
 
 // Decode decodes a SignedEntry and the Entry inside it, without checking the
@@ -98,33 +124,46 @@ func decodeSigned(b []byte) (*margitv1.SignedEntry, error) {
 }
 
 func decodeEntry(se *margitv1.SignedEntry) (*margitv1.Entry, error) {
-	e := &margitv1.Entry{}
-	if err := proto.Unmarshal(se.GetEntry(), e); err != nil {
-		return nil, fmt.Errorf("%w: decode entry: %w", ErrCorrupt, err)
-	}
-	if err := checkBody(e); err != nil {
+	e, err := unmarshalEntry(se.GetEntry())
+	if err != nil {
 		return nil, fmt.Errorf("%w: decode entry: %w", ErrCorrupt, err)
 	}
 	return e, nil
 }
 
-// isReview reports whether e has one of the bodies that checkBody checks.
-func isReview(e *margitv1.Entry) bool {
+// unmarshalEntry decodes and checks the encoded entry b.
+func unmarshalEntry(b []byte) (*margitv1.Entry, error) {
+	if err := checkStoredPolicies(b); err != nil {
+		return nil, err
+	}
+	e := &margitv1.Entry{}
+	if err := proto.Unmarshal(b, e); err != nil {
+		return nil, err
+	}
+	if err := checkBody(e); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+// needsCreation reports whether e has a body that is invalid at sequence 1, which
+// is always CreateRepository. Replay reports a push or another settings change
+// there.
+func needsCreation(e *margitv1.Entry) bool {
 	switch e.GetBody().(type) {
 	case *margitv1.Entry_EnableReview, *margitv1.Entry_RegisterPullRequest, *margitv1.Entry_RegisterVersion,
-		*margitv1.Entry_Approve, *margitv1.Entry_Withdraw:
+		*margitv1.Entry_Approve, *margitv1.Entry_Withdraw, *margitv1.Entry_SetRefPolicy:
 		return true
 	}
 	return false
 }
 
-// checkBody returns an error if e has a review body with invalid values or in
-// an entry below sequence 2. It accepts every other body, unknown ones included.
+// checkBody returns an error if e has a review body with invalid values, sets a
+// ref policy that checkSetRefPolicy refuses, or has either body below sequence 2.
+// It accepts every other body, unknown ones included.
 func checkBody(e *margitv1.Entry) error {
-	// Sequence 1 is always CreateRepository. Verify undoes a review body as no
-	// change, so it wouldn't notice a log that starts with one.
-	if isReview(e) && e.GetSeq() < 2 {
-		return fmt.Errorf("review body at sequence %d, want 2 or higher", e.GetSeq())
+	if needsCreation(e) && e.GetSeq() < 2 {
+		return fmt.Errorf("body other than a creation at sequence %d", e.GetSeq())
 	}
 
 	switch b := e.GetBody().(type) {
@@ -164,6 +203,8 @@ func checkBody(e *margitv1.Entry) error {
 		if err := checkWithdraw(e, b.Withdraw); err != nil {
 			return fmt.Errorf("withdraw: %w", err)
 		}
+	case *margitv1.Entry_SetRefPolicy:
+		return checkSetRefPolicy(e)
 	}
 	return nil
 }

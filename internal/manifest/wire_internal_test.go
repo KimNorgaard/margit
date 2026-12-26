@@ -203,7 +203,7 @@ func TestRefPolicyRefusedBeforeDecoding(t *testing.T) {
 	split := bytes.Repeat(bytesField(refPolicyField, bytesField(policyRulesField, nil)), rules)
 
 	// With the two rules of the valid policy, these stay within the rule limit.
-	const names = maxRefPolicyRules - 2
+	const names = MaxRefPolicyRules - 2
 	rule := func(size int) []byte { return bytesField(policyRulesField, bytesField(1, make([]byte, size))) }
 	forms := map[string][]byte{
 		"one policy":         many,
@@ -249,16 +249,16 @@ func TestRefPolicyRefusedBeforeDecoding(t *testing.T) {
 func TestRefPolicyRuleCount(t *testing.T) {
 	m := protected()
 	m.RefPolicy.Rules = nil
-	for i := range maxRefPolicyRules {
+	for i := range MaxRefPolicyRules {
 		m.RefPolicy.Rules = append(m.RefPolicy.Rules, &margitv1.RefPolicyRule{Ref: []byte{'r', 'e', 'f', 's', '/', 'h', 'e', 'a', 'd', 's', '/', 'a' + byte(i/10), 'a' + byte(i%10)}})
 	}
 	b := marshal(t, m)
 	if _, err := decodeRefPolicy(reviewRepo, withChecksum(b)); err != nil {
-		t.Errorf("%d rules: %v", maxRefPolicyRules, err)
+		t.Errorf("%d rules: %v", MaxRefPolicyRules, err)
 	}
 	last := bytesField(policyRulesField, bytesField(1, []byte("refs/heads/z")))
 	if _, err := decodeRefPolicy(reviewRepo, withChecksum(append(b, bytesField(refPolicyField, last)...))); !errors.Is(err, ErrCorrupt) || !errors.Is(err, ErrRefPolicy) {
-		t.Errorf("%d rules: got %v, want ErrCorrupt and ErrRefPolicy", maxRefPolicyRules+1, err)
+		t.Errorf("%d rules: got %v, want ErrCorrupt and ErrRefPolicy", MaxRefPolicyRules+1, err)
 	}
 
 	// A policy that isn't a message is refused too.
@@ -273,14 +273,14 @@ func TestRefPolicyStoredSize(t *testing.T) {
 	m := protected()
 	m.RefPolicy = nil
 	plain := marshal(t, m)
-	half := bytesField(refPolicyField, bytesField(98, make([]byte, maxRefPolicyJSON/2-5)))
+	half := bytesField(refPolicyField, bytesField(98, make([]byte, MaxRefPolicyJSON/2-5)))
 	atLimit := slices.Concat(plain, half, half)
 	if _, err := open(withChecksum(atLimit), refPolicyVersion); err != nil {
-		t.Errorf("%d bytes: %v", maxRefPolicyJSON, err)
+		t.Errorf("%d bytes: %v", MaxRefPolicyJSON, err)
 	}
 	over := slices.Concat(atLimit, bytesField(refPolicyField, []byte{0x10, 0}))
 	if _, err := open(withChecksum(over), refPolicyVersion); !errors.Is(err, ErrCorrupt) || !errors.Is(err, ErrRefPolicy) {
-		t.Errorf("%d bytes: got %v, want ErrCorrupt and ErrRefPolicy", maxRefPolicyJSON+2, err)
+		t.Errorf("%d bytes: got %v, want ErrCorrupt and ErrRefPolicy", MaxRefPolicyJSON+2, err)
 	}
 
 	// 61,438 bytes as JSON. A longer name needs at least 61,441.

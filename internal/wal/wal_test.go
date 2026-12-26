@@ -121,7 +121,7 @@ func TestEnableReviewRefused(t *testing.T) {
 func TestReviewSequence(t *testing.T) {
 	for name, e := range map[string]*margitv1.Entry{
 		"enable review": enableReview(marker), "pull request": registerPullRequest(), "version": registerVersion(),
-		"approve": approve(), "withdraw": withdraw(),
+		"approve": approve(), "withdraw": withdraw(), "set ref policy": setPolicy(t),
 	} {
 		for seq, ok := range map[uint64]bool{0: false, 1: false, 2: true} {
 			e.Seq = seq
@@ -660,7 +660,7 @@ func TestDecodeGarbage(t *testing.T) {
 }
 
 func FuzzDecode(f *testing.F) {
-	for _, e := range []*margitv1.Entry{push(), enableReview(marker), registerPullRequest(), registerVersion(), approve(), withdraw()} {
+	for _, e := range []*margitv1.Entry{push(), enableReview(marker), registerPullRequest(), registerVersion(), approve(), withdraw(), setPolicy(f)} {
 		b, err := wal.Encode(e, signingtest.Signer())
 		if err != nil {
 			f.Fatal(err)
@@ -672,7 +672,18 @@ func FuzzDecode(f *testing.F) {
 		if err != nil {
 			return
 		}
+		if set := e.GetSetRefPolicy(); set != nil {
+			if hash, err := wal.RefPolicyHash(set.GetNew()); err != nil || !bytes.Equal(hash, e.GetRefPolicySha384()) {
+				t.Fatalf("accepted %v, whose new policy has hash %x, %v", e, hash, err)
+			}
+			if len(set.GetOld().GetRules()) > 100 {
+				t.Fatalf("accepted %d old rules", len(set.GetOld().GetRules()))
+			}
+		}
 		out, err := wal.Encode(e, signingtest.Signer())
+		if err != nil && strings.Contains(err.Error(), "known field among the unknown fields") {
+			return // Decoding keeps a known field with the wrong wire type as an unknown one.
+		}
 		if err != nil {
 			t.Fatalf("Encode of a decoded entry: %v", err)
 		}
