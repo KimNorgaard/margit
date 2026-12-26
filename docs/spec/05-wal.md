@@ -67,7 +67,7 @@ A pod that restarts starts with neither.
 A pod checks a manifest in these steps:
 
 1. It notes the high-water `seq` before it sends the GET.
-1. It refuses the manifest if it doesn't decode, its checksum doesn't match or its version can't hold the `review` it has ([Spec 4, Data formats](04-formats.md), sections 3.4 and 3.5).
+1. It refuses the manifest if it doesn't decode, its checksum doesn't match or its version can't hold the `review` or `ref_policy` it has ([Spec 4, Data formats](04-formats.md), sections 3.4 to 3.6).
    The manifest is damaged in the bucket, so reading it again gives the same bytes.
 1. It refuses the manifest if its `seq` is below that value.
    A manifest committed or accepted before the GET started is visible to the GET ([Spec 2, The object store contract](02-object-store.md), section 3.1), so only a rollback reads lower.

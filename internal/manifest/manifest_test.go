@@ -75,7 +75,7 @@ func TestSchemaVersion(t *testing.T) {
 	if manifest.SchemaVersion != 2 {
 		t.Fatalf("SchemaVersion = %d, want 2", manifest.SchemaVersion)
 	}
-	for _, v := range []uint32{0, manifest.SchemaVersion + 1} {
+	for _, v := range []uint32{0, 3, 4, 5} {
 		m := valid()
 		m.SchemaVersion = v
 		if _, err := manifest.Encode(m); !errors.Is(err, manifest.ErrSchemaVersion) {
@@ -112,6 +112,34 @@ func TestReview(t *testing.T) {
 			}
 
 			// Version 1 has no checksum, so only review can refuse it.
+			b := encode(t, m)
+			if v == 1 {
+				b = b[:len(b)-50]
+			}
+			if _, err := manifest.Decode(b); !errors.Is(err, want) {
+				t.Errorf("%s, version %d: Decode: got %v, want %v", name, v, err, want)
+			}
+		}
+	}
+}
+
+// A ref policy needs schema version 4, which this code refuses. Encode never
+// drops the policy or stores it in an older version, which a pod without policy
+// checks would accept.
+func TestRefPolicy(t *testing.T) {
+	for name, p := range map[string]*margitv1.RefPolicy{"full": policy(rule("refs/heads/main", 1)), "no rules": policy(), "empty": {}} {
+		for v, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrSchemaVersion, 4: manifest.ErrSchemaVersion} {
+			m := valid()
+			m.SchemaVersion, m.RefPolicy = v, p
+			before := proto.CloneOf(m)
+			if b, err := manifest.Encode(m); !errors.Is(err, want) || b != nil {
+				t.Errorf("%s, version %d: Encode = %x, %v, want %v", name, v, b, err, want)
+			}
+			if !proto.Equal(m, before) {
+				t.Errorf("%s, version %d: Encode changed the manifest to %v", name, v, m)
+			}
+
+			// Version 1 has no checksum, so only the policy can refuse it.
 			b := encode(t, m)
 			if v == 1 {
 				b = b[:len(b)-50]

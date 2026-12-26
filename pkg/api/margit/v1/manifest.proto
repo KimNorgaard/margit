@@ -28,9 +28,12 @@ message Manifest {
   // SHA-384 of every byte before this field, which is the last one in the
   // object. See docs/adr/0060-corrupt-metadata.md.
   bytes sha384 = 10;
-  // Reserved for schema version 3. Readers and writers refuse it in versions 1
-  // and 2. See docs/adr/0087-review-storage.md.
+  // Reserved for schema versions 3 and 4. Readers and writers refuse it in
+  // versions 1 and 2. See docs/adr/0087-review-storage.md.
   ReviewState review = 11;
+  // Reserved for schema version 4. Readers and writers refuse it in every other
+  // version. See docs/adr/0093-ref-policy.md.
+  RefPolicy ref_policy = 12;
 }
 
 // ReviewState names the review index of one repository.

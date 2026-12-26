@@ -129,7 +129,7 @@ Policy data comes from three places:
 ### Ref policy
 
 [ADR 0093](adr/0093-ref-policy.md) is the accepted design for protecting branches.
-[architecture.md](architecture.md#ref-policy-format) covers the format, which exists.
+[architecture.md](architecture.md#ref-policy-format) covers the format, which exists, including the manifest version that holds a policy.
 Storing and enforcing a policy are not built yet.
 
 - The manifest holds the repository's policy, and each WAL entry signs its hash.
