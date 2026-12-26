@@ -3,6 +3,7 @@ package webui
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -55,6 +56,34 @@ func FuzzCookieValue(f *testing.F) {
 			}
 		} else if !errors.Is(err, errCookie) {
 			t.Fatalf("%q, %q, then a good cookie: %q, %v, want errCookie", first, second, value, err)
+		}
+	})
+}
+
+// FuzzReadReviewerQuery checks that a query is refused if it is malformed or
+// repeats q or cursor, and that any other gives the values it holds, with a
+// search for an empty q but not for an absent one.
+func FuzzReadReviewerQuery(f *testing.F) {
+	for _, seed := range []string{
+		"", "q", "q=", "q=ann_", "q=ann&cursor=ann2", "cursor=", "cursor=a", "q=a&q=a", "q&q", "q=a&%71=b", "cursor=a&cursor=a",
+		"q=a&cursor=&cursor=a", "q=%zz", "q=a;cursor=b", "q=a%00b", "q=caf%C3%A9", "q=%ff", "q=a+b", "Q=a", "x=a&x=b", "q=a&x=%zz",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, query string) {
+		got, err := readReviewerQuery(query)
+		if got.Org != "" || got.Repo != "" || got.PullRequestID != "" || got.WriteAccess != nil || got.ActiveAccounts != nil {
+			t.Fatalf("%q: more than the query in %+v", query, got)
+		}
+		q, parseErr := url.ParseQuery(query)
+		if parseErr != nil || len(q["q"]) > 1 || len(q["cursor"]) > 1 {
+			if !errors.Is(err, errNotFound) || got.Search || got.Prefix != "" || got.Cursor != "" {
+				t.Fatalf("%q: got %+v, %v, want only %v", query, got, err, errNotFound)
+			}
+			return
+		}
+		if err != nil || got.Search != (len(q["q"]) == 1) || got.Prefix != q.Get("q") || got.Cursor != q.Get("cursor") {
+			t.Fatalf("%q: got %+v, %v", query, got, err)
 		}
 	})
 }

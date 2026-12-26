@@ -78,6 +78,10 @@ type pullDetails struct {
 	// pages are off.
 	Changes string
 
+	// Reviewers is the URL of the reviewers page, and empty unless the visitor can
+	// write.
+	Reviewers string
+
 	Comments []commentRow
 }
 
@@ -184,13 +188,18 @@ func pullError(err error) error {
 	return fmt.Errorf("%w: %w", errPulls, err)
 }
 
-// page sets the links to the first and the next page of the list at first.
+// page sets the links to the first and the next page of the list at first, which
+// can have a query.
 func (v *view) page(first, cursor, next string) {
 	if cursor != "" {
 		v.First = first
 	}
 	if next != "" {
-		v.Next = first + "?cursor=" + url.QueryEscape(next)
+		sep := "?"
+		if strings.Contains(first, "?") {
+			sep = "&"
+		}
+		v.Next = first + sep + "cursor=" + url.QueryEscape(next)
 	}
 }
 

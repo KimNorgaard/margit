@@ -35,17 +35,16 @@ func Assigned(ctx context.Context, db *sql.DB, storage *client.Client, credentia
 	if err := checkPage(r.Cursor, r.Limit); err != nil {
 		return nil, "", err
 	}
-	_, repositoryID, err := access(ctx, storage, r.Org, r.Repo)
+	s, err := begin(ctx, storage, tokenCheck(storage, credential, r.Org, r.Repo), r.Org, r.Repo)
 	if err != nil {
 		return nil, "", err
 	}
+	return s.assigned(ctx, db, r)
+}
 
-	// Without IDs, active checks only write access and the repository ID.
-	s := search{storage, credential, r.Org, r.Repo, repositoryID}
-	if _, err := s.active(ctx, nil); err != nil {
-		return nil, "", err
-	}
-	handles, err = readAssigned(ctx, db, repositoryID, r)
+// assigned is Assigned for a valid r and a caller whose access begin has checked.
+func (s search) assigned(ctx context.Context, db *sql.DB, r AssignedRequest) (handles []string, next string, err error) {
+	handles, err = readAssigned(ctx, db, s.repositoryID, r)
 	missing := errors.Is(err, ErrNotFound)
 	if err != nil && !missing {
 		return nil, "", searchDatabaseError(err)

@@ -1288,7 +1288,7 @@ Without the secret on storage, every attempt to open, refresh or close a pull re
 Set the same secret in `-reviewer-secret-file` of `margit-forge serve`, which turns that API on.
 
 The same secret opens `POST /-/sessions/active-accounts`, which takes a browser session in place of the access token ([ADR 0095](adr/0095-browser-reviewer-assignment.md)).
-That route also needs the [sign-in](#sign-in) flags of storage, and `margit-forge` doesn't call it yet.
+That route also needs the [sign-in](#sign-in) flags of storage, and `margit-forge` calls it for the [reviewers page](#reviewers-page).
 
 | Flag of `margit-store serve` | Default | Meaning |
 |---|---|---|
@@ -2457,18 +2457,18 @@ The pages need no flag, grant or secret besides those for the API.
 
 Signed-in users with an account and write access can comment on the current version of a pull request in the browser, reply to its comments and close it ([Spec 14](spec/14-forge-api.md#69-the-comment-form), [ADR 0090](adr/0090-browser-review-actions.md)).
 Nothing opens a closed pull request again.
-They can also [list themselves as reviewers](#reviewer-listing-page).
+They can also [list themselves as reviewers](#reviewer-listing-page) and [find reviewers](#reviewers-page).
 Opening, refreshing, approving and assigning reviewers in the browser are not built yet.
 
 | Flag of `margit-forge serve` | Default | Meaning |
 |---|---|---|
-| `-browser-pull-requests` | `false` | Turns on the forms to comment, reply and close, and the reviewer listing page. Needs [sign-in](#sign-in) and `-reviewer-secret-file` |
+| `-browser-pull-requests` | `false` | Turns on the forms to comment, reply and close, the reviewer listing page and the reviewers page. Needs [sign-in](#sign-in) and `-reviewer-secret-file` |
 
-Before you turn the flag on, upgrade every storage pod to a build with `/-/sessions/write-access`, and wait until no older pod runs.
-With the flag on, a sign-in, the reviewer listing page or a form that reaches an older pod is 503.
+Before you turn the flag on, upgrade every storage pod to a build with `/-/sessions/write-access` and `/-/sessions/active-accounts`, and wait until no older pod runs.
+With the flag on, a sign-in, the reviewer listing page, the reviewers page or a form that reaches an older pod is 503.
 To go back to an older storage build, remove the flag from every forge pod first.
 
-- Users who signed in before the flag was on have to sign in again to comment, close or use the reviewer listing page.
+- Users who signed in before the flag was on have to sign in again to comment, close or use either reviewer page.
 - After you remove the flag, the forms and their routes are gone.
   Sessions keep the right to prove write access for up to 8 hours.
   If a cookie may be stolen, revoke its subject before you set the flag again.
@@ -2509,6 +2509,21 @@ The list of pull requests links to it.
 - After a new sign-in or a new CSRF key, a form to list oneself from before is 403, and the user starts again from the listing page.
 - The log has a `list reviewer failed` or `withdraw reviewer failed` line for each 503, and a `refused` line for every other refusal.
   None has the account or the repository.
+
+#### Reviewers page
+
+With `-browser-pull-requests` on, a writer can open `/<org>/<repo>/pulls/<id>/reviewers` to see who is assigned to a pull request, and to search the people who listed themselves in the repository ([Spec 14](spec/14-forge-api.md#616-the-reviewers-page), [ADR 0095](adr/0095-browser-reviewer-assignment.md)).
+The page of the pull request links to it for writers.
+Assigning and removing a reviewer still needs the [API](#reviewers).
+
+- The page needs the same [grants](#pull-request-api) as the reviewer routes.
+- It makes five Storage API calls, the session's included, and counts toward the web UI's limit of 16 pages at once.
+  A search makes one more for every further 100 listings that it reads.
+- A user who can read the repository but not write to it gets a 403, and one who can't read it gets a 404.
+- If storage lacks `/-/sessions/active-accounts` or refuses the reviewer secret, a search is a 503 and the log says which.
+  The assigned reviewers need only `/-/sessions/write-access`.
+- The log has no search, handle, account or repository.
+  An ingress that logs URLs records what users search for.
 
 ## Webhooks
 

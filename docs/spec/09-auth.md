@@ -1233,7 +1233,7 @@ Leaving the cookie intact when `state` does not match prevents an attacker from 
 
 The session cookie is a bearer credential too.
 Whoever steals it reads what its owner can read, through the forge, until the session expires, is ended or is revoked, and can neither push nor administer anything.
-With the pull request forms on, they can also comment on and close pull requests as its owner, and list the owner as a reviewer or withdraw the listing, in repositories the owner may write to.
+With the pull request forms on, they can also comment on and close pull requests as its owner, list the owner as a reviewer or withdraw the listing, and see and search reviewers, in repositories the owner may write to.
 Bucket read access gives no way into a session, because the record holds only the digest of the secret and the session routes also need the forge's secret.
 Bucket write access can't forge a record, because a record needs a token key.
 It can delete or roll back a logout marker, which restores an ended session until its 8 hours are over.

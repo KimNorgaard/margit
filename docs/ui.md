@@ -57,7 +57,16 @@ With the same flag on, a writer can list themselves as a reviewer in the browser
   The form repeats the earlier request and changes nothing if that one worked, and the listing page is for a new decision.
   A form to list oneself that is out of date, such as one from before a new sign-in, only gets the link.
 
-The page that shows, finds, assigns and removes the reviewers of a pull request is not built yet.
+With the same flag on, the page of a pull request links a writer to its reviewers.
+
+- The page lists the handles of the assigned reviewers and has a search field, without JavaScript.
+- A search lists the people who listed themselves in the repository and whose handles start with the text.
+  An empty search lists all of them.
+- Each view shows 30 handles, with First and Next links that keep the search.
+- A reader gets neither the link nor the page.
+- An empty result doesn't say whether somebody was left out.
+
+The forms on that page to assign and remove a reviewer are not built yet.
 
 [ADR 0090](adr/0090-browser-review-actions.md) is the accepted design for the browser forms.
 The forms to open and refresh a pull request are not built yet.

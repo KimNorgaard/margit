@@ -299,11 +299,12 @@ func TestSearchPagesPastSuspended(t *testing.T) {
 	s.suspended[person(99)] = true
 	s.wantPage(t, searchFor("p", handle(99), 1), []string{handle(100)}, handle(100))
 
-	// Exactly one full batch ends with an empty one.
+	// Nobody is left after exactly one full batch, so the last request has only the
+	// caller.
 	exec(t, db, `DELETE FROM margit_collaboration.reviewer_listings WHERE account_id >= $1`, person(100))
 	s.batches = nil
 	s.wantPage(t, searchFor("p", "", 100), []string{handle(0)}, "")
-	wantBatches(0, 100, 0)
+	wantBatches(0, 100, 1)
 }
 
 func TestSearchAccess(t *testing.T) {

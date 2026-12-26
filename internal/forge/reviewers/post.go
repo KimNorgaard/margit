@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -57,7 +58,7 @@ func post(ctx context.Context, db *sql.DB, storage *client.Client, p ListingPost
 	}
 	id, err := p.WriteAccess(ctx)
 	if err != nil {
-		return sessionWriteError(err)
+		return sessionError("write access", err)
 	}
 	if id != repositoryID {
 		return errTwoRepositories
@@ -74,20 +75,21 @@ func post(ctx context.Context, db *sql.DB, storage *client.Client, p ListingPost
 	return changeError(err)
 }
 
-// sessionWriteError is searchStorageError for client.Sessions.WriteAccess. A 403
-// there without client.ErrWriteDenied means that storage refused the forge's own
-// secret, which says nothing about the visitor.
-func sessionWriteError(err error) error {
-	if errors.Is(err, client.ErrWriteAccessUnavailable) {
-		return errors.New("reviewers: storage doesn't serve the session write access route")
+// sessionError is searchStorageError for the methods WriteAccess and
+// ActiveAccounts of client.Sessions. A 403 there without client.ErrWriteDenied
+// means that storage refused one of the forge's own secrets, which says nothing
+// about the visitor.
+func sessionError(step string, err error) error {
+	if errors.Is(err, client.ErrWriteAccessUnavailable) || errors.Is(err, client.ErrActiveAccountsUnavailable) {
+		return fmt.Errorf("reviewers: storage doesn't serve the session route for the %s request", step)
 	}
 	if e, ok := errors.AsType[*client.Error](err); ok {
 		switch {
-		case e.StatusCode == http.StatusForbidden && !errors.Is(err, client.ErrWriteDenied):
+		case e.StatusCode == http.StatusForbidden && e.Code != client.CodeInvalidReviewerClient && !errors.Is(err, client.ErrWriteDenied):
 			return errors.New("reviewers: storage refused the session secret")
 		case e.StatusCode == http.StatusNotFound:
-			return &searchRefusal{http.StatusNotFound, "repository not found"}
+			return errNoRepository
 		}
 	}
-	return searchStorageError("write access", err)
+	return searchStorageError(step, err)
 }

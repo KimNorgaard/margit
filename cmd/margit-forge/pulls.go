@@ -76,8 +76,10 @@ func showPulls(auth *webui.Auth, db *sql.DB) {
 }
 
 // allowForms turns on the web UI's forms to comment on and close a pull request,
-// and to list oneself as a reviewer or withdraw. They write to db.
-func allowForms(auth *webui.Auth, db *sql.DB) {
+// and to list oneself as a reviewer or withdraw, which write to db. It also turns
+// on the page of a pull request's reviewers. reviewerSecret is for
+// client.Sessions.ActiveAccounts.
+func allowForms(auth *webui.Auth, db *sql.DB, reviewerSecret string) {
 	auth.AddComment = func(ctx context.Context, c *client.Client, p webui.CommentPost) error {
 		return pulls.PostComment(ctx, db, c, pulls.CommentPost(p))
 	}
@@ -89,6 +91,9 @@ func allowForms(auth *webui.Auth, db *sql.DB) {
 	}
 	auth.WithdrawReviewer = func(ctx context.Context, c *client.Client, p webui.ListingPost) error {
 		return reviewers.PostWithdrawal(ctx, db, c, reviewers.ListingPost(p))
+	}
+	auth.ReadReviewers = func(ctx context.Context, c *client.Client, q webui.ReviewerQuery) ([]string, string, error) {
+		return reviewers.ReadSessionPage(ctx, db, c, reviewerSecret, reviewers.PageRequest(q))
 	}
 }
 

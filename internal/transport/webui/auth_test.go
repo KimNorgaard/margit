@@ -59,9 +59,9 @@ type sessionStore struct {
 	caller         http.HandlerFunc
 
 	// writable has the IDs of sessions created with write. writeAccess, when set,
-	// answers the write access route.
-	writable    map[string]bool
-	writeAccess http.HandlerFunc
+	// answers the write access route, and active the active accounts route.
+	writable            map[string]bool
+	writeAccess, active http.HandlerFunc
 }
 
 func (s *sessionStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -95,6 +95,8 @@ func (s *sessionStore) session(w http.ResponseWriter, r *http.Request) {
 		ID      string `json:"id"`
 		Digest  string `json:"digest"`
 		Write   bool   `json:"write"`
+
+		AccountIDs []string `json:"account_ids"`
 	}
 	switch {
 	case r.Header.Get("Authorization") != "Bearer "+forgeSecret || r.Header.Get("Cookie") != "":
@@ -144,6 +146,19 @@ func (s *sessionStore) session(w http.ResponseWriter, r *http.Request) {
 			writeDenied(w, r)
 		default:
 			s.public.write(w, map[string]string{"repository_id": testRepository})
+		}
+	case "/-/sessions/active-accounts":
+		switch {
+		case r.Header.Get("Margit-Reviewer-Client") != reviewerSecret:
+			s.public.error(w, http.StatusForbidden)
+		case s.active != nil:
+			s.active(w, r)
+		case s.digests[in.ID] != in.Digest || s.ended[in.ID]:
+			s.public.error(w, http.StatusUnauthorized)
+		case !s.writable[in.ID]:
+			writeDenied(w, r)
+		default:
+			s.public.write(w, map[string]any{"repository_id": testRepository, "account_ids": in.AccountIDs})
 		}
 	case "/-/sessions/end":
 		if s.digests[in.ID] != in.Digest {

@@ -266,10 +266,10 @@ func newPullFormView(r *http.Request, route string, h retryHandle) *pullFormView
 }
 
 // offerForms adds a comment form to the page of pr, a reply form to each of its
-// comments and, while pr is open, a close form, or a note if the visitor can't
-// write. An outage costs only the forms, but a session that storage refuses costs
-// the page, so that error is returned. This check spares a visitor from writing a
-// comment in vain, and every submission repeats it.
+// comments, a link to its reviewers and, while pr is open, a close form, or a
+// note if the visitor can't write. An outage costs only these, but a session that
+// storage refuses costs the page, so that error is returned. This check spares a
+// visitor from writing a comment in vain, and every submission repeats it.
 func (h *handler) offerForms(ctx context.Context, r *http.Request, v *view, pr *PullDetails) error {
 	const denied = "You can't comment on or close pull requests here. That needs an account with write access. If you have both, sign out and sign in again."
 	s, err := h.session(r)
@@ -299,6 +299,9 @@ func (h *handler) offerForms(ctx context.Context, r *http.Request, v *view, pr *
 		form := func(route, action string) *pullFormView {
 			use := formUse{*caller.AccountId, repositoryID, action, pr.ID}
 			return newPullFormView(r, route, newRetryHandle(use, pr.VersionID))
+		}
+		if h.auth.ReadReviewers != nil {
+			v.Pull.Reviewers = reviewersURL(&storageapiv1.Repository{Org: v.Org, Name: v.Repo}, pr.ID)
 		}
 		v.CommentForm = form(routeComments, commentAction(""))
 		for i := range v.Pull.Comments {

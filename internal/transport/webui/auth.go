@@ -150,6 +150,14 @@ type Auth struct {
 	ListReviewer     func(ctx context.Context, c *client.Client, p ListingPost) error
 	WithdrawReviewer func(ctx context.Context, c *client.Client, p ListingPost) error
 
+	// ReadReviewers returns the handles of a page of a pull request's reviewers, or
+	// of a search among the listed people. It is set or nil together with
+	// AddComment. The rules for access, errors and cursors are those of ListPulls,
+	// and the visitor needs write access. Status 403 means that they lack it or an
+	// account, 404 also that they can't read the repository, and 422 that the prefix
+	// or the cursor is malformed. Its errors never hold a handle or the search.
+	ReadReviewers func(ctx context.Context, c *client.Client, q ReviewerQuery) (handles []string, next string, err error)
+
 	// LoginKey seals the login cookie, and CSRFKey makes the form tokens.
 	LoginKey, CSRFKey [32]byte
 

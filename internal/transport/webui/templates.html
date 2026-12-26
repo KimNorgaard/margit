@@ -179,6 +179,9 @@
   {{- if .Pull.Changes}}
   <a href="{{.Pull.Changes}}">Changes</a>
   {{- end}}
+  {{- if .Pull.Reviewers}}
+  <a href="{{.Pull.Reviewers}}">Reviewers</a>
+  {{- end}}
   <a href="/{{.Org}}/{{.Repo}}/pulls">All pull requests</a>
 </div>
 {{template "bidi" .}}{{if .Pull.Outdated}}<p class="notice"><strong>Outdated.</strong> A branch has moved or is gone since this version was recorded. The commits below are the recorded ones.</p>
@@ -254,6 +257,27 @@
 {{template "list-form" .}}<h2>Withdraw</h2>
 {{template "withdraw-form" .}}<p class="muted">This page can't show whether you are listed. You return to it after a form succeeds. If the form repeated a request that had already worked, it changed nothing.</p>
 {{template "foot" .}}{{end}}
+
+{{define "reviewers"}}{{template "head" .}}
+{{with .Reviewers}}<div class="bar">
+  <h1>{{if .Search}}Find reviewers{{else}}Assigned reviewers{{end}}</h1>
+  {{- if .Search}}
+  <a href="{{.URL}}">Assigned reviewers</a>
+  {{- end}}
+  <a href="{{.Pull}}">Pull request</a>
+</div>
+<form class="find" action="{{.URL}}" method="get">
+  <label for="q">Find listed reviewers by the start of their handle</label>
+  <input id="q" name="q" value="{{.Prefix}}" maxlength="64" pattern="[a-z0-9_\-]*" title="Lowercase letters a to z, digits, _ and -" autocapitalize="none" autocomplete="off" spellcheck="false">
+  <button type="submit">Search</button>
+</form>
+{{if .Handles}}<ul class="commits" aria-label="{{if .Search}}Listed reviewers{{else}}Assigned reviewers{{end}}">
+{{range .Handles}}  <li>{{.}}</li>
+{{end}}</ul>
+{{else if .Search}}<p>No reviewers found. A search finds only people who listed themselves in this repository.</p>
+{{else}}<p>No assigned reviewers found.</p>
+{{end}}{{end}}{{if or .First .Next}}<nav class="bar" aria-label="Pages of reviewers">{{if .First}}<a href="{{.First}}">First</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Next</a>{{end}}</nav>
+{{end}}{{template "foot" .}}{{end}}
 
 {{define "file-name"}}<span class="path">{{if .Old}}{{template "branch" .Old}} → {{end}}{{template "branch" .Name}}</span>{{end}}
 
