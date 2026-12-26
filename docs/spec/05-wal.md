@@ -67,7 +67,7 @@ A pod that restarts starts with neither.
 A pod checks a manifest in these steps:
 
 1. It notes the high-water `seq` before it sends the GET.
-1. It refuses the manifest if it doesn't decode, its checksum doesn't match, its `review` breaks the rules for its version or it has a `ref_policy` that its version can't hold ([Spec 4, Data formats](04-formats.md), sections 3.4 to 3.6).
+1. It refuses the manifest if it doesn't decode, its checksum doesn't match, or its `review` or `ref_policy` breaks the rules for its version ([Spec 4, Data formats](04-formats.md), sections 3.4 to 3.6).
    The manifest is damaged in the bucket, so reading it again gives the same bytes.
 1. It refuses the manifest if its `seq` is below that value.
    A manifest committed or accepted before the GET started is visible to the GET ([Spec 2, The object store contract](02-object-store.md), section 3.1), so only a rollback reads lower.
@@ -76,10 +76,10 @@ A pod checks a manifest in these steps:
 1. It refuses the manifest if no entry at that `seq` is listed, if the entry or a checkpoint fails its checks or is missing from the bucket, or if the entry has a `state_sha384` that differs from the hash of the manifest's state.
    An entry without `state_sha384` passes this comparison, because pods older than the field wrote entries without it.
 1. It refuses the manifest if its `review`, or its absence, doesn't match the entry's `review_sha384` ([Spec 4, Data formats](04-formats.md), section 4.2), also when the entry has no `state_sha384`.
-   A version `3` manifest needs an entry that signs the hash of its `review`, and a version `1` or `2` manifest needs one with an empty `review_sha384`.
+   A manifest with `review`, which has version `3` or `4`, needs an entry that signs its hash, and any other manifest needs one with an empty `review_sha384`.
    A bucket writer can produce a mismatch by removing `review` and storing the manifest as version `2` with a new checksum.
 1. It refuses the manifest if its `ref_policy`, or its absence, doesn't match the entry's `ref_policy_sha384` in the same way, also when the entry has no `state_sha384`.
-   A manifest that got this far has no `ref_policy` today, so any non-empty `ref_policy_sha384` is a mismatch.
+   A version `4` manifest needs an entry that signs the hash of its `ref_policy`, and any other manifest needs one with an empty `ref_policy_sha384`.
 1. It accepts the manifest, raises the high-water `seq` to the manifest's `seq` when that is higher, and records the manifest's version.
 
 A failed GET is not a refusal, and the reader may try again.
@@ -140,14 +140,15 @@ Because those earlier uploads are unreferenced, a failed commit leaves the visib
 A writer MUST construct the next manifest from the decoded snapshot while preserving any unknown protobuf fields ([Spec 4, Data formats](04-formats.md)).
 The next manifest carries:
 
-- `schema_version` set to 3 if the snapshot has version 3 and to 2 otherwise, and the checksum that [Spec 4, Data formats](04-formats.md), section 3.4 requires.
+- `schema_version` set to that of a version 3 or 4 snapshot and to 2 otherwise, and the checksum that [Spec 4, Data formats](04-formats.md), section 3.4 requires.
 - A fresh 16-byte random `writer_token`.
 - `seq` set to `snapshot.seq + 1`.
 - The updated `refs`, sorted by ref name with no duplicates.
 - The existing `packs`, with the new `Pack` (data and index `ObjectRef`s) appended if the commit adds objects.
 - The existing `entries`, with the new signed entry's `ObjectRef` appended at the end.
 - The updated `default_branch`, if the entry changes it.
-- The existing `review` of a version 3 snapshot, changed as [Spec 4, Data formats](04-formats.md), section 3.5.6 requires.
+- The existing `review`, if the snapshot has one, changed as [Spec 4, Data formats](04-formats.md), section 3.5.6 requires.
+- The existing `ref_policy` of a version 4 snapshot, unchanged.
 
 The writer computes each `ObjectRef`'s byte `size` and `sha384` digest from the bytes it uploads.
 Before it uploads a pack, the writer MUST check that the pack and the index each end with the SHA-1 of the bytes before it, and that the index names that pack, and MUST NOT upload either file otherwise.
@@ -443,7 +444,7 @@ A compaction reads the manifest and builds everything on that snapshot:
 1. It uploads a `Checkpoint` with a create-only PUT.
    The checkpoint lists the folded entries, the packs the new pack replaces, and the manifest's `checkpoint` as `previous`.
 1. It sends a compare-and-swap of a copy of the manifest at the same `seq`, with a new `writer_token`, the new pack in place of the ones it replaces, the remaining entries, and the new checkpoint in `checkpoint`.
-   The copy of a version 3 manifest keeps that version and its `review`.
+   The copy of a version 3 or 4 manifest keeps that version, and its `review` and `ref_policy` if it has them.
 
 A compaction with nothing to fold and no rollup writes nothing.
 

@@ -4,55 +4,38 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/admission"
-	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/usecases/push"
 	"github.com/KimNorgaard/margit/internal/wal"
+	"github.com/KimNorgaard/margit/internal/wal/waltest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// refCheckFunc is a RefChecker.
-type refCheckFunc func(context.Context, *margitv1.RefPolicy, []*margitv1.RefUpdate, admission.Ancestry) error
-
-func (f refCheckFunc) CheckRefs(ctx context.Context, p *margitv1.RefPolicy, updates []*margitv1.RefUpdate, isAncestor admission.Ancestry) error {
-	return f(ctx, p, updates, isAncestor)
-}
-
-// refChecker checks pushes against e.policy if it is set, and otherwise against
-// the policy in the snapshot. Production code refuses every manifest with a
-// policy, so only a fixture lets an allowed push commit.
-func (e *env) refChecker() admission.RefChecker {
-	return refCheckFunc(func(ctx context.Context, p *margitv1.RefPolicy, updates []*margitv1.RefUpdate, isAncestor admission.Ancestry) error {
-		if e.policy != nil {
-			p = e.policy
-		}
-		return policy.RefChecker{}.CheckRefs(ctx, p, updates, isAncestor)
-	})
-}
-
-const (
-	revisionA = "01ARYZ6S41TSV4RRFFQ69G5FAV"
-	revisionB = "01ARYZ6S41TSV4RRFFQ69G5FAW"
-)
-
-// protect returns a policy with one rule per name, in the order given, which
-// must be sorted.
-func protect(revision string, approvals uint64, names ...string) *margitv1.RefPolicy {
-	p := &margitv1.RefPolicy{Revision: revision}
+// protect stores a policy under a fresh revision, with one rule per name in the
+// order given, which must be sorted. It returns the snapshot with the policy.
+func (e *env) protect(approvals uint64, names ...string) manifest.Snapshot {
+	e.t.Helper()
+	p := &margitv1.RefPolicy{Revision: ulid.New(time.Now())}
 	for _, n := range names {
 		p.Rules = append(p.Rules, &margitv1.RefPolicyRule{Ref: []byte(n), RequiredApprovals: approvals})
 	}
-	return p
+	return waltest.SetRefPolicy(e.t, e.s, signingtest.Signer(), e.id, p)
 }
 
 // Each push row of the rules table in docs/adr/0093-ref-policy.md, with real
@@ -90,10 +73,8 @@ func TestRefPolicy(t *testing.T) {
 	} {
 		for approvals := range 2 {
 			t.Run(fmt.Sprintf("%s/%d approvals", name, approvals), func(t *testing.T) {
-				e.policy = protect(revisionA, uint64(approvals), main, missing)
-				before := e.manifest()
+				before := e.protect(uint64(approvals), main, missing)
 				err := e.push(tc.lines, tc.revs)
-				e.policy = nil
 				if approvals > tc.allowed {
 					if !errors.Is(err, admission.ErrDenied) {
 						t.Errorf("Commit = %v, want ErrDenied", err)
@@ -103,8 +84,12 @@ func TestRefPolicy(t *testing.T) {
 					}
 					return
 				}
-				if err != nil || e.manifest().Version == before.Version {
+				after := e.manifest()
+				if err != nil || after.Version == before.Version {
 					t.Fatalf("Commit = %v with refs %v, want a commit", err, e.refs())
+				}
+				if !proto.Equal(after.Manifest.GetRefPolicy(), before.Manifest.GetRefPolicy()) {
+					t.Errorf("the push left policy %v, want %v", after.Manifest.GetRefPolicy(), before.Manifest.GetRefPolicy())
 				}
 				e.reset(start)
 			})
@@ -112,9 +97,10 @@ func TestRefPolicy(t *testing.T) {
 	}
 }
 
-// reset pushes the refs back to want.
+// reset lifts every rule and pushes the refs back to want.
 func (e *env) reset(want map[string]string) {
 	e.t.Helper()
+	e.protect(0)
 	var lines string
 	got := e.refs()
 	for ref, oid := range got {
@@ -130,48 +116,31 @@ func (e *env) reset(want map[string]string) {
 	}
 }
 
-// protected returns the stored snapshot with p.
-func (e *env) protected(p *margitv1.RefPolicy) manifest.Snapshot {
-	e.t.Helper()
-	snap := e.manifest()
-	snap.Manifest = withPolicy(snap.Manifest, p)
-	return snap
-}
-
-// withPolicy returns a copy of m with a copy of p, which can be invalid. The
-// schema version is 4 with a policy and manifest.SchemaVersion without one.
-func withPolicy(m *margitv1.Manifest, p *margitv1.RefPolicy) *margitv1.Manifest {
-	m = proto.CloneOf(m)
-	m.SchemaVersion, m.RefPolicy = manifest.SchemaVersion, proto.CloneOf(p)
-	if p != nil {
-		m.SchemaVersion = 4
-	}
-	return m
-}
-
-// The policy is the snapshot's. The WAL still refuses version 4, so a push that
-// the policy allows ends there.
+// The policy is that of the manifest that the push replaces, and not a newer one.
+// A snapshot with an invalid policy can't come from the store.
 func TestRefPolicyOfSnapshot(t *testing.T) {
 	e := newEnv(t)
 	c1 := e.commit()
 	c2 := e.commit()
 	e.mustPush(line(zero, c1, "refs/heads/main"), []string{c1})
-	before := e.manifest().Version
-	for name, tc := range map[string]struct {
-		policy *margitv1.RefPolicy
-		lines  string
-		want   error
-	}{
-		"allowed":        {protect(revisionA, 0, "refs/heads/main"), line(c1, c2, "refs/heads/main"), manifest.ErrSchemaVersion},
-		"refused":        {protect(revisionA, 1, "refs/heads/main"), line(c1, c2, "refs/heads/main"), admission.ErrDenied},
-		"invalid policy": {protect("", 0), line(c1, c2, "refs/heads/main"), manifest.ErrRefPolicy},
-	} {
-		if err := e.pushOn(e.protected(tc.policy), tc.lines, []string{c2, "^" + c1}); !errors.Is(err, tc.want) {
-			t.Errorf("%s: Commit = %v, want %v", name, err, tc.want)
-		}
+	strict := e.protect(1, "refs/heads/main")
+	lines, revs := line(c1, c2, "refs/heads/main"), []string{c2, "^" + c1}
+	invalid := strict
+	invalid.Manifest = proto.CloneOf(strict.Manifest)
+	invalid.Manifest.RefPolicy.Revision = ""
+	open := e.protect(0, "refs/heads/main")
+
+	if err := e.pushOn(strict, lines, revs); !errors.Is(err, admission.ErrDenied) {
+		t.Errorf("older policy: Commit = %v, want ErrDenied", err)
 	}
-	if e.manifest().Version != before {
-		t.Error("a push changed the manifest")
+	if err := e.pushOn(invalid, lines, revs); !errors.Is(err, manifest.ErrRefPolicy) || errors.Is(err, admission.ErrDenied) {
+		t.Errorf("invalid policy: Commit = %v, want ErrRefPolicy and no denial", err)
+	}
+	if e.manifest().Version != open.Version {
+		t.Error("a refused push changed the manifest")
+	}
+	if err := e.pushOn(open, lines, revs); err != nil {
+		t.Errorf("current policy: Commit = %v", err)
 	}
 }
 
@@ -180,7 +149,7 @@ func TestRefPolicyOrder(t *testing.T) {
 	e := newEnv(t)
 	c1 := e.commit()
 	blob := git(t, e.src, "", "rev-parse", "HEAD:f1")
-	e.policy = protect(revisionA, 1, "refs/heads/main")
+	e.protect(1, "refs/heads/main")
 
 	if err := e.push(line(zero, blob, "refs/heads/main"), []string{c1}); !errors.Is(err, push.ErrRefused) {
 		t.Errorf("a branch at a blob: Commit = %v, want ErrRefused", err)
@@ -230,7 +199,7 @@ func TestRefPolicyAncestryStatus(t *testing.T) {
 			c1 := e.commit()
 			c2 := e.commit()
 			e.mustPush(line(zero, c1, "refs/heads/main"), []string{c1})
-			e.policy = protect(revisionA, 0, "refs/heads/main")
+			e.protect(0, "refs/heads/main")
 			realGit, err := exec.LookPath("git")
 			if err != nil {
 				t.Fatal(err)
@@ -256,7 +225,7 @@ func TestRefPolicySandboxFails(t *testing.T) {
 	c1 := e.commit()
 	c2 := e.commit()
 	e.mustPush(line(zero, c1, "refs/heads/main"), []string{c1})
-	e.policy = protect(revisionA, 0, "refs/heads/main")
+	e.protect(0, "refs/heads/main")
 	e.git = gitexectest.FailLaunch(t, "merge-base")
 
 	err := e.push(line(c1, c2, "refs/heads/main"), []string{c2, "^" + c1})
@@ -268,48 +237,115 @@ func TestRefPolicySandboxFails(t *testing.T) {
 	}
 }
 
-// A push that lost the CAS commits on the newer manifest only if that has the
-// same policy revision. The stored manifests have no policy, because production
-// code refuses one, so the test adds it to what the recheck compares.
-func TestRetryRefPolicy(t *testing.T) {
-	policyA := protect(revisionA, 0, "refs/heads/main")
-	for name, tc := range map[string]struct {
-		older, newer *margitv1.RefPolicy
-		want         bool
-	}{
-		"no policy":                {nil, nil, true},
-		"same revision":            {policyA, policyA, true},
-		"other rules":              {policyA, protect(revisionB, 1, "refs/heads/main"), false},
-		"equal rules, set again":   {policyA, protect(revisionB, 0, "refs/heads/main"), false},
-		"first policy":             {nil, policyA, false},
-		"first policy, no rules":   {nil, protect(revisionA, 0), false},
-		"policy gone":              {policyA, nil, false},
-		"invalid, without a value": {nil, &margitv1.RefPolicy{}, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			e := newEnv(t)
-			c1 := e.commit()
-			e.mustPush(line(zero, c1, "refs/heads/main"), []string{c1})
-			snap := e.manifest()
-			e.mustPush(line(zero, c1, "refs/heads/dev"), []string{})
+// countPuts counts the writer's uploads of WAL entries and manifests.
+type countPuts struct {
+	*fake.Store
+	entries, manifests int
+}
 
-			rechecked := 0
-			updates := []*margitv1.RefUpdate{update("", c1, "refs/heads/topic")}
-			req := push.Request{Snapshot: snap}
-			req.Snapshot.Manifest = withPolicy(snap.Manifest, tc.older)
-			_, err := e.w.Push(t.Context(), wal.Actor{}, e.id, snap, updates, nil, func(older, newer *margitv1.Manifest) error {
-				rechecked++
-				return push.Recheck(req, updates, nil)(withPolicy(older, tc.older), withPolicy(newer, tc.newer))
+func (c *countPuts) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
+	switch {
+	case strings.Contains(key, "/wal/"):
+		c.entries++
+	case strings.HasSuffix(key, "/manifest"):
+		c.manifests++
+	}
+	return c.Store.Put(ctx, key, body, size, cond)
+}
+
+// A push that lost the CAS commits on the newer manifest only if that has the
+// same policy revision. Otherwise it returns ErrConflict and sends no second
+// entry or CAS. All manifests are stored and signed.
+func TestRetryRefPolicy(t *testing.T) {
+	const main, dev, topic = "refs/heads/main", "refs/heads/dev", "refs/heads/topic"
+	first := func(e *env) { e.protect(0, main) }
+	for name, tc := range map[string]struct {
+		before func(e *env) // sets the policy that the push checks, if any
+		rival  func(e *env, c string)
+		want   bool
+	}{
+		"no policy":              {nil, func(e *env, c string) { e.mustPush(line(zero, c, dev), []string{}) }, true},
+		"same revision":          {first, func(e *env, c string) { e.mustPush(line(zero, c, dev), []string{}) }, true},
+		"same, no rules":         {func(e *env) { e.protect(0) }, func(e *env, c string) { e.mustPush(line(zero, c, dev), []string{}) }, true},
+		"other rules":            {first, func(e *env, _ string) { e.protect(1, main, topic) }, false},
+		"equal rules, set again": {first, func(e *env, _ string) { e.protect(0, main) }, false},
+		"emptied":                {first, func(e *env, _ string) { e.protect(0) }, false},
+		"first policy":           {nil, func(e *env, _ string) { e.protect(0, main) }, false},
+		"first policy, no rules": {nil, func(e *env, _ string) { e.protect(0) }, false},
+	} {
+		for with, review := range map[string]bool{"without review": false, "with review": true} {
+			t.Run(name+"/"+with, func(t *testing.T) {
+				e := newEnv(t)
+				c1 := e.commit()
+				e.mustPush(line(zero, c1, main), []string{c1})
+				if review {
+					waltest.EnableReview(t, e.s, signingtest.Signer(), e.id, reviewMarker)
+				}
+				if tc.before != nil {
+					tc.before(e)
+				}
+				snap := e.manifest()
+				e.w = e.w.WithReviewMarkers(map[string]string{e.id: reviewMarker})
+				tc.rival(e, c1)
+				newer := e.manifest()
+
+				puts := &countPuts{Store: e.s}
+				e.w = wal.NewWriter(puts, wal.NewGuard(e.s, signingtest.Verifier(t, fake.New(time.Now))), signingtest.Signer(), time.Now)
+				retried := 0
+				e.retried = func() { retried++ }
+				c2 := e.commit()
+				err := e.pushOn(snap, line(zero, c2, topic), []string{c2, "^" + c1})
+				if retried != 1 {
+					t.Errorf("rechecked %d times, want 1", retried)
+				}
+				got, rerr := wal.NewGuard(e.s, signingtest.Verifier(t, fake.New(time.Now))).Read(t.Context(), e.id)
+				if rerr != nil {
+					t.Fatal(rerr)
+				}
+				if !tc.want {
+					if !errors.Is(err, wal.ErrConflict) || !strings.Contains(err.Error(), "ref policy changed") {
+						t.Errorf("Commit = %v, want ErrConflict for the policy", err)
+					}
+					if puts.entries != 1 || puts.manifests != 1 {
+						t.Errorf("sent %d entries and %d CAS requests, want one of each", puts.entries, puts.manifests)
+					}
+					if got.Version != newer.Version {
+						t.Errorf("manifest %v, want the rival's %v", got.Manifest, newer.Manifest)
+					}
+					return
+				}
+				if err != nil || puts.entries != 2 || puts.manifests != 2 {
+					t.Errorf("Commit = %v after %d entries and %d CAS requests, want a commit after two of each", err, puts.entries, puts.manifests)
+				}
+				m := got.Manifest
+				if e.refs()[topic] != c2 || m.GetSchemaVersion() != snap.Manifest.GetSchemaVersion() || !proto.Equal(m.GetRefPolicy(), snap.Manifest.GetRefPolicy()) {
+					t.Errorf("manifest %v, want topic at %s with the version and policy of %v", m, c2, snap.Manifest)
+				}
+				if review && m.GetReview().GetThroughSeq() != m.GetSeq() {
+					t.Errorf("the index ends at %d, want %d", m.GetReview().GetThroughSeq(), m.GetSeq())
+				}
 			})
-			if rechecked != 1 {
-				t.Errorf("rechecked %d times, want 1", rechecked)
-			}
-			if tc.want && err != nil || !tc.want && !errors.Is(err, wal.ErrConflict) {
-				t.Errorf("Push = %v, want a commit: %t, or else ErrConflict", err, tc.want)
-			}
-			if _, ok := e.refs()["refs/heads/topic"]; ok != tc.want {
-				t.Errorf("the push landed: %t, want %t", ok, tc.want)
-			}
-		})
+		}
+	}
+}
+
+// No commit removes a policy, and none stores one without a revision, but the
+// recheck refuses both.
+func TestRecheckRefPolicy(t *testing.T) {
+	with := &margitv1.Manifest{RefPolicy: &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV"}}
+	without := &margitv1.Manifest{}
+	updates := []*margitv1.RefUpdate{update("", strings.Repeat("1", 40), "refs/heads/topic")}
+	for name, tc := range map[string]struct {
+		older, newer *margitv1.Manifest
+		want         string
+	}{
+		"same":        {with, with, ""},
+		"gone":        {with, without, "ref policy changed"},
+		"no revision": {without, &margitv1.Manifest{RefPolicy: &margitv1.RefPolicy{}}, "ref policy changed"},
+	} {
+		err := push.Recheck(push.Request{Snapshot: manifest.Snapshot{Manifest: tc.older}}, updates, nil)(tc.older, tc.newer)
+		if got := fmt.Sprint(err); tc.want == "" && err != nil || tc.want != "" && got != tc.want {
+			t.Errorf("%s: Recheck = %v, want %q", name, err, tc.want)
+		}
 	}
 }

@@ -37,6 +37,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
 	"github.com/KimNorgaard/margit/internal/wal"
+	"github.com/KimNorgaard/margit/internal/wal/waltest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -463,12 +464,11 @@ func TestPushAdmission(t *testing.T) {
 // The real git client sees why the ref policy refuses a push, and one refused
 // ref keeps every ref of the push where it was.
 func TestPushRefPolicy(t *testing.T) {
-	a := allow
-	a.policy = &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{
+	e := newEnv(t, allow)
+	waltest.SetRefPolicy(t, e.s, signingtest.Signer(), e.id, &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{
 		{Ref: []byte("refs/heads/main")},
 		{Ref: []byte("refs/heads/reviewed"), RequiredApprovals: 1},
-	}}
-	e := newEnv(t, a)
+	}})
 	w := work(t, e.url+"/acme/widgets")
 	git(t, w, "checkout", "-q", "-b", "main")
 	commitFile(t, w, "a", []byte("a"))

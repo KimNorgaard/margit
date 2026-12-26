@@ -920,7 +920,7 @@ func TestNewerManifestRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	newer := proto.CloneOf(snap.Manifest)
-	newer.SchemaVersion = manifest.ReviewSchemaVersion + 1
+	newer.SchemaVersion = manifest.RefPolicySchemaVersion + 1
 	b, err := proto.Marshal(newer)
 	if err != nil {
 		t.Fatal(err)

@@ -160,7 +160,7 @@ type Entry struct {
 	// if it found none, and in entries written before margit recorded it. Never
 	// infer it from actor. See docs/adr/0086-approval-attestations.md.
 	ActorAccountId string `protobuf:"bytes,9,opt,name=actor_account_id,json=actorAccountId,proto3" json:"actor_account_id,omitempty"`
-	// SHA-384 of Manifest.ref_policy. Empty in every entry so far. See
+	// SHA-384 of Manifest.ref_policy. Empty if the manifest has none. See
 	// docs/adr/0093-ref-policy.md.
 	RefPolicySha384 []byte `protobuf:"bytes,10,opt,name=ref_policy_sha384,json=refPolicySha384,proto3" json:"ref_policy_sha384,omitempty"`
 	// Types that are valid to be assigned to Body:

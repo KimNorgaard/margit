@@ -13,7 +13,8 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - The code that maintains the review index and the GC of its nodes are merged, and production code reads and writes manifests with review state.
   Nothing can enable review before S9, so no repository can use the index.
   `serve` turns on that GC for repositories in its marker file, but until S9 is done it can delete only the nodes of an abandoned enable.
-- Pushes check the ref policy, without required checks, but production code refuses every manifest with a policy, and no route sets one yet.
+- Pushes check the ref policy, without required checks, and production code reads and writes manifests with a policy.
+  No route sets one before P3, so no repository can have a policy.
 - Storage can load forge clients and verify their credential, but no route accepts it until S12 adds registration.
 - Nobody can search for or assign a reviewer.
   Accepted ADRs cover the API and the browser, but neither is finished.
@@ -47,12 +48,12 @@ These items can proceed at the same time.
 |---|---|---|---|
 | Review storage | S8 | R1, then S9 | Policy, in `internal/manifest` and `internal/wal` |
 | Review messages | S10 | S12 to S14, B1 | Policy, in `wal.proto` |
-| Ref policy | P2, C4 | P3, C3 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
+| Ref policy | C4 | P3, C3 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
 
 B3 and B4 wait for S13 and B1, and B3 also waits for S15.
 B9 can start when the server API of D1 is merged, before D1 is checked.
-C3 waits for C4, P2 and S14.
+C3 waits for C4 and S14.
 Release M (R8) waits for C3, and C2 and C5 wait for release M.
 
 Release N (R1) joins the first three lanes.
@@ -187,12 +188,18 @@ All items belong to [#36] and ADR [0093].
       `TestAttemptSignsRefPolicy` and `TestCommitSetRefPolicy` in `internal/wal` cover both hashes on all eight entry types.
       `TestGuardChecksRefPolicy` and `TestGuardRead` in `internal/wal` cover a policy, or an absence, that the head entry doesn't sign.
       `TestVerifyRefPolicyHash` and `TestVerifyRefPolicyRemoved` in `internal/transport/storageapi` cover the same check and the replay in `verify`.
-      These tests use fixtures, because production code refuses version 4 (`TestWriterRefusesRefPolicy`) and nothing writes a `SetRefPolicy` entry.
+      These tests use fixtures, because nothing writes a `SetRefPolicy` entry.
       Pushes enforce a policy from P2, release N (R1) is the first to accept version 4, and P3 is the first to set a policy.
       The tests of S8 on version 4 manifests stay with R1.
-- [ ] **P2. Enforcement on pushes.** `RefChecker` runs after `Admit` and git's object checks.
-    - Needs P1.
-    - Done when every push row of ADR 0093 passes, one refused update refuses the push, an error or a missing checker refuses the update, and a push that loses its CAS to a policy change returns `ErrConflict`.
+- [x] **P2. Enforcement on pushes.** `RefChecker` runs after `Admit` and git's object checks.
+    - Evidence: PR 969, and the change that made production code accept version 4 manifests.
+      `TestCheckRefs` in `internal/admission/policy` covers every push row of ADR 0093 and a push that mixes refused and allowed branches.
+      `TestRefPolicy`, `TestNoRefChecker`, `TestRefPolicyAncestryStatus` and `TestRefPolicySandboxFails` in `internal/usecases/push` cover the refusal of the whole push, a missing checker and errors.
+      `TestRetryRefPolicy` in `internal/usecases/push` loses the CAS to another policy, to equal rules under a new revision and to an emptied policy, and expects `ErrConflict` without a second CAS.
+      It also commits on the retry when the revision is the same.
+      `TestPushRefPolicy` in `internal/transport/smarthttp` pushes with a git client to a stored policy.
+      `TestWriterKeepsRefPolicy` in `internal/wal`, `TestCompactKeepsReview` in `internal/compact`, `TestVerifyStoredReview` in `internal/transport/storageapi` and `TestMaintainerReviewNodes` in `cmd/margit-store` cover stored, signed version 4 manifests with and without `review`.
+      The crash, restart and restore drills on version 4 manifests stay with R1.
 - [ ] **P3. Policy routes.** GET and PUT `/-/api/v1/repos/{org}/{repo}/ref-policy`.
     - Needs P2 and R1.
     - Blocked until release N is tagged, because [release N+1 is the first that can set a policy](adr/0093-ref-policy.md#consequences).

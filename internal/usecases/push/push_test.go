@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/admission"
+	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/cache"
@@ -68,9 +69,6 @@ type env struct {
 	// admit decides every push. It admits all of them unless a test
 	// replaces it.
 	admit admitFunc
-
-	// policy, if set, is the ref policy of every push.
-	policy *margitv1.RefPolicy
 
 	// retried, if set, is the pushes' Retried.
 	retried func()
@@ -145,7 +143,7 @@ func (e *env) push(lines string, revs []string) error {
 		}
 		return push.Commit(e.ctx, push.Request{
 			Git: e.runner(),
-			WAL: e.w, Admit: e.admit, Refs: e.refChecker(), Principal: alice,
+			WAL: e.w, Admit: e.admit, Refs: policy.RefChecker{}, Principal: alice,
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
 		})
@@ -413,7 +411,7 @@ func TestQuarantine(t *testing.T) {
 			}
 			return push.Commit(t.Context(), push.Request{
 				Git: sandbox,
-				WAL: e.w, Admit: e.admit, Refs: e.refChecker(), RepoID: e.id,
+				WAL: e.w, Admit: e.admit, Refs: policy.RefChecker{}, RepoID: e.id,
 				Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(line(zero, c1, "refs/heads/main")),
 			})
 		})
@@ -452,7 +450,7 @@ func TestDamagedPack(t *testing.T) {
 				}
 				return push.Commit(t.Context(), push.Request{
 					Git: sandbox,
-					WAL: e.w, Admit: e.admit, Refs: e.refChecker(), RepoID: e.id,
+					WAL: e.w, Admit: e.admit, Refs: policy.RefChecker{}, RepoID: e.id,
 					Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(line(zero, c, "refs/heads/main")),
 				})
 			})
@@ -505,7 +503,7 @@ func TestQuarantineEscape(t *testing.T) {
 		}
 		return push.Commit(t.Context(), push.Request{
 			Git: sandbox,
-			WAL: e.w, Admit: e.admit, Refs: e.refChecker(), RepoID: e.id,
+			WAL: e.w, Admit: e.admit, Refs: policy.RefChecker{}, RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(line(zero, c1, "refs/heads/main")),
 		})
 	})
@@ -619,7 +617,7 @@ func (e *env) pushOn(snap manifest.Snapshot, lines string, revs []string) error 
 		}
 		return push.Commit(e.ctx, push.Request{
 			Git: e.runner(),
-			WAL: e.w.WithReviewMarkers(map[string]string{e.id: reviewMarker}), Admit: e.admit, Refs: e.refChecker(), Principal: alice,
+			WAL: e.w.WithReviewMarkers(map[string]string{e.id: reviewMarker}), Admit: e.admit, Refs: policy.RefChecker{}, Principal: alice,
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
 			Retried: e.retried, AccountID: e.account,

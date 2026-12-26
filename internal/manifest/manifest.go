@@ -7,7 +7,6 @@ import (
 	"crypto/sha512"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"google.golang.org/protobuf/proto"
@@ -17,21 +16,23 @@ import (
 )
 
 // SchemaVersion is the schema version of a new manifest, and of every manifest
-// without review state that this code writes.
+// without review state and ref policy that this code writes.
 const SchemaVersion = 2
 
 // uncheckedVersion is the schema version without a checksum. This code reads
 // it, and the next write stores SchemaVersion.
 const uncheckedVersion = 1
 
-// ReviewSchemaVersion is the schema version of a manifest with review state. A
-// writer keeps it and never starts it, so nothing here enables review. See
-// docs/adr/0087-review-storage.md.
+// ReviewSchemaVersion is the schema version of a manifest with review state and
+// no ref policy. A writer keeps it and never starts it, so nothing here enables
+// review. See docs/adr/0087-review-storage.md.
 const ReviewSchemaVersion = 3
 
-// refPolicyVersion is the schema version of a manifest with a ref policy, with
-// or without review state. Only encodeRefPolicy and decodeRefPolicy accept it.
-const refPolicyVersion = 4
+// RefPolicySchemaVersion is the schema version of a manifest with a ref policy,
+// with or without review state. A writer keeps it and never starts it, so nothing
+// here sets a policy. A policy without rules keeps it too, so the version never
+// goes back. See docs/adr/0093-ref-policy.md.
+const RefPolicySchemaVersion = 4
 
 // checksumTag starts the last field of a manifest, which is sha384 (field 10,
 // length-delimited) with a length of 48.
@@ -55,8 +56,8 @@ var (
 
 	// ErrCorrupt means a manifest isn't a protobuf Manifest, doesn't match its
 	// checksum, has review state that is invalid, missing from version 3 or in a
-	// lower version, has a ref policy that its schema version can't hold, or has
-	// one of its fields among the unknown ones.
+	// lower version, has a ref policy that is invalid, missing from version 4 or in
+	// a lower version, or has one of its fields among the unknown ones.
 	ErrCorrupt = errors.New("manifest: corrupt")
 
 	// ErrVisibility means a visibility to set is neither private nor public.
@@ -85,13 +86,7 @@ func Encode(repoID string, m *margitv1.Manifest) ([]byte, error) {
 	if err := Validate(repoID, m); err != nil {
 		return nil, err
 	}
-	return seal(m, max(m.GetSchemaVersion(), SchemaVersion))
-}
-
-// seal sets m's schema version and encodes m with a checksum. The caller has
-// validated m.
-func seal(m *margitv1.Manifest, version uint32) ([]byte, error) {
-	m.SchemaVersion, m.Sha384 = version, nil
+	m.SchemaVersion, m.Sha384 = max(m.GetSchemaVersion(), SchemaVersion), nil
 	b, err := proto.Marshal(m)
 	if err != nil {
 		return nil, fmt.Errorf("manifest: encode: %w", err)
@@ -107,14 +102,18 @@ func Size(m *margitv1.Manifest) int {
 
 // Checked reports whether m was stored with a checksum.
 func Checked(m *margitv1.Manifest) bool {
-	return m.GetSchemaVersion() == SchemaVersion || m.GetSchemaVersion() == ReviewSchemaVersion
+	switch m.GetSchemaVersion() {
+	case SchemaVersion, ReviewSchemaVersion, RefPolicySchemaVersion:
+		return true
+	}
+	return false
 }
 
 // Decode checks a manifest's checksum, if its schema version has one, and
 // decodes and validates it as the manifest of repoID. The result has no
 // checksum.
 func Decode(repoID string, b []byte) (*margitv1.Manifest, error) {
-	m, err := open(b, uncheckedVersion, SchemaVersion, ReviewSchemaVersion)
+	m, err := open(b)
 	if err != nil {
 		return nil, err
 	}
@@ -124,15 +123,15 @@ func Decode(repoID string, b []byte) (*margitv1.Manifest, error) {
 	return m, nil
 }
 
-// open decodes a manifest whose schema version is one of versions and removes
-// its checksum. The caller validates the result.
-func open(b []byte, versions ...uint32) (*margitv1.Manifest, error) {
+// open decodes a manifest and removes its checksum. The caller validates the
+// result.
+func open(b []byte) (*margitv1.Manifest, error) {
 	h, err := readHeader(b)
 	if err != nil {
 		return nil, err
 	}
 
-	if !slices.Contains(versions, h.version) {
+	if h.version < uncheckedVersion || h.version > RefPolicySchemaVersion {
 		return nil, fmt.Errorf("%w: %d", ErrSchemaVersion, h.version)
 	}
 
@@ -149,9 +148,9 @@ func open(b []byte, versions ...uint32) (*margitv1.Manifest, error) {
 	}
 
 	// An encoder writes a policy with rules in fewer bytes than their JSON takes,
-	// so the size limit refuses nothing that encodeRefPolicy accepts.
+	// so the size limit refuses nothing that Encode accepts.
 	switch {
-	case h.hasPolicy && h.version != refPolicyVersion:
+	case h.hasPolicy && h.version != RefPolicySchemaVersion:
 		return nil, fmt.Errorf("%w: ref policy in schema version %d", ErrCorrupt, h.version)
 	case h.rules > MaxRefPolicyRules:
 		return nil, fmt.Errorf("%w: %w: more than %d rules", ErrCorrupt, ErrRefPolicy, MaxRefPolicyRules)
@@ -193,12 +192,22 @@ func Validate(repoID string, m *margitv1.Manifest) error {
 		if err := CheckReview(repoID, m); err != nil {
 			return fmt.Errorf("%w: review state: %w", ErrCorrupt, err)
 		}
+	case RefPolicySchemaVersion:
+		if err := CheckRefPolicy(m.GetRefPolicy()); err != nil {
+			return fmt.Errorf("%w: %w", ErrCorrupt, err)
+		}
+		if m.GetReview() != nil {
+			if err := CheckReview(repoID, m); err != nil {
+				return fmt.Errorf("%w: review state: %w", ErrCorrupt, err)
+			}
+		}
 	default:
 		return fmt.Errorf("%w: %d", ErrSchemaVersion, v)
 	}
 
-	// A ref policy needs version 4, which older pods refuse.
-	if m.GetRefPolicy() != nil {
+	// Older pods accept the lower versions, so they would push without checking
+	// the rules.
+	if m.GetRefPolicy() != nil && m.GetSchemaVersion() != RefPolicySchemaVersion {
 		return fmt.Errorf("%w: ref policy in schema version %d", ErrCorrupt, m.GetSchemaVersion())
 	}
 	if err := checkUnknown(m); err != nil {

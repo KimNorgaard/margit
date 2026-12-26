@@ -130,7 +130,7 @@ Policy data comes from three places:
 
 [ADR 0093](adr/0093-ref-policy.md) is the accepted design for protecting branches.
 [architecture.md](architecture.md#ref-policy) covers what exists, which is the format and the check on every push.
-Storing a policy and the check on a merge are not built yet.
+Setting a policy and the check on a merge are not built yet.
 
 - A merge runs the check again on every attempt, and moves a branch whose rule requires approvals only if it has that many.
 - An admin reads and replaces the policy through the Storage API, and no role bypasses it.

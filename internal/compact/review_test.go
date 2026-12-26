@@ -42,16 +42,19 @@ func (e *env) tag(name string) {
 }
 
 // accepted returns the manifest as a pod that starts now accepts it. It must
-// have version 3 and an intact index.
-func (e *env) accepted() *margitv1.Manifest {
+// have the given schema version and, with review state, an intact index.
+func (e *env) accepted(version uint32) *margitv1.Manifest {
 	e.t.Helper()
 	snap, err := wal.NewGuard(e.s, signingtest.Verifier(e.t, fake.New(time.Now))).Read(e.t.Context(), repoID)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	m := snap.Manifest
-	if m.GetSchemaVersion() != manifest.ReviewSchemaVersion {
-		e.t.Fatalf("manifest has version %d, want %d", m.GetSchemaVersion(), manifest.ReviewSchemaVersion)
+	if m.GetSchemaVersion() != version {
+		e.t.Fatalf("manifest has version %d, want %d", m.GetSchemaVersion(), version)
+	}
+	if m.GetReview() == nil {
+		return m
 	}
 	if err := reviewindex.Walk(e.t.Context(), e.s, repoID, m.GetReview().GetRoot(), m.GetReview().GetThroughSeq(), func(string) error { return nil }); err != nil {
 		e.t.Fatal(err)
@@ -60,8 +63,8 @@ func (e *env) accepted() *margitv1.Manifest {
 }
 
 // TestCompactKeepsReview checks that a compaction that folds the signed head
-// entry and repacks keeps the version and the review state of the manifest it
-// replaces, and that the next push still advances the index.
+// entry and repacks keeps the version, the review state and the ref policy of the
+// manifest it replaces, and that the next push still advances the index.
 func TestCompactKeepsReview(t *testing.T) {
 	for name, setup := range map[string]func(e *env){
 		"no fault": func(*env) {},
@@ -77,43 +80,66 @@ func TestCompactKeepsReview(t *testing.T) {
 			}
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			e := newEnv(t)
-			for range compact.RepackAt {
-				e.push()
-			}
-			waltest.EnableReview(t, e.s, signingtest.Signer(), repoID, initialMarker)
-			e.restart(initialMarker)
-			e.tag("before")
-			foldTo := e.snap().Manifest.GetSeq()
-			setup(e)
-			raced := e.h.before != nil
+		for stored, tc := range map[string]struct {
+			review, policy bool
+			version        uint32
+		}{
+			"version 3":                 {review: true, version: 3},
+			"version 4":                 {policy: true, version: 4},
+			"version 4, review enabled": {review: true, policy: true, version: 4},
+		} {
+			t.Run(name+"/"+stored, func(t *testing.T) {
+				e := newEnv(t)
+				for range compact.RepackAt {
+					e.push()
+				}
+				if tc.review {
+					waltest.EnableReview(t, e.s, signingtest.Signer(), repoID, initialMarker)
+				}
+				if tc.policy {
+					waltest.SetRefPolicy(t, e.s, signingtest.Signer(), repoID, &margitv1.RefPolicy{
+						Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{{Ref: []byte("refs/heads/main"), RequiredApprovals: 1}},
+					})
+				}
+				e.restart(initialMarker)
+				e.tag("before")
+				before := e.snap().Manifest
+				foldTo := before.GetSeq()
+				setup(e)
+				raced := e.h.before != nil
 
-			got, err := e.compactor().Compact(t.Context(), repoID, foldTo, true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			m := e.accepted()
-			if !proto.Equal(m, got.Manifest) {
-				t.Errorf("stored %v, want the returned %v", m, got.Manifest)
-			}
-			want := foldTo
-			if raced {
-				want++
-			}
-			if m.GetSeq() != want || m.GetReview().GetThroughSeq() != want || m.GetReview().GetMarker() != initialMarker {
-				t.Errorf("review state %v at seq %d, want a complete index at %d", m.GetReview(), m.GetSeq(), want)
-			}
-			if m.GetCheckpoint() == nil || len(m.GetEntries()) != int(want-foldTo) || len(m.GetPacks()) >= compact.RepackAt { // #nosec G115 -- At most 1.
-				t.Errorf("checkpoint %v, %d entries and %d packs, want a fold and a repack", m.GetCheckpoint(), len(m.GetEntries()), len(m.GetPacks()))
-			}
+				got, err := e.compactor().Compact(t.Context(), repoID, foldTo, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				m := e.accepted(tc.version)
+				if !proto.Equal(m, got.Manifest) {
+					t.Errorf("stored %v, want the returned %v", m, got.Manifest)
+				}
+				want := foldTo
+				if raced {
+					want++
+				}
+				check := func(m *margitv1.Manifest, seq uint64) {
+					t.Helper()
+					r := m.GetReview()
+					if m.GetSeq() != seq || (r != nil) != tc.review || tc.review && (r.GetThroughSeq() != seq || r.GetMarker() != initialMarker) {
+						t.Errorf("review state %v at seq %d, want a complete index at %d: %t", r, m.GetSeq(), seq, tc.review)
+					}
+					if !proto.Equal(m.GetRefPolicy(), before.GetRefPolicy()) {
+						t.Errorf("ref policy %v, want %v", m.GetRefPolicy(), before.GetRefPolicy())
+					}
+				}
+				check(m, want)
+				if m.GetCheckpoint() == nil || len(m.GetEntries()) != int(want-foldTo) || len(m.GetPacks()) >= compact.RepackAt { // #nosec G115 -- At most 1.
+					t.Errorf("checkpoint %v, %d entries and %d packs, want a fold and a repack", m.GetCheckpoint(), len(m.GetEntries()), len(m.GetPacks()))
+				}
 
-			e.restart(initialMarker)
-			e.tag("after")
-			if after := e.accepted(); after.GetSeq() != want+1 || after.GetReview().GetThroughSeq() != want+1 {
-				t.Errorf("a push after the compaction left review state %v at seq %d", after.GetReview(), after.GetSeq())
-			}
-		})
+				e.restart(initialMarker)
+				e.tag("after")
+				check(e.accepted(tc.version), want+1)
+			})
+		}
 	}
 }
 
@@ -126,7 +152,7 @@ func TestReviewGapStays(t *testing.T) {
 	before := waltest.EnableReview(t, e.s, signingtest.Signer(), repoID, initialMarker).Manifest
 	check := func(step string, seq uint64) {
 		t.Helper()
-		if m := e.accepted(); m.GetSeq() != seq || !proto.Equal(m.GetReview(), before.GetReview()) {
+		if m := e.accepted(manifest.ReviewSchemaVersion); m.GetSeq() != seq || !proto.Equal(m.GetReview(), before.GetReview()) {
 			t.Fatalf("%s: review state %v at seq %d, want %v at %d", step, m.GetReview(), m.GetSeq(), before.GetReview(), seq)
 		}
 	}

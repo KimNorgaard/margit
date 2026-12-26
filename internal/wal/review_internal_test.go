@@ -416,9 +416,10 @@ func TestAttemptInvalidReview(t *testing.T) {
 }
 
 // The writer's exported methods refuse a manifest before any upload if its
-// schema version can't hold its review state, or isn't known.
+// schema version can't hold its review state, needs a ref policy too, or isn't
+// known.
 func TestWriterRefusesReview(t *testing.T) {
-	for version, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, manifest.ReviewSchemaVersion + 1: manifest.ErrSchemaVersion} {
+	for version, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 4: manifest.ErrRefPolicy, 5: manifest.ErrSchemaVersion} {
 		s, w, snap := reviewSnapshot(t)
 		w = w.WithReviewMarkers(podMarkers(podMarker))
 		snap.Manifest = withReview(t, snap.Manifest, 1)

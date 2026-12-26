@@ -2,6 +2,7 @@ package wal_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"errors"
 	"slices"
@@ -13,9 +14,11 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/wal"
+	"github.com/KimNorgaard/margit/internal/wal/waltest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -583,6 +586,67 @@ func TestSetRefPolicyJSONSize(t *testing.T) {
 		}
 		if _, got, err := wal.Decode(signedBytes(t, eb)); got != nil || !errors.Is(err, wal.ErrCorrupt) || !strings.Contains(err.Error(), tooLarge) {
 			t.Errorf("one byte over in %s: Decode = %v, want ErrCorrupt and %q", name, err, tooLarge)
+		}
+	}
+}
+
+// Every commit on a stored version 4 manifest keeps the version and the policy,
+// also one without rules and also when the reply to the CAS is lost. A pod that
+// starts afterwards accepts the result.
+func TestWriterKeepsRefPolicy(t *testing.T) {
+	const marker = "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"
+	noRules := threeRules()
+	noRules.Rules = nil
+	none := wal.Review{Introduced: func(context.Context, *margitv1.Manifest, []*margitv1.RefUpdate) ([]wal.IntroducedCommit, error) {
+		return nil, nil
+	}}
+	commits := map[string]func(ctx context.Context, w *wal.Writer, snap manifest.Snapshot) (manifest.Snapshot, error){
+		"push": func(ctx context.Context, w *wal.Writer, snap manifest.Snapshot) (manifest.Snapshot, error) {
+			return w.PushReview(ctx, wal.Actor{}, repo, snap, move(oidA, oidB), nil, nil, none)
+		},
+		"visibility": func(ctx context.Context, w *wal.Writer, snap manifest.Snapshot) (manifest.Snapshot, error) {
+			return w.SetVisibility(ctx, wal.Actor{}, repo, snap, margitv1.Visibility_VISIBILITY_PUBLIC)
+		},
+		"default branch": func(ctx context.Context, w *wal.Writer, snap manifest.Snapshot) (manifest.Snapshot, error) {
+			return w.SetDefaultBranch(ctx, wal.Actor{}, repo, snap, []byte("refs/heads/dev"))
+		},
+	}
+	for rules, p := range map[string]*margitv1.RefPolicy{"rules": threeRules(), "no rules": noRules} {
+		for with, review := range map[string]bool{"without review": false, "with review": true} {
+			for name, commit := range commits {
+				for reply, lost := range map[string]bool{"reply": false, "lost reply": true} {
+					t.Run(rules+"/"+with+"/"+name+"/"+reply, func(t *testing.T) {
+						s := fake.New(nil)
+						setupDev(t, s)
+						if review {
+							waltest.EnableReview(t, s, signingtest.Signer(), repo, marker)
+						}
+						snap := waltest.SetRefPolicy(t, s, signingtest.Signer(), repo, p)
+						if lost {
+							s.Add(fake.Rule{Op: fake.OpPut, Key: manifest.Key(repo), Times: 1, Fault: fake.FailAfter(objectstore.ErrUnknownOutcome)})
+						}
+						w := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).WithReviewMarkers(map[string]string{repo: marker})
+						want, err := commit(t.Context(), w, snap)
+						if err != nil {
+							t.Fatal(err)
+						}
+						got, err := guard(t, s).Read(t.Context(), repo)
+						if err != nil {
+							t.Fatal(err)
+						}
+						m := got.Manifest
+						if got.Version != want.Version || m.GetSeq() != snap.Manifest.GetSeq()+1 {
+							t.Errorf("stored manifest %v, want the returned %v", m, want.Manifest)
+						}
+						if m.GetSchemaVersion() != manifest.RefPolicySchemaVersion || !proto.Equal(m.GetRefPolicy(), p) {
+							t.Errorf("version %d with policy %v, want 4 with %v", m.GetSchemaVersion(), m.GetRefPolicy(), p)
+						}
+						if (m.GetReview() != nil) != review || review && m.GetReview().GetThroughSeq() != m.GetSeq() {
+							t.Errorf("review state %v at seq %d, want a complete index: %t", m.GetReview(), m.GetSeq(), review)
+						}
+					})
+				}
+			}
 		}
 	}
 }
