@@ -823,6 +823,10 @@ Smart HTTP and the Storage API use the same access tokens and the same authorize
 The session routes accept only the forge's client secret, which gives no access to repositories, and the one for active accounts also needs the reviewer secret.
 Browse and compare need git objects, so they run git against the local cache as a fetch does.
 Compare returns the two commits it resolved from one manifest, so a client can pin a later request to them ([Spec 13](spec/13-storage-api.md#86-compare)).
+With `review=true` it also returns the review marker in that manifest to a signed-in caller, or null where review is off or has ended after a restore.
+A pod with a missing or wrong `initial-` marker still returns the manifest's, so that a mistake in its marker file doesn't look like the end of review.
+Only a client that registers a pull request asks for it, and it refuses an answer without a well-formed one.
+The marker counts toward the client's 16 MiB limit, so a comparison near the limit can be refused for registration and still fit without it.
 A client can also get the patch of one changed file, at most 1 MiB, between two commit IDs.
 Storage first checks that the path names that one change, so a directory never returns the files under it.
 It checks a rename against the whole change too, because git can pair two files differently when it sees only those two.

@@ -1,7 +1,7 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2026-12-26
+- Updated: 2026-12-27
 
 ## Abstract
 
@@ -668,6 +668,38 @@ Each `FileChange` has `path`, `path_raw`, `old_path`, `old_path_raw`, `status`, 
 `old_path` is the path before a rename, and empty otherwise.
 `additions` and `deletions` count lines, and are -1 for a binary file.
 The paths follow the rules for ref names in section 7.
+
+A registration names the repository's review marker (section 4.5), so a forge has to learn it before it registers a pull request.
+It also has to know when storage can't register at all, because a pull request can then still be opened without independent review.
+With the query parameter `review=true`, `Comparison` therefore also has `review` for a signed-in caller, an object with the field `marker`.
+The parameter has no effect on a patch, which has no field for it.
+The marker isn't secret, and the write-ahead log shows it to the same callers (section 9).
+
+| Repository in the manifest that `base` and `head` were resolved in | `marker` |
+| --- | --- |
+| It has no `review`, because review was never enabled | null |
+| `through_seq` differs from `seq` | null |
+| The server holds a `restored-` marker for it | null |
+| Any other repository with `review` | The marker in `review` |
+
+The first three rows can't register a pull request.
+After a restore, the second and the third stay that way ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.1).
+The last row includes a server that holds no marker for the repository, or another `initial-` marker.
+Such a server refuses registrations, but an operator can correct its configuration, and null would make that mistake look like the end of review.
+A pull request opened without registration in the meantime could never get independent review.
+
+- A server MUST answer 422 to a `review` parameter with any value but `true`, or one given more than once, because a client that misspells it would otherwise take the answer for one of an older server.
+- A server MUST leave `review` out when the request doesn't ask for it, because it would otherwise push an unchanged comparison over the size limit of a client that doesn't need it.
+- A server MUST leave `review` out for an anonymous caller, also when the request asks for it, because reading the marker in the write-ahead log needs a signed-in caller too.
+- For every signed-in caller that asks for it, a server MUST send `review` with the marker that the table gives.
+- A server MUST take the marker from the manifest that it resolved `base` and `head` in, and MUST NOT send the one that it holds itself, because the two differ after a restore or a mistake in its configuration.
+- A client that asks for `review` MUST refuse a comparison without it and MUST NOT take it for a null marker, because a server older than the parameter ignores it, and an anonymous caller gets none.
+- It MUST also refuse a comparison in which `review` isn't an object, or in which `marker` is missing or is neither null nor `initial-` and a ULID, because it would otherwise take a damaged answer for one that says review is off.
+- A client that asks for `review` MUST NOT take a comparison over its size limit for a sign that a branch moved, because `review` counts toward the limit and can push an unchanged comparison over it.
+  margit's client reads at most 16 MiB, `review` included.
+
+A marker in the answer doesn't promise that a registration succeeds.
+Storage checks it again in every attempt.
 
 A request whose `Accept` header lists `text/plain` gets the patch from the merge base to `head` instead, as `text/plain; charset=utf-8`, in git's patch format with renames found.
 A patch over 10 MiB is 422.
