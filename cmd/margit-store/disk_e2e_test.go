@@ -136,7 +136,7 @@ func (e *diskEnv) must(dir string, args ...string) string {
 	e.t.Helper()
 	out, err := git(e.t, dir, args...)
 	if err != nil {
-		e.t.Fatalf("git %v: %v\n%s", args, err, out)
+		e.t.Fatalf("git %s: %v\n%s", args[0], err, out)
 	}
 	return strings.TrimSpace(string(out))
 }

@@ -63,7 +63,7 @@ func TestStoreOutage(t *testing.T) {
 		t.Helper()
 		out, err := git(t, work, args...)
 		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
+			t.Fatalf("git %s: %v\n%s", args[0], err, out)
 		}
 		return strings.TrimSpace(string(out))
 	}
