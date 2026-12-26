@@ -75,6 +75,10 @@ func TestAuthenticateRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	at := claims(now, time.Hour)
+	at.Subject = "forge:web"
+	reserved := craft(t, k, at, Algorithm)
+
 	// Basic ignores the user name, so only the cap refuses a long one.
 	long := request(t)
 	long.SetBasicAuth(strings.Repeat("u", 7<<10), tok)
@@ -89,6 +93,7 @@ func TestAuthenticateRefused(t *testing.T) {
 		"unknown key":    request(t, "Bearer "+forged),
 		"GitHub token":   request(t, "Bearer ghp_0123456789"),
 		"legacy OIDC":    request(t, "Bearer "+legacy),
+		"forge actor":    request(t, "Bearer "+reserved),
 		"bad MAC":        request(t, "Bearer "+flipLast(tok)),
 		"truncated":      request(t, "Bearer "+tok[:len(tok)-5]),
 	} {
@@ -98,7 +103,7 @@ func TestAuthenticateRefused(t *testing.T) {
 			continue
 		}
 		_, cred, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-		for _, secret := range []string{tok, forged, legacy, strings.TrimSpace(cred)} {
+		for _, secret := range []string{tok, forged, legacy, reserved, strings.TrimSpace(cred)} {
 			if leaks(err.Error(), secret) {
 				t.Errorf("%s: error %q holds part of a credential", name, err)
 			}

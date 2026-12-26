@@ -114,10 +114,27 @@ func TestIssueRefused(t *testing.T) {
 		"no subject":    {Claims{}, time.Hour},
 		"zero lifetime": {alice, 0},
 		"long lifetime": {alice, MaxLifetime + time.Millisecond},
+		"forge actor":   {Claims{Subject: "forge:web"}, time.Hour},
 		"over 4 KiB":    {Claims{Subject: "s", Scopes: []string{strings.Repeat("a", MaxLen)}}, time.Hour},
 	} {
 		if _, _, err := Issue(k, tc.c, now, tc.ttl); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+// Only the prefix forge: is reserved, so subjects that contain it elsewhere
+// still get tokens that verify.
+func TestIssueNearForgeActor(t *testing.T) {
+	k := key(t, 1)
+	for _, subject := range []string{"serviceaccount:forge", "oidc-0123456789abcdef0123456789abcdef:forge:web"} {
+		tok, _, err := Issue(k, Claims{Subject: subject}, now, time.Hour)
+		if err != nil {
+			t.Errorf("Issue for %q: %v", subject, err)
+			continue
+		}
+		if at, err := Verify(Keys{k.ID: k}, tok, now); err != nil || at.GetSubject() != subject {
+			t.Errorf("Verify for %q: %v, %v", subject, at, err)
 		}
 	}
 }
@@ -156,6 +173,7 @@ func TestVerifyRefused(t *testing.T) {
 		"schema version": with(func(at *margitv1.AccessToken) { at.SchemaVersion = 2 }),
 		"lowercase ID":   with(func(at *margitv1.AccessToken) { at.Id = strings.ToLower(at.GetId()) }),
 		"no subject":     with(func(at *margitv1.AccessToken) { at.Subject = "" }),
+		"forge actor":    with(func(at *margitv1.AccessToken) { at.Subject = "forge:web" }),
 		"no expiry":      with(func(at *margitv1.AccessToken) { at.ExpiresAt = nil }),
 		"expired":        craft(t, k, claims(now.Add(-time.Hour), time.Hour), Algorithm),
 		"at its expiry":  craft(t, k, claims(now.Add(-time.Hour), time.Hour+time.Duration(now.Nanosecond())%time.Millisecond), Algorithm),

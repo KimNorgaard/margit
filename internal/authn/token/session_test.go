@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/createonly"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -325,6 +326,44 @@ func TestSessionPrincipalRefused(t *testing.T) {
 	}
 }
 
+// A record with a valid MAC and a reserved subject, which Create never writes,
+// gives neither a principal nor a token, and End refuses it before the audit
+// log would. Garbage collection can still read its expiry.
+func TestSessionForgeActor(t *testing.T) {
+	st := sessionStore(t)
+	s := newPod(st, key(t, 1), clock)
+	id := ulid.New(now)
+	sess := browserSession(id)
+	sess.Subject, sess.Digest = "forge:web", digestOf("secret")
+	record := seal(t, s.IssueKey, sess)
+	if _, err := st.Put(t.Context(), sessionRecordKey(id), bytes.NewReader(record), int64(len(record)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+	want := authn.RefusedError{Subject: "forge:web", TokenID: id, Reason: "has a reserved subject"}
+	refused := func(err error) bool {
+		e, ok := errors.AsType[*authn.RefusedError](err)
+		return errors.Is(err, ErrInvalid) && ok && *e == want
+	}
+	if p, _, err := s.Principal(t.Context(), id, digestOf("secret")); !refused(err) || !p.Anonymous() {
+		t.Errorf("Principal: %+v, %v, want %v", p, err, &want)
+	}
+	if tok, err := s.Exchange(t.Context(), id, digestOf("secret")); !refused(err) || tok != "" {
+		t.Errorf("Exchange: %q, %v, want %v", tok, err, &want)
+	}
+	if err := s.End(t.Context(), id, digestOf("secret")); !refused(err) {
+		t.Errorf("End: %v, want %v", err, &want)
+	}
+	if got := matching(t, st, endedKeys); len(got) != 0 {
+		t.Errorf("End wrote %q", got)
+	}
+	if got := matching(t, st, audit.Prefix+"*"); len(got) != 0 {
+		t.Errorf("End recorded %q", got)
+	}
+	if expires, err := SessionExpiry(s.Keys, id, record); err != nil || !expires.Equal(expiresForSession(id)) {
+		t.Errorf("SessionExpiry: %v, %v", expires, err)
+	}
+}
+
 // The record of a session with as many writable scopes as a token can hold
 // still fits, so every session that Create accepts can be exchanged.
 func TestSessionWritableLongest(t *testing.T) {
@@ -361,6 +400,7 @@ func TestSessionCreateRefused(t *testing.T) {
 		zeroKey bool
 	}{
 		"no subject":     {"", nil, good, false},
+		"forge actor":    {"forge:web", nil, good, false},
 		"no digest":      {sessionSubject, nil, nil, false},
 		"short digest":   {sessionSubject, nil, good[1:], false},
 		"no action":      {sessionSubject, []string{"acme/app"}, good, false},

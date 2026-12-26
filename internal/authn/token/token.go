@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -161,6 +162,9 @@ func signToken(k Key, t *margitv1.AccessToken) (string, error) {
 	if !k.valid() {
 		return "", fmt.Errorf("%w: key not made by NewKey", ErrInvalid)
 	}
+	if authn.IsForgeActor(t.GetSubject()) {
+		return "", fmt.Errorf("%w: subject is reserved for merge cancellations", ErrInvalid)
+	}
 	body, err := proto.Marshal(t)
 	if err != nil {
 		return "", fmt.Errorf("token: %w", err)
@@ -245,6 +249,8 @@ func Verify(keys Keys, tok string, now time.Time) (*margitv1.AccessToken, error)
 		return nil, fmt.Errorf("%w: %w", ErrInvalid, refusedToken(&t, "issued in the future"))
 	case expires.Sub(issued) > MaxLifetime:
 		return nil, fmt.Errorf("%w: %w", ErrInvalid, refusedToken(&t, "has a lifetime over "+MaxLifetime.String()))
+	case authn.IsForgeActor(t.GetSubject()):
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, refusedToken(&t, "has a reserved subject"))
 	}
 	return &t, nil
 }

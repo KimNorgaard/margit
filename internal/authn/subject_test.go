@@ -45,3 +45,23 @@ func TestIsHuman(t *testing.T) {
 		}
 	}
 }
+
+func TestIsForgeActor(t *testing.T) {
+	for s, want := range map[string]bool{
+		"forge:":               true,
+		"forge:web":            true,
+		"":                     false,
+		"forge":                false,
+		"forge-web":            false,
+		"Forge:web":            false,
+		"xforge:web":           false,
+		"serviceaccount:forge": false,
+		"operator":             false,
+		"pod:forge":            false,
+		authn.HumanSubject("https://idp.example.com", "forge:web"): false,
+	} {
+		if got := authn.IsForgeActor(s); got != want {
+			t.Errorf("IsForgeActor(%q) = %v, want %v", s, got, want)
+		}
+	}
+}
