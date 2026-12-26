@@ -774,7 +774,8 @@ An approval and a withdrawal have keys of the same form, so without that rule on
 
 A valid approval record does not show that the approval counts.
 That also takes the version, the introducers, any withdrawal and the state of the reviewer's account.
-The checks for approving, withdrawing and counting approvals are not specified yet, and no commit writes these records yet.
+Section 3.5.13 has the rules that the index decides when a reviewer approves.
+The checks for withdrawing and counting approvals are not specified yet, and no commit writes these records yet.
 
 #### 3.5.10. Merge bindings
 
@@ -992,6 +993,38 @@ A secret in the path of the link, in the value of an allowed parameter, under a 
 A refused record is not an absent one.
 A rule names the checks it requires as Section 3.6 describes.
 How storage accepts, orders and limits reports, and how a merge looks up the required results, are not specified yet, and no commit writes these records yet.
+
+#### 3.5.13. Checking an approval
+
+An approval record says what a reviewer did, and it has to be right when it is written.
+The writer therefore decides from the index alone whether a reviewer may approve a version ([ADR 0086](../adr/0086-approval-attestations.md)).
+An `Approve` entry (Section 4.9) holds what the reviewer saw, and its actor is the reviewer.
+
+The proposed commits are those that the source commit reaches and the target commit doesn't, as for a registration ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.1).
+Git lists them, and the index says who introduced them.
+The reader takes the paths to their introducer records, and to every other record that the rules below need, down from the root together (Section 3.5.3).
+
+- A writer MUST refuse an approval if the index lacks the pull request or the version, or if a ref, a tip or the merge base in the approval is missing or differs from the registered one.
+  Otherwise a client that shows another comparison could collect approvals for this one.
+- A writer MUST refuse an approval if the ref record of the source or the target is missing or has a later `seq` than the version record.
+  The version is then stale, even if both branches are back at the registered commits.
+- A writer MUST refuse an approval by the account that opened the pull request, and by any account with an introducer record for a proposed commit.
+  This compares account IDs, because one person can have several logins.
+- A writer MUST refuse every approval of a version if a proposed commit has an introducer record under `unattributed` or has none.
+  The reviewer could be the person who introduced it.
+- A writer MUST refuse an approval if its `latest_withdrawal_seq` isn't the `seq` of the withdrawal record for the same version and reviewer, or `0` if the index has none.
+  A delayed approval would otherwise undo a withdrawal that the reviewer made after it.
+- A writer MUST refuse an approval if the version has more than 1,000 proposed commits, if these have more than 2,000 introducer records together, or if the index already holds approval records of 100 other reviewers for the version.
+  A push after the registration can add introducers, so the first check at registration isn't enough.
+  A withdrawn approval still has its record and counts towards the 100.
+- A writer MUST NOT accept an approval if a node or record that these rules need can't be read or is refused.
+  The unread part could hold an introducer, a movement or a withdrawal.
+
+The person who registered a later version may approve it if they neither opened the pull request nor introduced a proposed commit.
+A reviewer may approve the same version again, and the new record replaces the old one.
+
+These rules don't cover the caller's account and access, the marker, whether the index is current, or a retry of an earlier request.
+How storage takes an approval or a withdrawal, and how a merge counts approvals, are not specified yet.
 
 ### 3.6. Ref policy
 

@@ -211,6 +211,8 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
 - [ ] **S13. Approve and withdraw.** Storage API routes that count only independent human accounts.
   ADRs [0086] and [0087].
     - Needs S12.
+    - Built so far: `CheckEligible` in `internal/reviewindex` decides from the index whether a reviewer may approve a version (`TestCheckEligible`, `TestCheckEligibleCommits`, `TestCheckEligibleLimits` and `TestCheckEligibleDamaged`).
+      Nothing calls it, and nothing commits an approval or a withdrawal yet.
     - Done when every row and test of ADR 0086 passes, except reconciliation after a restore (D7), the cases that need a merge (S14) and the changed forge database (B4).
 - [ ] **S14. Merge, cancel, get and list.** One CAS moves the target ref and commits the receipt.
   ADRs [0076], [0086], [0087] and [0093].
