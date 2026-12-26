@@ -920,7 +920,7 @@ func TestNewerManifestRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	newer := proto.CloneOf(snap.Manifest)
-	newer.SchemaVersion = manifest.SchemaVersion + 1
+	newer.SchemaVersion = manifest.ReviewSchemaVersion + 1
 	b, err := proto.Marshal(newer)
 	if err != nil {
 		t.Fatal(err)
@@ -954,7 +954,7 @@ func TestForgedManifest(t *testing.T) {
 	m := proto.CloneOf(snap.Manifest)
 	m.WriterToken = []byte("forged")
 	m.Visibility = margitv1.Visibility_VISIBILITY_PUBLIC
-	b, err := manifest.Encode(m)
+	b, err := manifest.Encode(id, m)
 	if err != nil {
 		t.Fatal(err)
 	}

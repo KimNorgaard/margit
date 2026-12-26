@@ -136,7 +136,8 @@ func TestPackMissingIndex(t *testing.T) {
 
 // TestApplyKeepsReview checks that a plan keeps the review state and seq of the
 // manifest it is applied to, which after a lost CAS is newer than the one it was
-// built on. It calls apply because the manifest codec refuses version 3.
+// built on. TestCompactKeepsReview compacts stored manifests, but none with a gap
+// that loses its CAS.
 func TestApplyKeepsReview(t *testing.T) {
 	const prefix = "repos/01JF8ZQ3V5X6Y7Z8A9B0C1D2E3/"
 	ref := func(key string) *margitv1.ObjectRef {

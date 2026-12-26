@@ -351,7 +351,7 @@ func (c *Compactor) commit(ctx context.Context, p *plan, base manifest.Snapshot)
 		if err != nil {
 			return manifest.Snapshot{}, err
 		}
-		mb, err := manifest.Encode(next)
+		mb, err := manifest.Encode(p.repoID, next)
 		if err != nil {
 			return manifest.Snapshot{}, err
 		}

@@ -6,7 +6,6 @@ import (
 	"crypto/sha512"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -39,8 +38,8 @@ func (r *recording) Get(ctx context.Context, key string, ifNoneMatch objectstore
 }
 
 // reviewVerify is the repository of newVerifyEnv with a review index. m is a
-// manifest with review state, which only the test holds, because no pod reads or
-// writes one yet. The entry at its seq signs that state.
+// manifest with review state, which most tests don't store, so that they can
+// damage it freely. The entry at its seq signs that state.
 type reviewVerify struct {
 	*verifyEnv
 	m     *margitv1.Manifest
@@ -331,18 +330,18 @@ func TestVerifyWithoutReview(t *testing.T) {
 	}
 }
 
-// TestVerifyReviewNotEnabled stores a manifest of schema version 3. Verify still
-// refuses it like every other reader, and reports no damage.
-func TestVerifyReviewNotEnabled(t *testing.T) {
+// TestVerifyStoredReview verifies a stored version 3 manifest through the API,
+// before and after its root is damaged.
+func TestVerifyStoredReview(t *testing.T) {
 	v := newReviewVerify(t, 8, false)
-	v.m.SchemaVersion, v.m.Sha384 = 3, nil
-	b, err := proto.Marshal(v.m)
-	if err != nil {
-		t.Fatal(err)
+	v.m.SchemaVersion = manifest.ReviewSchemaVersion
+	v.putManifest(t, v.m)
+	if rep := v.report(t); rep.Seq != 8 || rep.Entries != 8 || rep.Packs != 2 || len(rep.Problems) != 0 {
+		t.Errorf("report %v, want 8 entries, 2 packs and no problem", rep)
 	}
-	sum := sha512.Sum384(b)
-	v.overwrite(t, manifest.Key(v.id), slices.Concat(b, []byte("\x52\x30"), sum[:]))
-	if r := v.do("POST", "/-/api/v1/repos/acme/app/verify", "admin", ""); r.status != http.StatusInternalServerError {
-		t.Errorf("status %d, want 500: %s", r.status, r.body)
+	root := v.m.GetReview().GetRoot().GetKey()
+	v.overwrite(t, root, []byte("junk"))
+	if got := problems(v.report(t)); !slices.Equal(got, []string{root}) {
+		t.Errorf("problems with %q, want only the root %s", got, root)
 	}
 }

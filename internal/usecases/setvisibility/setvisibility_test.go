@@ -138,7 +138,7 @@ func TestForged(t *testing.T) {
 	m := proto.CloneOf(snap.Manifest)
 	m.WriterToken = []byte("forged")
 	m.Refs = slices.Insert(m.GetRefs(), 0, &margitv1.Ref{Name: []byte("refs/heads/evil"), Oid: "2222222222222222222222222222222222222222"})
-	b, err := manifest.Encode(m)
+	b, err := manifest.Encode(id, m)
 	if err != nil {
 		t.Fatal(err)
 	}

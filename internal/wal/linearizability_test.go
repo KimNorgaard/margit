@@ -419,8 +419,9 @@ const gcWindow = 4 * pushTimeout
 // gcAhead is how far gcLoop's GC clock runs ahead.
 const gcAhead = gc.Retention - gcWindow
 
-// reviewTrees holds the review index that commits would have written. No writer
-// commits review state yet, so only GC's reads of the manifest build it.
+// reviewTrees holds the review index that commits would have written. The
+// writers here commit without review state, so only GC's reads of the manifest
+// build it.
 type reviewTrees struct {
 	s     gcStore
 	start time.Time

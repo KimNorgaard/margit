@@ -792,7 +792,7 @@ func crashGCCmd(args []string) error {
 const crashMarker = "initial-01JF000000000000000000000M"
 
 // crashObserveCmd runs GC once for a repository with review state, with a clock
-// that is ahead by a duration. No writer commits review state yet, so it adds
+// that is ahead by a duration. The seeded manifest has no review state, so it adds
 // the given root, an encoded ObjectRef in hex, to the manifest that the guard
 // accepted. Without a root, the repository has no review state.
 func crashObserveCmd(args []string) error {

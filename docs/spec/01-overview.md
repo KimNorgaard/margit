@@ -143,7 +143,7 @@ An implementation MUST preserve all eleven invariants and MUST NOT weaken any of
    This check prevents an altered manifest from substituting a valid signed entry taken from another repository or another sequence number ([Spec 7, Signatures](07-signatures.md)).
 
 1. Contended protobuf formats MUST carry a schema version, readers MUST refuse unknown schema versions, and new features MUST add types without modifying existing ones.
-    `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` carry `schema_version` (2 for `Manifest`, 1 for the others), and writers MUST preserve unknown protobuf fields when rewriting a message so an older pod does not drop fields added by a newer release.
+    `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` carry `schema_version` (3 for a `Manifest` with `review`, 2 for any other `Manifest`, and 1 for the others), and writers MUST preserve unknown protobuf fields when rewriting a message so an older pod does not drop fields added by a newer release.
     Refusing an unknown schema version fails closed on incompatible layouts, while typed WAL `Entry` bodies allow consumers to skip entry types they do not recognize ([Spec 4, Data formats](04-formats.md)).
 
 1. A pod MUST run the conditional-write startup probe and MUST refuse to start if the probe fails.

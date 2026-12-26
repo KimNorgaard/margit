@@ -57,7 +57,7 @@ Ref(x) == IF SameRef THEN "main" ELSE x
 
 \* st is the state the entry signs, a map from each ref to the push that set it.
 \* It stands for all the state an entry signs, including that there is no review
-\* state. No writer signs review state yet, so st has no separate value for it.
+\* state. No operation enables review yet, so st has no separate value for it.
 EntryKey(seq, x, attempt, st) == <<"entry", seq, x, attempt, st>>
 PackKey(x) == <<"pack", x>>
 CheckpointKey(x, folded, replaced, previous) ==

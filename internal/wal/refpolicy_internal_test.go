@@ -23,8 +23,12 @@ import (
 // No release accepts version 4 yet, so the writer's exported methods refuse a
 // manifest with a ref policy before any upload, in every schema version.
 func TestWriterRefusesRefPolicy(t *testing.T) {
-	for version, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrSchemaVersion, 4: manifest.ErrSchemaVersion} {
+	for version, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrCorrupt, 4: manifest.ErrSchemaVersion} {
 		s, w, snap := reviewSnapshot(t)
+		if version == manifest.ReviewSchemaVersion {
+			// Without valid review state, version 3 would be refused for that.
+			snap.Manifest.Review = withReview(t, snap.Manifest, 1).GetReview()
+		}
 		snap.Manifest.SchemaVersion = version
 		snap.Manifest.RefPolicy = &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV"}
 		snap.Manifest.Refs = []*margitv1.Ref{{Name: refName(1), Oid: oldOID}}
@@ -140,11 +144,8 @@ func TestAttemptSignsRefPolicy(t *testing.T) {
 				g := NewGuard(s, signingtest.Verifier(t, fake.New(time.Now)))
 				unprotected := withPolicy(t, snap.Manifest, review, 0)
 				unprotected.SchemaVersion, unprotected.RefPolicy = 2, nil
-				want := manifest.ErrSchemaVersion
 				if review {
-					unprotected.SchemaVersion = 3
-				} else {
-					want = nil
+					unprotected.SchemaVersion = manifest.ReviewSchemaVersion
 				}
 
 				// The caller's entry starts with a hash that no manifest here has.
@@ -156,11 +157,11 @@ func TestAttemptSignsRefPolicy(t *testing.T) {
 					next *margitv1.Manifest
 					want error
 				}{
-					// The manifest encoder refuses versions 3 and 4, so only the entry
-					// is stored.
+					// The manifest encoder refuses version 4, so only the entry is
+					// stored.
 					{"first policy", withPolicy(t, snap.Manifest, review, 1), manifest.ErrSchemaVersion},
 					{"second policy", withPolicy(t, snap.Manifest, review, 2), manifest.ErrSchemaVersion},
-					{"no policy", unprotected, want},
+					{"no policy", unprotected, nil},
 				} {
 					if _, _, err := w.attempt(t.Context(), actor, reviewRepo, snap, tc.next, time.Now(), e, nil, nil, true); !errors.Is(err, tc.want) {
 						t.Fatalf("%s: attempt = %v, want %v", tc.name, err, tc.want)
@@ -316,8 +317,8 @@ func TestCommitSetRefPolicy(t *testing.T) {
 		old, stored *margitv1.RefPolicy
 		want        error
 	}{
-		// The manifest encoder refuses versions 3 and 4, so a commit that isn't
-		// refused earlier ends there.
+		// The manifest encoder refuses version 4, so an attempt that isn't refused
+		// earlier ends there.
 		"first policy":    {nil, policy(newRevision, 1), manifest.ErrSchemaVersion},
 		"replaced policy": {policy(oldRevision, 2), policy(newRevision, 1), manifest.ErrSchemaVersion},
 		"other rules":     {nil, policy(newRevision, 0), manifest.ErrRefPolicy},
@@ -339,8 +340,12 @@ func TestCommitSetRefPolicy(t *testing.T) {
 					next.SchemaVersion, next.RefPolicy = 4, tc.stored
 
 					e := &margitv1.Entry{Body: &margitv1.Entry_SetRefPolicy{SetRefPolicy: &margitv1.SetRefPolicy{Old: tc.old, New: policy(newRevision, 1)}}}
-					if _, err := w.commitValid(t.Context(), Actor{}, reviewRepo, snap, next, time.Now(), e); !errors.Is(err, tc.want) {
-						t.Fatalf("commit = %v, want %v", err, tc.want)
+					nodes, err := w.prepareAttempt(t.Context(), Actor{}, reviewRepo, snap.Manifest, next, e, Review{}, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, _, err := w.attempt(t.Context(), Actor{}, reviewRepo, snap, next, time.Now(), e, nodes, nil, false); !errors.Is(err, tc.want) {
+						t.Fatalf("attempt = %v, want %v", err, tc.want)
 					}
 					if errors.Is(tc.want, manifest.ErrRefPolicy) {
 						if len(s.puts) != 0 {

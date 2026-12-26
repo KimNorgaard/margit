@@ -32,7 +32,7 @@ func Read(ctx context.Context, g objectstore.Getter, repoID string) (Snapshot, e
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("manifest: read %s: %w", repoID, err)
 	}
-	m, err := Decode(b)
+	m, err := Decode(repoID, b)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("manifest: read %s: %w", repoID, err)
 	}

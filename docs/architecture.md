@@ -220,7 +220,7 @@ Every pod can do this work, and the lease `maintenance/lease` picks the one that
   In a repository without review state, GC deletes the review nodes older than the window, which an abandoned `review enable` left.
   It needs no observation and no issue key for that, but the manifest and its signed head entry must both lack review state, and the pod must hold an `initial-` marker for the repository.
   `serve` turns this on for the repositories in `-review-markers-file`.
-  It refuses every manifest with review state so far, so it records no review state yet and can delete only nodes of an abandoned enable.
+  No release can enable review yet, so it can delete only nodes of an abandoned enable.
 - WAL entries that were committed are never deleted.
 
 The leases only save duplicate work.
@@ -281,7 +281,8 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The manifest, checkpoints, endorsements, the signing key set, the token revocations, organizations, name claims, leases, cursors and the admission contract carry schema versions.
   The manifest also carries a SHA-384 of its own bytes, and every reader refuses one that doesn't match ([ADR 0060](adr/0060-corrupt-metadata.md)).
   Encoding and decoding refuse a manifest of schema version 1 or 2 that has review state, which needs version 3 or 4 ([ADR 0087](adr/0087-review-storage.md)).
-  They also refuse one that has a ref policy, which needs version 4 ([ADR 0093](adr/0093-ref-policy.md)).
+  They also refuse a version 3 manifest whose review state is missing or invalid, and a rewrite of a version 3 manifest stays version 3.
+  They refuse a ref policy in schema versions 1 to 3, because it needs version 4 ([ADR 0093](adr/0093-ref-policy.md)).
   A pod that reads a manifest or name claim schema version it doesn't know refuses to serve that repository.
   Organization and repository IDs are ULIDs, and decoders refuse any other value, because the IDs become part of object keys ([ADR 0013](adr/0013-orgs-and-repositories.md)).
   A pod that reads a key set schema version it doesn't know refuses to start.

@@ -164,7 +164,7 @@ func (e *env) checkpoint(repo string, entries []*margitv1.ObjectRef, replaced []
 func (e *env) manifest(repo string, m *margitv1.Manifest) {
 	e.t.Helper()
 	m.SchemaVersion, m.DefaultBranch = manifest.SchemaVersion, []byte("refs/heads/main")
-	b, err := manifest.Encode(m)
+	b, err := manifest.Encode(repo, m)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestRun(t *testing.T) {
 	// A named repository's manifest is contended, however old.
 	e.manifest(quiet, &margitv1.Manifest{Seq: 1})
 
-	b, err := proto.Marshal(&margitv1.Manifest{SchemaVersion: manifest.SchemaVersion + 1})
+	b, err := proto.Marshal(&margitv1.Manifest{SchemaVersion: manifest.ReviewSchemaVersion + 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestUncheckedManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.put(manifest.Key(old), b)
-	if b, err = manifest.Encode(m); err != nil {
+	if b, err = manifest.Encode(corrupt, m); err != nil {
 		t.Fatal(err)
 	}
 	b[len(b)-1] ^= 1
@@ -799,7 +799,7 @@ func TestReadBeforeList(t *testing.T) {
 			t.Fatal(err)
 		}
 		snap.Manifest.Packs = nil
-		b, err := manifest.Encode(snap.Manifest)
+		b, err := manifest.Encode(named, snap.Manifest)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1097,7 +1097,7 @@ func TestOverwrittenDuringWalk(t *testing.T) {
 // named.
 func TestRestoredManifest(t *testing.T) {
 	o := newOld(t)
-	b, err := manifest.Encode(&margitv1.Manifest{SchemaVersion: manifest.SchemaVersion, DefaultBranch: []byte("refs/heads/main"), Seq: 1, Checkpoint: o.first})
+	b, err := manifest.Encode(o.named, &margitv1.Manifest{SchemaVersion: manifest.SchemaVersion, DefaultBranch: []byte("refs/heads/main"), Seq: 1, Checkpoint: o.first})
 	if err != nil {
 		t.Fatal(err)
 	}

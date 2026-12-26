@@ -222,7 +222,7 @@ func TestWALDamage(t *testing.T) {
 	} {
 		m := proto.CloneOf(snap.Manifest)
 		c.damage(m)
-		b, err := manifest.Encode(m)
+		b, err := manifest.Encode(e.id, m)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -431,7 +431,7 @@ func TestListWALUnknownBody(t *testing.T) {
 	}
 	h := sha512.Sum384(eb)
 	next.Entries = append(next.Entries, &margitv1.ObjectRef{Key: key, Size: uint64(len(eb)), Sha384: h[:]})
-	mb, err := manifest.Encode(next)
+	mb, err := manifest.Encode(e.id, next)
 	if err != nil {
 		t.Fatal(err)
 	}

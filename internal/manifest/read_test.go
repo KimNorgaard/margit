@@ -21,7 +21,7 @@ func TestKey(t *testing.T) {
 func TestRead(t *testing.T) {
 	s := fake.New(nil)
 	m := valid()
-	b, err := manifest.Encode(m)
+	b, err := manifest.Encode("r", m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestReadErrors(t *testing.T) {
 	}
 
 	m := valid()
-	m.SchemaVersion = manifest.SchemaVersion + 1
+	m.SchemaVersion = manifest.ReviewSchemaVersion + 1
 	b, err := proto.Marshal(m)
 	if err != nil {
 		t.Fatal(err)

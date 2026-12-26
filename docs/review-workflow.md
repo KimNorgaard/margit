@@ -10,9 +10,10 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Pull requests can be opened, listed, read, refreshed, closed and commented on through the Forge API.
   The browser shows them, can post comments and replies, and can close them.
 - Nothing protects a branch, and there is no registration, approval, check or merge.
-- The code that maintains the review index and the GC of its nodes are merged, but production code refuses every manifest with review state, so no repository can use the index.
-  `serve` turns on that GC for repositories in its marker file, but until S8 is done it can delete only the nodes of an abandoned enable.
-- Pushes check the ref policy, without required checks, but production code also refuses every manifest with a policy, and no route sets one yet.
+- The code that maintains the review index and the GC of its nodes are merged, and production code reads and writes manifests with review state.
+  Nothing can enable review before S9, so no repository can use the index.
+  `serve` turns on that GC for repositories in its marker file, but until S9 is done it can delete only the nodes of an abandoned enable.
+- Pushes check the ref policy, without required checks, but production code refuses every manifest with a policy, and no route sets one yet.
 - Storage can load forge clients and verify their credential, but no route accepts it until S12 adds registration.
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
   In the browser they can do the same.
@@ -87,7 +88,7 @@ Items that don't need S9 or P3 test with fixtures that write the review state or
 ### Review storage
 
 All items belong to [#39] and [#51].
-S1 to S5 and S7 are merged behind the refusal of version 3 manifests, so their tests use fixtures and not a repository with review enabled.
+S1 to S5 and S7 were merged while production code refused version 3 manifests, so their tests use fixtures and not a repository with review enabled.
 
 - [x] **S1. Index library.** Encode, validate, look up, walk and update the review B-tree.
   ADR [0089].
@@ -127,12 +128,16 @@ S1 to S5 and S7 are merged behind the refusal of version 3 manifests, so their t
       R4 owns the rehearsed restore of a single node.
 - [ ] **S8. Version 3 in production.** Every reader, push, settings change, compaction and GC run handles a manifest with review state.
   ADRs [0087], [0089] and [0094].
-    - Needs S7, because the codec stays private until [every writer and GC maintain the index](../internal/manifest/review.go).
+    - Needs S7, because production code may accept version 3 only once every writer and GC maintain the index.
     - Done when commits, compaction, crashes and lost replies are tested on stored version 3 manifests, and no write turns one into version 2.
       Lose the CAS reply of a settings change after a restore, and show that the gap survives a restart and a compaction (left open by PR 896).
       Once production code accepts version 3 manifests, a test shows that `serve` writes an observation, deletes an unreferenced node and keeps the live ones.
     - Done so far: `serve` turns on the GC of [ADR 0094](adr/0094-review-node-retention.md) with its guard, token keys and review markers.
-      Version 3 manifests are still refused, so it can delete only the nodes of an abandoned enable (`TestMaintainerAbandonedEnable` and `TestReviewObservationsKeys` in `cmd/margit-store`).
+      `TestMaintainerAbandonedEnable`, `TestReviewObservationsKeys` and `TestMaintainerReviewNodes` in `cmd/margit-store` cover it, the last one on a stored version 3 manifest.
+      The codec accepts version 3 and keeps it on every write.
+      Tests on stored, signed version 3 manifests cover pushes (`TestReviewRecordsPush`), settings (`TestSettingsAdvanceReview`), compaction with a lost reply or a concurrent push (`TestCompactKeepsReview`), the gap after a restore (`TestReviewGapStays`) and `verify` (`TestVerifyStoredReview`).
+      `TestApplyKeepsReview` applies a compaction plan to a newer manifest with a gap, without storing it (PR 961).
+    - Left: the crash, restart and restore drills on stored version 3 manifests, against real stores too.
 - [ ] **S9. Enable command.** `margit-store review enable` commits `EnableReview` with an `initial-` marker and a ref record for every live ref.
   ADRs [0087] and [0089].
     - Needs S8, S10 and R1.
