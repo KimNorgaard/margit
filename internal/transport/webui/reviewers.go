@@ -66,10 +66,10 @@ func reviewersURL(repo *storageapiv1.Repository, id string) string {
 // pullCursor.
 func readReviewerQuery(query string) (ReviewerQuery, error) {
 	q, err := url.ParseQuery(query)
-	if err != nil || len(q["q"]) > 1 || len(q["cursor"]) > 1 {
+	if err != nil || len(q["q"]) > 1 || len(q[cursorParam]) > 1 {
 		return ReviewerQuery{}, errNotFound
 	}
-	return ReviewerQuery{Search: q.Has("q"), Prefix: q.Get("q"), Cursor: q.Get("cursor")}, nil
+	return ReviewerQuery{Search: q.Has("q"), Prefix: q.Get("q"), Cursor: q.Get(cursorParam)}, nil
 }
 
 // reviewers shows the reviewers assigned to a pull request, or with q the listed

@@ -1278,7 +1278,11 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   The page that offers a retry says that it changes nothing only while the database has the first result, because a restore can lose it.
   The digest is that of the API, so a form and an API request with the same key are one request.
 - The page of a pull request links to the reviewers page only for a writer, and shows no handle.
-- The page of a pull request links to the changes in its current version, and reads no diff itself.
+- The page of a pull request lists the commits of its current version and shows the diff of all of them, or of one that the visitor selects, as a commit page does.
+  `pulls.ReadReview` reads the comparison and one patch within 20 seconds, and then asks for the repository again.
+  If the changes can't be read, the page shows the pull request and its comments with a notice in place of the diff.
+  A selected commit must be in the comparison's list, which has at most 250, and otherwise the visitor gets a 404 page that links to the pull request.
+- If the diff can't be shown but the files are known, the page links to the list of changed files in the version, where each one can be read by itself.
   The URL of a changes page holds the version ID, so the page keeps showing that version after a refresh.
   It lists the changed files with their line counts, and says so when files or commits are missing.
 - Each text file links to a page that reads the patch of that file and not the summary.
@@ -1295,7 +1299,8 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - `cmd/margit-forge` passes the functions that read pull requests to the web UI, as it does for profiles, and leaves out account IDs and subjects.
 - A page shows 30 pull requests, newest first, or 30 comments, oldest first.
   The cursor in the link to more comments is opaque to the web UI and bound to the version whose comments the page shows.
-  If the pull request is refreshed between two pages or while any page loads, including the first, the visitor gets a 409 page that says so and links to the current version without a cursor.
+  If the pull request is refreshed between two pages or while `pulls.ReadPull` reads any page, including the first, the visitor gets a 409 page that says so and links to the current version without a cursor.
+  A refresh after that, while the diff is read, isn't noticed, and the page shows the version that was current before.
   A URL with more than one cursor is refused.
 - Each comment shows its ID, and a reply names its parent's ID.
   The parent's ID is a link if the parent is on the same page, and otherwise the page says that it is on another one.

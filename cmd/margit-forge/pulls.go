@@ -73,6 +73,10 @@ func showPulls(auth *webui.Auth, db *sql.DB) {
 	auth.ReadFilePatch = func(ctx context.Context, c *client.Client, r webui.DiffRequest) ([]byte, error) {
 		return pulls.ReadFilePatch(ctx, db, c, pulls.DiffRequest(r))
 	}
+	auth.ReadReview = func(ctx context.Context, c *client.Client, r webui.DiffRequest) (webui.Review, error) {
+		got, err := pulls.ReadReview(ctx, db, c, pulls.DiffRequest(r))
+		return webui.Review(got), err
+	}
 }
 
 // allowForms turns on the web UI's forms to comment on and close a pull request,

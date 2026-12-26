@@ -169,7 +169,7 @@ type view struct {
 	Changes *changes
 
 	// Restart is the URL of the pull request on the error pages for
-	// errStalePage, errNoChanges and a pull request form that can't succeed
+	// errStalePage, errNoCommit, errNoChanges and a pull request form that can't succeed
 	// anymore, and empty on every other page.
 	Restart string
 
@@ -560,7 +560,7 @@ func (h *handler) refs(ctx context.Context, r *http.Request, prefix string) (*vi
 		return nil, errNotFound
 	}
 	q := r.URL.Query()
-	kind, cursor := q.Get("view"), q.Get("cursor")
+	kind, cursor := q.Get("view"), q.Get(cursorParam)
 	if kind != viewFile && kind != viewHistory && kind != viewFileHistory {
 		kind = ""
 	}
@@ -588,7 +588,7 @@ func (h *handler) refs(ctx context.Context, r *http.Request, prefix string) (*vi
 		v.First = first
 	}
 	if page.Next != "" {
-		v.Next = first + "&" + url.Values{"cursor": {page.Next}}.Encode()
+		v.Next = first + "&" + url.Values{cursorParam: {page.Next}}.Encode()
 	}
 	v.Refs = make([]refRow, 0, len(page.Refs))
 	for _, item := range page.Refs {
@@ -676,7 +676,7 @@ func (h *handler) readme(ctx context.Context, v *view, repo *storageapiv1.Reposi
 // default branch has no commits.
 func unborn(r *http.Request, err error) bool {
 	q := r.URL.Query()
-	return r.PathValue("path") == "" && q.Get("ref") == "" && q.Get("cursor") == "" && statusCode(err) == http.StatusNotFound
+	return r.PathValue("path") == "" && q.Get("ref") == "" && q.Get(cursorParam) == "" && statusCode(err) == http.StatusNotFound
 }
 
 // statusCode returns the status of an error response from storage or of a
@@ -704,7 +704,7 @@ func (h *handler) history(ctx context.Context, r *http.Request) (*view, error) {
 		return nil, err
 	}
 	v.Template, v.Title = "history", "History · "+v.Title
-	path, cursor := r.PathValue("path"), r.URL.Query().Get("cursor")
+	path, cursor := r.PathValue("path"), r.URL.Query().Get(cursorParam)
 	first := pageURL(repo, "commits", ref, path)
 	route, kind := "tree", viewHistory
 	if r.URL.Query().Get("view") == "blob" {
@@ -736,16 +736,11 @@ func (h *handler) history(ctx context.Context, r *http.Request) (*view, error) {
 		v.First = first
 	}
 	if page.Next != "" {
-		v.Next = first + "&" + url.Values{"cursor": {page.Next}}.Encode()
+		v.Next = first + "&" + url.Values{cursorParam: {page.Next}}.Encode()
 	}
 	v.Commits = make([]commitRow, 0, len(page.Commits))
 	for _, c := range page.Commits {
-		v.Commits = append(v.Commits, commitRow{
-			Subject:  v.subject(c.Message),
-			URL:      commitURL(repo, c.Oid),
-			ShortOID: short(c.Oid),
-			Author:   v.person(c.Author),
-		})
+		v.Commits = append(v.Commits, v.commitRow(repo, c))
 	}
 	return v, nil
 }
@@ -975,6 +970,10 @@ func (v *view) subject(msg string) string {
 		return "(no subject)"
 	}
 	return s
+}
+
+func (v *view) commitRow(repo *storageapiv1.Repository, c storageapiv1.Commit) commitRow {
+	return commitRow{Subject: v.subject(c.Message), URL: commitURL(repo, c.Oid), ShortOID: short(c.Oid), Author: v.person(c.Author)}
 }
 
 func (v *view) person(s storageapiv1.Signature) person {
@@ -1234,6 +1233,11 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		v.Org, v.Repo = r.PathValue("org"), r.PathValue("repo")
 		v.Restart = pullURL(&storageapiv1.Repository{Org: v.Org, Name: v.Repo}, r.PathValue("id"))
 		v.Title, v.Message = "Pull request refreshed", "This pull request was refreshed before this page could be shown. Open the current version to see its commits and comments."
+	case errors.Is(err, errNoCommit):
+		status = http.StatusNotFound
+		v.Org, v.Repo = r.PathValue("org"), r.PathValue("repo")
+		v.Restart = pullURL(&storageapiv1.Repository{Org: v.Org, Name: v.Repo}, r.PathValue("id"))
+		v.Title, v.Message = "Commit not listed", "The current version of this pull request doesn't list this commit. The pull request may have been refreshed since you opened it."
 	case errors.Is(err, errNoChanges):
 		status = http.StatusUnprocessableEntity
 		v.Org, v.Repo = r.PathValue("org"), r.PathValue("repo")

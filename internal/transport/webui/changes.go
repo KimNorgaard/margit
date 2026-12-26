@@ -33,7 +33,7 @@ var generated = regexp.MustCompile(`^(?:go\.sum|go\.work\.sum|package-lock\.json
 	`|\.(?:lock|lockb|lockfile|pb\.go|gen\.go|min\.js|min\.css|js\.map|css\.map)$|_generated\.go$`)
 
 // DiffRequest names a recorded version of a pull request and, for
-// Auth.ReadFilePatch, one of its files. All of it comes from the visitor's
+// Auth.ReadFilePatch and Auth.ReadReview, a file or commit in it. All of it comes from the visitor's
 // request.
 type DiffRequest struct {
 	Org, Repo, ID, Version string
@@ -41,6 +41,19 @@ type DiffRequest struct {
 	// Path and OldPath are raw bytes. OldPath is the path before a rename, and
 	// empty for any other change.
 	Path, OldPath string
+
+	// Commit is the full ID of one commit of the version, or "" for all of them.
+	// Only Auth.ReadReview uses it.
+	Commit string
+}
+
+// Review is the changes of a pull request page. Patch is that of the version,
+// or of one commit from its first parent, and empty if that commit has none.
+// Changes is nil and Patch is empty if they can't be read, and Err says why.
+type Review struct {
+	Changes *Comparison
+	Patch   []byte
+	Err     error
 }
 
 // changes is the version of a changes page. File is set on the page of one
