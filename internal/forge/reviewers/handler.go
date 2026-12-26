@@ -51,11 +51,12 @@ type handler struct {
 }
 
 // NewHandler returns the handler for the routes with which a person lists
-// themselves as a reviewer, withdraws, searches the listings or reads who is
-// assigned to a pull request. It calls storage only with the bearer token of
-// each request and never reads a cookie. credential is the forge's secret for
-// client.ActiveAccounts, which checks the caller's write access. csrfKey makes
-// the consent values, so every pod needs the same one.
+// themselves as a reviewer, withdraws, searches the listings, or assigns, reads
+// and removes the reviewers of a pull request. It calls storage only with the
+// bearer token of each request and never reads a cookie. credential is the
+// forge's secret for client.ActiveAccounts, which checks the caller's write
+// access. csrfKey makes the consent values and the intent values of package
+// pulls, so every pod needs the same one.
 func NewHandler(db *sql.DB, storage *client.Client, credential string, csrfKey [32]byte, log *slog.Logger) http.Handler {
 	h := &handler{
 		db: db, storage: storage, credential: credential, csrfKey: csrfKey, log: log,
@@ -66,6 +67,8 @@ func NewHandler(db *sql.DB, storage *client.Client, credential string, csrfKey [
 	h.mux.HandleFunc("GET "+selfPath, h.route(h.getConsent))
 	h.mux.HandleFunc("POST "+selfPath, h.route(h.addSelf))
 	h.mux.HandleFunc("DELETE "+selfPath, h.route(h.withdrawSelf))
+	h.mux.HandleFunc("POST "+assignedPath, h.route(h.assignReviewer))
+	h.mux.HandleFunc("DELETE "+assignedPath+"/{handle}", h.route(h.removeReviewer))
 	return h
 }
 
@@ -83,7 +86,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mux.ServeHTTP(w, r)
 }
 
-// route adapts fn, which returns the JSON body of a 200, or nil for a 204.
+// route adapts fn, which returns the JSON body of a 200, or nil for a 204. The
+// body of a new assignment is that of a 201.
 func (h *handler) route(fn func(*http.Request, *client.Client) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		tok := bearer(r)
@@ -109,7 +113,11 @@ func (h *handler) route(fn func(*http.Request, *client.Client) (any, error)) htt
 		case v == nil:
 			w.WriteHeader(http.StatusNoContent)
 		default:
-			h.write(w, r, http.StatusOK, v)
+			status := http.StatusOK
+			if a, ok := v.(assignedReviewer); ok && a.created {
+				status = http.StatusCreated
+			}
+			h.write(w, r, status, v)
 		}
 	}
 }
@@ -262,25 +270,34 @@ func (h *handler) readChange(r *http.Request, storage *client.Client) (Request, 
 	if err := readNoFields(r); err != nil {
 		return Request{}, err
 	}
-	keys := r.Header.Values("Idempotency-Key")
-	if len(keys) != 1 {
-		return Request{}, &searchRefusal{http.StatusBadRequest, "exactly one Idempotency-Key header is required"}
-	}
-	if err := checkKey(keys[0]); err != nil {
-		return Request{}, &searchRefusal{http.StatusUnprocessableEntity, strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")}
+	key, err := readKey(r)
+	if err != nil {
+		return Request{}, err
 	}
 
 	req, err := h.writer(r, storage)
 	if err != nil {
 		return Request{}, err
 	}
-	req.IdempotencyKey = keys[0]
+	req.IdempotencyKey = key
 
 	// Any other number of values leaves the consent empty, which is malformed.
 	if consents := r.Header.Values("Margit-Reviewer-Consent"); len(consents) == 1 {
 		req.Consent = consents[0]
 	}
 	return req, nil
+}
+
+// readKey returns the idempotency key of the request.
+func readKey(r *http.Request) (string, error) {
+	keys := r.Header.Values("Idempotency-Key")
+	if len(keys) != 1 {
+		return "", &searchRefusal{http.StatusBadRequest, "exactly one Idempotency-Key header is required"}
+	}
+	if err := checkKey(keys[0]); err != nil {
+		return "", &searchRefusal{http.StatusUnprocessableEntity, strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")}
+	}
+	return keys[0], nil
 }
 
 // writer returns a Request with only the caller and the repository. It refuses
@@ -305,23 +322,35 @@ func readNoFields(r *http.Request) error {
 	if r.ContentLength == 0 {
 		return nil
 	}
-	b, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
-	switch {
-	case err != nil:
-		return &searchRefusal{http.StatusBadRequest, "can't read body"}
-	case len(b) == 0: // The length was unknown.
-		return nil
-	case len(b) > maxBody:
-		return &searchRefusal{http.StatusRequestEntityTooLarge, "body too large"}
+	b, err := readBody(r)
+	if err != nil || len(b) == 0 { // The length was unknown.
+		return err
 	}
+	return decodeObject(r, b, &struct{}{}, "the body must be empty or a JSON object without fields")
+}
+
+func readBody(r *http.Request) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	if err != nil {
+		return nil, &searchRefusal{http.StatusBadRequest, "can't read body"}
+	}
+	if len(b) > maxBody {
+		return nil, &searchRefusal{http.StatusRequestEntityTooLarge, "body too large"}
+	}
+	return b, nil
+}
+
+// decodeObject decodes the body b of r into the struct that in points to. Any
+// other JSON is a refusal with message.
+func decodeObject(r *http.Request, b []byte, in any, message string) error {
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 		return &searchRefusal{http.StatusUnsupportedMediaType, "Content-Type must be application/json"}
 	}
 
 	// Unmarshal takes null for an object.
 	if jsontext.Value(bytes.TrimLeft(b, " \t\r\n")).Kind() != '{' ||
-		json.Unmarshal(b, &struct{}{}, json.RejectUnknownMembers(true)) != nil {
-		return &searchRefusal{http.StatusBadRequest, "the body must be empty or a JSON object without fields"}
+		json.Unmarshal(b, in, json.RejectUnknownMembers(true)) != nil {
+		return &searchRefusal{http.StatusBadRequest, message}
 	}
 	return nil
 }

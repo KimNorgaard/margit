@@ -986,8 +986,8 @@ Comments are on a version as a whole, and these rules apply to them:
 ## Forge reviewer listings
 
 `internal/forge/reviewers` lists a person as a reviewer in a repository, renews the listing, withdraws it, searches the listings and [assigns, lists and removes reviewers](#forge-reviewer-assignments) ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
-`reviewers.NewHandler` serves search, the consent value, listing, withdrawing and the reviewers of a pull request as JSON ([Spec 14](spec/14-forge-api.md#611-listing-oneself-as-a-reviewer)).
-`margit-forge` doesn't mount that handler yet, assignment and removal are only library functions that no handler calls, and the documented database role has no grants on `reviewer_listings`.
+`reviewers.NewHandler` serves search, the consent value, listing, withdrawing, and assigning, reading and removing the reviewers of a pull request as JSON ([Spec 14](spec/14-forge-api.md#611-listing-oneself-as-a-reviewer)).
+`margit-forge` doesn't mount that handler yet, and the documented database role has no grants on `reviewer_listings`.
 
 The handler first refuses a request without a bearer token, a POST or DELETE with a malformed body or idempotency key, or a search or a list of assigned reviewers with an invalid query.
 For every other request, retries included, it makes these calls to storage with the caller's own token:
@@ -996,7 +996,7 @@ For every other request, retries included, it makes these calls to storage with 
 1. The repository route checks read access and gives the repository ID.
 1. The active accounts route, with an empty list and the reviewer secret, checks write access and must return the same repository ID.
 
-Only then does it compare the consent value, which only listing and withdrawing need, and after that it uses the database.
+Only then does it compare the consent value of a listing or a withdrawal, or the intent value of an [assignment or a removal](#forge-reviewer-assignments), and after that it uses the database.
 Getting the consent value uses no database.
 
 - Listing, renewing and withdrawing need a consent value, so that a request from before a restore can be refused ([ADR 0097](adr/0097-reviewer-consent-after-restore.md)).
@@ -1039,15 +1039,21 @@ Search returns the handles of listed people whose handle starts with a given tex
 ## Forge reviewer assignments
 
 `internal/forge/reviewers` also assigns a listed person to a pull request as a reviewer, removes an assignment and lists who is assigned ([ADR 0084](adr/0084-reviewer-search-and-assignment.md#assignment)).
-No route assigns or removes anyone yet, and the documented database role has no grants on `reviewer_assignments`.
+`reviewers.NewHandler` has a route for each (Spec 14, [reading](spec/14-forge-api.md#613-reading-assigned-reviewers) and [assigning and removing](spec/14-forge-api.md#614-assigning-and-removing-reviewers)), but `margit-forge` doesn't mount it yet, and the documented database role has no grants on `reviewer_assignments`.
+For an assignment and a removal, the handler checks the intent value with `pulls.RequireIntent`, the check that the pull request routes use.
 The code that assigns must do these steps on every request, retries included:
 
 1. Authenticate the assigner and check write access.
 1. Check the [intent value](adr/0099-forge-writes-after-restore.md#api) of an API request, or the [form token](adr/0095-browser-reviewer-assignment.md#restore) of a browser form, and refuse a stale one even if the key is recorded.
    Otherwise a delayed request from before a restore could assign a reviewer who was removed.
 1. Call `StartAssignment`, which returns the recorded result of a retry, or the account ID of the person with the handle.
-1. For a new request, ask storage whether that account is active, and refuse an inactive one in the same way as an unknown handle.
-1. Call `Assign` with that account ID.
+1. For a new request, ask storage whether that account is active, which also checks write access and the repository ID again.
+   If the person can't be assigned, ask about the assigner's account instead, because storage can fail to read account states and still check write access, and that failure must not show who is listed.
+   For an inactive account or a person who can't be assigned, call `StartAssignment` again, because another attempt with the key can have committed, and without a recorded result refuse it in the same way as an unknown handle.
+1. Call `Assign` with the account ID of an active one.
+1. Check write access and the repository ID again before answering, also with a refusal, because only writers may learn who is assigned.
+   A change that was made stays, and a retry reports it once the caller has access again.
+   The same goes for another repository ID, which refuses a change only in the checks before the commit.
 
 No database transaction is open while storage answers, so `Assign` checks everything again in one transaction:
 
@@ -1082,6 +1088,7 @@ The code that removes an assignment must do these steps on every request, retrie
 1. Check the intent value or the form token, as for an assignment.
    Otherwise a delayed request from before a restore could remove an assignment that was made after it.
 1. Call `Remove`.
+1. Check write access and the repository ID again before answering, as for an assignment.
 
 Any writer can remove any assignment, whoever made it.
 

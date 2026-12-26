@@ -5,7 +5,7 @@
 
 ## Abstract
 
-This document specifies the Forge API, the HTTP interface through which clients open, list, read, refresh and close pull requests, read their diffs, comment on them, list and find reviewers, and read who is assigned, on a margit forge.
+This document specifies the Forge API, the HTTP interface through which clients open, list, read, refresh and close pull requests, read their diffs, comment on them, list and find reviewers, and assign, read and remove the reviewers of a pull request, on a margit forge.
 It defines who may call it, how the forge asks storage about that person, what a retry returns, and what a response may reveal.
 A pull request opened through this version of the API never counts for independent review.
 
@@ -63,8 +63,9 @@ A POST also needs a person with write access, and so does the GET of section 5.1
 
 - A server MUST answer 403 unless the caller's `kind` is `human` and `account_id` is not null.
 - A server MUST check the caller's write access with an empty list on the active accounts route ([Spec 13, Storage API](13-storage-api.md), section 4.2), because a readable repository says nothing about writing.
-- A server MUST NOT store anything when the active accounts route names another repository ID than the repository route did.
+- A server MUST NOT store anything when the active accounts route, in a check before the commit, names another repository ID than the repository route did.
   The name led to two repositories during one request, and the forge can't tell which one the caller meant.
+  A check after the commit (section 6.14) finds this too late to prevent the change, so it only withholds the answer.
 
 ## 5. Idempotency
 
@@ -81,6 +82,7 @@ Another person can use the same key, and a second login of the same account can 
 - A server MUST answer a retry with the status and body of the first success, even if the pull request has been refreshed or closed since.
 - A server MUST refuse with 409 a request that uses a key again with other values, for another pull request or on another route.
   For a comment, a close and a refresh this comes before the 404 of sections 6.6 to 6.8, so a client that reuses a key learns that even if the version it names doesn't exist.
+  For an assignment and a removal it comes before the 404, the 422 and the 409 for a closed pull request of section 6.14, except for a handle that nobody can have.
   A path whose pull request ID isn't a ULID is an unknown path, and the server answers it with 404 without looking the key up.
 - A server MUST NOT acknowledge a pull request, a version, a comment or a close before PostgreSQL has committed it durably together with its key.
 
@@ -94,10 +96,10 @@ A 422 about the branches is therefore final only when no other attempt with the 
 
 A write can be delayed on its way and arrive after the operator has restored the database, the bucket or one manifest.
 The restored database can lack the key of a request that already took effect, so the key doesn't stop it.
-It could then repeat a comment, or close a pull request that was open again.
+It could then repeat a comment, close a pull request that was open again, or assign a reviewer who was removed.
 Storage can't refuse it either, because these changes are only in the forge's database.
 
-Every POST of sections 6.1 and 6.6 to 6.8 therefore carries an intent value, which stops working when the operator replaces the forge's CSRF key, as a restore requires ([ADR 0099](../adr/0099-forge-writes-after-restore.md)).
+Every POST of sections 6.1, 6.6 to 6.8 and 6.14 and the DELETE of section 6.14 therefore carry an intent value, which stops working when the operator replaces the forge's CSRF key, as a restore requires ([ADR 0099](../adr/0099-forge-writes-after-restore.md)).
 The client gets it from `GET /-/forge/v1/repos/{org}/{repo}/write-intent`, which answers 200 and `{"intent":"<value>"}`, and sends it in the header `Margit-Write-Intent`.
 
 The value is HMAC-SHA-384 under the CSRF key, as 64 characters of unpadded base64url.
@@ -108,7 +110,7 @@ The routes of section 6.11 and the forms of the web UI have values of their own 
 
 - A server MUST make the checks of section 4 for a write before it returns or checks an intent value, because the value proves nothing about the caller.
 - A server MUST NOT change anything when it answers the GET.
-- A server MUST refuse with 400 a POST of section 6.1, 6.6, 6.7 or 6.8 that doesn't have exactly one well-formed intent value.
+- A server MUST refuse with 400 a POST of section 6.1, 6.6, 6.7, 6.8 or 6.14 and a DELETE of section 6.14 that doesn't have exactly one well-formed intent value.
 - A server MUST compare the intent value in constant time before it looks the key up or compares branches, and answer a wrong one with 409 and the message `intent value is stale`, even if the key is recorded, because the record can come from a restored backup.
 - A server MUST NOT let the intent value decide whether a request is a retry, because a client that lost a reply could then never learn the outcome with a new value.
 
@@ -629,17 +631,63 @@ The list therefore holds everyone who is assigned, and a handle in it doesn't me
 - A server MUST NOT show in the answer that a person's listing has ended, or that their account is suspended, because the caller has no right to know either.
 - A server MUST NOT log `cursor` or a handle that it found, because they say who reviews the pull request.
 
+### 6.14. Assigning and removing reviewers
+
+A writer can ask a listed person (section 6.11) to review a pull request ([ADR 0084](../adr/0084-reviewer-search-and-assignment.md#assignment)).
+The assignment grants no access and proves nothing to storage.
+It belongs to the pull request and stays when the pull request gets a new version.
+margit doesn't serve these routes yet, and answers them like any unknown path.
+
+| Method and path | Success |
+| --- | --- |
+| `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/reviewers` | 201 and `{"handle":"<handle>"}`, or 200 and the same body if the person was already assigned |
+| `DELETE /-/forge/v1/repos/{org}/{repo}/pulls/{id}/reviewers/{handle}` | 204, and the person isn't assigned, except on a retry |
+
+Both need an account and write access, with the checks of section 4, and an intent value (section 5.1).
+The DELETE needs an `Idempotency-Key` like a POST, and the rules of section 5 apply to both.
+
+The body of the POST has one required field, `handle`, the whole handle of one person.
+A prefix selects nobody, even if only one handle starts with it.
+A value that isn't a JSON string, `null` included, is 400, and a missing field gets the same 422 as a handle that nobody has.
+The DELETE needs no body, and one that is sent follows the rules of section 3 for a POST and has no fields.
+
+Any writer can remove any assignment, whoever made it.
+A handle that belongs to nobody who is assigned is 404, whether or not somebody has it.
+A closed pull request keeps its reviewers, so both routes answer 409 for one.
+A request that is refused before the commit doesn't record its key.
+A 401, 403, 429 or 503 can also come from the last check of write access and the repository ID, after the commit.
+The change and its key then stay in the repository that the request began with, and a retry gets the answer once the caller has access again (section 5).
+If the name led to another repository, the answer is 503, and a retry gets the first answer only when the name leads to the first repository again.
+
+A handle is 1 to 64 characters from `a-z`, `0-9`, `_` and `-`.
+A server answers any other handle like one that nobody has, without looking the key up.
+
+- A server MUST check write access and the repository ID again before it assigns the person, and once more after its last use of the database and before it answers, also with a refusal that says something about the pull request, because only writers may learn who is assigned.
+- A server MUST look the pull request up by the repository ID and the pull request ID together, and answer 404 unless both belong together, because the caller could otherwise change the reviewers of another repository.
+  If the key was used for another request, the 409 of section 5 comes first.
+- A server MUST NOT assign a person without a listing in the repository that is unexpired by the database's clock, a person whom the active accounts route ([Spec 13, Storage API](13-storage-api.md), section 4.2) doesn't return, or the person who opened the pull request.
+- A server MUST give the same 422 for each of these people and for a handle that nobody has, because the caller has no right to know who is suspended or whose listing has ended.
+- A server MUST ask the active accounts route about one account for each of them too, for example the caller's own, and MUST answer as section 7 says if that request fails, because storage can check write access while it can't read account states, and a failure for listed people alone would show who is listed.
+- A server MUST look the key up again before it refuses a person whom the active accounts route doesn't return, because another attempt can have assigned them since the first lookup.
+- A server MUST check that the pull request is open and that the handle still belongs to the listed person in the same atomic step that stores the assignment and its key, because the pull request can be closed or the listing withdrawn while storage answers.
+- A server MUST NOT refuse to remove a person because their listing has ended or their account is suspended, because they would otherwise stay assigned.
+- A server MUST NOT change an assignment when it answers a retry, because somebody can have removed the person or assigned them again since.
+- A server MUST NOT log the handle, because it says who reviews the pull request.
+
+The answer to a retry says what the first request did, and nothing about the assignment now.
+A retry of a successful POST repeats the handle of the request, even if the person has another one since, and a retry of a successful DELETE is 204 without a body.
+
 ## 7. Failures
 
 | Status | Meaning |
 | --- | --- |
-| 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST or DELETE doesn't have one `Idempotency-Key`, a POST of section 6.1, 6.6, 6.7 or 6.8 doesn't have one well-formed intent value, a POST or DELETE of section 6.11 doesn't have one well-formed consent value, or the query string of a list, of a search or of a request for one file is malformed |
+| 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST or DELETE doesn't have one `Idempotency-Key`, a POST of section 6.1, 6.6, 6.7, 6.8 or 6.14 or a DELETE of section 6.14 doesn't have one well-formed intent value, a POST or DELETE of section 6.11 doesn't have one well-formed consent value, or the query string of a list, of a search or of a request for one file is malformed |
 | 401 | No Bearer token, or storage refused it. The response has `WWW-Authenticate: Bearer realm="margit"` |
-| 403 | Storage denied the caller, or the caller of a POST or of a route in section 5.1, 6.11, 6.12 or 6.13 is not a person with an account |
-| 404 | Unknown path, repository, pull request, version or parent comment |
-| 409 | The key was used for another request, or the pull request to close or refresh is already closed or has another current version, or the intent value or the consent value is stale |
+| 403 | Storage denied the caller, or the caller of a POST or of a route in section 5.1, 6.11, 6.12, 6.13 or 6.14 is not a person with an account |
+| 404 | Unknown path, repository, pull request, version or parent comment, or nobody with the handle to remove is assigned |
+| 409 | The key was used for another request, or the pull request to close or refresh is already closed or has another current version, or the pull request whose reviewers to change is closed, or the intent value or the consent value is stale |
 | 413, 415 | The body is too large or has the wrong content type |
-| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12 or 6.13, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
+| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12 or 6.13, the person can't be assigned, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
 | 429 | Storage is busy |
 | 503 | Storage or the database can't answer, or the forge is busy |
 
@@ -669,7 +717,6 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
 - Comments on a line, changing or removing a comment, and naming its author are not specified yet.
 - Registration in storage, approvals and merging are not specified yet.
-- Assigning reviewers is not specified yet.
 
 ## References
 
