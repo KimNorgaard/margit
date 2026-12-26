@@ -137,7 +137,7 @@ Storing a policy and the check on a merge are not built yet.
 - Setting a policy waits for the release after the first one that enforces it, because older pods refuse the new manifest version.
 
 [ADR 0098](adr/0098-required-status-checks.md) is the accepted design for required checks.
-[architecture.md](architecture.md#check-result-format) covers what exists, which is the format of a result in the review index.
+[architecture.md](architecture.md#check-result-format) covers what exists, which is the format of a result in the review index and the WAL entry that records a report.
 Reporting, reading and requiring checks are not built yet.
 
 - A rule names each required check and the service account that reports it.

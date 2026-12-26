@@ -18,7 +18,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
   In the browser they can do the same.
 - The Forge API refuses to open, refresh, comment, close, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
-- Required checks have an accepted ADR, [0098], but only the format of a result in the review index is built, and nothing writes one.
+- Required checks have an accepted ADR, [0098], but only the format of a result in the review index and its WAL entry are built, and nothing writes them.
 
 ## How to update
 
@@ -190,7 +190,7 @@ All items belong to [#36] and ADR [0093].
 - [x] **P1. Policy format.** Schema version 4, `Manifest.ref_policy`, `SetRefPolicy` and `ref_policy_sha384`.
     - Evidence: PRs 932, 940, 942 and 945.
       `TestRefPolicyStoredBytes` in `internal/manifest` covers version 4 with and without `review`.
-      `TestAttemptSignsRefPolicy` and `TestCommitSetRefPolicy` in `internal/wal` cover both hashes on all eleven entry types.
+      `TestAttemptSignsRefPolicy` and `TestCommitSetRefPolicy` in `internal/wal` cover both hashes on all twelve entry types.
       `TestGuardChecksRefPolicy` and `TestGuardRead` in `internal/wal` cover a policy, or an absence, that the head entry doesn't sign.
       `TestVerifyRefPolicyHash` and `TestVerifyRefPolicyRemoved` in `internal/transport/storageapi` cover the same check and the replay in `verify`.
       These tests use fixtures, because production code refuses version 4 (`TestWriterRefusesRefPolicy`) and nothing writes a `SetRefPolicy` entry.
@@ -216,6 +216,8 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 - [ ] **C4. Check formats.** The entry body `ReportCheck`, record kind 9 in the review index and `required_checks` in a rule.
     - Needs C1 and P1.
     - Merged so far: record kind 9 in the review index, with a fuzz target for its decoder (`FuzzDecodeCheckResult`).
+      The entry body `ReportCheck`, which WAL read shows without its content and `verify` handles.
+      `required_checks` and its hash are missing.
     - Done when `ref_policy_sha384` covers the checks and a rule without any keeps its byte form, the limits on pairs hold, the record decoder has a fuzz target, and WAL read and `verify` handle the body.
 - [ ] **C3. Enforce required checks.** A branch with required checks moves only through a merge, which needs `success` from the named reporter for the exact source commit.
     - Needs C4, P2 and S14.

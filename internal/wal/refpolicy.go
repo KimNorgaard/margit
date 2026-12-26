@@ -133,39 +133,31 @@ func checkStoredPolicies(b []byte) error {
 
 // countFields returns how often field occurs in the encoded message b and the
 // bytes of its values without their tags and lengths, or, with path, those of the
-// last field of path inside it. It counts every occurrence of the messages on the
-// way, because decoders join them, and refuses a field on the way that isn't
-// length-delimited.
+// last field of path inside it. It walks b as eachValue does.
 func countFields(b []byte, field protowire.Number, path ...protowire.Number) (count, size int, err error) {
-	for len(b) > 0 {
-		num, typ, tag := protowire.ConsumeTag(b)
-		if tag < 0 {
-			return 0, 0, protowire.ParseError(tag)
+	err = eachValue(b, func(value []byte) error {
+		count++
+		size += len(value)
+		return nil
+	}, field, path...)
+	return count, size, err
+}
+
+// eachValue calls visit with every value of field in the encoded message b, or,
+// with path, with those of the last field of path inside it. It stops at the
+// first error. It visits every occurrence of the messages on the way, because
+// decoders join them, and refuses one of these fields if it isn't
+// length-delimited.
+func eachValue(b []byte, visit func(value []byte) error, field protowire.Number, path ...protowire.Number) error {
+	return eachField(b, func(num protowire.Number, typ protowire.Type, value []byte) error {
+		switch {
+		case num != field:
+			return nil
+		case typ != protowire.BytesType:
+			return fmt.Errorf("field %d has wire type %d", num, typ)
+		case len(path) == 0:
+			return visit(value)
 		}
-		n := protowire.ConsumeFieldValue(num, typ, b[tag:])
-		if n < 0 {
-			return 0, 0, protowire.ParseError(n)
-		}
-		value := b[tag : tag+n]
-		b = b[tag+n:]
-		if num != field {
-			continue
-		}
-		if typ != protowire.BytesType {
-			return 0, 0, fmt.Errorf("field %d has wire type %d", num, typ)
-		}
-		inner, _ := protowire.ConsumeBytes(value)
-		if len(path) == 0 {
-			count++
-			size += len(inner)
-			continue
-		}
-		c, s, err := countFields(inner, path[0], path[1:]...)
-		if err != nil {
-			return 0, 0, err
-		}
-		count += c
-		size += s
-	}
-	return count, size, nil
+		return eachValue(value, visit, path[0], path[1:]...)
+	})
 }

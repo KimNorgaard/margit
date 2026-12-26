@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -122,7 +123,7 @@ func TestEnableReviewRefused(t *testing.T) {
 func TestReviewSequence(t *testing.T) {
 	for name, e := range map[string]*margitv1.Entry{
 		"enable review": enableReview(marker), "pull request": registerPullRequest(), "version": registerVersion(),
-		"approve": approve(), "withdraw": withdraw(), "merge": merge(), "cancel merge": cancelMerge(), "set ref policy": setPolicy(t),
+		"approve": approve(), "withdraw": withdraw(), "merge": merge(), "cancel merge": cancelMerge(), "set ref policy": setPolicy(t), "report check": reportCheck(),
 	} {
 		for seq, ok := range map[uint64]bool{0: false, 1: false, 2: true} {
 			e.Seq = seq
@@ -545,6 +546,37 @@ func TestVoteRefused(t *testing.T) {
 	}
 }
 
+// Decoding would hide each of these. It cuts the nanos to 32 bits, keeps a field
+// with another wire type as an unknown one, and takes the last of several bodies.
+func TestApproveStored(t *testing.T) {
+	entry := marshal(t, approve())
+	issued := approve().GetApprove().GetApproval().GetCredentialIssuedAt()
+	nanos := func(high uint64) []byte {
+		b := protowire.AppendVarint(protowire.AppendTag(nil, 2, protowire.VarintType), uint64(issued.GetNanos())+high)
+		return bytesField(23, bytesField(11, bytesField(3, b)))
+	}
+	for name, tc := range map[string]struct {
+		stored []byte
+		ok     bool
+	}{
+		"valid":                         {entry, true},
+		"nanos joined from two":         {slices.Concat(entry, nanos(0)), true},
+		"nanos over 32 bits":            {slices.Concat(entry, nanos(1<<32)), false},
+		"nanos over 32 bits, first":     {slices.Concat(nanos(1<<32), entry), false},
+		"nanos over 32 bits, push":      {slices.Concat(nanos(1<<32), marshal(t, push())), false},
+		"nanos over 63 bits":            {slices.Concat(entry, nanos(1<<63)), false},
+		"body with another wire type":   {slices.Concat(entry, varintField(23)), false},
+		"only a varint body":            {slices.Concat([]byte{1 << 3, 8}, varintField(23)), false},
+		"approval with a varint":        {slices.Concat(entry, bytesField(23, varintField(11))), false},
+		"approval that isn't a message": {slices.Concat(entry, bytesField(23, bytesField(11, []byte{0xff}))), false},
+	} {
+		_, got, err := wal.Decode(signedBytes(t, tc.stored))
+		if tc.ok != (err == nil) || tc.ok && !proto.Equal(got, approve()) || !tc.ok && (got != nil || !errors.Is(err, wal.ErrCorrupt)) {
+			t.Errorf("%s: Decode = %v, %v, want success %t or ErrCorrupt", name, got, err, tc.ok)
+		}
+	}
+}
+
 func TestEncodeVoteNil(t *testing.T) {
 	for name, e := range map[string]*margitv1.Entry{
 		"approve wrapper":  {Body: (*margitv1.Entry_Approve)(nil)},
@@ -765,7 +797,7 @@ func TestForgeActorReserved(t *testing.T) {
 	unknownBody.ProtoReflect().SetUnknown(field(97))
 	tests := map[string]*margitv1.Entry{
 		"push": push(), "merge": merge(), "enable review": enableReview(marker),
-		"pull request": registerPullRequest(), "version": registerVersion(), "approve": approve(), "withdraw": withdraw(), "set ref policy": setPolicy(t),
+		"pull request": registerPullRequest(), "version": registerVersion(), "approve": approve(), "withdraw": withdraw(), "set ref policy": setPolicy(t), "report check": reportCheck(),
 		"create repository":  {Seq: 1, Body: &margitv1.Entry_CreateRepository{CreateRepository: &margitv1.CreateRepository{}}},
 		"set default branch": {Seq: 11, Body: &margitv1.Entry_SetDefaultBranch{SetDefaultBranch: &margitv1.SetDefaultBranch{}}},
 		"set visibility":     {Seq: 11, Body: &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{}}},
@@ -1001,7 +1033,7 @@ func TestDecodeGarbage(t *testing.T) {
 }
 
 func FuzzDecode(f *testing.F) {
-	for _, e := range []*margitv1.Entry{push(), enableReview(marker), registerPullRequest(), registerVersion(), approve(), withdraw(), merge(), cancelMerge(), setPolicy(f)} {
+	for _, e := range []*margitv1.Entry{push(), enableReview(marker), registerPullRequest(), registerVersion(), approve(), withdraw(), merge(), cancelMerge(), setPolicy(f), reportCheck()} {
 		b, err := wal.Encode(e, signingtest.Signer())
 		if err != nil {
 			f.Fatal(err)

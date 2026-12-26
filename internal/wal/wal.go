@@ -48,6 +48,12 @@ func Message(entry []byte) []byte {
 	return append([]byte(messagePrefix), entry...)
 }
 
+// Field numbers on the way from Entry to the approval in its Approve.
+const (
+	approveField  = 23
+	approvalField = 11
+)
+
 // Encode encodes e, signs it with s and wraps both in a SignedEntry. It signs no
 // entry that Decode refuses.
 func Encode(e *margitv1.Entry, s Signer) ([]byte, error) {
@@ -153,12 +159,21 @@ func unmarshalEntry(b []byte) (*margitv1.Entry, error) {
 }
 
 // checkStored checks what decoding the encoded entry b would hide or make
-// expensive. Encode and Decode both call it, so they refuse the same sizes.
+// expensive. Encode and Decode both call it, so they refuse the same bytes.
 func checkStored(b []byte) error {
 	if err := checkStoredPolicies(b); err != nil {
 		return err
 	}
-	return checkStoredBindings(b)
+	if err := checkStoredBindings(b); err != nil {
+		return err
+	}
+	if err := checkStoredApproval(b); err != nil {
+		return fmt.Errorf("approve: %w", err)
+	}
+	if err := checkStoredReport(b); err != nil {
+		return fmt.Errorf("report check: %w", err)
+	}
+	return nil
 }
 
 // Field numbers of the two places in an Entry that hold a merge binding.
@@ -240,16 +255,16 @@ func needsCreation(e *margitv1.Entry) bool {
 		return b != nil && b.Push.GetMerge() != nil
 	case *margitv1.Entry_EnableReview, *margitv1.Entry_RegisterPullRequest, *margitv1.Entry_RegisterVersion,
 		*margitv1.Entry_Approve, *margitv1.Entry_Withdraw, *margitv1.Entry_CancelMerge,
-		*margitv1.Entry_SetRefPolicy:
+		*margitv1.Entry_SetRefPolicy, *margitv1.Entry_ReportCheck:
 		return true
 	}
 	return false
 }
 
-// checkBody returns an error if e has a review body with invalid values, sets a
-// ref policy that checkSetRefPolicy refuses, has either body below sequence 2, or
-// has the actor of a merge cancellation without being one. A merge is a review
-// body. It accepts every other body, unknown ones included.
+// checkBody returns an error if e has a review or check body with invalid values,
+// sets a ref policy that checkSetRefPolicy refuses, has one of these bodies below
+// sequence 2, or has the actor of a merge cancellation without being one. A merge
+// is a review body. It accepts every other body, unknown ones included.
 func checkBody(e *margitv1.Entry) error {
 	// WAL read hides the client ID only in a cancellation, so any other entry
 	// would show it.
@@ -314,6 +329,13 @@ func checkBody(e *margitv1.Entry) error {
 		}
 	case *margitv1.Entry_SetRefPolicy:
 		return checkSetRefPolicy(e)
+	case *margitv1.Entry_ReportCheck:
+		if b == nil {
+			return errors.New("report check: nil body")
+		}
+		if err := checkReportCheck(e, b.ReportCheck); err != nil {
+			return fmt.Errorf("report check: %w", err)
+		}
 	}
 	return nil
 }
@@ -423,6 +445,13 @@ func checkApprove(e *margitv1.Entry, a *margitv1.Approve) error {
 		return errors.New("the latest withdrawal isn't an earlier review entry")
 	}
 	return nil
+}
+
+// checkStoredApproval returns an error if an approval in the encoded entry b has
+// an issue time that decoding would cut to 32 bits, or if the body or its approval
+// has another wire type. Decoding would hide each of these.
+func checkStoredApproval(b []byte) error {
+	return eachValue(b, reviewindex.CheckStoredIssueTime, approveField, approvalField)
 }
 
 func checkWithdraw(e *margitv1.Entry, w *margitv1.Withdraw) error {

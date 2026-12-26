@@ -883,8 +883,9 @@ A check name alone doesn't show who reported it.
 **Partly covered.**
 [ADR 0098](adr/0098-required-status-checks.md) lets only a service account with the scope `check` report a result, and a rule names the reporter of each check.
 Two reporters that use one name therefore have separate results.
-Only the format of a stored result is built, and its key includes the reporter (`internal/reviewindex/check.go`).
-The WAL has no entry type for a check (`pkg/api/margit/v1/wal.proto:46-51`).
+Only the formats are built.
+The key of a stored result includes the reporter (`internal/reviewindex/check.go`), and a WAL entry must name its actor as the reporter (`internal/wal/check.go`).
+Nothing writes either yet.
 Repository scopes grant only `read`, `write` and `admin` (`internal/authz/builtin/builtin.go:86-95`), so no scope sets a reporter apart from a developer yet.
 
 ### Signature trust

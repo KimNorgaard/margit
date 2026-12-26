@@ -191,7 +191,11 @@ func approvalWithNanos(t *testing.T, high uint64) []byte {
 // Protobuf keeps the low 32 bits of the nanos, which are the right ones.
 func TestApprovalTruncated(t *testing.T) {
 	for high, ok := range map[uint64]bool{0: true, 1 << 32: false, 1 << 63: false} {
-		got, err := reviewindex.DecodeApproval(approvalRecord(approvalWithNanos(t, high)))
+		b := approvalWithNanos(t, high)
+		if err := reviewindex.CheckStoredIssueTime(b); ok != (err == nil) {
+			t.Errorf("nanos with %d added: CheckStoredIssueTime = %v, want success %t", high, err, ok)
+		}
+		got, err := reviewindex.DecodeApproval(approvalRecord(b))
 		if ok != (err == nil) || ok != proto.Equal(got, approval()) || err != nil && !errors.Is(err, reviewindex.ErrRecord) {
 			t.Errorf("nanos with %d added: DecodeApproval = %v, %v", high, got, err)
 		}

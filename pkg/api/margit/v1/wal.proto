@@ -59,6 +59,7 @@ message Entry {
     Withdraw withdraw = 24;
     CancelMerge cancel_merge = 25;
     SetRefPolicy set_ref_policy = 26;
+    ReportCheck report_check = 27;
   }
 }
 
@@ -189,4 +190,16 @@ message SetRefPolicy {
   RefPolicy old = 1;
   // Never unset, and its revision differs from the one of old.
   RefPolicy new = 2;
+}
+
+// ReportCheck records the result of a check for one commit. The entry's actor
+// is the reporter. No release writes it yet. Readers refuse an entry whose
+// result breaks the rules of its record. See
+// docs/adr/0098-required-status-checks.md.
+message ReportCheck {
+  // The full OID of the commit.
+  string commit = 1;
+  // The value of the check result record. Its reporter_subject and token_id are
+  // the entry's actor and actor_token_id.
+  ReviewCheckResult result = 2;
 }

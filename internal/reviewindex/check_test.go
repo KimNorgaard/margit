@@ -149,6 +149,8 @@ func TestCheckResultValues(t *testing.T) {
 		"no ID":                  {func(c *margitv1.ReviewCheckResult) { c.Id = "" }, false},
 		"lowercase ID":           {func(c *margitv1.ReviewCheckResult) { c.Id = strings.ToLower(idA) }, false},
 		"first result":           {func(c *margitv1.ReviewCheckResult) { c.After = 0 }, true},
+		"after the creation":     {func(c *margitv1.ReviewCheckResult) { c.After = 1 }, false},
+		"after sequence 2":       {func(c *margitv1.ReviewCheckResult) { c.After = 2 }, true},
 		"after its own sequence": {func(c *margitv1.ReviewCheckResult) { c.After = 7 }, false},
 		"after a later one":      {func(c *margitv1.ReviewCheckResult) { c.After = 8 }, false},
 		"no description":         {func(c *margitv1.ReviewCheckResult) { c.Description = "" }, true},
@@ -164,6 +166,11 @@ func TestCheckResultValues(t *testing.T) {
 		"URL without a scheme":   {at("//ci.example/1"), false},
 		"URL without a host":     {at("https:///1"), false},
 		"opaque URL":             {at("https:ci.example"), false},
+		"URL with a password":    {at("https://ci:password@ci.example/run/42"), false},
+		"URL with a user":        {at("https://token@ci.example/run/42"), false},
+		"URL with no user name":  {at("https://:password@ci.example/run/42"), false},
+		"URL with empty user":    {at("https://@ci.example/run/42"), false},
+		"at sign in URL path":    {at("https://ci.example/@team/run?by=a@b#c@d"), true},
 		"newline in URL":         {at("https://ci.example/\n"), false},
 		"newline in fragment":    {at("https://ci.example/run#log\nnext"), false},
 		"DEL in fragment":        {at("https://ci.example/run#\x7f"), false},
@@ -201,6 +208,53 @@ func TestCheckResultValues(t *testing.T) {
 	}
 }
 
+func TestCheckResultCredentialParams(t *testing.T) {
+	for suffix, ok := range map[string]bool{
+		"?access_token=s":               false,
+		"?id=1&access_token=s":          false,
+		"?id=1;access_token=s":          false,
+		"?ACCESS_Token=s":               false,
+		"?%61ccess%5Ftoken=s":           false,
+		"?access_token=":                false,
+		"?a=%zz&access_token=s":         false,
+		"#access_token=s":               false,
+		"#id=1&access%5ftoken=s":        false,
+		"#/run?access_token=s":          false,
+		"?id=1#%61ccess_token=s":        false,
+		"?refresh_token=s":              false,
+		"?id_token=s":                   false,
+		"?private_token=s":              false,
+		"?job_token=s":                  false,
+		"?token=s":                      false,
+		"?client_secret=s":              false,
+		"?password=s":                   false,
+		"?api_key=s":                    false,
+		"?apikey=s":                     false,
+		"?X-Amz-Signature=s":            false,
+		"?X-Goog-Signature=s":           false,
+		"?id=1&tab=log#step:2:10":       true,
+		"?a=1;b=2":                      true,
+		"?a=%zz":                        true,
+		"#access_token":                 true,
+		"?q=access_token":               true,
+		"?q=a%26access_token%3Ds":       true,
+		"?tokens=3&max_token=4":         true,
+		"/access_token=s":               true,
+		"?%2561ccess_token=s":           true,
+		"?session=looks-like-a-secret#": true,
+	} {
+		c := checkResult()
+		c.TargetUrl = "https://ci.example/run/42" + suffix
+		_, built := reviewindex.CheckResultRecord(oid, 7, c)
+		_, decoded := reviewindex.DecodeCheckResult(checkResultRecord(t, marshal(t, c)))
+		for _, err := range []error{built, decoded} {
+			if ok != (err == nil) || err != nil && !errors.Is(err, reviewindex.ErrRecord) {
+				t.Errorf("%s: %v, want success %t", suffix, err, ok)
+			}
+		}
+	}
+}
+
 // Protobuf keeps the low 32 bits of the state, which here say success.
 func TestCheckResultStateTruncated(t *testing.T) {
 	valid := marshal(t, checkResult())
@@ -213,6 +267,9 @@ func TestCheckResultStateTruncated(t *testing.T) {
 			got, err := reviewindex.DecodeCheckResult(checkResultRecord(t, b))
 			if ok != (err == nil) || ok != proto.Equal(got, checkResult()) || err != nil && !errors.Is(err, reviewindex.ErrRecord) {
 				t.Errorf("state %d %s: DecodeCheckResult = %v, %v", state, name, got, err)
+			}
+			if err := reviewindex.CheckStoredState(b); ok != (err == nil) {
+				t.Errorf("state %d %s: CheckStoredState = %v, want success %t", state, name, err, ok)
 			}
 		}
 	}
@@ -280,6 +337,8 @@ func TestCheckResultErrorsOmitInput(t *testing.T) {
 		"ID":          func(c *margitv1.ReviewCheckResult) { c.Id = secret },
 		"description": func(c *margitv1.ReviewCheckResult) { c.Description = strings.Repeat(secret, 50) },
 		"URL":         func(c *margitv1.ReviewCheckResult) { c.TargetUrl = "https://" + secret + "\n" },
+		"password":    func(c *margitv1.ReviewCheckResult) { c.TargetUrl = "https://ci:" + secret + "@ci.example/" },
+		"parameter":   func(c *margitv1.ReviewCheckResult) { c.TargetUrl = "https://ci.example/?access_token=" + secret },
 		"reporter":    func(c *margitv1.ReviewCheckResult) { c.ReporterSubject = "serviceaccount:" + secret },
 		"token":       func(c *margitv1.ReviewCheckResult) { c.TokenId = secret },
 	} {
