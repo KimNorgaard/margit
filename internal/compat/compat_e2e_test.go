@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -468,14 +469,43 @@ func output(t *testing.T, bin string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// urlUser matches the user information of a URL, which holds a token.
+var urlUser = regexp.MustCompile(`://[^\s@]+@`)
+
+func redact(s string) string { return urlUser.ReplaceAllString(s, "://redacted@") }
+
+// git runs git in dir and returns its trimmed output. Neither that nor the
+// error has the credentials of a URL, so both can be logged.
 func git(t *testing.T, dir string, args ...string) (string, error) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+	for _, v := range os.Environ() {
+		// Traces print the credentials in a URL. Git traces if GIT_CURL_VERBOSE is
+		// set to anything, even 0, so an override can't turn it off.
+		if !strings.HasPrefix(v, "GIT_TRACE") && !strings.HasPrefix(v, "GIT_CURL_VERBOSE=") {
+			cmd.Env = append(cmd.Env, v)
+		}
+	}
+	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
 	out, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(out)), err
+	if err != nil {
+		err = fmt.Errorf("git %s: %w", redact(strings.Join(args, " ")), err)
+	}
+	return redact(strings.TrimSpace(string(out))), err
+}
+
+// TestGitRedacts needs no store. Git repeats an unknown command in its output.
+func TestGitRedacts(t *testing.T) {
+	out, err := git(t, t.TempDir(), "http://ci:secret@localhost/one/app.git")
+	const want = "http://redacted@localhost/one/app.git"
+	if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(out, want) {
+		t.Errorf("git = %q, %v, want both to have %s", out, err, want)
+	}
+	if strings.Contains(fmt.Sprint(out, err), "secret") {
+		t.Error("the output or the error has the password")
+	}
 }
 
 // mustGit runs git in dir and returns its trimmed output.
@@ -483,9 +513,34 @@ func mustGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	out, err := git(t, dir, args...)
 	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
+		t.Fatalf("%v\n%s", err, out)
 	}
 	return out
+}
+
+// TestGitDropsTraces needs no store. The server refuses the credentials after git
+// sent them. An inherited proxy must not get the request, and git prefers no_proxy
+// to NO_PROXY.
+func TestGitDropsTraces(t *testing.T) {
+	for k, v := range map[string]string{"GIT_TRACE": "1", "GIT_TRACE_CURL": "1", "GIT_CURL_VERBOSE": "1", "GIT_TRACE_REDACT": "0", "no_proxy": "*"} {
+		t.Setenv(k, v)
+	}
+	sent := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := r.BasicAuth(); ok {
+			sent = true
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	out, err := git(t, t.TempDir(), "ls-remote", strings.Replace(srv.URL, "://", "://ci:secret@", 1)+"/one/app.git")
+	srv.Close()
+	if err == nil || !sent {
+		t.Fatalf("git ls-remote: %v, sent credentials %t, want an error after sending them", err, sent)
+	}
+	if s := out; strings.Contains(s, "secret") || strings.Contains(s, "Authorization:") {
+		t.Errorf("git printed the credentials in %d bytes of output", len(out))
+	}
 }
 
 func tokenKeyID(t *testing.T) string {

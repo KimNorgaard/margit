@@ -105,7 +105,7 @@ func TestRevokeKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	if out, err := git(t, work, push...); err != nil {
-		t.Fatalf("git %v after the endorsement: %v\n%s", push, err, out)
+		t.Fatalf("git %s after the endorsement: %v\n%s", push[0], err, out)
 	}
 	select {
 	case <-got:

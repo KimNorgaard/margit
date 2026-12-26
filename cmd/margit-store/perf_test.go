@@ -352,7 +352,7 @@ func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(
 	step := func(args ...string) bool {
 		out, err := git(t, dir, args...)
 		if err != nil {
-			t.Errorf("git %v: %v\n%s", args, err, out)
+			t.Errorf("git %s: %v\n%s", args[0], err, out)
 		}
 		return err == nil
 	}
@@ -551,7 +551,7 @@ func timeGit(t *testing.T, dir string, args ...string) (time.Duration, int64) {
 	close(stop)
 	rss := <-peak
 	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
+		t.Fatalf("git %s: %v\n%s", args[0], err, out)
 	}
 	return d, rss
 }

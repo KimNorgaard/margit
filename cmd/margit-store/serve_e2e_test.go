@@ -344,13 +344,56 @@ func TestServeWithoutPathStyle(t *testing.T) {
 	}
 }
 
+// git runs git in dir. Its output has no URL credentials, but args can, so a
+// failure message names only the command.
 func git(t *testing.T, dir string, args ...string) ([]byte, error) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+	for _, v := range os.Environ() {
+		// Traces print the credentials in a URL. Git traces if GIT_CURL_VERBOSE is
+		// set to anything, even 0, so an override can't turn it off.
+		if !strings.HasPrefix(v, "GIT_TRACE") && !strings.HasPrefix(v, "GIT_CURL_VERBOSE=") {
+			cmd.Env = append(cmd.Env, v)
+		}
+	}
+	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
-	return cmd.CombinedOutput()
+	out, err := cmd.CombinedOutput()
+	return []byte(redact(string(out))), err
+}
+
+// TestGitRedacts needs no store. Git repeats an unknown command in its output.
+func TestGitRedacts(t *testing.T) {
+	out, err := git(t, t.TempDir(), "http://ci:secret@localhost/one/app.git")
+	if s := string(out); err == nil || !strings.Contains(s, "http://redacted@localhost/one/app.git") || strings.Contains(s, "secret") {
+		t.Errorf("git: %v, want an error and %d bytes of output with a redacted URL", err, len(out))
+	}
+}
+
+// TestGitDropsTraces needs no store. The server refuses the credentials after git
+// sent them. An inherited proxy must not get the request, and git prefers no_proxy
+// to NO_PROXY.
+func TestGitDropsTraces(t *testing.T) {
+	for k, v := range map[string]string{"GIT_TRACE": "1", "GIT_TRACE_CURL": "1", "GIT_CURL_VERBOSE": "1", "GIT_TRACE_REDACT": "0", "no_proxy": "*"} {
+		t.Setenv(k, v)
+	}
+	sent := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := r.BasicAuth(); ok {
+			sent = true
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	out, err := git(t, t.TempDir(), "ls-remote", strings.Replace(srv.URL, "://", "://ci:secret@", 1)+"/one/app.git")
+	srv.Close()
+	if err == nil || !sent {
+		t.Fatalf("git ls-remote: %v, sent credentials %t, want an error after sending them", err, sent)
+	}
+	if s := string(out); strings.Contains(s, "secret") || strings.Contains(s, "Authorization:") {
+		t.Errorf("git printed the credentials in %d bytes of output", len(out))
+	}
 }
 
 // A service-account token clones and pushes a private repository, and gets
@@ -378,7 +421,7 @@ func TestServeToken(t *testing.T) {
 	work := t.TempDir()
 	for _, args := range [][]string{{"init", "-q"}, {"commit", "-q", "--allow-empty", "-m", "a"}, {"push", "-q", url, "HEAD:refs/heads/main"}, {"clone", "-q", url, "clone"}} {
 		if out, err := git(t, work, args...); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
+			t.Fatalf("git %s: %v\n%s", args[0], err, out)
 		}
 	}
 	checkPusher(t, store, signer, repoID, wal.Actor{Subject: "serviceaccount:ci", TokenID: strings.TrimSpace(id.String())})
@@ -467,7 +510,7 @@ func TestServeWebhooks(t *testing.T) {
 	work := t.TempDir()
 	for _, args := range [][]string{{"init", "-q"}, {"commit", "-q", "--allow-empty", "-m", "a"}, {"push", "-q", url, "HEAD:refs/heads/main"}} {
 		if out, err := git(t, work, args...); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
+			t.Fatalf("git %s: %v\n%s", args[0], err, out)
 		}
 	}
 
@@ -492,7 +535,7 @@ func TestServeWebhooks(t *testing.T) {
 	time.Sleep(time.Second)
 	for _, args := range [][]string{{"commit", "-q", "--allow-empty", "-m", "b"}, {"push", "-q", url, "HEAD:refs/heads/main"}} {
 		if out, err := git(t, work, args...); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
+			t.Fatalf("git %s: %v\n%s", args[0], err, out)
 		}
 	}
 	select {
@@ -615,7 +658,7 @@ func TestServeCompacts(t *testing.T) {
 	for i := range compact.RepackAt {
 		for _, args := range [][]string{{"commit", "-q", "--allow-empty", "-m", fmt.Sprint(i)}, {"push", "-q", url, "HEAD:refs/heads/main"}} {
 			if out, err := git(t, work, args...); err != nil {
-				t.Fatalf("git %v: %v\n%s", args, err, out)
+				t.Fatalf("git %s: %v\n%s", args[0], err, out)
 			}
 		}
 	}
@@ -683,6 +726,10 @@ func TestServeAPI(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		if resp.StatusCode != want {
+			// A response from the token endpoint can hold a token.
+			if path == "/-/api/v1/tokens" {
+				t.Fatalf("%s %s = %d, want %d, with a body of %d bytes", method, path, resp.StatusCode, want, len(b))
+			}
 			t.Fatalf("%s %s = %d, want %d: %s", method, path, resp.StatusCode, want, b)
 		}
 		return b

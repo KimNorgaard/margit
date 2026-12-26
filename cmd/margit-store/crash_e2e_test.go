@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -121,12 +122,28 @@ func (s *crashSeed) url(addr string) string {
 	return "http://ci:" + s.token + "@" + addr + "/acme/widgets.git"
 }
 
-// mustGit runs git in dir and returns its trimmed output.
+// urlCredentials matches the credentials in a URL.
+var urlCredentials = regexp.MustCompile(`://[^@\s]+@`)
+
+// redact returns s without the credentials of the URLs in it.
+func redact(s string) string { return urlCredentials.ReplaceAllString(s, "://redacted@") }
+
+func TestRedact(t *testing.T) {
+	seed := &crashSeed{token: "a.b/c-d_e"}
+	got := redact(fmt.Sprintf("git %v: failed\nfatal: %s", []string{"push", seed.url("127.0.0.1:1"), "x:refs/heads/main"}, seed.url("[::1]:1")))
+	want := "git [push http://redacted@127.0.0.1:1/acme/widgets.git x:refs/heads/main]: failed\nfatal: http://redacted@[::1]:1/acme/widgets.git"
+	if got != want {
+		t.Fatalf("redact = %q, want %q", got, want)
+	}
+}
+
+// mustGit runs git in dir and returns its trimmed output. A failure doesn't
+// print the credentials in a URL.
 func mustGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	out, err := git(t, dir, args...)
 	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
+		t.Fatal(redact(fmt.Sprintf("git %v: %v\n%s", args, err, out)))
 	}
 	return strings.TrimSpace(string(out))
 }
