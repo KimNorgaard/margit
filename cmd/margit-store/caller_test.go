@@ -48,18 +48,24 @@ type reply struct {
 // send returns the reply to req, without following a redirect.
 func send(t *testing.T, srv *httptest.Server, req *http.Request) reply {
 	t.Helper()
+	r, err := trySend(srv, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// trySend is send for a goroutine that can't end the test.
+func trySend(srv *httptest.Server, req *http.Request) (reply, error) {
 	hc := *srv.Client()
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := hc.Do(req)
 	if err != nil {
-		t.Fatal(err)
+		return reply{}, err
 	}
 	defer func() { _ = res.Body.Close() }()
 	b, err := io.ReadAll(res.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return reply{res.StatusCode, res.Header.Get("Location"), res.Header.Get(requestid.Header), res.Cookies(), string(b)}
+	return reply{res.StatusCode, res.Header.Get("Location"), res.Header.Get(requestid.Header), res.Cookies(), string(b)}, err
 }
 
 func newRequest(t *testing.T, method, target string, form url.Values) *http.Request {
@@ -79,7 +85,12 @@ var shownToken = regexp.MustCompile(`<pre>(mgt_[^<]+)</pre>`)
 // storageLogin signs alice in through storage's own login page.
 func storageLogin(t *testing.T, srv *httptest.Server) string {
 	t.Helper()
-	callback := storageCallback(t, srv)
+	return storageToken(t, storageCallback(t, srv))
+}
+
+// storageToken returns the token in the reply to a storage login's callback.
+func storageToken(t *testing.T, callback reply) string {
+	t.Helper()
 	m := shownToken.FindStringSubmatch(callback.body)
 	if m == nil {
 		t.Fatalf("callback: status %d, no token\n%s", callback.status, callback.body)
@@ -91,6 +102,13 @@ func storageLogin(t *testing.T, srv *httptest.Server) string {
 // own login page.
 func storageCallback(t *testing.T, srv *httptest.Server) reply {
 	t.Helper()
+	return send(t, srv, storageCallbackRequest(t, srv))
+}
+
+// storageCallbackRequest starts a storage login, and returns the request that
+// finishes it.
+func storageCallbackRequest(t *testing.T, srv *httptest.Server) *http.Request {
+	t.Helper()
 	login := send(t, srv, newRequest(t, http.MethodGet, srv.URL+"/-/auth/login", nil))
 	loc, err := url.Parse(login.location)
 	if err != nil || login.status != http.StatusFound {
@@ -101,13 +119,18 @@ func storageCallback(t *testing.T, srv *httptest.Server) reply {
 	for _, c := range login.cookies {
 		req.AddCookie(c)
 	}
-	return send(t, srv, req)
+	return req
 }
 
 // cliLogin exchanges an ID token for the CLI, as margit auth login does.
 func cliLogin(t *testing.T, srv *httptest.Server, idp *forgeIdP) string {
 	t.Helper()
-	exchange := cliExchange(t, srv, idp)
+	return cliToken(t, cliExchange(t, srv, idp))
+}
+
+// cliToken returns the token in the reply to a token exchange.
+func cliToken(t *testing.T, exchange reply) string {
+	t.Helper()
 	var got struct {
 		AccessToken string `json:"access_token"`
 	}
@@ -120,11 +143,16 @@ func cliLogin(t *testing.T, srv *httptest.Server, idp *forgeIdP) string {
 // cliExchange returns the reply to the token exchange of alice's CLI login.
 func cliExchange(t *testing.T, srv *httptest.Server, idp *forgeIdP) reply {
 	t.Helper()
-	return send(t, srv, newRequest(t, http.MethodPost, srv.URL+"/-/auth/token", url.Values{
+	return send(t, srv, cliExchangeRequest(t, srv, idp))
+}
+
+func cliExchangeRequest(t *testing.T, srv *httptest.Server, idp *forgeIdP) *http.Request {
+	t.Helper()
+	return newRequest(t, http.MethodPost, srv.URL+"/-/auth/token", url.Values{
 		"grant_type":         {"urn:ietf:params:oauth:grant-type:token-exchange"},
 		"subject_token":      {idp.idToken(t, "cli", "")},
 		"subject_token_type": {"urn:ietf:params:oauth:token-type:id_token"},
-	}))
+	})
 }
 
 // One human gets the same answer through all three sign-ins, and no answer

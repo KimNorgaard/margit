@@ -417,6 +417,8 @@ func TestServeAccountsSignIn(t *testing.T) {
 					t.Errorf("the log names the subject: %s", log.String())
 				}
 
+				// Load exports a missing record, so count them first.
+				records := countKeys(t, archive, "")
 				cur, err := served(t, b).Load(t.Context())
 				if err != nil {
 					t.Fatal(err)
@@ -424,8 +426,8 @@ func TestServeAccountsSignIn(t *testing.T) {
 				if n := len(cur.Directory().GetBindings()); n != tc.bindings {
 					t.Errorf("%d bindings, want %d", n, tc.bindings)
 				}
-				if n := countKeys(t, archive, ""); uint64(n) != cur.Directory().GetGeneration() {
-					t.Errorf("%d archive records of %d generations", n, cur.Directory().GetGeneration())
+				if uint64(records) != cur.Directory().GetGeneration() {
+					t.Errorf("%d archive records of %d generations", records, cur.Directory().GetGeneration())
 				}
 			})
 		}
