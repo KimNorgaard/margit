@@ -148,11 +148,13 @@ func TestDropResponse(t *testing.T) {
 }
 
 func TestDelayReply(t *testing.T) {
-	b, p := setup(t, faultproxy.Rule{Fault: faultproxy.DelayReply(time.Minute)})
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+
+	// The client leaves once the proxy holds the reply, however long that takes.
+	b, p := setup(t, faultproxy.Rule{Fault: faultproxy.DelayReply(time.Minute), Held: cancel})
 	if r := do(ctx, http.MethodPut, p.URL()+"/bkt/k", "v"); r.err == nil {
-		t.Errorf("got %+v, want a timeout", r)
+		t.Errorf("got %+v, want a canceled request", r)
 	}
 	if v, _ := b.stored(); v != "v" {
 		t.Error("DelayReply didn't forward the write")
@@ -160,11 +162,13 @@ func TestDelayReply(t *testing.T) {
 }
 
 func TestDelay(t *testing.T) {
-	b, p := setup(t, faultproxy.Rule{Op: faultproxy.OpPut, Times: 1, Fault: faultproxy.Delay(time.Minute)})
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+
+	// The client leaves once the proxy holds the request, however long that takes.
+	b, p := setup(t, faultproxy.Rule{Op: faultproxy.OpPut, Times: 1, Fault: faultproxy.Delay(time.Minute), Held: cancel})
 	if r := do(ctx, http.MethodPut, p.URL()+"/bkt/k", "v"); r.err == nil {
-		t.Errorf("got %+v, want a timeout", r)
+		t.Errorf("got %+v, want a canceled request", r)
 	}
 	// The proxy logs the request once its handler has given up.
 	deadline := time.Now().Add(5 * time.Second)
