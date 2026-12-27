@@ -1291,7 +1291,8 @@ Both commands work in every provisioning mode, once every pod has accounts on.
 People can register the SSH keys that they sign commits and tags with ([ADR 0104](adr/0104-ssh-commit-signatures.md)).
 Accounts must be on.
 The Storage API then says who signed a commit or a tag ([Spec 13](spec/13-storage-api.md#88-signatures-and-tags)).
-The web UI doesn't show it yet.
+The [web UI](#web-ui) shows it as a label on the commit or tag, with the signer's handle for signed-in visitors if [profiles](#profiles) are on.
+Upgrade storage before `margit-forge`, because the labels need it.
 
 Set it up once for a deployment:
 
@@ -1872,11 +1873,14 @@ Releases don't include it, so build it with `just build`.
   A branch or tag page makes two Storage API calls, a file page or the first page of a history four, and a repository or directory page five.
   The root directory of a repository makes one more if it has a README.
   A commit page makes two, or one for an initial commit.
+  A tag page makes one more if storage can't answer with the signatures.
   An organization page makes one for every 30 repositories.
   Each of these pages makes one more call when the visitor is signed in, which reads two objects from the bucket.
   The [profile page](#profile-page) makes two and reads the forge database.
   A list of pull requests makes four, the session's included, and reads the forge database.
   The [pull request pages](#pull-request-pages) of one pull request make five to eleven, or up to thirteen with the [forms](#pull-request-forms) on, and read it too.
+  A history, commit or tag page with [signed](#signer-keys) commits or tags reads the forge database too, if the visitor is signed in.
+  It waits at most a second and works without an answer.
   Storage sees them all coming from the forge.
   Opening the file page of a directory makes one more.
 - Leave room for 512 MiB of memory and 2 more processes with their threads in each pod.
@@ -2082,7 +2086,8 @@ margit-forge serve ... \
 - Select a claim that users can't edit, because the first person with a name keeps it.
 - A handle proves no identity and grants no access.
 - People see their own handle on the [profile page](#profile-page), and nobody else's.
-  Later, others will see it only beside a collaboration record in a repository they can read.
+  A person who registers a [signer key](#signer-keys) agrees that signed-in visitors see the handle beside the commits and tags signed with it, in every repository they can read.
+  Later, others will also see it beside a collaboration record in a repository they can read.
 
 #### Sign-in with profiles
 

@@ -413,7 +413,7 @@ func (h *handler) getDiff(r *http.Request, c call) (int, any, error) {
 		patch, err := c.patch(ctx, pr.Version)
 		return http.StatusOK, patch, err
 	}
-	cmp, err := c.changes(ctx, pr.Version)
+	cmp, err := c.changes(ctx, pr.Version, c.client.Compare)
 	return http.StatusOK, cmp, err
 }
 

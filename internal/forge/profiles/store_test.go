@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"strings"
@@ -241,6 +242,26 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.require_synch
 	wantLookup(t, db, alice, "kn_netic_dk")
 }
 
+func TestLookupAll(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := assignment{db, newHandles(t, "")}
+	first, second := profiles.DefaultHandle(alice), profiles.DefaultHandle(bob)
+	a.wantAssign(t, alice, nil, first)
+	a.wantAssign(t, bob, nil, second)
+	for name, tt := range map[string]struct {
+		ids  []string
+		want map[string]string
+	}{
+		"both and a missing one": {[]string{alice, bob, "01JF000000000000000000000Z"}, map[string]string{alice: first, bob: second}},
+		"one":                    {[]string{bob}, map[string]string{bob: second}},
+		"none":                   {nil, nil},
+	} {
+		if got, err := profiles.LookupAll(t.Context(), db, tt.ids); err != nil || !maps.Equal(got, tt.want) {
+			t.Errorf("%s: got %v, %v, want %v", name, got, err, tt.want)
+		}
+	}
+}
+
 // An outage must not look like an account without a profile.
 func TestUnavailableIsNotMissing(t *testing.T) {
 	cfg, err := pgx.ParseConfig("host=127.0.0.1 user=margit dbname=margit sslmode=disable")
@@ -256,6 +277,9 @@ func TestUnavailableIsNotMissing(t *testing.T) {
 	}
 	if _, err := profiles.Lookup(t.Context(), db, alice); err == nil || errors.Is(err, profiles.ErrNotFound) {
 		t.Errorf("Lookup: got %v, want an error other than ErrNotFound", err)
+	}
+	if got, err := profiles.LookupAll(t.Context(), db, []string{alice}); err == nil || got != nil {
+		t.Errorf("LookupAll: got %v, %v, want an error", got, err)
 	}
 }
 

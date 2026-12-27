@@ -128,8 +128,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 			return err
 		}
 		if store != nil {
-			auth.AssignProfile = store.assignAtSignIn
-			auth.LookupProfile = store.lookup
+			store.show(auth)
 		}
 		if reviewerSecret != "" {
 			showPulls(auth, store.db)

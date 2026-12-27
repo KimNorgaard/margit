@@ -58,6 +58,11 @@ type storage struct {
 	// refs maps "<org>/<repo>" to the full names of its refs, in byte order.
 	refs map[string][]string
 
+	// tagResults maps a full tag name to its signature's result, and a tag that
+	// isn't there is unsigned. tagsStatus, when set, answers every request for tags.
+	tagResults map[string]storageapiv1.SignatureResult
+	tagsStatus int
+
 	// link, when set, is the Link header of every history and list of refs.
 	link string
 
@@ -132,6 +137,13 @@ func (s *storage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/compare", s.compare)
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/refs", s.listRefs)
+	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/tags", func(w http.ResponseWriter, r *http.Request) {
+		if s.tagsStatus != 0 {
+			s.error(w, s.tagsStatus)
+			return
+		}
+		s.listRefs(w, r)
+	})
 	mux.ServeHTTP(w, r)
 }
 
@@ -161,6 +173,18 @@ func (s *storage) listRefs(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.link != "" {
 		w.Header().Set("Link", s.link)
+	}
+	if strings.HasSuffix(r.URL.Path, "/tags") {
+		tags := storageapiv1.TagList{Tags: []storageapiv1.Tag{}}
+		for _, ref := range list.Refs {
+			result, ok := s.tagResults[string(ref.NameRaw)]
+			if !ok {
+				result.State = storageapiv1.SignatureResultStateNone
+			}
+			tags.Tags = append(tags.Tags, storageapiv1.Tag{Name: ref.Name, NameRaw: ref.NameRaw, Oid: ref.Oid, Signature: result})
+		}
+		s.write(w, tags)
+		return
 	}
 	s.write(w, list)
 }

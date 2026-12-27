@@ -32,7 +32,7 @@ var ErrName = errors.New("client: invalid name")
 // the next page of the commit, ref or merge receipt list it came with.
 var ErrLink = errors.New("client: invalid next link")
 
-// ErrTooLarge reports a response with commits that is over commitsLimit, a list
+// ErrTooLarge reports a response with commits or tags that is over commitsLimit, a list
 // of refs over refsLimit, or a patch over PreviewLimit.
 var ErrTooLarge = errors.New("client: response too large")
 
@@ -584,6 +584,15 @@ func (c *Client) Compare(ctx context.Context, org, repo, base, head string) (*st
 	return cmp, err
 }
 
+// CompareSigned is Compare with the result of checking each commit's signature. A
+// server that is too old for it leaves Commit.Signature nil.
+func (c *Client) CompareSigned(ctx context.Context, org, repo, base, head string) (*storageapiv1.Comparison, error) {
+	params := compareParams(base, head)
+	params.Set("signatures", "true")
+	cmp, _, err := c.getComparison(ctx, org, repo, params)
+	return cmp, err
+}
+
 // CompareForRegistration is Compare for a caller that registers a pull request. It
 // asks for the review marker too, and Review is never nil without an error. A nil
 // Marker means that review is off or has ended. An answer without a well-formed
@@ -824,6 +833,10 @@ type CommitQuery struct {
 
 	// Cursor is the Next of the page before, and "" for the first page.
 	Cursor string
+
+	// Signatures asks for the result of checking each commit's signature. A server
+	// that is too old for it leaves Commit.Signature nil.
+	Signatures bool
 }
 
 // CommitPage is one page of a history, newest first.
@@ -852,12 +865,18 @@ func (c *Client) ListCommits(ctx context.Context, org, repo string, q CommitQuer
 	} else if q.Ref != "" {
 		params.Set("ref", q.Ref)
 	}
+	if q.Signatures {
+		params.Set("signatures", "true")
+	}
 	var list storageapiv1.CommitList
 	h, err := c.getLimited(ctx, endpoint+"?"+params.Encode(), commitsLimit, &list)
 	if err != nil {
 		return nil, err
 	}
 	params.Del("ref") // The cursor replaces it.
+	if len(list.Commits) > 0 && list.Commits[0].Signature == nil {
+		params.Del("signatures") // An older server leaves it out of its link.
+	}
 	next, err := nextCursor(h, endpoint, params)
 	if err != nil {
 		return nil, err
@@ -920,6 +939,17 @@ func (c *Client) ListRefs(ctx context.Context, org, repo string, q RefQuery) (*R
 	if err != nil {
 		return nil, err
 	}
+	var list storageapiv1.RefList
+	next, err := c.listNamed(ctx, endpoint, q, refsLimit, &list)
+	if err != nil {
+		return nil, err
+	}
+	return &RefPage{Refs: list.Refs, Next: next}, nil
+}
+
+// listNamed reads one page of refs or tags into out, and returns the cursor of
+// the next one. out is a response of at most limit bytes.
+func (c *Client) listNamed(ctx context.Context, endpoint string, q RefQuery, limit int64, out any) (string, error) {
 	params := url.Values{limitParam: {strconv.Itoa(refsPerPage)}}
 	if q.Prefix != "" {
 		params.Set("prefix", q.Prefix)
@@ -927,19 +957,40 @@ func (c *Client) ListRefs(ctx context.Context, org, repo string, q RefQuery) (*R
 	if q.Cursor != "" {
 		params.Set("cursor", q.Cursor)
 	}
-	var list storageapiv1.RefList
-	h, err := c.getLimited(ctx, endpoint+"?"+params.Encode(), refsLimit, &list)
+	h, err := c.getLimited(ctx, endpoint+"?"+params.Encode(), limit, out)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	next, err := nextCursor(h, endpoint, params)
-	if err != nil {
-		return nil, err
-	}
-	return &RefPage{Refs: list.Refs, Next: next}, nil
+	return nextCursor(h, endpoint, params)
 }
 
-// GetCommit reads the commit with the full object ID oid.
+// TagPage is one page of tags, in byte order of their names.
+type TagPage struct {
+	Tags []storageapiv1.Tag
+
+	// Next is the cursor of the next page, and "" on the last one.
+	Next string
+}
+
+// ListTags reads the page of tags that q selects, with the result of checking
+// each tag's signature. Prefix is that of the full name, as in ListRefs.
+func (c *Client) ListTags(ctx context.Context, org, repo string, q RefQuery) (*TagPage, error) {
+	endpoint, err := repoPath(org, repo, "/tags")
+	if err != nil {
+		return nil, err
+	}
+
+	// A tagger's name can have any length, so refsLimit doesn't fit.
+	var list storageapiv1.TagList
+	next, err := c.listNamed(ctx, endpoint, q, commitsLimit, &list)
+	if err != nil {
+		return nil, err
+	}
+	return &TagPage{Tags: list.Tags, Next: next}, nil
+}
+
+// GetCommit reads the commit with the full object ID oid, with the result of
+// checking its signature. A server that is too old for it leaves Signature nil.
 func (c *Client) GetCommit(ctx context.Context, org, repo, oid string) (*storageapiv1.Commit, error) {
 	id, err := segment(oid)
 	if err != nil {
@@ -950,7 +1001,7 @@ func (c *Client) GetCommit(ctx context.Context, org, repo, oid string) (*storage
 		return nil, err
 	}
 	var commit storageapiv1.Commit
-	if _, err := c.getLimited(ctx, p, commitsLimit, &commit); err != nil {
+	if _, err := c.getLimited(ctx, p+"?signatures=true", commitsLimit, &commit); err != nil {
 		return nil, err
 	}
 	return &commit, nil

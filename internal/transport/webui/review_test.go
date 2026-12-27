@@ -21,13 +21,18 @@ func reviewPod(t *testing.T, got *webui.Review, err *error) (*authEnv, *pullStor
 	t.Helper()
 	e, s, b, last := newAuthEnv(t), newPullStore(), browser{}, &webui.DiffRequest{}
 	s.details.VersionID = versionID
-	e.auth.ReadReview = func(_ context.Context, _ *client.Client, r webui.DiffRequest) (webui.Review, error) {
+	read := readReview(got, err)
+	e.auth.ReadReview = func(ctx context.Context, c *client.Client, r webui.DiffRequest) (webui.Review, error) {
 		*last = r
-		return *got, *err
+		return read(ctx, c, r)
 	}
 	pod := e.pullPod(s)
 	e.signIn(t, b)
 	return e, s, pod, b, last
+}
+
+func readReview(got *webui.Review, err *error) func(context.Context, *client.Client, webui.DiffRequest) (webui.Review, error) {
+	return func(context.Context, *client.Client, webui.DiffRequest) (webui.Review, error) { return *got, *err }
 }
 
 func newReview() *webui.Review {
