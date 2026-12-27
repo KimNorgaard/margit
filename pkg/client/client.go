@@ -114,6 +114,8 @@ type Client struct {
 //   - log or export the operation ID in the URL of a merge receipt request. It is the
 //     last path segment of GetMergeReceipt, and the cursor in the query of
 //     ListMergeReceipts and in the Link header of its answer.
+//   - log or export the body of a merge, cancellation, receipt or merge ticket request,
+//     or of its answer. These hold the merge binding and the ticket.
 //   - send the POST of an account change, a registration, a merge or a cancellation
 //     more than once, whatever the answer or the error. The client would see only the
 //     last answer. That can be a refusal, although the first request can still commit,
