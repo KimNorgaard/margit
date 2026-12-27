@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -29,6 +30,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -64,6 +66,10 @@ func (p *sessionPerson) Accepts(context.Context, string, time.Time) (string, boo
 }
 
 func (*sessionPerson) Active(_ context.Context, ids []string) ([]string, error) { return ids, nil }
+
+func (*sessionPerson) CountApprovals(context.Context, reviewindex.MergeReview) (int, error) {
+	return 0, errors.New("no session route counts approvals")
+}
 
 func (p *sessionPerson) Check(ctx context.Context, sub authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
 	if p.denied {

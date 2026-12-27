@@ -44,7 +44,8 @@ func TestRoutesWrapped(t *testing.T) {
 			t.Errorf("%q: pattern needs a method and a path under /-/api/v1/", rt.pattern)
 			continue
 		}
-		if rt.serve == nil || rt.act == 0 || rt.kind == 0 || rt.caller == 0 {
+		// Without a principal there is no action to check.
+		if rt.serve == nil || (rt.act == 0) != (rt.caller == forgeOnly) || rt.kind == 0 || rt.caller == 0 {
 			t.Errorf("%q: missing handler, action, kind or caller", rt.pattern)
 			continue
 		}
@@ -53,8 +54,8 @@ func TestRoutesWrapped(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader("{}")))
 		switch {
-		case rt.caller == signedIn:
-			// An anonymous caller is refused before any lookup or check.
+		case rt.caller == signedIn, rt.caller == forgeOnly:
+			// A caller without credentials is refused before any lookup or check.
 			if w.Code != http.StatusUnauthorized || len(checked) != 0 {
 				t.Errorf("%q: status %d, checks %v, want 401 before any check", rt.pattern, w.Code, checked)
 			}
@@ -117,8 +118,9 @@ func TestPathsNotLogged(t *testing.T) {
 			got := send(method, fill.Replace(path))
 			check(fmt.Sprintf("%q", rt.pattern), got)
 
-			// A list checks each item and denies none here, because it is empty.
-			if name != "fails" && (name != "denied" || rt.kind != perItem) && !strings.Contains(got, "subject=alice token_id=T1") {
+			// A list checks each item and denies none here, because it is empty. A
+			// forgeOnly route never learns who sent a token.
+			if name != "fails" && rt.caller != forgeOnly && (name != "denied" || rt.kind != perItem) && !strings.Contains(got, "subject=alice token_id=T1") {
 				t.Errorf("%s: %q: log %q, want the subject and token ID", name, rt.pattern, got)
 			}
 		}

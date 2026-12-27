@@ -232,6 +232,7 @@ Pods send webhooks for pushes when `-webhooks` is set.
 
 - The pod that commits a push tries to deliver its events at once.
   This can never delay or fail the push.
+  A merge through the Storage API waits for the next sweep.
 - The holder of `events/lease` sweeps all repositories every 10 seconds and delivers what is missing, so delivery doesn't depend on the first attempt.
 - A cursor per repository records what each webhook has accepted, and its values only rise.
   Delivery is therefore at least once and in order per webhook and repository, and each event has a stable ID for dropping duplicates.
@@ -548,7 +549,7 @@ Its log names the kind of failure without the text of the store's error.
 `internal/authn/forgeclient` verifies the credential that a forge will send with review requests ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
 
 - `serve` reads the clients from `-forge-clients-file`, with digests of their secrets and the IDs of the repositories each may act on.
-  Only the routes that read and write registrations take the credential.
+  The registration, merge and cancellation routes require the credential.
   Without the file it refuses every request that passed the caller's own checks.
 - A pod refuses to start if a client's secret is also a session secret, a reviewer secret or the OIDC client secret.
 - The credential has its own header and is never an access token.
@@ -721,7 +722,9 @@ The code that decides works as follows.
 - An unknown outcome ends the request, and the caller sends the same one again.
 
 `internal/usecases/decide` also merges a version and cancels a merge ([Spec 5](spec/05-wal.md#371-who-may-merge)).
-Nothing calls either yet, and no route takes them.
+The Storage API has a route for each, `merge` and `cancelMerge` in `internal/transport/storageapi/merge.go`.
+The route for a cancellation is the only one whose entry in the route table takes no principal.
+`admitForge` checks the forge credential there instead, and refuses any `Authorization` header.
 
 - `Merger.Merge` needs a person with `Write` and a forge client that may act on the repository.
   `Decider.CancelMerge` needs only the forge client, and its errors hold no client ID and no value of the binding.
@@ -935,7 +938,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
   It commits with the change, so the record can't diverge from it.
 - The entry that cancels a merge names the forge client, as `forge:<client-id>`, and no token or account ([ADR 0101](adr/0101-forge-cancellation-actor.md)).
   WAL read shows only `forge`, because any signed-in reader of the repository can read the log.
-  `Decider.CancelMerge` in `internal/usecases/decide` writes it, and no route calls that yet.
+  `Decider.CancelMerge` in `internal/usecases/decide` writes it.
 - A host action, such as issuing a token or creating an organization, is a signed event under `audit/`.
   The event is written before the action, and a failed write stops the action.
   Publishing a pod's new signing key is the exception, because its event is signed with that key.
@@ -955,7 +958,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
 | API | Covers |
 |---|---|
 | Smart HTTP | Clone, fetch, push |
-| Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, approvals and withdrawals, WAL read, audit log, tokens, verify, usage |
+| Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, approvals and withdrawals, merges and their cancellations, WAL read, audit log, tokens, verify, usage |
 | Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions, checking their write access and finding active accounts for them, for the forge only and off by default |
 
 All run on the same listener.

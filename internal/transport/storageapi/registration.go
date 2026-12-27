@@ -2,8 +2,10 @@ package storageapi
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/usecases/register"
@@ -24,33 +26,31 @@ const (
 	reviewUnavailable = "review is unavailable in this repository, or not under this marker"
 )
 
-var errNoForgeClients = errors.New("forge clients are not configured")
+var errNoForgeClients = fmt.Errorf("%w: forge clients are not configured", authn.ErrUnauthenticated)
 
 // forgeClients verifies the credential that a forge sends for itself.
 type forgeClients interface {
 	// Authenticate returns the ID of the client whose credential is in h, if the
 	// client may act on the repository with ID repoID. Its errors hold nothing
-	// from h.
+	// from h, and wrap authn.ErrUnauthenticated only if the credential isn't valid.
 	Authenticate(h http.Header, repoID string) (string, error)
 }
 
 // fromForge checks that r has its access token as a Bearer token, and the credential
-// of a forge that may act on the repository. It answers the request and returns false
-// when the request may not go on.
+// of a forge that may act on the repository, and records the client in c. It answers
+// the request and returns false when the request may not go on.
 func (h *handler) fromForge(w http.ResponseWriter, r *http.Request, c *call) bool {
 	if !bearer(r) {
 		h.unauthorized(w, r)
 		return false
 	}
-	err := errNoForgeClients
-	if h.ForgeClients != nil {
-		_, err = h.ForgeClients.Authenticate(r.Header, c.repoID)
-	}
+	client, err := h.forgeClient(r, c.repoID)
 	if err != nil {
 		h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
 		h.errorCode(w, r, http.StatusForbidden, invalidForgeClient, "invalid client credentials")
 		return false
 	}
+	c.forgeClient = client
 	return true
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
@@ -67,6 +68,11 @@ func (s *states) Active(_ context.Context, ids []string) ([]string, error) {
 		}
 	}
 	return active, nil
+}
+
+// CountApprovals counts every approval, as if all accounts were active.
+func (s *states) CountApprovals(_ context.Context, review reviewindex.MergeReview) (int, error) {
+	return len(review.Approvals), s.err
 }
 
 type activeEnv struct {
