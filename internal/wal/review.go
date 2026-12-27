@@ -227,9 +227,8 @@ type reviewBatch struct {
 }
 
 // reviewReads is a Getter for review nodes that keeps those it reads from g, up
-// to maxReviewReads. It serves all attempts of one push or registration, or one
-// attempt, and nothing else shares it. Node keys are never reused, so kept bytes can't be
-// stale.
+// to maxReviewReads. It serves all attempts of one request, or one attempt, and
+// nothing else shares it. Node keys are never reused, so kept bytes can't be stale.
 //
 // It checks only that a body has the size the store reports. reviewindex checks
 // the bytes of every Get against the reference and key range that led to them,
@@ -347,9 +346,8 @@ func (r *reviewReads) drop() {
 }
 
 // ReviewReads reads review nodes for one registration, approval or withdrawal, from
-// its checks to its commit, and again if the caller of a registration retries. Every
-// Get has its own timeout, and nodes are kept as for a push. It must not outlive the
-// request.
+// its checks to its commit, and again if the caller retries. Every Get has its own
+// timeout, and nodes are kept as for a push. It must not outlive the request.
 type ReviewReads struct{ reviewReads }
 
 // ReviewReads returns a ReviewReads that has read nothing yet.

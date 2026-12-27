@@ -642,9 +642,18 @@ func TestApproveReadsOnce(t *testing.T) {
 		w.guard.g = gets
 		reads := w.ReviewReads()
 		reads.size = maxReviewReads
+
+		// The caller looks for the receipt first.
+		key, err := reviewindex.AccountOperationKey(bob, approveID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := reads.Lookup(t.Context(), reviewRepo, snap.Manifest, key); err != nil || found {
+			t.Fatalf("Lookup = %v, %v, want no receipt", found, err)
+		}
 		request := approval(approveID, 0)
 		request.SourceOid = commits[0]
-		got, err := w.approve(t.Context(), reviewer, reviewRepo, snap, podMarker, request, commits, reads)
+		got, err := w.ApproveWithReads(t.Context(), reviewer, reviewRepo, snap, podMarker, request, commits, reads)
 		if err != nil {
 			t.Fatal(err)
 		}

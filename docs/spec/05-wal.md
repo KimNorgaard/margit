@@ -310,7 +310,7 @@ An `Approve` or a `Withdraw` entry holds the decision, and the same compare-and-
 The receipt names the entry's key, so the writer picks that key before it builds the index.
 Neither entry carries a pack or changes a ref, the default branch or the visibility.
 
-A request names the marker, an operation ID, the pull request ID and the version ID.
+A request names the repository ID, the marker, an operation ID, the pull request ID and the version ID.
 An approval also names both refs, both tips, the merge base and the latest withdrawal, or that there is none.
 A withdrawal also names the reviewer whose approval it withdraws.
 
@@ -345,7 +345,40 @@ Both replace the same manifest version then, so only one of them commits.
 After a withdrawal, a replay of a committed approval gets its receipt, and the approval stays withdrawn.
 A delayed approval that never committed is refused, because it doesn't name the withdrawal.
 
-The routes that take these requests, who may send them, and how often a lost compare-and-swap is tried again are not specified yet.
+#### 3.5.1. Who may decide
+
+An approval lets a change through a rule that asks for a second person, so the writer has to know which person sent it.
+A withdrawal can block a merge, so nobody may withdraw another person's approval without administering the repository ([ADR 0086](../adr/0086-approval-attestations.md#withdrawal-replay-and-races)).
+
+- A writer MUST refuse an approval or a withdrawal that names another repository ID than its own, or whose caller has no human account.
+- It MUST refuse an approval if the ID of the caller's token isn't a ULID, because the approval records the time in that ID as the issue time of the credential.
+- It MUST refuse an approval unless the caller may write to the repository.
+- It MUST refuse a withdrawal of the caller's own approval unless the caller may write to the repository, and of anyone else's unless the caller may administer it.
+
+The rules apply to a retry too, so a person who lost access gets no receipt.
+
+#### 3.5.2. Attempts
+
+The proposed commits of an approval come from Git, which can run for most of a minute.
+As for a registration (Section 3.4.2), the repository and the caller's access can change meanwhile.
+
+The writer MUST check the caller's account and access in every attempt, first before it reads the manifest and again after Git has run, and MUST end the request if the check fails or finds another account, subject or token than the request started with.
+The writer then reads the index for the rules of [Spec 4, Data formats](04-formats.md), section 3.5.13, and commits.
+Access that is lost during these last steps doesn't stop the attempt.
+
+Unless the index holds a receipt under the operation ID, both branches MUST be at the commits that an approval names, in the manifest that the compare-and-swap replaces.
+This keeps Git from running on commits that the repository may lack.
+It doesn't replace the comparison with the registration or the check for a stale version, because a branch can move away and back.
+A receipt needs neither branch and no Git, so a retry gets its answer after the branches have moved or are gone.
+
+After a lost compare-and-swap, the writer starts again with the newer manifest and lists the proposed commits again.
+All attempts share the review nodes they read ([Spec 4, Data formats](04-formats.md), section 3.5.6).
+It MUST NOT retry a decision more than 5 times, and MUST NOT start a retry once 10 seconds have passed since the request's first attempt began.
+It MUST stop an attempt whose authorization, manifest read and Git commands aren't done 60 seconds after it began.
+An authorization that arrives at the 60 seconds or later doesn't count, even if it allows the request.
+The rest of the attempt has its own limits (Section 4).
+
+The routes that take these requests are not specified yet.
 
 ## 4. Time bounds
 

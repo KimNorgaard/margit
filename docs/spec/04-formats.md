@@ -508,7 +508,7 @@ With at most 9 levels and 16 KiB for each node, they take at most 125 MiB, and l
 A registration MAY keep the nodes of its own lookups for its commit in the same way and under the same limit.
 Past the 16 MiB, it holds at most 1 MiB more, the nodes that its lookups read first, until its commit has prepared the change.
 The commit changes at most two of these paths, and 1 MiB has room for at least seven.
-An approval and a withdrawal keep the nodes of their lookups in the same way.
+An approval and a withdrawal keep the nodes of their lookups in the same way, from the first lookup of the receipt to the last attempt.
 An approval can read 1,000 paths to introducer records, so the writer first looks up the operation record and the approval record.
 Their paths are the ones that the commit changes, so an attempt reads each node on them once, even if the 16 MiB are full.
 Nodes past both limits aren't kept, and the commit reads those it needs from the store again.
@@ -1035,7 +1035,8 @@ A reviewer may approve the same version again, and the new record replaces the o
 
 These rules don't cover the caller's account and access, the marker, whether the index is current, or a retry of an earlier request.
 [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, says when the writer checks the marker, the index and a retry.
-Who may send an approval or a withdrawal, and how a merge counts approvals, are not specified yet.
+Section 3.5.1 there says who may send an approval or a withdrawal.
+How a merge counts approvals is not specified yet.
 
 ### 3.6. Ref policy
 

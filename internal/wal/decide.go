@@ -54,11 +54,13 @@ type ReviewReceipt struct {
 // request on a newer snapshot can find its receipt. Any other error means that
 // this call committed nothing.
 func (w *Writer) Approve(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, marker string, r *margitv1.Approve, commits []string) (ReviewReceipt, error) { //nolint:revive // argument-limit: as RegisterPullRequest, with the marker for the digest and the commits.
-	return w.approve(ctx, a, repoID, snap, marker, r, commits, w.ReviewReads())
+	return w.ApproveWithReads(ctx, a, repoID, snap, marker, r, commits, w.ReviewReads())
 }
 
-// approve is Approve with reads, which have read nothing yet.
-func (w *Writer) approve(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, marker string, r *margitv1.Approve, commits []string, reads *ReviewReads) (ReviewReceipt, error) { //nolint:revive // argument-limit: as Approve.
+// ApproveWithReads is Approve for a caller that looks up the receipt itself or calls
+// it again after ErrConflict. reads are those of all its lookups and calls for this
+// request, so that a kept node is not read again.
+func (w *Writer) ApproveWithReads(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, marker string, r *margitv1.Approve, commits []string, reads *ReviewReads) (ReviewReceipt, error) { //nolint:revive // argument-limit: as Approve.
 	r = proto.CloneOf(r)
 	r.RequestDigest = reviewdigest.Approve(reviewdigest.Approval{
 		OperationID: r.GetOperationId(), Marker: marker, RepoID: repoID,
@@ -97,6 +99,11 @@ func (w *Writer) approve(ctx context.Context, a Actor, repoID string, snap manif
 // version that isn't registered gives ErrNotRegistered, because a withdrawal of it
 // would refuse the reviewer's first approval once it is.
 func (w *Writer) Withdraw(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, marker string, r *margitv1.Withdraw) (ReviewReceipt, error) { //nolint:revive // argument-limit: as Approve.
+	return w.WithdrawWithReads(ctx, a, repoID, snap, marker, r, w.ReviewReads())
+}
+
+// WithdrawWithReads is Withdraw with reads as in ApproveWithReads.
+func (w *Writer) WithdrawWithReads(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, marker string, r *margitv1.Withdraw, reads *ReviewReads) (ReviewReceipt, error) { //nolint:revive // argument-limit: as Approve.
 	r = proto.CloneOf(r)
 	r.RequestDigest = reviewdigest.Withdraw(reviewdigest.Withdrawal{
 		OperationID: r.GetOperationId(), Marker: marker, RepoID: repoID,
@@ -105,7 +112,6 @@ func (w *Writer) Withdraw(ctx context.Context, a Actor, repoID string, snap mani
 		ReviewerAccountID: r.GetReviewerAccountId(),
 	})
 	r.Withdrawal = &margitv1.ReviewWithdrawal{WithdrawerAccountId: a.AccountID, WithdrawerSubject: a.Subject}
-	reads := w.ReviewReads()
 	registered := func(ctx context.Context) error {
 		return checkRegistered(ctx, reads, repoID, snap.Manifest, r.GetPullRequestId(), r.GetVersionId())
 	}
