@@ -497,6 +497,45 @@ func TestRegisterRetryStaleToken(t *testing.T) {
 	}
 }
 
+// TestRegisterRetryOtherAccount loses the reply to a stored result and sends its handle
+// as another account, first with a stale form token and then with one of that account's
+// own session. Only the first account gets the result.
+func TestRegisterRetryOtherAccount(t *testing.T) {
+	for kind, f := range registerForms {
+		t.Run(kind, func(t *testing.T) {
+			e := newRegisterEnv(t)
+			form := e.load(t, f)
+			e.registers.after = errors.New("reply lost")
+			lost := f.again(t, e.submit(t, f, form, http.StatusServiceUnavailable), form)
+			e.registers.after = nil
+			if e.registers.stored() != 1 || e.registers.accepted != 1 {
+				t.Fatalf("%d results of %d posts before the retry, want 1 of 1", e.registers.stored(), e.registers.accepted)
+			}
+
+			first := maps.Clone(e.b)
+			e.signIn(t, e.b)
+			e.store.caller = callerAnswer("human", profileSubject, otherAccount)
+			own := maps.Clone(lost)
+			own.Set("csrf", e.load(t, f).Get("csrf"))
+			for name, retry := range map[string]url.Values{"stale token": lost, "own token": own} {
+				body := e.submit(t, f, retry, http.StatusForbidden)
+				contains(t, body, "belongs to another account", f.nothing, "An earlier attempt may have")
+				f.gone(t, body, lost)
+				if e.registers.stored() != 1 || e.registers.accepted != 1 {
+					t.Errorf("%s: %d results of %d posts, want 1 of 1", name, e.registers.stored(), e.registers.accepted)
+				}
+			}
+
+			e.b = first
+			e.store.caller = callerAnswer("human", profileSubject, profileAccount)
+			e.submit(t, f, lost, http.StatusSeeOther)
+			if e.registers.stored() != 1 || e.registers.accepted != 2 {
+				t.Errorf("%d results of %d posts, want 1 of 2", e.registers.stored(), e.registers.accepted)
+			}
+		})
+	}
+}
+
 // Another login of the account keeps the handle, because only the first login can
 // finish the registration and a new key could make a second one.
 func TestRegisterOtherLogin(t *testing.T) {
