@@ -23,7 +23,9 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/KimNorgaard/margit/internal/accounts"
+	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/forge/collabdb"
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
@@ -33,13 +35,14 @@ import (
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
 // The tests in this file run the routes of the forge that open and refresh a pull
-// request, on PostgreSQL, against the real routes and WAL of storage
-// (docs/adr/0102-registration-manifest-cap.md). They are here because no package
-// below internal/transport may import storage's routes.
+// request, and its merges, on PostgreSQL, against the real routes and WAL of storage
+// (docs/adr/0102-registration-manifest-cap.md, docs/adr/0092-browser-merge.md). They
+// are here because no package below internal/transport may import storage's routes.
 
 const (
 	forgePulls = pulls.PathPrefix + "repos/acme/app/pulls"
@@ -109,7 +112,8 @@ type forgeEnv struct {
 // transport between the two.
 type forgePod struct {
 	handler http.Handler
-	storage string // host and port
+	client  *client.Client // without a token
+	storage string         // host and port
 
 	// sends has the body of each request to register, and answers has the status and
 	// the error code of each answer to one.
@@ -198,8 +202,8 @@ func (f *forgeEnv) pod(change func(*storageapi.Config)) *forgePod {
 	p := &forgePod{storage: strings.TrimPrefix(e.srv.URL, "http://")}
 
 	// The client sends credentials only to an https URL.
-	c := client.New("https://git.example", nil, &http.Client{Transport: p})
-	p.handler = pulls.NewHandler(f.db, c, secret(4), forgeCredential, forgeKey, slog.New(slog.DiscardHandler))
+	p.client = client.New("https://git.example", nil, &http.Client{Transport: p})
+	p.handler = pulls.NewHandler(f.db, p.client, secret(4), forgeCredential, forgeKey, slog.New(slog.DiscardHandler))
 	return p
 }
 
@@ -747,4 +751,105 @@ func TestForgeRegistrationRefusedBeforeHeld(t *testing.T) {
 			})
 		})
 	}
+}
+
+// carol opens a pull request with bob's commit, into a branch that needs one approval.
+// Storage refuses the merge that the forge reserved for carol, and recovery cancels it
+// after its deadline. Once alice has approved, the next merge commits. The forge loses
+// that receipt, and recovery on another pod gets it with only the row and the forge
+// credential.
+//
+// NewHandler doesn't serve the merge route, so this takes the steps after its preflight
+// with the functions that the route calls.
+func TestForgeMerge(t *testing.T) {
+	db := newForgeDatabase(t)
+	m := newMergeEnv(t)
+	m.setPolicy(&margitv1.RefPolicyRule{RequiredApprovals: 1})
+	f := &forgeEnv{registrationEnv: m.registrationEnv, db: db}
+	enforcing := func(c *storageapi.Config) { c.Admit, c.Refs = policy.New(builtin.New()), policy.RefChecker{} }
+	p := f.pod(enforcing)
+
+	w := forgeWrite{
+		forgePulls, `{"title":"Add search","source_ref":"refs/heads/proposal","target_ref":"` + releaseRef + `"}`,
+		pulls.WriteIntent(forgeKey, carolID, f.repoID),
+	}
+	pr := w.want(t, p, "open", http.StatusCreated)
+	state := func(name, want string) {
+		t.Helper()
+		if got, err := pulls.Get(t.Context(), db, f.repoID, pr.ID); err != nil || got.State != want || !got.Registered {
+			t.Fatalf("%s: got %+v, %v, want the registered pull request %s", name, got, err, want)
+		}
+	}
+	m.unchanged("merge route", func() {
+		w.path, w.body = forgePulls+"/"+pr.ID+"/merge", `{"version_id":"`+pr.Version.ID+`"}`
+		w.want(t, p, "merge-1", http.StatusNotFound)
+	})
+	state("merge route", "open")
+
+	reserve := func(key string) pulls.MergeOperation {
+		t.Helper()
+		op, err := pulls.ReserveMerge(t.Context(), db, pulls.MergeRequest{
+			Version: pulls.VersionRef{RepositoryID: f.repoID, PullRequestID: pr.ID, VersionID: pr.Version.ID},
+			Actor:   pulls.Actor{AccountID: carolID, Subject: carol}, IdempotencyKey: key, Org: "acme", Repo: "app", ForgeClientID: "forge",
+		})
+		if err != nil || op.State != "pending" {
+			t.Fatalf("reserve %s: got %+v, %v", key, op, err)
+		}
+		return op
+	}
+	submit := func(op pulls.MergeOperation) (*storageapiv1.MergeReceipt, error) {
+		return p.client.WithToken(carolToken).SubmitMerge(t.Context(), "acme", "app", forgeCredential, op.Binding)
+	}
+	recoverOn := func(p *forgePod, op pulls.MergeOperation) error {
+		return pulls.RecoverMerge(t.Context(), db, p.client, forgeCredential, op)
+	}
+
+	refused := reserve("merge-1")
+	m.unchanged("without an approval", func() {
+		_, err := submit(refused)
+		checkClientRefusal(t, "without an approval", err, client.CodeMergeRefused)
+		if e, ok := errors.AsType[*client.Error](recoverOn(p, refused)); !ok || e.Code != client.CodeReceiptNotFound {
+			t.Errorf("recovery before the deadline: got %v, want no receipt", e)
+		}
+	})
+	state("without an approval", "merging")
+	if _, err := db.ExecContext(t.Context(), `UPDATE margit_collaboration.merge_operations SET deadline = now() - interval '1 second'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverOn(p, refused); err != nil {
+		t.Fatalf("recovery after the deadline: %v", err)
+	}
+	state("after the cancellation", "open")
+
+	approval := m.approval(1, 0)
+	if r := sendJSON(f.registering(nil), registerPath+"/"+pr.ID+"/versions/"+pr.Version.ID+"/approvals", "alice", approval); r.status != http.StatusOK {
+		t.Fatalf("approve: status %d: %s", r.status, r.body)
+	}
+	m.unchanged("canceled merge after the approval", func() {
+		if got, err := submit(refused); err != nil || got.Outcome != outcomeCanceled {
+			t.Errorf("canceled merge after the approval: got %+v, %v, want its cancellation", got, err)
+		}
+	})
+	if got := m.release(); got != m.target {
+		t.Errorf("the target is at %s before the merge, want %s", got, m.target)
+	}
+
+	op := reserve("merge-2")
+	if got, err := submit(op); err != nil || got.Outcome != storageapiv1.Committed {
+		t.Fatalf("merge: got %+v, %v, want a commit", got, err)
+	}
+	if got := m.release(); got != m.source {
+		t.Errorf("the target is at %s after the merge, want %s", got, m.source)
+	}
+	entry := lastEntry(t, f.s, f.repoID)
+	if entry.GetPush().GetMerge().GetOperationId() != op.Binding.OperationId || entry.GetActor() != carol || entry.GetActorAccountId() != carolID {
+		t.Errorf("entry %v, want the merge %s by carol", entry, op.Binding.OperationId)
+	}
+	state("lost receipt", "merging")
+	m.unchanged("recovery", func() {
+		if err := recoverOn(f.pod(enforcing), op); err != nil {
+			t.Errorf("recovery of the lost receipt: %v", err)
+		}
+	})
+	state("recovery", "merged")
 }
