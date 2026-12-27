@@ -142,6 +142,15 @@ func (h *reviewHost) confirmed(callback reply) (*http.Cookie, *margitv1.ReviewCo
 	return c, rc
 }
 
+// approvalFields returns the hidden fields on an approval page.
+func approvalFields(page reply) url.Values {
+	form := url.Values{}
+	for _, m := range hiddenInput.FindAllStringSubmatch(page.body, -1) {
+		form.Add(m[1], html.UnescapeString(m[2]))
+	}
+	return form
+}
+
 // submit posts form to srv as a browser does from the page.
 func (h *reviewHost) submit(srv *httptest.Server, c *http.Cookie, form url.Values) reply {
 	h.t.Helper()
@@ -192,10 +201,7 @@ func TestReviewApproval(t *testing.T) {
 
 	page := h.get(first.URL+got.location, c)
 	body := html.UnescapeString(page.body)
-	form := url.Values{}
-	for _, m := range hiddenInput.FindAllStringSubmatch(page.body, -1) {
-		form.Add(m[1], html.UnescapeString(m[2]))
-	}
+	form := approvalFields(page)
 	want := url.Values{
 		"form_token": {rc.GetFormToken()}, "operation_id": {rc.GetOperationId()}, "account_id": {account}, "marker": {sessionMarker},
 		"repository_id": {h.repo}, "pull_request_id": {"01ARYZ6S41TSV4RRFFQ69G5FA1"}, "version_id": {"01ARYZ6S41TSV4RRFFQ69G5FA2"},

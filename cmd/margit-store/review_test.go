@@ -244,7 +244,13 @@ func replyCookie(r reply, name string) *http.Cookie {
 // which can be another pod.
 func (p *registerPod) signInToApprove(srv *httptest.Server) reply {
 	p.t.Helper()
-	start := p.get(p.approveURL())
+	return p.followApproval(p.approveURL(), srv)
+}
+
+// followApproval is signInToApprove for the link target.
+func (p *registerPod) followApproval(target string, srv *httptest.Server) reply {
+	p.t.Helper()
+	start := p.get(target)
 	login := replyCookie(start, loginCookie)
 	to, err := url.Parse(start.location)
 	if err != nil || start.status != http.StatusFound || login == nil || !strings.HasPrefix(start.location, p.idp.URL+"/auth?") {

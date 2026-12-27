@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"html"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -19,14 +20,22 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+	"google.golang.org/protobuf/proto"
 
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/forge/collabdb"
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/webui"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
+
+// storageOrigin is the -public-url of every pod. The forge links to it, and sends its own
+// requests to the pod's address.
+const storageOrigin = "https://git.example.com"
 
 // newForgeDatabase creates a database with the collaboration schema on the server
 // that MARGIT_TEST_POSTGRES_DSN names, and drops it after the test.
@@ -95,14 +104,15 @@ func (rt *registerTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 }
 
 // registeringForge returns a forge pod whose web UI has the forms to open and refresh
-// on db. The import rules keep the wiring of cmd/margit-forge out of reach, so this has
-// the parts of it that the forms need.
+// on db, and the link to approve. The import rules keep the wiring of cmd/margit-forge
+// out of reach, so this has the parts of it that they need.
 func registeringForge(t *testing.T, p *registerPod, db *sql.DB, csrfKey [32]byte) (http.Handler, *registerTransport) {
 	t.Helper()
 	rt := &registerTransport{next: p.srv.Client().Transport}
 	hc, credential := &http.Client{Transport: rt}, "forge:"+forgeSecret(7)
 	auth := forgeAuth(t, p.idp)
 	auth.CSRFKey, auth.Sessions = csrfKey, client.NewSessions(p.srv.URL, forgeSecret(1), hc)
+	auth.StorageOrigin = storageOrigin
 
 	// The page of the list has the form to open, whatever it lists.
 	auth.ListPulls = func(context.Context, *client.Client, string, string, string) ([]webui.PullRequest, string, error) {
@@ -115,8 +125,9 @@ func registeringForge(t *testing.T, p *registerPod, db *sql.DB, csrfKey [32]byte
 		}
 		pr, v := got.PullRequest, got.PullRequest.Version
 		return &webui.PullDetails{
-			PullRequest: webui.PullRequest{ID: pr.ID, Title: pr.Title, CreatedAt: pr.CreatedAt, SourceRef: v.SourceRef, TargetRef: v.TargetRef},
-			VersionID:   v.ID, SourceOID: v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID, Outdated: got.Outdated,
+			PullRequest:  webui.PullRequest{ID: pr.ID, Title: pr.Title, CreatedAt: pr.CreatedAt, SourceRef: v.SourceRef, TargetRef: v.TargetRef},
+			RepositoryID: pr.RepositoryID, VersionID: v.ID, Registered: pr.Registered,
+			SourceOID: v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID, Outdated: got.Outdated,
 		}, got.Next, nil
 	}
 
@@ -272,5 +283,96 @@ WHERE state = 'pending'`).Scan(&pending); err != nil {
 	// The moved branch makes the pull request outdated, so its page has a refresh form.
 	if again := submit(pull, pull+"/versions", nil, p.main, p.dev); again != pull {
 		t.Errorf("refresh leads to %s, want %s", again, pull)
+	}
+}
+
+var approveLink = regexp.MustCompile(`<a href="([^"]+)">Approve</a>`)
+
+// carol pushes, dave opens a pull request with the form, and both dave and alice follow
+// the link on its page to storage. Storage refuses dave as the opener, who introduced no
+// commit, and records alice's approval of the version that the forge published.
+// See docs/adr/0090-browser-review-actions.md and docs/adr/0091-browser-approval.md.
+func TestBrowserOpenedPullApproval(t *testing.T) {
+	const list = "/acme/app/pulls"
+	db := newForgeDatabase(t)
+	h := newReviewHost(t, "alice")
+	forge, _ := registeringForge(t, h.registerPod, db, [32]byte{2})
+	person := "dave"
+	h.idp.subject = func(string) string { return person }
+
+	session := signIn(t, forge, forge)
+	form := wantForm(t, "list", browse(t, forge, list, nil, session), http.StatusOK, list)
+	maps.Copy(form, url.Values{
+		"title": {"Add search"}, "description": {""}, "source_ref": {"refs/heads/dev"}, "target_ref": {"refs/heads/main"},
+	})
+	opened := browse(t, forge, list, form, session)
+	pull := opened.Header().Get("Location")
+	id, ok := strings.CutPrefix(pull, list+"/")
+	if opened.Code != http.StatusSeeOther || !ok {
+		t.Fatalf("open: status %d to %q, want 303 to the pull request\n%s", opened.Code, pull, opened.Body)
+	}
+	pr, err := pulls.Get(t.Context(), db, h.repo, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dave := h.binding("dave").GetAccountId()
+	if !pr.Registered || pr.Opener.AccountID != dave || dave == "" || dave == h.binding("carol").GetAccountId() {
+		t.Fatalf("got %+v, want a registered pull request of dave's account %q", pr, dave)
+	}
+
+	// follow opens the link on the pull request's page and signs person in to storage. The
+	// pod stands behind storageOrigin.
+	follow := func() (*http.Cookie, *margitv1.ReviewConfirmation, reply) {
+		t.Helper()
+		page := browse(t, forge, pull, nil, session)
+		m := approveLink.FindStringSubmatch(page.Body.String())
+		if page.Code != http.StatusOK || m == nil {
+			t.Fatalf("pull request: status %d, want 200 and a link to approve\n%s", page.Code, page.Body)
+		}
+		target, ok := strings.CutPrefix(html.UnescapeString(m[1]), storageOrigin+"/")
+		if !ok {
+			t.Fatalf("link to %s, want %s", m[1], storageOrigin)
+		}
+		callback := h.followApproval(h.srv.URL+"/"+target, h.srv)
+		c, rc := h.confirmed(callback)
+		return c, rc, h.get(h.srv.URL+callback.location, c)
+	}
+
+	before := h.read().Version
+	_, _, page := follow()
+	if page.status != http.StatusOK || !strings.Contains(page.body, dave) || !strings.Contains(page.body, "the reviewer opened the pull request") || strings.Contains(page.body, "<form") {
+		t.Errorf("dave's page: %d, want the refusal of the opener and no form\n%s", page.status, page.body)
+	}
+	if h.read().Version != before {
+		t.Error("dave's visit changed the manifest")
+	}
+
+	person = "alice"
+	c, rc, page := follow()
+	alice := h.binding("alice").GetAccountId()
+	if page.status != http.StatusOK || !strings.Contains(page.body, alice) || !strings.Contains(page.body, `<a href="`+reviewForge+pull+`">`) {
+		t.Fatalf("alice's page: %d, want account %q and a link back\n%s", page.status, alice, page.body)
+	}
+	if h.read().Version != before {
+		t.Error("alice's visit changed the manifest before the form was sent")
+	}
+	if r := h.submit(h.srv, c, approvalFields(page)); r.status != http.StatusOK {
+		t.Fatalf("approve: %d\n%s", r.status, r.body)
+	}
+
+	entries := h.read().Manifest.GetEntries()
+	_, e, err := wal.Read(t.Context(), h.st, signingtest.Verifier(t, fake.New(nil)), h.repo, entries[len(entries)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := authn.HumanSubject(h.idp.URL, "alice")
+	want := &margitv1.Approve{
+		OperationId: rc.GetOperationId(), RequestDigest: e.GetApprove().GetRequestDigest(), PullRequestId: id, VersionId: pr.Version.ID,
+		SourceRef: []byte(pr.Version.SourceRef), TargetRef: []byte(pr.Version.TargetRef),
+		SourceOid: h.dev, TargetOid: h.main, MergeBase: h.main,
+		Approval: &margitv1.ReviewApproval{ReviewerSubject: subject, TokenId: rc.GetTokenId(), CredentialIssuedAt: rc.GetIssuedAt()},
+	}
+	if !proto.Equal(e.GetApprove(), want) || e.GetActor() != subject || e.GetActorAccountId() != alice || alice == dave {
+		t.Errorf("entry %v, want alice's %v", e, want)
 	}
 }

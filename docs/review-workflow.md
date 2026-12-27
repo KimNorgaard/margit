@@ -476,7 +476,8 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       It expects each stale form to change nothing and to keep its handle.
       It also loses the answer when the retry looks the registration up, and expects nothing published until a lookup by the recorded IDs succeeds.
       The registered version is then published once, without another send or CAS.
-    - Left: the approval of a browser-opened pull request, against storage's own routes.
+    - Built so far: `TestBrowserOpenedPullApproval` in `cmd/margit-store` opens a pull request through the form on PostgreSQL, and follows the forge's link to storage's approval page.
+      Storage refuses the opener, who introduced no commit, and records the approval of another account.
 - [ ] **B4. Approval page.** Storage serves `/-/review/approve` and `/-/review/confirm`, and the forge links to them.
   [#39], [#53], ADR [0091].
     - Needs S13 and B1.
@@ -509,7 +510,9 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       The callback writes it for an approval, and B4 and B6 own the ADR's tests of their sign-ins.
     - Built so far on the forge: `margit-forge serve -storage-public-url` links the current version of an open pull request to `/-/review/approve`, if that version is registered and not outdated.
       `TestApprovalLink` in `internal/transport/webui`, and `TestParseOrigin`, `TestParseOriginRefused`, `FuzzParseOrigin`, `TestOriginSameHost`, `TestStoragePublicURLFlag`, `TestStoragePublicURLNeedsComparableHost`, `TestStoragePublicURL`, `TestServePullPages` and `TestServeRegistrationForms` in `cmd/margit-forge` cover the link, the flag and that it doesn't change where the forge sends requests.
-    - Left: a test of the whole flow, from the forge's link through storage's handlers to the approval.
+    - Built so far: `TestBrowserOpenedPullApproval` in `cmd/margit-store` covers the whole flow on PostgreSQL, from the open form and the forge's link through storage's sign-in and page to the entry in the log.
+      It uses one pod of each server, and storage has an object store in memory.
+    - Left: the rest of the test list of ADR 0091 has not been checked against the tests above.
     - Done when the tests of ADR 0091 pass, including a forge that holds all its secrets and still can't approve.
       The changed forge database test of ADR 0086 passes too.
 - [x] **B10. Intent value for Forge API writes.** GET `{repo}/write-intent`, and the `Margit-Write-Intent` header on the open, refresh, comment and close routes.
