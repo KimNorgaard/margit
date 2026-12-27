@@ -160,6 +160,19 @@ func TestClientMergeReceipts(t *testing.T) {
 	}
 }
 
+// bindingOf returns the binding that the body f holds.
+func bindingOf(t *testing.T, f fields) (b storageapiv1.MergeBinding) {
+	t.Helper()
+	raw, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &b); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 // The client cancels a merge that storage never got, and one that already committed
 // gives its own receipt. A lost reply or a refusal gives none, and the same request
 // or a get finds what storage recorded.
@@ -167,17 +180,7 @@ func TestClientCancelMerge(t *testing.T) {
 	m := newMergeEnv(t)
 	e := m.merging(nil)
 	c := clientOf(t, e, 0, "")
-	bound := func(f fields) (b storageapiv1.MergeBinding) {
-		t.Helper()
-		raw, err := json.Marshal(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(raw, &b); err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
+	bound := func(f fields) storageapiv1.MergeBinding { return bindingOf(t, f) }
 	cancel := func(name string, c *client.Client, body fields, want storageapiv1.MergeReceipt) {
 		t.Helper()
 		got, err := c.CancelMerge(t.Context(), "acme", "app", mergeCredential, bound(body))
@@ -228,6 +231,85 @@ func TestClientCancelMerge(t *testing.T) {
 		_, err := c.CancelMerge(t.Context(), "acme", "app", mergeCredential, bound(fresh))
 		checkClientRefusal(t, "full manifest", err, client.CodeManifestTooLarge)
 		cancel("receipt at the cap", c, merged, committed)
+	})
+}
+
+// The client merges as carol. After a lost reply it gets the receipt by the binding or
+// by sending the same merge again, and a refusal leaves the repository as it was.
+func TestClientSubmitMerge(t *testing.T) {
+	m := newMergeEnv(t)
+	e := m.merging(nil)
+	c := clientOf(t, e, 0, "")
+	bound := func(f fields) storageapiv1.MergeBinding { return bindingOf(t, f) }
+	submit := func(c *client.Client, credential string, body fields) (*storageapiv1.MergeReceipt, error) {
+		return c.SubmitMerge(t.Context(), "acme", "app", credential, bound(body))
+	}
+	receipt := func(name string, body fields, want storageapiv1.MergeReceipt) {
+		t.Helper()
+		got, err := submit(c, mergeCredential, body)
+		if err != nil || fmt.Sprintf("%+v", *got) != fmt.Sprintf("%+v", want) {
+			t.Errorf("%s: got %+v, %v, want %+v", name, got, err, want)
+		}
+	}
+
+	canceled := m.binding(0)
+	cancellation := m.settled("cancel", doCancel.send(e, canceled), canceled, outcomeCanceled)
+	merged := m.binding(1)
+	m.unchanged("refused", func() {
+		receipt("after the cancellation", canceled, cancellation)
+		_, err := submit(c, mergeCredential, canceled.with("version_id", unknownID).signed())
+		checkClientRefusal(t, "another binding", err, client.CodeOperationReused)
+		_, err = submit(c, mergeCredential, merged.with("source_oid", m.second.SourceOid).signed())
+		checkClientRefusal(t, "another commit", err, client.CodeMergeRefused)
+		_, err = submit(clientOf(t, m.restoredPod(), 0, ""), mergeCredential, merged)
+		checkClientRefusal(t, "restored", err, client.CodeMergeRefused)
+
+		// These answers come before the commit, but a proxy could send the same.
+		for name, tt := range map[string]struct {
+			credential, code string
+			body             fields
+			status           int
+		}{
+			"wrong secret":   {mergeClient + ":" + secret(3), client.CodeInvalidForgeClient, merged, http.StatusForbidden},
+			"another person": {mergeCredential, "", merged.with("actor_account_id", aliceID).with("actor_subject", alice).signed(), http.StatusUnprocessableEntity},
+			"wrong digest":   {mergeCredential, "", merged.with("request_digest", strings.Repeat("0", 96)), http.StatusUnprocessableEntity},
+		} {
+			_, err := submit(c, tt.credential, tt.body)
+			if e, ok := errors.AsType[*client.Error](err); !errors.Is(err, client.ErrOutcomeUnknown) || !ok || e.StatusCode != tt.status || e.Code != tt.code {
+				t.Errorf("%s: err %v, want an unknown outcome with status %d and code %q", name, err, tt.status, tt.code)
+			}
+		}
+	})
+
+	// The proxy replaces the receipt of a merge that committed.
+	const codeless = `{"message":"conflict","request_id":"01JF0000000000000000000001"}`
+	_, err := submit(clientOf(t, e, http.StatusConflict, codeless), mergeCredential, merged)
+	if e, ok := errors.AsType[*client.Error](err); !errors.Is(err, client.ErrOutcomeUnknown) || !ok || e.StatusCode != http.StatusConflict || e.Code != "" {
+		t.Errorf("lost reply: err %v, want an unknown outcome with the 409", err)
+	}
+	if got := m.release(); got != m.source {
+		t.Errorf("the target is at %s, want %s", got, m.source)
+	}
+	if entry := lastEntry(t, m.s, m.repoID); entry.GetPush().GetMerge().GetOperationId() != operation(1) || entry.GetActor() != carol {
+		t.Errorf("entry %v, want a merge by carol", entry)
+	}
+	m.unchanged("committed", func() {
+		found, err := c.GetMergeReceipt(t.Context(), "acme", "app", mergeCredential, bound(merged))
+		if err != nil || found.Outcome != storageapiv1.Committed {
+			t.Fatalf("get: %+v, %v, want a committed merge", found, err)
+		}
+		receipt("again", merged, *found)
+	})
+}
+
+// A full manifest refuses a merge, and the target doesn't move.
+func TestClientSubmitMergeFull(t *testing.T) {
+	m := newMergeEnv(t)
+	c := clientOf(t, m.merging(nil), 0, "")
+	m.fill()
+	m.unchanged("full", func() {
+		_, err := c.SubmitMerge(t.Context(), "acme", "app", mergeCredential, bindingOf(t, m.binding(0)))
+		checkClientRefusal(t, "full manifest", err, client.CodeManifestTooLarge)
 	})
 }
 
@@ -322,7 +404,7 @@ func checkClientRefusal(t *testing.T, name string, err error, code string) {
 	}
 }
 
-// The client sends a registration or a lookup exactly for the names that storage
+// The client sends a registration, a lookup or a merge exactly for the names that storage
 // accepts, because a refused name would leave the outcome unknown.
 func TestClientRegistrationNames(t *testing.T) {
 	first := storageapiv1.Registration{
@@ -333,13 +415,18 @@ func TestClientRegistrationNames(t *testing.T) {
 	}
 	later := first
 	later.VersionId = latePull
+	clientID, secret, _ := strings.Cut(forgeCredential, ":")
+	merge := storageapiv1.MergeBinding{
+		OperationId: latePull, RequestDigest: strings.Repeat("0", 96), Marker: reviewMarker, ForgeClientId: clientID,
+		RepositoryId: latePull, PullRequestId: latePull, VersionId: firstVersionID, SourceRefRaw: first.SourceRefRaw, TargetRefRaw: first.TargetRefRaw,
+		SourceOid: first.SourceOid, TargetOid: first.TargetOid, MergeBase: first.TargetOid, ActorAccountId: carolID, ActorSubject: carol,
+	}
 
 	sent := false
 	hc := &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
 		sent = true
 		return nil, errors.New("sent")
 	})}
-	_, secret, _ := strings.Cut(forgeCredential, ":")
 	c := client.New("https://git.example", func(context.Context) (string, error) { return carolToken, nil }, hc)
 	s := client.NewSessions("https://git.example", secret, hc)
 	calls := map[string]func(org, repo string) error{
@@ -348,6 +435,10 @@ func TestClientRegistrationNames(t *testing.T) {
 			return c.RegisterPullRequest(t.Context(), org, repo, forgeCredential, first)
 		},
 		"version": func(org, repo string) error { return c.RegisterVersion(t.Context(), org, repo, forgeCredential, later) },
+		"merge": func(org, repo string) error {
+			_, err := c.SubmitMerge(t.Context(), org, repo, forgeCredential, merge)
+			return err
+		},
 		"session open": func(org, repo string) error {
 			return s.RegisterPullRequest(t.Context(), client.SessionRegistration{ID: latePull, Digest: secret, Org: org, Repo: repo, Credential: forgeCredential}, first)
 		},

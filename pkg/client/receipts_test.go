@@ -11,6 +11,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -76,7 +77,7 @@ func receiptCalls() []receiptCall {
 
 // boundCalls are the methods that take the whole binding and return its receipt.
 var boundCalls = map[string]func(*Client, context.Context, string, string, string, storageapiv1.MergeBinding) (*storageapiv1.MergeReceipt, error){
-	"get": (*Client).GetMergeReceipt, "cancel": (*Client).CancelMerge,
+	"get": (*Client).GetMergeReceipt, "cancel": (*Client).CancelMerge, "submit": (*Client).SubmitMerge,
 }
 
 func checkReceiptError(t *testing.T, name string, err, want error) {
@@ -351,7 +352,7 @@ func TestMergeReceiptsCancelled(t *testing.T) {
 	}
 }
 
-// A get and a cancellation compare every value, because an operation ID alone doesn't identify a merge.
+// The methods compare every value, because an operation ID alone doesn't identify a merge.
 // All but the first case keep the digest, which the client can't check against the
 // other values. The receipts are canceled, because a committed one with some of these
 // values is malformed.
@@ -466,6 +467,191 @@ func TestCancelMergeRefused(t *testing.T) {
 				t.Errorf("%s with %d: %d requests, want 1", code, sent, len(*reqs))
 			}
 		}
+	}
+}
+
+// A merge sends the whole binding once, with the person's token and the forge
+// credential and no cookie. The result is the outcome in the receipt, which can be that
+// of a cancellation.
+func TestSubmitMerge(t *testing.T) {
+	for _, outcome := range []storageapiv1.MergeReceiptOutcome{storageapiv1.Committed, receiptCanceled} {
+		want := receipt(receiptOp)
+		want.Outcome = outcome
+		c, reqs := serveActive(t, http.StatusOK, receiptJSON(t, want))
+		u, err := url.Parse(c.baseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.hc.Jar, err = cookiejar.New(nil); err != nil {
+			t.Fatal(err)
+		}
+		c.hc.Jar.SetCookies(u, []*http.Cookie{{Name: "session", Value: "alice"}})
+		got, err := c.SubmitMerge(t.Context(), "acme", "app", regCredential, want.Binding)
+		if err != nil || fmt.Sprintf("%+v", *got) != fmt.Sprintf("%+v", want) {
+			t.Errorf("%s: got %+v, %v, want %+v", outcome, got, err, want)
+		}
+		if len(*reqs) != 1 {
+			t.Fatalf("%s: %d requests, want 1", outcome, len(*reqs))
+		}
+		r := (*reqs)[0]
+		if r.Method != http.MethodPost || r.URL.RequestURI() != receiptsPath || r.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("%s: %s %s with %v", outcome, r.Method, r.URL.RequestURI(), r.Header)
+		}
+		if r.Header.Get("Authorization") != "Bearer mgt_xQ" || r.Header.Get("Margit-Forge-Client") != regCredential || r.Header.Values("Cookie") != nil {
+			t.Errorf("%s: header %v, want the token, the forge credential and no cookie", outcome, r.Header)
+		}
+		var sent storageapiv1.MergeBinding
+		if err := json.UnmarshalRead(r.Body, &sent, json.RejectUnknownMembers(true)); err != nil || fmt.Sprintf("%+v", sent) != fmt.Sprintf("%+v", want.Binding) {
+			t.Errorf("%s: sent %+v, %v, want %+v", outcome, sent, err, want.Binding)
+		}
+	}
+}
+
+// checkSubmitError checks that err reports an unknown outcome exactly if unknown is set.
+func checkSubmitError(t *testing.T, name string, err error, unknown bool) {
+	t.Helper()
+	checkReceiptError(t, name, err, err)
+	if err == nil || errors.Is(err, ErrOutcomeUnknown) != unknown {
+		t.Errorf("%s: err %v, want an unknown outcome: %t", name, err, unknown)
+	}
+}
+
+// Without both credentials, an https server and names that storage accepts, nothing is
+// sent and the outcome is known.
+func TestSubmitMergeNotSent(t *testing.T) {
+	const base = "https://git.example"
+	submit := func(name, base, org, repo, credential string, token func(context.Context) (string, error), want error) {
+		t.Helper()
+		c := New(base, token, &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) {
+			t.Errorf("%s: request sent", name)
+			return nil, errors.New("sent")
+		})})
+		got, err := c.SubmitMerge(t.Context(), org, repo, credential, receipt(receiptOp).Binding)
+		checkSubmitError(t, name, err, false)
+		if got != nil || !errors.Is(err, want) {
+			t.Errorf("%s: got %+v, %v, want %v", name, got, err, want)
+		}
+	}
+	for _, server := range []string{"http://git.example", base + "/sub", "https://u:p@git.example", base + "?a"} {
+		submit(server, server, "acme", "app", regCredential, static("mgt_xQ"), ErrReceiptRequest)
+	}
+	for _, credential := range []string{"", activeSecret, "forge-2:" + activeSecret, regCredential + "\n"} {
+		submit("credential", base, "acme", "app", credential, static("mgt_xQ"), ErrReceiptRequest)
+	}
+	for _, tok := range []string{"", "mgt_", "mgt_xQ\n", "mgt_xR", "Bearer mgt_xQ", "mgt_" + strings.Repeat("a", 4093)} {
+		submit("token", base, "acme", "app", regCredential, static(tok), ErrReceiptRequest)
+	}
+	submit("token source", base, "acme", "app", regCredential, func(context.Context) (string, error) { return "", errors.New("mgt_xQ") }, errTokenSource)
+	for _, name := range [][2]string{{"acme", ".."}, {"Acme", "app"}, {"api", "app"}, {"acme", "app.git"}} {
+		submit("name", base, name[0], name[1], regCredential, static("mgt_xQ"), ErrName)
+	}
+}
+
+// Only a 409 with a code of the route, in a whole error body, proves that the request
+// recorded nothing. No answer leads to a second request.
+func TestSubmitMergeOutcomes(t *testing.T) {
+	type answer struct {
+		name, body, code string
+		status           int
+		refused          bool
+	}
+	refused := regError(CodeMergeRefused)
+	answers := []answer{
+		{"refused", refused, CodeMergeRefused, 409, true},
+		{"reused", regError(CodeOperationReused), CodeOperationReused, 409, true},
+		{"conflict", regError(CodeMergeConflict), CodeMergeConflict, 409, true},
+		{"too large", regError(CodeManifestTooLarge), CodeManifestTooLarge, 409, true},
+		{"unknown", regError(CodeOutcomeUnknown), CodeOutcomeUnknown, 503, false},
+		{"forge refused", regError(CodeInvalidForgeClient), CodeInvalidForgeClient, 403, false},
+
+		// A proxy changed the status or the body.
+		{"empty 409", "", "", 409, false},
+		{"unlisted code", regError("mgt_xQ"), "", 409, false},
+		{"code of another route", regError(CodeRegistrationRefused), "", 409, false},
+		{"503 as 409", regError(CodeOutcomeUnknown), "", 409, false},
+		{"409 as 502", refused, "", 502, false},
+		{"cut off", refused[:len(refused)-1], "", 409, false},
+		{"no request ID", `{"code":"merge_refused","message":"m"}`, "", 409, false},
+		{"over the limit", strings.Repeat(" ", errorBodyLimit) + refused, "", 409, false},
+		{"receipt with another status", receiptJSON(t, receipt(receiptOp)), "", 201, false},
+	}
+	statuses := []int{204, 307, 400, 401, 403, 404, 409, 422, 429, 500, 503, 504}
+	answers = slices.Grow(answers, len(statuses))
+	for _, status := range statuses {
+		answers = append(answers, answer{fmt.Sprintf("codeless %d", status), `{"message":"m","request_id":"` + receiptOp + `"}`, "", status, false})
+	}
+	for _, a := range answers {
+		c, reqs := serveActive(t, a.status, a.body)
+		got, err := c.SubmitMerge(t.Context(), "acme", "app", regCredential, receipt(receiptOp).Binding)
+		checkSubmitError(t, a.name, err, !a.refused)
+		if e, ok := errors.AsType[*Error](err); !ok || got != nil || e.StatusCode != a.status || e.Code != a.code || e.RequestID != "" {
+			t.Errorf("%s: got %+v, %v, want status %d with code %q and no request ID", a.name, got, err, a.status, a.code)
+		}
+		if len(*reqs) != 1 {
+			t.Errorf("%s: %d requests, want 1", a.name, len(*reqs))
+		}
+	}
+
+	// A receipt that doesn't confirm the merge leaves it open too.
+	other := receipt(receiptOp)
+	other.Binding.VersionId = regFirst
+	for body, want := range map[string]error{receiptJSON(t, other): ErrReceiptMismatch, "{}": errReceiptResponse} {
+		c, _ := serveActive(t, http.StatusOK, body)
+		got, err := c.SubmitMerge(t.Context(), "acme", "app", regCredential, receipt(receiptOp).Binding)
+		checkSubmitError(t, want.Error(), err, true)
+		if got != nil || !errors.Is(err, want) {
+			t.Errorf("got %+v, %v, want %v", got, err, want)
+		}
+	}
+}
+
+// A reply that is lost before or inside the body proves nothing, whatever its status.
+// Nothing sends the merge again, not even http.Transport after REFUSED_STREAM.
+func TestSubmitMergeLostReply(t *testing.T) {
+	echo := fmt.Errorf("mgt_xQ %s: %w", regCredential, context.DeadlineExceeded)
+	for _, status := range []int{0, 200, 409} {
+		n := 0
+		c := New("https://git.example", static("mgt_xQ"), &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) {
+			n++
+			if status == 0 {
+				return nil, echo
+			}
+			return &http.Response{StatusCode: status, Header: http.Header{"X-Request-Id": {receiptOp}}, Body: io.NopCloser(iotest.ErrReader(echo))}, nil
+		})})
+		_, err := c.SubmitMerge(t.Context(), "acme", "app", regCredential, receipt(receiptOp).Binding)
+		checkSubmitError(t, fmt.Sprint(status), err, true)
+		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, echo) || n != 1 {
+			t.Errorf("%d: err %v after %d requests, want a deadline after 1", status, err, n)
+		}
+	}
+
+	c, n := refuseHTTP2(t, []byte{0, 0, 4, 3, 0, 0, 0, 0, 1, 0, 0, 0, 7})
+	_, err := c.SubmitMerge(t.Context(), "acme", "app", regCredential, receipt(receiptOp).Binding)
+	checkSubmitError(t, "refused stream", err, true)
+	if n.Load() != 1 {
+		t.Errorf("refused stream: %d requests, want 1", n.Load())
+	}
+}
+
+// The token source runs after the check of the binding. If it changes the caller's
+// slices, the request and the expected receipt keep the original refs.
+func TestSubmitMergeRefsCopied(t *testing.T) {
+	want := receipt(receiptOp)
+	original := receiptJSON(t, want)
+	var sent storageapiv1.MergeBinding
+	c := New("https://git.example", func(context.Context) (string, error) {
+		copy(want.Binding.SourceRefRaw, "refs/heads/xxx")
+		copy(want.Binding.TargetRefRaw, "refs/heads/yyy")
+		return "mgt_xQ", nil
+	}, &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		if err := json.UnmarshalRead(r.Body, &sent); err != nil {
+			t.Error(err)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(original))}, nil
+	})})
+	got, err := c.SubmitMerge(t.Context(), "acme", "app", regCredential, want.Binding)
+	if err != nil || receiptJSON(t, got) != original || receiptJSON(t, sent) != receiptJSON(t, got.Binding) {
+		t.Errorf("got %+v, %v after sending %+v, want the original refs", got, err, sent)
 	}
 }
 

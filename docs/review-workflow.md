@@ -537,6 +537,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestCancelMerge`, `TestCancelMergeRefused` and `FuzzMergeReceipt` in `pkg/client` cover it, with the tests above that also run it.
       `TestClientCancelMerge` in `internal/transport/storageapi` runs it against the real route, with a lost reply, after a merge, after a restore and at the manifest cap.
       Its caller has to check the deadline and get no receipt first, as `RecoverMerge` does.
+    - Built so far: `SubmitMerge` in `pkg/client`, which sends a merge once with the person's token and the forge credential, and returns the receipt that storage then holds.
+      `TestSubmitMerge`, `TestSubmitMergeNotSent`, `TestSubmitMergeOutcomes`, `TestSubmitMergeLostReply` and `TestSubmitMergeRefsCopied` in `pkg/client` cover it, with the tests above that take a whole binding.
+      `TestClientSubmitMerge` and `TestClientSubmitMergeFull` in `internal/transport/storageapi` run it against the real route, with a lost reply, after a cancellation, after a restore and at the manifest cap.
+      Nothing calls it.
     - Built so far: schema version 12 of the forge database, with `merge_operations`, the key column that names an operation, and the states `merging` and `merged` (`TestUpgradeKeepsRegistrations`, `TestMergeOperationConstraints`, `TestMergeStates` and `TestMergeKeyConstraints` in `internal/forge/collabdb`).
     - Built so far: close, refresh and the publication of a pending refresh require `open` and say that a merge is pending or done.
       A pending merge leaves a registration pending, and only a close, a finished merge or another refresh supersedes it.

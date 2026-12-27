@@ -25,7 +25,7 @@ import (
 
 // ErrName reports an organization, repository or file name that would change
 // the request path, such as "", "." or a name with a "/". The registration methods
-// also return it for every other name that storage refuses.
+// and SubmitMerge also return it for every other name that storage refuses.
 var ErrName = errors.New("client: invalid name")
 
 // ErrLink reports a Link header whose next URI isn't path-absolute, or isn't
@@ -40,7 +40,8 @@ var ErrTooLarge = errors.New("client: response too large")
 // VerifiedCaller, ComparePatch and CompareFilePatch it can also be a 2xx
 // response other than 200. From SuspendAccount and ReactivateAccount it can be
 // any response, together with ErrOutcomeUnknown when the response doesn't settle
-// the outcome, and so it can from RegisterPullRequest and RegisterVersion.
+// the outcome, and so it can from RegisterPullRequest, RegisterVersion and
+// SubmitMerge.
 type Error struct {
 	StatusCode int
 
@@ -89,7 +90,7 @@ type Client struct {
 	// the call.
 	reviewerClient string
 
-	// forgeClient is the forge's credential for one registration or receipt call. It
+	// forgeClient is the forge's credential for one registration, merge or receipt call. It
 	// is set only on the copy of the client that makes the call.
 	forgeClient string
 }
@@ -112,6 +113,11 @@ type Client struct {
 //   - log or export the operation ID in the URL of a merge receipt request. It is the
 //     last path segment of GetMergeReceipt, and the cursor in the query of
 //     ListMergeReceipts and in the Link header of its answer.
+//   - send the POST of an account change, a registration, a merge or a cancellation
+//     more than once, whatever the answer or the error. The client would see only the
+//     last answer. That can be a refusal, although the first request can still commit,
+//     and the error then lacks ErrOutcomeUnknown. The client clears GetBody on these
+//     requests, which stops http.Transport but not a wrapper that buffers the body.
 //
 // A transport with its own root CAs, proxy or timeouts is fine, and so is a wrapper
 // for metrics or tracing that redacts these values.

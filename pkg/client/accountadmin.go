@@ -25,8 +25,8 @@ var (
 	// SuspendAccount or ReactivateAccount refuses before it sends anything.
 	ErrAccountRequest = errors.New("client: invalid account request")
 
-	// ErrOutcomeUnknown reports a suspension, a reactivation or a registration
-	// that may have taken effect or may still do so.
+	// ErrOutcomeUnknown reports a suspension, a reactivation, a registration or a
+	// merge that may have taken effect or may still do so.
 	ErrOutcomeUnknown = errors.New("client: the outcome is unknown, the change may have taken effect or may still do so")
 )
 
