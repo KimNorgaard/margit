@@ -9,22 +9,24 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 
 - Pull requests can be opened, listed, read, refreshed, described, closed and commented on through the Forge API.
   The browser shows them, can post comments and replies, and can close them and edit their descriptions.
-- Nothing protects a branch, and there is no approval, check or merge.
+- Nothing protects a branch, and there is no check.
   Storage has routes that register a pull request and its versions and read a registration, for a forge with its client credential.
   They take the person's access token, or their browser session to register.
-  They work only in a repository with review enabled, so none can use them yet.
+  Two more routes approve a version and withdraw an approval, with the person's access token only.
+  A route for merges takes the person's token and the forge's client credential, and one that cancels a merge takes the client credential alone.
+  They all work only in a repository with review enabled, so none can use them yet.
 - The code that maintains the review index and the GC of its nodes are merged, and production code reads and writes manifests with review state.
   Nothing can enable review before S9, so no repository can use the index.
   `serve` turns on that GC for repositories in its marker file, but until S9 is done it can delete only the nodes of an abandoned enable.
 - Pushes check the ref policy, and production code reads and writes manifests with a policy, also one with required checks.
   No route sets one before P3, so no repository can have a policy.
 - Storage can load forge clients and verify their credential.
-  Only the routes for registrations accept it.
+  Only the routes for registrations, merges, merge cancellations and merge receipts accept it.
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
   In the browser they can do the same.
 - The Forge API refuses to open, refresh, comment, close, edit a description, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
-- Required checks have an accepted ADR, [0098], but only the formats and the refusal of direct pushes are built.
-  Nothing writes a result or a rule with checks, and no merge looks up a result.
+- Required checks follow ADR [0098].
+  Direct pushes to a branch with required checks are refused, and a merge into it looks up their results, but nothing writes a result or a rule with checks.
 
 ## How to update
 
@@ -51,14 +53,13 @@ These items can proceed at the same time.
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
 | Review storage | R1 | S9 | Policy, in `internal/manifest` and `internal/wal` |
-| Review messages | S13, B1 | S14 after S13 | Policy, in `wal.proto` |
-| Ref policy | None until R1 or S14 | P3 after R1, C3 after S14 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
+| Review messages | B1 | B3, B4 and B5 after B1 | Policy, in `wal.proto` |
+| Ref policy | P3 after R1 | C2 and C5 after R8 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
 
-B3 and B4 wait for S13 and B1.
 B9 can start when the server API of D1 is merged, before D1 is checked.
-C3 waits for S14.
-Release M (R8) waits for C3, and C2 and C5 wait for release M.
+R2 can start too, and has to finish before release N+1.
+Release M (R8) can be the same release as R1, and C2 and C5 wait for it.
 
 Release N (R1) joins the first three lanes.
 S9 and P3 wait for it, because the release after N is the first that may turn on review or set a policy.
@@ -181,7 +182,8 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
         - Request digest of [Spec 13](spec/13-storage-api.md#17-review-request-digest): `TestVectors` in `pkg/api/reviewdigest`.
 
       The routes of S12 write `RegisterPullRequest` and `RegisterVersion` entries with their pull request and version records.
-      Nothing writes the item's other entries and records, sets `Push.merge` or calls the digest until S9, S13 and S14.
+      Those of S13 write `Approve` and `Withdraw` entries with their records, receipts and request digests.
+      The S14 routes write `Push.merge` and `CancelMerge` for repositories with review enabled.
 - [x] **S11. Forge client credential.** `serve -forge-clients-file` and the `Margit-Forge-Client` header, with two digests per client during rotation.
   ADR [0087].
     - Evidence: PR 922.
@@ -209,18 +211,88 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
           Then they look the registration up and send it again, and check that it exists once and matches its signed entry.
 
       `just e2e` runs `TestCrash` in `cmd/margit-store`.
-- [ ] **S13. Approve and withdraw.** Storage API routes that count only independent human accounts.
+- [x] **S13. Approve and withdraw.** Storage API routes that count only independent human accounts.
   ADRs [0086] and [0087].
-    - Needs S12.
-    - Built so far: `CheckEligible` in `internal/reviewindex` decides from the index whether a reviewer may approve a version (`TestCheckEligible`, `TestCheckEligibleCommits`, `TestCheckEligibleLimits` and `TestCheckEligibleDamaged`).
-      Nothing calls it, and nothing commits an approval or a withdrawal yet.
-    - Done when every row and test of ADR 0086 passes, except reconciliation after a restore (D7), the cases that need a merge (S14) and the changed forge database (B4).
-- [ ] **S14. Merge, cancel, get and list.** One CAS moves the target ref and commits the receipt.
+    - Evidence: PRs 1013, 1021, 1024, 1026 and 1027, plus the tests below.
+      The tests use fixtures for the review state, because nothing can enable review before S9.
+
+      `CheckEligible` in `internal/reviewindex` decides from the index whether a reviewer may approve a version (`TestCheckEligible`, `TestCheckEligibleCommits`, `TestCheckEligibleLimits` and `TestCheckEligibleDamaged`).
+      `Approve` and `Withdraw` in `internal/wal` commit the entry, its record and its receipt with one CAS, and answer a retry from the receipt (`TestDecide`, `TestDecideReplay`, `TestDecideRefusedBeforeUpload`, `TestDecideLostCAS`, `TestDecideLostReply`, `TestDecideUnknownOutcome`, `TestDecideReceiptEntry` and `TestWithdrawUnlimited`).
+      An approval reads each index node once (`TestApproveReadsOnce`) and stops at the manifest cap of [ADR 0106](adr/0106-approval-manifest-cap.md) (the `approval` cases of `TestRegisterManifestSize` and the other tests in its file, `TestApproveManifestSizeLast`, `TestApproveManifestSizeOverlap` and `TestApproveManifestSizeAfterWithdrawal`).
+      `TestDecideLinearizable` and `TestDecideCrash` race both and kill a pod at each upload, against the fake store.
+      `internal/usecases/decide` checks who may decide, lists the proposed commits and tries again after a lost CAS.
+        - Person and token: `TestDecide`, `TestApproveRefused`, `TestWithdrawRefused`, `TestAccess`, `TestReauthorized` and `TestReplayAuthorized`.
+        - Registered values, tips and stale versions: `TestApproveRefused`, `TestApproveStale` and `TestApproveTooManyCommits`.
+        - Introducers: `TestApproveAfterCompetingPushes` races two people who push the same new commit to different branches.
+          Only the one whose CAS wins first is refused as a reviewer of that commit, and the other one can approve it.
+          `TestApproveAfterReintroduction` deletes a branch and has someone else push its commits again, also when the deletion wins the CAS against that push.
+          Both people are refused, and a third one can approve.
+        - Races, replays and lost replies: `TestDecide`, `TestLostCAS`, `TestRetries`, `TestRetryWindow` and `TestUnknownOutcome`.
+        - Git, time limits and failures: `TestSlot`, `TestPrepareDeadline`, `TestReadsNodesOnce` and `TestUnreadableIndex`.
+
+      The routes `approvals` and `withdrawals` of a version take a decision with the person's access token ([Spec 13](spec/13-storage-api.md#46-approvals-and-withdrawals)).
+        - Values and bodies: `TestDecisionRoutes` and `TestDecisionBody` in `internal/transport/storageapi`.
+          The second one refuses an approval that leaves out the latest withdrawal, because the code below reads `0` as a statement that there is none.
+        - Access: `TestDecisionPermissions`, `TestApproveNeedsIssueTime`, `TestDecisionReauthorized` and `TestWithdrawActions` there, and `TestForgeClientRegistration` in `cmd/margit-store`.
+        - Outcomes: `TestDecisionRefused`, `TestDecisionConflict`, `TestDecisionUnknownOutcome`, `TestApproveManifestTooLarge` and `TestDecidedErrors` in `internal/transport/storageapi`.
+        - Read slots: `TestApproveTakesReadSlot` in `internal/transport/storageapi`.
+        - Crashes and lost replies, against a real store: the `policy approve` and `policy withdraw` cases of `TestCrash` in `cmd/margit-store`.
+          They kill a pod before and after each write of a decision, or lose the store's reply to the CAS.
+          Then they send the same request again, and check that it has one receipt, and that this receipt and the record of the decision match its signed entry.
+          A replay of the approval and a delayed approval must not undo the withdrawal.
+        - Restores: `TestAfterRestore` in `internal/usecases/decide`, against the fake store, and the `policy decide restore` cases of `TestCrash` in `cmd/margit-store`, with real pods and a real store.
+          They restore a manifest from before a withdrawal, from before a ref movement, and from before the push that introduced the proposed commits, which someone else then pushes again.
+          Every decision is refused on running and restarted pods, also with the old marker after the first push.
+
+      `just e2e` runs `TestCrash` in `cmd/margit-store`.
+    - Other items own the rest of ADR 0086: reconciliation after a restore (D7), the cases that need a merge (S14) and the changed forge database (B4).
+    - No route reads the latest withdrawal, so a reviewer whose approval an admin withdrew withdraws again and names the `seq` of that receipt in their next approval.
+      A route that reads it needs an ADR on who may.
+- [x] **S14. Merge, cancel, get and list.** One CAS moves the target ref and commits the receipt.
   ADRs [0076], [0086], [0087] and [0093].
-    - Needs S13 and P2.
-    - Done when a merge passes `Admit` and the ref policy on every attempt, merge and cancel can't both win, and the merge tests of ADRs 0076, 0086, 0087 and 0093 pass in storage.
-      Other items own the merge tests for required checks (C3), for the forge's reservation (B5), and for restores and policy changes through PUT (R3).
-      Until C3, a merge into a branch with required checks is refused.
+    - Evidence: PRs 1031 to 1035, 1037 to 1039 and 1041, the pull request from branch `feat/merge-receipts`, and the account and manifest cap tests in this pull request.
+      The tests use fixtures for the review state and the policy, because nothing can enable review before S9 or set a policy before P3.
+
+      `EvaluateMerge` in `internal/reviewindex` decides from the index which approvals can count for a merge, and returns the accounts that the caller has to check (`TestEvaluateMerge`, `TestEvaluateMergeIssueTime`, `TestEvaluateMergeRefused`, `TestEvaluateMergeLimits`, `TestApprovalLimitStopsReads`, `TestEvaluateMergeReads` and `TestEvaluateMergeDamaged`).
+      `CountApprovals` in `internal/accounts` checks those accounts against one verified directory snapshot (`TestCountApprovals`, `TestCountApprovalsLimits`, `TestCountApprovalsExpiry`, `TestCountApprovalsFailedRead` and `TestCountApprovalsRefusedArchive`).
+
+      `CancelMerge` in `internal/wal` commits a cancellation and its receipt with one CAS, and answers a retry, or the cancellation of a merge that committed first, from the receipt (`TestCancelMerge`, `TestCancelMergeReplay`, `TestCancelMergeRefused` and `TestCancelMergeLostCAS`).
+      A retry reuses the index nodes that an earlier attempt read (`TestCancelMergeReusesReads`).
+      Cancellations that race each other and a withdrawal, with lost replies and a pod that dies at each kind of upload, are checked against a sequential model (`TestDecideLinearizable` and `TestDecideCrash`).
+      It stops at the manifest cap of [ADR 0107](adr/0107-merge-manifest-cap.md) before any upload (`TestMergeManifestSize`, `TestMergeManifestSizeAfterConflict`, `TestMergeLostReply` and `TestMergeUnknownOutcome`, which run for a merge and a cancellation).
+
+      `Merge` in `internal/wal` moves the target branch and commits the receipt with one CAS, for a registered version whose branches haven't moved (`TestMergeCommit`, `TestMergeReplay`, `TestMergeCommitRefused`, `TestMergeLostCAS` and `TestMergeReusesReads`).
+      A merge that races its cancellation gives one receipt, and the target moves only if the merge won (`TestMergeRacesCancelAfterCap`, `TestDecideLinearizable` and `TestDecideCrash`).
+
+      `Merger.Merge` and `Decider.CancelMerge` in `internal/usecases/decide` make every check that the writer leaves to its caller.
+        - Rules and approvals: `TestMerge` and `TestMergeRefused`, and `TestCheckMerge` in `internal/admission/policy`.
+        - Copies of the request: `TestMergeCopiesBinding`, `TestMergeCopiesUpdate` and `TestOversizedBinding`.
+        - Replays: `TestMergeReplay` and `TestCancelMerge`.
+        - Reviewer accounts and credentials: `TestMergeCountsAccounts` merges against a stored account directory.
+          It refuses the approval of a suspended reviewer, also after reactivation, and a merge if the opener or an introducer has no account or the directory can't be read.
+          `TestMergeKeepsApproval` still counts an approval after the reviewer's token expired or was revoked, or after they lost `Write` or changed their email and profile.
+        - Races: `TestMergeLostCAS` and `TestMergeCountsAgain`.
+        - Manifest cap after a lost CAS: `TestMergeManifestCapLostCAS` refuses a merge and a cancellation if the winning write filled the manifest, and commits them if it made room.
+        - Credentials: `TestMergeReauthorized` and `TestCancelMergeRefused`.
+        - Time limits and lost replies: `TestMergeDeadline`, `TestMergeCommitsAfterPreparation` and `TestMergeUnknownOutcome`.
+      `just model review/merge review/cancel` checks the target update and receipt when a merge races its cancellation ([model bounds](../model/README.md)).
+      `TestMergeReceipts`, `TestMergeReceiptsRefused` and `TestMergeReceiptsDamaged` in `internal/wal` cover receipt reads.
+
+      The Storage API has a route that merges and one that cancels ([Spec 13](spec/13-storage-api.md#47-merges-and-cancellations)).
+        - Outcomes and receipts: `TestMergeRoute`, `TestCancelMergeRoute`, `TestMergeRefused`, `TestMergePolicy`, `TestMergeConflict`, `TestMergeUnknownOutcome` and `TestMergeManifestTooLarge` in `internal/transport/storageapi`.
+        - Credentials: `TestMergePermissions`, `TestCancelMergePermissions` and `TestMergeReauthorized` there, and `TestForgeClientRegistration` in `cmd/margit-store`.
+          `TestMergeManifestTooLarge` repeats the credential cases at the cap, with and without a receipt.
+        - Requests and leaks: `TestMergeBody`, `TestCancelMergeLeaks` and `FuzzMergeBody`.
+      `TestCancelMergeBelowMaintenanceLimits` in `internal/usecases/decide` checks cancellation at the manifest cap when maintenance skips compaction.
+      `TestCrash` in `cmd/margit-store` checks both branch tips and the receipt after a pod dies during a merge or cancellation.
+
+      Two more routes get and list a forge's receipts ([Spec 13](spec/13-storage-api.md#471-reading-receipts)).
+        - Client isolation, also under the same operation ID, pages and reads after a restore, with and without a gap: `TestMergeReceipts` in `internal/transport/storageapi`.
+        - Credentials and the challenge of [ADR 0108](adr/0108-merge-receipt-credentials.md): `TestMergeReceiptsPermissions` and `TestMergeReceiptsLookupFails` there, and `TestForgeClientRegistration` in `cmd/margit-store`.
+        - Malformed requests, unreadable indexes, the time limit and leaks: `TestMergeReceiptsRequest`, `TestMergeReceiptsUnavailable` and `FuzzReceiptRequest`.
+
+      `just e2e` runs `TestCrash` in `cmd/margit-store`.
+    - Other items own the merge tests for required checks (C3), for the forge's reservation and its client (B5), and for restores and policy changes through PUT (R3).
 - [x] **S15. Session registration.** `/-/sessions/register-pull-request` and `/-/sessions/register-version`.
   [#53], ADR [0090].
     - Evidence: the pull request from branch `feat/session-registration`.
@@ -280,13 +352,15 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestRefPolicyStoredBytes` in `internal/manifest` covers a stored version 4 manifest with a required check.
       `TestCheckRefs` in `internal/admission/policy` and `TestPushRefPolicy` in `internal/transport/smarthttp` cover the refusal of pushes to a branch with required checks.
       Merges check the results from C3.
-- [ ] **C3. Enforce required checks.** A branch with required checks moves only through a merge, which needs `success` from the named reporter for the exact source commit.
-    - Needs C4, P2 and S14.
-      Tests write the results and the policy as fixtures, because C2 and C5 come in a later release.
-    - Done when a missing, pending, skipped, failed or errored result, an unreadable index, and a result from another account, commit or repository block the merge.
-      A push to the branch, or one that creates it, is refused even at 0 approvals and after success.
-      A `failure` and a policy change each race a merge that retries.
-      The required check tests of [ADR 0076](adr/0076-pull-request-versions.md#approval-and-merge) pass too.
+- [x] **C3. Enforce required checks.** A branch with required checks moves only through a merge, which needs `success` from the named reporter for the exact source commit.
+    - Evidence: the pull request from branch `feat/merge-required-checks`.
+      The tests write the results and the policy as fixtures, because C2 and C5 come in a later release.
+        - Results that block a merge: `TestMergeRequiredChecks` in `internal/usecases/decide` covers a missing, pending, skipped, failed and errored result, and a success from another account, commit or repository.
+          `TestCheckMerge` in `internal/admission/policy` covers several checks together with approvals.
+        - Unreadable index: `TestMergeUnreadableCheck` in `internal/usecases/decide` loses or damages only the leaf that holds the result.
+        - Races: `TestMergeChecksLostCAS` there loses the CAS to a `failure`, a new run and a policy change, and expects the retry to be refused.
+        - Pushes: `TestCheckRefs` in `internal/admission/policy`, and `TestPushAfterCheckSuccess` in `internal/transport/smarthttp`, which pushes a commit with a success to an existing and a missing branch at 0 approvals.
+        - Route: `TestMergePolicy` in `internal/transport/storageapi`.
 - [ ] **C2. Report a check.** The scope `check`, and the Storage API routes that commit a result and read the results of a commit.
     - Needs C4 and R8.
     - Blocked until release M is tagged, because [release M+1 is the first to accept reports](adr/0098-required-status-checks.md#consequences).
@@ -301,6 +375,9 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 - [ ] **B1. Registration in the Forge API.** Open and refresh commit a pending registration, register in storage and then publish.
   [#50], [#51], ADRs [0076], [0090] and [0102](adr/0102-registration-manifest-cap.md).
     - Needs S12.
+    - Built so far: `pkg/client` calls the three registration routes, and the forge doesn't use it yet.
+      `TestRegistrationRequests`, `TestRegistrationNotSent`, `TestRegistrationLongestToken`, `TestTokenSourceErrorRedacted`, `TestTokenNotSent`, `TestRegistrationRefsCopied`, `TestRegistrationLongValues`, `TestRegistrationUnlistedCode`, `TestRegisterOutcomes`, `TestRegistrationExactMatch`, `TestGetRegistrationErrors`, `TestRegistrationLostReply`, `TestRegistrationTimeout`, `TestRegistrationMalformedLocation`, `TestRegisterNoHTTP2Replay`, `FuzzRegistrationError` and `FuzzMatchRegistration` in `pkg/client`.
+      `TestClientRegistrationReplacedAnswer` and `TestClientRegistrationRefused` in `internal/transport/storageapi` run it against the real routes, and `TestClientRegistrationForms` there compares its checks with those of storage.
     - Done when `independent_review_eligible` is true only for registered pull requests, the API works as before where storage can't register, and the forge handles the outcome of each send as [ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome) requires.
         - Exact match: after an unknown outcome, a retry gets the registration by its exact IDs first, and the forge publishes only if every registered value matches.
           If the lookup finds nothing, the registration stays pending, and the retry can send the same IDs and values again.
@@ -317,6 +394,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
           A lookup finds nothing and the registration stays pending.
           After the release a retry finds the registration, or, if the manifest was filled first, the second refusal ends the attempt.
         - An attempt ends while another pod is about to record a send, and that pod sends no request to storage.
+    - Built so far: with `review=true`, storage's [compare](spec/13-storage-api.md#86-compare) tells a signed-in caller the marker to register with, or null where review is off or has ended.
+      The client method is `CompareForRegistration`, and `Compare` never asks for the marker.
+      `TestCompareReview`, `TestCompareReviewOptIn` and `TestCompareReviewSnapshot` in `internal/transport/storageapi`, `TestReviewMarker` in `internal/wal`, and `TestCompareForRegistration`, `TestCompareForRegistrationRefusesReview`, `TestCompareForRegistrationLimit` and `FuzzCompareForRegistration` in `pkg/client` cover it.
+      The forge doesn't use it yet, and must not take `ErrTooLarge` from this method for a branch that moved.
 - [x] **B2. Close form.** POST `/{org}/{repo}/pulls/{id}/close` behind `-browser-pull-requests`.
   [#51], [#53], ADR [0090].
     - Evidence: the pull request from branch `feat/browser-close`.
@@ -329,6 +410,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 - [ ] **B4. Approval page.** Storage serves `/-/review/approve` and `/-/review/confirm`, and the forge links to them.
   [#39], [#53], ADR [0091].
     - Needs S13 and B1.
+    - Built so far: the messages `LoginState` version 2 and `ReviewConfirmation`, which nothing writes or accepts yet.
+      `TestOpenLoginApproval` in `internal/authn/token` and `TestBrowserApprovalState` in `internal/authn/oidc` check that today's login refuses version 2.
+    - Open: ADR 0091 names the `ReviewGrant` audit event but not its fields.
+      Audit events are signed and never deleted, so decide the fields before anything writes one.
     - Done when the tests of ADR 0091 pass, including a forge that holds all its secrets and still can't approve.
       The changed forge database test of ADR 0086 passes too.
 - [x] **B10. Intent value for Forge API writes.** GET `{repo}/write-intent`, and the `Margit-Write-Intent` header on the open, refresh, comment and close routes.
@@ -339,14 +424,20 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       margit has no client of the Forge API yet, so D10 owns the ADR's tests of what a client does.
       D1 owns the tests for assignments, and B5 those for merges.
 - [ ] **B5. Merge reservation and recovery.** `merge_operations`, the state `merging`, the merge route of the Forge API and recovery on every pod.
-  [#50], [#51], ADRs [0076], [0078], [0092] and [0099].
+  [#50], [#51], ADRs [0076], [0078], [0092], [0099], [0107](adr/0107-merge-manifest-cap.md) and [0108](adr/0108-merge-receipt-credentials.md).
     - Needs B1, B10 and S14.
+    - Built so far: `pkg/client` gets and lists merge receipts, and the forge doesn't use it yet.
+      `TestMergeReceiptRequests`, `TestMergeReceiptsNoCallerCredentials`, `TestMergeReceiptsCustomTransport`, `TestMergeReceiptsNotSent`, `TestMergeReceiptsMalformed`, `TestMergeReceiptsDecodeLimit`, `TestMergeReceiptsCancelled`, `TestMergeReceiptMismatch`, `TestListMergeReceiptsLink`, `TestMergeReceiptsErrors`, `TestMergeReceiptsRequestID`, `TestMergeReceiptsMalformedLocation` and `FuzzMergeReceipts` in `pkg/client`.
+      `TestClientMergeReceipts` in `internal/transport/storageapi` runs it against the real routes, over two pages and after a restore.
     - Gate: no production build serves the merge route of the Forge API without the [intent value and the registration check of ADR 0099](adr/0099-forge-writes-after-restore.md#merge).
     - Done when close, refresh and merge can't both win, and recovery finishes from the row alone after the forge stops at any step.
       An operation without a receipt stays pending after a restore.
       The merge tests of ADR 0099 pass, so a stale value or a refused registration check creates no reservation and records no key.
       A stale value also leaves an existing reservation and its key unchanged.
       A retry with a fresh value and that key skips the registration check and creates no second reservation, and recovery needs no value.
+      The forge's client gets and lists receipts with only its forge credential, and after a 401 it sends no request with an `Authorization` header (ADR 0108).
+      The forge checks a person's access before it shows them a value from a receipt.
+      If storage refuses a merge and its cancellation at the manifest cap, the pull request stays `merging`, also after a restart, until one matching receipt ends the operation (ADR 0107).
 - [ ] **B6. Browser merge.** Tickets, storage's confirmation page and the merge form.
   [#51], [#53], ADR [0092].
     - Needs B4 and B5.
@@ -426,6 +517,9 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
           It restores a version 4 manifest from before enabling too, which has no `review`.
     - Done so far: `TestOlderReleaseRefuses` in `internal/compat` covers the refusal.
       It runs `v0.1.0-rc.1` on stored manifests of version 3, of version 4 and of version 4 with `review`, each with a valid checksum and a signed head entry.
+      For a `previousRelease` after `v0.1.0-rc.1`, `just golden` also writes a browser session, its logout and an account directory.
+      `TestGolden` then requires all three, and checks the directory against the pin that `account init` printed.
+      `TestGoldenAccounts` runs that part of `just golden` with the current code.
     - Release N still needs to be published and recorded in `previousRelease`.
 - [ ] **R2. Performance gates.** Run them before release N+1.
   [#39], [#51], ADRs [0087], [0089] and [0094].
@@ -491,12 +585,12 @@ The work below isn't needed for either, except the client tests of ADR [0097] in
 | D2 | Host baseline policy, [#35] | Reviewed changes | Needs its own decision (ADR [0093]) |
 | D3 | Commit status compat API, [#41] | Reviewed changes | Needs C2 and its own decision on the order of reports (ADR [0098]) |
 | D4 | WAL projector, [#49] | Reviewed changes | ADR [0078] is accepted, not built |
-| D5 | Approvals route of the Forge API and line comments, [#50], [#51] | Reviewed changes | ADR [0076] is accepted, not built. The approvals route needs S13 |
-| D6 | Withdrawal in the browser, [#39], [#53] | Reviewed changes | No accepted ADR covers it. S13 provides it through the API |
+| D5 | Approvals route of the Forge API and line comments, [#50], [#51] | Reviewed changes | ADR [0076] is accepted, not built. The approvals route can use the storage routes of S13 |
+| D6 | Withdrawal in the browser, [#39], [#53] | Reviewed changes | No accepted ADR covers it. The Storage API has a route for it (S13) |
 | D7 | Review after a restore, [#39] | Reviewed changes | Refused until a new ADR defines reconciliation (ADR [0087]) |
 | D8 | Rules for tags and commit signatures, [#36], [#37], [#47] | Reviewed changes, Git compatibility | Need their own decisions (ADR [0093]) |
 | D9 | OpenFGA, teams, CODEOWNERS and admission webhooks, [#31], [#32], [#42], [#43] | Relationship-based access and policy | Scoped tokens are enough for the first workflow |
-| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | Needs S13, C2 and the Forge API. Owns the tests of ADRs [0097] and [0099] that need a client, and D1 waits for those of ADR 0097 |
+| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | Needs C2 and the Forge API. Owns the tests of ADRs [0097] and [0099] that need a client, and D1 waits for those of ADR 0097 |
 | D11 | Server-created merge commits, merge queue, reviewer-signed approvals and forks | None | Listed under [Later](features.md#later) |
 
 [#31]: https://github.com/KimNorgaard/margit/issues/31

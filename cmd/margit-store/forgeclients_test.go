@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authn/forgeclient"
 	"github.com/KimNorgaard/margit/internal/authn/token"
@@ -23,6 +24,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/wal"
 	"github.com/KimNorgaard/margit/internal/wal/waltest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	"github.com/KimNorgaard/margit/pkg/api/reviewdigest"
 )
 
 // clientsJSON is a client file whose one client has the secret s.
@@ -148,11 +150,16 @@ func TestForgeClientRegistration(t *testing.T) {
 		withAccounts := *a
 		withAccounts.Accounts = boundAccount(account)
 		c.WAL, c.ForgeClients, c.Authn = w, clients, &withAccounts
+		c.Admit, c.Refs, c.AccountStates = policy.New(c.Authz), policy.RefChecker{}, activeAccounts{}
 	})
 
 	reader, _ := accountToken(t, alice, time.Now(), "acme/app:read")
 	other, _ := accountToken(t, alice, time.Now(), "acme/other:admin")
 	expired, _ := accountToken(t, alice, time.Now().Add(-time.Hour), "acme/app:read")
+	revoked, revokedID := accountToken(t, alice, time.Now(), "acme/app:read")
+	if err := token.RevokeID(t.Context(), st, revokedID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	forge := "forge:" + forgeSecret(7)
 	for name, tc := range map[string]struct {
 		token, forge string
@@ -165,6 +172,7 @@ func TestForgeClientRegistration(t *testing.T) {
 		"no token":               {"", forge, http.StatusUnauthorized, "unauthorized"},
 		"token without access":   {other, forge, http.StatusForbidden, "forbidden"},
 		"expired token":          {expired, forge, http.StatusUnauthorized, "unauthorized"},
+		"revoked token":          {revoked, forge, http.StatusUnauthorized, "unauthorized"},
 		"forge secret as bearer": {forgeSecret(7), forge, http.StatusUnauthorized, "unauthorized"},
 	} {
 		req := newRequest(t, http.MethodGet, srv.URL+"/-/api/v1/repos/acme/app/review/pull-requests/"+pullRequest+"/versions/"+version+"?repository_id="+repo+"&marker="+marker, nil)
@@ -209,6 +217,98 @@ func TestForgeClientRegistration(t *testing.T) {
 		}
 		if r := send(t, tc.srv, req); r.status != tc.want || !strings.Contains(r.body, tc.body) {
 			t.Errorf("%s: %d %s, want %d with %q", name, r.status, r.body, tc.want, tc.body)
+		}
+	}
+
+	// A merge needs both credentials, and its cancellation refuses a valid token.
+	binding := &margitv1.MergeBinding{
+		OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA5", Marker: marker, ForgeClientId: "forge", RepoId: repo, PullRequestId: pullRequest, VersionId: version,
+		SourceRef: []byte("refs/heads/dev"), TargetRef: []byte("refs/heads/main"), SourceOid: oid, TargetOid: oid, MergeBase: oid,
+		ActorAccountId: account, ActorSubject: alice,
+	}
+	body = fmt.Sprintf(`{"operation_id":%q,"request_digest":"%x","marker":%q,"forge_client_id":"forge","repository_id":%q,"pull_request_id":%q,"version_id":%q,"source_ref_raw":%q,"target_ref_raw":%q,"source_oid":%q,"target_oid":%q,"merge_base":%q,"actor_account_id":%q,"actor_subject":%q}`,
+		binding.GetOperationId(), reviewdigest.Merge(binding), marker, repo, pullRequest, version, base64.StdEncoding.EncodeToString(binding.GetSourceRef()), base64.StdEncoding.EncodeToString(binding.GetTargetRef()), oid, oid, oid, account, alice)
+	for _, tc := range []struct {
+		name, route, token, forge string
+		want                      int
+		body                      string
+	}{
+		{"merge without forge", "merges", writer, "", http.StatusForbidden, "invalid_forge_client"},
+		{"merge without token", "merges", "", forge, http.StatusUnauthorized, "unauthorized"},
+		{"merge as reader", "merges", reader, forge, http.StatusForbidden, "forbidden"},
+		{"merge", "merges", writer, forge, http.StatusConflict, "merge_refused"},
+		{"cancel with both", "merge-cancellations", writer, forge, http.StatusUnauthorized, "unauthorized"},
+		{"cancel with a token", "merge-cancellations", writer, "", http.StatusUnauthorized, "unauthorized"},
+		{"cancel with session secret", "merge-cancellations", "", "forge:" + forgeSecret(1), http.StatusUnauthorized, "unauthorized"},
+		{"cancel", "merge-cancellations", "", forge, http.StatusOK, `"outcome":"cancelled"`}, //nolint:misspell // The API's spelling.
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, bound.URL+"/-/api/v1/repos/acme/app/review/"+tc.route, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		if tc.forge != "" {
+			req.Header.Set(forgeclient.Header, tc.forge)
+		}
+		if r := send(t, bound, req); r.status != tc.want || !strings.Contains(r.body, tc.body) {
+			t.Errorf("%s: %d %s, want %d with %q", tc.name, r.status, r.body, tc.want, tc.body)
+		}
+	}
+
+	// The receipt of that cancellation needs the forge credential alone too.
+	for _, tc := range []struct {
+		name, id, token, forge string
+		want                   int
+		body                   string
+	}{
+		{"get", "/" + binding.GetOperationId(), "", forge, http.StatusOK, `"outcome":"cancelled"`}, //nolint:misspell // The API's spelling.
+		{"list", "", "", forge, http.StatusOK, `"operation_id":"` + binding.GetOperationId() + `"`},
+		{"get with both", "/" + binding.GetOperationId(), writer, forge, http.StatusUnauthorized, "unauthorized"},
+		{"get with both, expired", "/" + binding.GetOperationId(), expired, forge, http.StatusUnauthorized, "unauthorized"},
+		{"get with both, revoked", "/" + binding.GetOperationId(), revoked, forge, http.StatusUnauthorized, "unauthorized"},
+		{"list with both, revoked", "", revoked, forge, http.StatusUnauthorized, "unauthorized"},
+		{"list with a token", "", writer, "", http.StatusUnauthorized, "unauthorized"},
+		{"list with session secret", "", "", "forge:" + forgeSecret(1), http.StatusUnauthorized, "unauthorized"},
+	} {
+		req := newRequest(t, http.MethodGet, bound.URL+"/-/api/v1/repos/acme/app/review/merges"+tc.id+"?repository_id="+repo, nil)
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		if tc.forge != "" {
+			req.Header.Set(forgeclient.Header, tc.forge)
+		}
+		if r := send(t, bound, req); r.status != tc.want || !strings.Contains(r.body, tc.body) {
+			t.Errorf("%s: %d %s, want %d with %q", tc.name, r.status, r.body, tc.want, tc.body)
+		}
+	}
+
+	// Neither decision needs the forge. The ID of a real token holds the issue time that
+	// an approval records, so the approval gets as far as the rules. The cases run in any
+	// order, so each has its own operation ID.
+	versionPath := "/-/api/v1/repos/acme/app/review/pull-requests/" + pullRequest + "/versions/" + version
+	target := fmt.Sprintf(`{"repository_id":%q,"marker":%q,`, repo, marker)
+	for name, tc := range map[string]struct {
+		path, body string
+		want       int
+		answer     string
+	}{
+		"approve": {
+			versionPath + "/approvals", target + fmt.Sprintf(`"operation_id":"01ARYZ6S41TSV4RRFFQ69G5FA3","source_ref_raw":"cmVmcy9oZWFkcy9kZXY=","target_ref_raw":"cmVmcy9oZWFkcy9tYWlu","source_oid":%q,"target_oid":%q,"merge_base":%q,"latest_withdrawal_seq":0}`, oid, oid, oid),
+			http.StatusConflict, "decision_refused",
+		},
+		"withdraw": {versionPath + "/withdrawals", target + fmt.Sprintf(`"operation_id":"01ARYZ6S41TSV4RRFFQ69G5FA4","reviewer_account_id":%q}`, account), http.StatusOK, `"reviewer_account_id":"` + account + `"`},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, bound.URL+tc.path, strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+writer)
+		if r := send(t, bound, req); r.status != tc.want || !strings.Contains(r.body, tc.answer) {
+			t.Errorf("%s: %d %s, want %d with %q", name, r.status, r.body, tc.want, tc.answer)
 		}
 	}
 }

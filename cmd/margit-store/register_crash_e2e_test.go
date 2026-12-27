@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/x509"
 	"encoding/json/v2"
 	"encoding/pem"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -107,12 +109,12 @@ func archiveServer(t *testing.T, st *fake.Store) *httptest.Server {
 	return srv
 }
 
-// registrant is alice, who has an account, at a forge.
+// registrant is a person with an account at a forge.
 type registrant struct{ subject, accountID string }
 
-// withAccounts returns the seed, which has review state, with an account for alice,
-// and flags that turn on accounts and the forge client in every pod.
-func (s *crashSeed) withAccounts(t *testing.T) (*crashSeed, registrant) {
+// withAccounts returns the seed, which has review state, with accounts for alice and
+// bob, and flags that turn on accounts and the forge client in every pod.
+func (s *crashSeed) withAccounts(t *testing.T) (seeded *crashSeed, alice, bob registrant) {
 	t.Helper()
 	r := *s
 	_, store := s.store(t)
@@ -128,7 +130,15 @@ func (s *crashSeed) withAccounts(t *testing.T) (*crashSeed, registrant) {
 	if _, err := served(t, b).Initialize(t.Context(), wal.Actor{Subject: operator}); err != nil {
 		t.Fatal(err)
 	}
-	by := registrant{authn.HumanSubject(idp.URL, "alice"), bindAlice(t, b)}
+	alice = registrant{authn.HumanSubject(idp.URL, "alice"), bindAlice(t, b)}
+	resolver, err := accounts.NewResolver(served(t, b), accounts.ModeRestricted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob.subject = authn.HumanSubject(idp.URL, "bob")
+	if bob.accountID, err = resolver.Preprovision(t.Context(), idp.URL, "bob"); err != nil {
+		t.Fatal(err)
+	}
 	r.load(t, store)
 
 	// All httptest servers share one certificate.
@@ -143,7 +153,7 @@ func (s *crashSeed) withAccounts(t *testing.T) (*crashSeed, registrant) {
 		"-archive-credentials-file=" + credentialsFile(t, "[default]\naws_access_key_id = ARCHIVE\naws_secret_access_key = "+archiveSecret+"\n"),
 		"-forge-clients-file=" + writeFile(t, "clients.json", strings.Replace(clientsJSON(strings.Repeat("\x07", 32)), markerRepo, s.repoID, 1)),
 	}
-	return &r, by
+	return &r, alice, bob
 }
 
 const crashPullRequest = "01JF00000000000000000000P1"
@@ -155,11 +165,11 @@ type registration struct {
 	want storageapiv1.Registration
 }
 
-// first returns the registration of a pull request from dev, at next, to main.
+// first returns the registration of the seed's pull request, with its source at next.
 func (by registrant) first(s *crashSeed) registration {
-	source, target := "refs/heads/dev", "refs/heads/main"
+	source, target := cmp.Or(s.source, "refs/heads/dev"), cmp.Or(s.target, "refs/heads/main")
 	want := storageapiv1.Registration{
-		RepositoryId: s.repoID, Marker: crashMarker, PullRequestId: crashPullRequest,
+		RepositoryId: s.repoID, Marker: crashMarker, PullRequestId: cmp.Or(s.pullRequest, crashPullRequest),
 		VersionId: "01JF00000000000000000000V1", FirstVersionId: "01JF00000000000000000000V1",
 		OpenerAccountId: by.accountID, OpenerSubject: by.subject, AuthorAccountId: by.accountID, AuthorSubject: by.subject,
 		SourceRef: source, SourceRefRaw: []byte(source), TargetRef: target, TargetRefRaw: []byte(target),
@@ -183,7 +193,7 @@ func (by registrant) later(s *crashSeed) registration {
 	}}
 }
 
-// reviewRequest returns a request by alice, with a new access token, to the review
+// reviewRequest returns a request by a person, with a new access token, to the review
 // routes of the pod at addr. The body is nil for a GET.
 func (e *crashEnv) reviewRequest(by registrant, addr, path string, body any) *http.Request {
 	e.Helper()
@@ -219,19 +229,36 @@ func roundTrip(req *http.Request) (int, []byte, error) {
 	return resp.StatusCode, b, err
 }
 
-// checkAnswer sends req and checks that the answer is exactly want.
-func (e *crashEnv) checkAnswer(req *http.Request, want storageapiv1.Registration) {
+// checkAnswer sends req and checks that the answer is exactly want. If want is a
+// func() any, its result is what the answer must be, and it runs after the answer.
+func (e *crashEnv) checkAnswer(req *http.Request, want any) {
 	e.Helper()
 	status, b, err := roundTrip(req)
 	if err != nil || status != http.StatusOK {
 		e.Fatalf("%s %s: %d %s, %v", req.Method, req.URL.Path, status, b, err)
 	}
-	var got storageapiv1.Registration
-	if err := json.Unmarshal(b, &got); err != nil {
+	if after, ok := want.(func() any); ok {
+		want = after()
+	}
+	got := reflect.New(reflect.TypeOf(want))
+	if err := json.Unmarshal(b, got.Interface()); err != nil {
 		e.Fatal(err)
 	}
-	if !reflect.DeepEqual(got, want) {
+	if got := got.Elem().Interface(); !reflect.DeepEqual(got, want) {
 		e.Fatalf("%s %s = %+v, want %+v", req.Method, req.URL.Path, got, want)
+	}
+}
+
+// checkRefused sends req and checks the status and the code of the refusal.
+func (e *crashEnv) checkRefused(req *http.Request, want int, code string) {
+	e.Helper()
+	status, b, err := roundTrip(req)
+	if err != nil {
+		e.Fatal(err)
+	}
+	var got storageapiv1.Error
+	if err := json.Unmarshal(b, &got); status != want || err != nil || got.Code == nil || *got.Code != code {
+		e.Fatalf("%s %s: %d %s, %v, want %d with the code %s", req.Method, req.URL.Path, status, b, err, want, code)
 	}
 }
 
@@ -242,9 +269,9 @@ func (e *crashEnv) lookup(by registrant, addr string, r storageapiv1.Registratio
 	return e.reviewRequest(by, addr, "/"+r.PullRequestId+"/versions/"+r.VersionId+"?"+q.Encode(), nil)
 }
 
-// checkOneCommit checks that the manifest is before with one more entry and a new
-// root of a complete review index, and nothing else.
-func (e *crashEnv) checkOneCommit(before *margitv1.Manifest) {
+// checkOneCommit checks that the manifest is before with one more entry, a new root of
+// a complete review index and the branches in moved updated, and nothing else.
+func (e *crashEnv) checkOneCommit(before *margitv1.Manifest, moved ...*margitv1.RefUpdate) {
 	e.Helper()
 	got, want := e.manifest().Manifest, proto.CloneOf(before)
 	n := len(before.GetEntries())
@@ -254,11 +281,18 @@ func (e *crashEnv) checkOneCommit(before *margitv1.Manifest) {
 	want.Seq++
 	want.Review.ThroughSeq, want.Review.Root = want.GetSeq(), got.GetReview().GetRoot()
 	want.Entries = append(want.Entries, got.GetEntries()[n])
+	for _, u := range moved {
+		i := slices.IndexFunc(want.GetRefs(), func(r *margitv1.Ref) bool { return bytes.Equal(r.GetName(), u.GetRef()) })
+		if i < 0 || want.GetRefs()[i].GetOid() != u.GetOldOid() {
+			e.Fatalf("%s wasn't at %s before the commit", u.GetRef(), u.GetOldOid())
+		}
+		want.Refs[i].Oid = u.GetNewOid()
+	}
 
 	// Every write has its own token and checksum.
 	want.WriterToken, want.Sha384 = got.GetWriterToken(), got.GetSha384()
 	if !proto.Equal(got, want) {
-		e.Fatalf("the registration changed more than the log and the index, with seq %d and review state %v, want %d and %v", got.GetSeq(), got.GetReview(), want.GetSeq(), want.GetReview())
+		e.Fatalf("the commit changed more or less than the log, the index and %v, with seq %d and review state %v, want %d and %v", moved, got.GetSeq(), got.GetReview(), want.GetSeq(), want.GetReview())
 	}
 }
 
@@ -270,39 +304,85 @@ func (e *crashEnv) checkNoWrites(start time.Time) {
 	for name, p := range e.proxies {
 		for _, r := range p.Log() {
 			if r.Start.After(start) && (r.Op == faultproxy.OpPut || r.Op == faultproxy.OpDelete) && strings.HasPrefix(r.Key, "repos/") {
-				e.Fatalf("%s wrote %s for a registration that exists", name, r.Key)
+				e.Fatalf("%s wrote %s for a request that was answered or refused before", name, r.Key)
 			}
 		}
 	}
 }
 
-// crashRegister kills a pod before and after the store applied each write of the
-// first and of a later registration, or loses the store's reply to one. The forge then looks the registration up by its IDs and sends the
-// same request again, through the other pod if the first one is dead. It must exist
-// once, with every earlier record unchanged.
-func crashRegister(t *testing.T, seed *crashSeed) {
-	t.Helper()
-	seed, by := seed.withAccounts(t)
-	type point struct {
-		name string
-		rule faultproxy.Rule
+// reviewCrash is a fault at one write of a commit that has no pack.
+type reviewCrash struct {
+	name string
+	rule faultproxy.Rule
 
-		// applied holds the store's reply instead of the request, and lost drops it
-		// and leaves the pod alive. landed says that the registration commits.
-		applied, lost, landed bool
-	}
+	// applied holds the store's reply instead of the request, and lost drops it
+	// and leaves the pod alive. landed says that the commit lands.
+	applied, lost, landed bool
+}
+
+// reviewCrashes returns a kill before and after the store applied each write, and the
+// loss of the store's reply to each.
+func reviewCrashes() []reviewCrash {
 	writes := map[string]faultproxy.Rule{"leaf": nodePutAt(0), "root": nodePutAt(1), "entry": entryPut, "manifest": manifestCAS}
-	points := make([]point, 0, 3*len(writes))
+	points := make([]reviewCrash, 0, 3*len(writes))
 	for name, r := range writes {
 		points = append(points,
-			point{name: "before " + name, rule: r},
-			point{name: "after " + name, rule: r, applied: true, landed: name == "manifest"},
-			point{name: "lost " + name + " reply", rule: r, lost: true, landed: name == "manifest"},
+			reviewCrash{name: "before " + name, rule: r},
+			reviewCrash{name: "after " + name, rule: r, applied: true, landed: name == "manifest"},
+			reviewCrash{name: "lost " + name + " reply", rule: r, lost: true, landed: name == "manifest"},
 		)
 	}
+	return points
+}
+
+// crashReview sends req to the child with the fault p, and checks that the manifest
+// has the commit only if it landed. want is the answer of a pod that commits, and moved
+// what the commit does to the branches. It returns the address of the pod that the
+// client asks next.
+func (e *crashEnv) crashReview(p reviewCrash, req *http.Request, want any, moved ...*margitv1.RefUpdate) string {
+	e.Helper()
+	before, addr := e.manifest(), e.second
+	if p.lost {
+		addr = e.addr
+		p.rule.Times, p.rule.Fault = 1, faultproxy.DropResponse()
+		e.proxy.Add(p.rule)
+		if p.landed {
+			e.checkAnswer(req, want)
+		} else if status, b, err := roundTrip(req); err != nil || status != http.StatusInternalServerError {
+			e.Fatalf("%s after a lost reply: %d %s, %v, want 500", req.URL.Path, status, b, err)
+		}
+		e.checkLostReply(p.landed)
+	} else {
+		e.proxy.Add(e.hold(p.rule, p.applied))
+		e.crashDuring(func() {
+			// The pod answers only if it never reached the crash point.
+			if status, _, err := roundTrip(req); err == nil {
+				e.Errorf("the pod answered %d", status)
+			}
+		})
+
+		// Before the retry, so the manifest is the one that the crash left.
+		e.checkCache(e.seed.base)
+	}
+	if p.landed {
+		e.checkOneCommit(before.Manifest, moved...)
+	} else if e.manifest().Version != before.Version {
+		e.Fatal("the manifest changed without a commit")
+	}
+	return addr
+}
+
+// crashRegister kills a pod before and after the store applied each write of the
+// first and of a later registration, or loses the store's reply to one. The forge
+// then looks the registration up by its IDs and sends the same request again, through
+// the other pod if the first one is dead. It must exist once, with every earlier
+// record unchanged.
+func crashRegister(t *testing.T, seed *crashSeed) {
+	t.Helper()
+	seed, by, _ := seed.withAccounts(t)
 	for _, later := range []bool{false, true} {
 		version := map[bool]string{false: "first ", true: "later "}[later]
-		for _, p := range points {
+		for _, p := range reviewCrashes() {
 			t.Run(seed.name("register "+version+p.name), func(t *testing.T) {
 				t.Parallel()
 				e := newCrashEnv(t, seed, "")
@@ -321,48 +401,11 @@ func crashRegister(t *testing.T, seed *crashSeed) {
 				e.startFilled()
 				before := e.manifest()
 
-				// The pod that the forge asks after the fault.
-				addr := e.second
-				req := e.reviewRequest(by, e.addr, reg.path, reg.body)
-				switch {
-				case p.lost:
-					addr = e.addr
-					p.rule.Times, p.rule.Fault = 1, faultproxy.DropResponse()
-					e.proxy.Add(p.rule)
-					if p.landed {
-						e.checkAnswer(req, reg.want)
-					} else if status, b, err := roundTrip(req); err != nil || status != http.StatusInternalServerError {
-						t.Fatalf("register after a lost reply: %d %s, %v, want 500", status, b, err)
-					}
-					e.checkLostReply(p.landed)
-				default:
-					e.proxy.Add(e.hold(p.rule, p.applied))
-					e.crashDuring(func() {
-						// The pod answers only if it never reached the crash point.
-						if status, _, err := roundTrip(req); err == nil {
-							t.Errorf("the pod answered %d", status)
-						}
-					})
-
-					// Before the retry, so the manifest is the one that the crash left.
-					e.checkCache(seed.base)
-				}
-
+				addr := e.crashReview(p, e.reviewRequest(by, e.addr, reg.path, reg.body), reg.want)
 				if p.landed {
-					e.checkOneCommit(before.Manifest)
 					e.checkAnswer(e.lookup(by, addr, reg.want), reg.want)
 				} else {
-					if e.manifest().Version != before.Version {
-						t.Fatal("the manifest changed without a commit")
-					}
-					status, b, err := roundTrip(e.lookup(by, addr, reg.want))
-					if err != nil || status != http.StatusNotFound {
-						t.Fatalf("look up a registration that didn't commit: %d %s, %v", status, b, err)
-					}
-					var absent storageapiv1.Error
-					if err := json.Unmarshal(b, &absent); err != nil || absent.Code == nil || *absent.Code != "not_registered" {
-						t.Fatalf("look up a registration that didn't commit: %s, %v, want the code not_registered", b, err)
-					}
+					e.checkRefused(e.lookup(by, addr, reg.want), http.StatusNotFound, "not_registered")
 					e.checkAnswer(e.reviewRequest(by, addr, reg.path, reg.body), reg.want)
 					e.checkOneCommit(before.Manifest)
 				}

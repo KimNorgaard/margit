@@ -601,7 +601,7 @@ Test reload after a POST and back navigation after logout with a private reposit
 Keep private fragments out of persistent client-side history caches.
 
 **Not applicable yet.**
-margit ships no browser script, and the login page's CSP blocks scripts (`internal/authn/oidc/browser.go:150`).
+The only browser script on a page (`internal/transport/webui/assets/refs.js`) leaves history alone, and the login page's CSP blocks scripts (`internal/authn/oidc/browser.go:150`).
 The rule applies once the UI uses htmx or its own history code.
 
 ## Lessons for pull requests and reviews
@@ -884,7 +884,7 @@ A check name alone doesn't show who reported it.
 **Partly covered.**
 [ADR 0098](adr/0098-required-status-checks.md) lets only a service account with the scope `check` report a result, and a rule names the reporter of each check.
 Two reporters that use one name therefore have separate results.
-Only the formats and the refusal of direct pushes to a branch with required checks (`internal/admission/policy/refs.go`) are built.
+A branch with required checks refuses direct pushes, and a merge into it needs a `success` from the named reporter for the exact source commit (`internal/admission/policy/refs.go`, `internal/usecases/decide/merge.go`).
 The key of a stored result includes the reporter (`internal/reviewindex/check.go`), and a WAL entry must name its actor as the reporter (`internal/wal/check.go`).
 Nothing writes a result or such an entry yet.
 Repository scopes grant only `read`, `write` and `admin` (`internal/authz/builtin/builtin.go:86-95`), so no scope sets a reporter apart from a developer yet.

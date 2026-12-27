@@ -1042,6 +1042,82 @@ func TestRetryWindow(t *testing.T) {
 	}
 }
 
+// lateContext has a deadline but no timer, so passing it never ends the context.
+type lateContext struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c lateContext) Deadline() (time.Time, bool) { return c.deadline, true }
+
+// An attempt whose authorization takes the 60 seconds commits nothing, even if the
+// answer is yes and the timer that ends the context runs late. A canceled request
+// keeps its own error.
+func TestPrepareDeadline(t *testing.T) {
+	sends := map[string]func(context.Context, register.Registrar, register.Caller, register.Comparison) (register.Registration, error){
+		"first": func(ctx context.Context, r register.Registrar, by register.Caller, c register.Comparison) (register.Registration, error) {
+			return r.PullRequest(ctx, by, repoID, id(pr2, v1), []byte(devRef), []byte(mainRef), c)
+		},
+		"later": func(ctx context.Context, r register.Registrar, by register.Caller, c register.Comparison) (register.Registration, error) {
+			return r.Version(ctx, by, repoID, id(pr1, v2), c)
+		},
+	}
+	for name, tc := range map[string]struct {
+		took time.Duration
+		late bool // No timer runs at 60 seconds.
+		want error
+	}{
+		"just inside":             {time.Minute - time.Nanosecond, false, nil},
+		"just inside, late timer": {time.Minute - time.Nanosecond, true, nil},
+		"at the deadline":         {time.Minute, false, context.DeadlineExceeded},
+		"late timer":              {time.Minute, true, context.DeadlineExceeded},
+		"over":                    {time.Minute + time.Second, false, context.DeadlineExceeded},
+		"canceled":                {0, false, context.Canceled},
+		"canceled, late timer":    {time.Minute, true, context.Canceled},
+	} {
+		for op, send := range sends {
+			t.Run(op+", "+name, func(t *testing.T) {
+				if tc.late {
+					// The context takes over a parent's deadline, without a timer,
+					// only if it is earlier than its own.
+					defer register.SetPrepareTimeout(time.Minute + time.Nanosecond)()
+				}
+				synctest.Test(t, func(t *testing.T) {
+					e, c := newEnv(t)
+					e.open(alice, c)
+					r := e.pod(marker, nil)
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					if tc.late {
+						ctx = lateContext{ctx, time.Now().Add(time.Minute)}
+					}
+					calls := 0
+					by := register.Caller{Actor: alice, Authorize: func(context.Context) (wal.Actor, error) {
+						if calls++; calls == 2 {
+							time.Sleep(tc.took)
+							if errors.Is(tc.want, context.Canceled) {
+								cancel()
+							}
+						}
+						return alice, nil
+					}}
+					if tc.want == nil {
+						if _, err := send(ctx, r, by, c); err != nil {
+							t.Errorf("got %v, want a registration", err)
+						}
+						return
+					}
+					e.unchanged("late authorization", func() {
+						if got, err := send(ctx, r, by, c); !errors.Is(err, tc.want) || got.PullRequest != nil || got.Version != nil || calls != 2 {
+							t.Errorf("got %v, %v after %d calls, want %v after 2", got, err, calls, tc.want)
+						}
+					})
+				})
+			})
+		}
+	}
+}
+
 // brokenGets fails every Get until a point in time.
 type brokenGets struct {
 	objectstore.Getter

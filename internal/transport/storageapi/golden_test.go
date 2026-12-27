@@ -135,6 +135,22 @@ func TestGolden(t *testing.T) {
 		check("register_"+w.name, http.StatusOK, sendJSON(registering, w.path, "carol", w.body, forgeCredential))
 	}
 
+	decided := newDecisionEnv(t)
+	deciding := decided.registering(nil)
+	for _, q := range decided.decisions() {
+		check(q.name+"_version", http.StatusOK, sendJSON(deciding, q.path, "carol", q.body))
+	}
+
+	merged := newMergeEnv(t)
+	settling := merged.merging(nil)
+	for i, s := range []settle{doCancel, doMerge} {
+		check(s.name+"_version", http.StatusOK, s.send(settling, merged.binding(i)))
+	}
+	check("error_merge_refused", http.StatusConflict, doMerge.send(settling, merged.binding(2)))
+	check("get_merge", http.StatusOK, getWithForge(settling, merged.receiptsPath(operation(1)), "", mergeCredential))
+	check("list_merges", http.StatusOK, getWithForge(settling, merged.receiptsPath(""), "", mergeCredential))
+	check("error_receipt_not_found", http.StatusNotFound, getWithForge(settling, merged.receiptsPath(operation(2)), "", mergeCredential))
+
 	admin := &administrator{status: suspendedAlice}
 	accountEnv := newAdminEnv(t, admin)
 	check("suspend_account", http.StatusOK, accountEnv.do("POST", suspendPath, "human", suspendBody(alice)))
@@ -201,6 +217,11 @@ func normalize(v any) any {
 			v[k] = normalize(x)
 			if packSizes[k] {
 				v[k] = sizePlaceholder(x)
+			}
+
+			// It holds the repository ID and a ULID.
+			if _, ok := x.(string); ok && k == "entry_key" {
+				v[k] = "<entry-key>"
 			}
 		}
 	case []any:

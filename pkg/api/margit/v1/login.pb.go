@@ -27,14 +27,23 @@ const (
 // docs/adr/0023-oidc-login.md.
 type LoginState struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 1 in this release. A reader refuses versions it doesn't know.
+	// 1 for an ordinary login, and 2 for a sign-in that ends in an approval. No
+	// release writes or accepts 2 yet. A reader refuses versions it doesn't know.
 	SchemaVersion uint32 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	// 32 random bytes each, unpadded base64url.
 	State        string `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
 	Nonce        string `protobuf:"bytes,3,opt,name=nonce,proto3" json:"nonce,omitempty"`
 	CodeVerifier string `protobuf:"bytes,4,opt,name=code_verifier,json=codeVerifier,proto3" json:"code_verifier,omitempty"`
 	// 10 minutes after the login started.
-	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	// The version to approve, as the link named it. Set only in version 2. See
+	// docs/adr/0091-browser-approval.md.
+	Org  string `protobuf:"bytes,6,opt,name=org,proto3" json:"org,omitempty"`
+	Repo string `protobuf:"bytes,7,opt,name=repo,proto3" json:"repo,omitempty"`
+	// ULIDs.
+	RepoId        string `protobuf:"bytes,8,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	PullRequestId string `protobuf:"bytes,9,opt,name=pull_request_id,json=pullRequestId,proto3" json:"pull_request_id,omitempty"`
+	VersionId     string `protobuf:"bytes,10,opt,name=version_id,json=versionId,proto3" json:"version_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -104,11 +113,199 @@ func (x *LoginState) GetExpiresAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *LoginState) GetOrg() string {
+	if x != nil {
+		return x.Org
+	}
+	return ""
+}
+
+func (x *LoginState) GetRepo() string {
+	if x != nil {
+		return x.Repo
+	}
+	return ""
+}
+
+func (x *LoginState) GetRepoId() string {
+	if x != nil {
+		return x.RepoId
+	}
+	return ""
+}
+
+func (x *LoginState) GetPullRequestId() string {
+	if x != nil {
+		return x.PullRequestId
+	}
+	return ""
+}
+
+func (x *LoginState) GetVersionId() string {
+	if x != nil {
+		return x.VersionId
+	}
+	return ""
+}
+
+// ReviewConfirmation lets one signed-in person approve one version on storage's
+// confirmation page, for 30 minutes after issued_at. It lives in a MACed cookie
+// of its own. No release writes or reads it yet. See
+// docs/adr/0091-browser-approval.md.
+type ReviewConfirmation struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 1 in this release. A reader refuses versions it doesn't know.
+	SchemaVersion uint32 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
+	// The version to approve, from the LoginState.
+	Org  string `protobuf:"bytes,2,opt,name=org,proto3" json:"org,omitempty"`
+	Repo string `protobuf:"bytes,3,opt,name=repo,proto3" json:"repo,omitempty"`
+	// ULIDs.
+	RepoId        string `protobuf:"bytes,4,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	PullRequestId string `protobuf:"bytes,5,opt,name=pull_request_id,json=pullRequestId,proto3" json:"pull_request_id,omitempty"`
+	VersionId     string `protobuf:"bytes,6,opt,name=version_id,json=versionId,proto3" json:"version_id,omitempty"`
+	// Made by storage, so a repeated POST names the same approval. A ULID.
+	OperationId string `protobuf:"bytes,7,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	// As in Approve, 0 if there is no withdrawal.
+	LatestWithdrawalSeq uint64 `protobuf:"varint,8,opt,name=latest_withdrawal_seq,json=latestWithdrawalSeq,proto3" json:"latest_withdrawal_seq,omitempty"`
+	// The person who signed in.
+	Subject string `protobuf:"bytes,9,opt,name=subject,proto3" json:"subject,omitempty"`
+	// A ULID. The approval records it as the ID of its credential.
+	TokenId  string                 `protobuf:"bytes,10,opt,name=token_id,json=tokenId,proto3" json:"token_id,omitempty"`
+	IssuedAt *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"`
+	// The page's form repeats it.
+	FormToken string `protobuf:"bytes,12,opt,name=form_token,json=formToken,proto3" json:"form_token,omitempty"`
+	// The only scope, <org>/<repo>:write.
+	Scope         string `protobuf:"bytes,13,opt,name=scope,proto3" json:"scope,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReviewConfirmation) Reset() {
+	*x = ReviewConfirmation{}
+	mi := &file_margit_v1_login_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReviewConfirmation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReviewConfirmation) ProtoMessage() {}
+
+func (x *ReviewConfirmation) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_login_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReviewConfirmation.ProtoReflect.Descriptor instead.
+func (*ReviewConfirmation) Descriptor() ([]byte, []int) {
+	return file_margit_v1_login_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *ReviewConfirmation) GetSchemaVersion() uint32 {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return 0
+}
+
+func (x *ReviewConfirmation) GetOrg() string {
+	if x != nil {
+		return x.Org
+	}
+	return ""
+}
+
+func (x *ReviewConfirmation) GetRepo() string {
+	if x != nil {
+		return x.Repo
+	}
+	return ""
+}
+
+func (x *ReviewConfirmation) GetRepoId() string {
+	if x != nil {
+		return x.RepoId
+	}
+	return ""
+}
+
+func (x *ReviewConfirmation) GetPullRequestId() string {
+	if x != nil {
+		return x.PullRequestId
+	}
+	return ""
+}
+
+func (x *ReviewConfirmation) GetVersionId() string {
+	if x != nil {
+		return x.VersionId
+	}
+	return ""
+}
+
+func (x *ReviewConfirmation) GetOperationId() string {
+	if x != nil {
+		return x.OperationId
+	}
+	return ""
+}
+
+func (x *ReviewConfirmation) GetLatestWithdrawalSeq() uint64 {
+	if x != nil {
+		return x.LatestWithdrawalSeq
+	}
+	return 0
+}
+
+func (x *ReviewConfirmation) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *ReviewConfirmation) GetTokenId() string {
+	if x != nil {
+		return x.TokenId
+	}
+	return ""
+}
+
+func (x *ReviewConfirmation) GetIssuedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.IssuedAt
+	}
+	return nil
+}
+
+func (x *ReviewConfirmation) GetFormToken() string {
+	if x != nil {
+		return x.FormToken
+	}
+	return ""
+}
+
+func (x *ReviewConfirmation) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
 var File_margit_v1_login_proto protoreflect.FileDescriptor
 
 const file_margit_v1_login_proto_rawDesc = "" +
 	"\n" +
-	"\x15margit/v1/login.proto\x12\tmargit.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xbf\x01\n" +
+	"\x15margit/v1/login.proto\x12\tmargit.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xc5\x02\n" +
 	"\n" +
 	"LoginState\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x14\n" +
@@ -116,7 +313,31 @@ const file_margit_v1_login_proto_rawDesc = "" +
 	"\x05nonce\x18\x03 \x01(\tR\x05nonce\x12#\n" +
 	"\rcode_verifier\x18\x04 \x01(\tR\fcodeVerifier\x129\n" +
 	"\n" +
-	"expires_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAtB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"expires_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x10\n" +
+	"\x03org\x18\x06 \x01(\tR\x03org\x12\x12\n" +
+	"\x04repo\x18\a \x01(\tR\x04repo\x12\x17\n" +
+	"\arepo_id\x18\b \x01(\tR\x06repoId\x12&\n" +
+	"\x0fpull_request_id\x18\t \x01(\tR\rpullRequestId\x12\x1d\n" +
+	"\n" +
+	"version_id\x18\n" +
+	" \x01(\tR\tversionId\"\xbb\x03\n" +
+	"\x12ReviewConfirmation\x12%\n" +
+	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x10\n" +
+	"\x03org\x18\x02 \x01(\tR\x03org\x12\x12\n" +
+	"\x04repo\x18\x03 \x01(\tR\x04repo\x12\x17\n" +
+	"\arepo_id\x18\x04 \x01(\tR\x06repoId\x12&\n" +
+	"\x0fpull_request_id\x18\x05 \x01(\tR\rpullRequestId\x12\x1d\n" +
+	"\n" +
+	"version_id\x18\x06 \x01(\tR\tversionId\x12!\n" +
+	"\foperation_id\x18\a \x01(\tR\voperationId\x122\n" +
+	"\x15latest_withdrawal_seq\x18\b \x01(\x04R\x13latestWithdrawalSeq\x12\x18\n" +
+	"\asubject\x18\t \x01(\tR\asubject\x12\x19\n" +
+	"\btoken_id\x18\n" +
+	" \x01(\tR\atokenId\x127\n" +
+	"\tissued_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\bissuedAt\x12\x1d\n" +
+	"\n" +
+	"form_token\x18\f \x01(\tR\tformToken\x12\x14\n" +
+	"\x05scope\x18\r \x01(\tR\x05scopeB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_login_proto_rawDescOnce sync.Once
@@ -130,18 +351,20 @@ func file_margit_v1_login_proto_rawDescGZIP() []byte {
 	return file_margit_v1_login_proto_rawDescData
 }
 
-var file_margit_v1_login_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
+var file_margit_v1_login_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_margit_v1_login_proto_goTypes = []any{
 	(*LoginState)(nil),            // 0: margit.v1.LoginState
-	(*timestamppb.Timestamp)(nil), // 1: google.protobuf.Timestamp
+	(*ReviewConfirmation)(nil),    // 1: margit.v1.ReviewConfirmation
+	(*timestamppb.Timestamp)(nil), // 2: google.protobuf.Timestamp
 }
 var file_margit_v1_login_proto_depIdxs = []int32{
-	1, // 0: margit.v1.LoginState.expires_at:type_name -> google.protobuf.Timestamp
-	1, // [1:1] is the sub-list for method output_type
-	1, // [1:1] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	2, // 0: margit.v1.LoginState.expires_at:type_name -> google.protobuf.Timestamp
+	2, // 1: margit.v1.ReviewConfirmation.issued_at:type_name -> google.protobuf.Timestamp
+	2, // [2:2] is the sub-list for method output_type
+	2, // [2:2] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_login_proto_init() }
@@ -155,7 +378,7 @@ func file_margit_v1_login_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_login_proto_rawDesc), len(file_margit_v1_login_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   1,
+			NumMessages:   2,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

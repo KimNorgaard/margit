@@ -24,11 +24,12 @@ import (
 )
 
 // ErrName reports an organization, repository or file name that would change
-// the request path, such as "", "." or a name with a "/".
+// the request path, such as "", "." or a name with a "/". The registration methods
+// also return it for every other name that storage refuses.
 var ErrName = errors.New("client: invalid name")
 
 // ErrLink reports a Link header whose next URI isn't path-absolute, or isn't
-// the next page of the commit or ref list it came with.
+// the next page of the commit, ref or merge receipt list it came with.
 var ErrLink = errors.New("client: invalid next link")
 
 // ErrTooLarge reports a response with commits that is over commitsLimit, a list
@@ -39,7 +40,7 @@ var ErrTooLarge = errors.New("client: response too large")
 // VerifiedCaller, ComparePatch and CompareFilePatch it can also be a 2xx
 // response other than 200. From SuspendAccount and ReactivateAccount it can be
 // any response, together with ErrOutcomeUnknown when the response doesn't settle
-// the outcome.
+// the outcome, and so it can from RegisterPullRequest and RegisterVersion.
 type Error struct {
 	StatusCode int
 
@@ -49,7 +50,9 @@ type Error struct {
 	RequestID string
 
 	// Code tells apart errors with the same status, such as
-	// CodeInvalidReviewerClient. It is empty for most errors.
+	// CodeInvalidReviewerClient. It is empty for most errors. From the
+	// registration and receipt methods it is empty for a code that isn't one of
+	// theirs.
 	Code string
 
 	// Account is the confirmed state of the account in a 409 from
@@ -68,6 +71,12 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s (request %s)", msg, e.RequestID)
 }
 
+// Query parameters that several routes take.
+const (
+	limitParam        = "limit"
+	repositoryIDParam = "repository_id"
+)
+
 // Client calls one margit server.
 type Client struct {
 	baseURL   string
@@ -79,6 +88,10 @@ type Client struct {
 	// a token or a session. It is set only on the copy of the client that makes
 	// the call.
 	reviewerClient string
+
+	// forgeClient is the forge's credential for one registration or receipt call. It
+	// is set only on the copy of the client that makes the call.
+	forgeClient string
 }
 
 // New returns a client for baseURL, such as https://git.example.com.
@@ -86,6 +99,22 @@ type Client struct {
 // A nil token makes every request anonymous, and a nil hc means a zero
 // http.Client. The client copies hc and sets it to follow no redirect, so the
 // token never reaches another URL.
+//
+// The caller must trust hc.Transport and every RoundTripper it wraps, because they
+// see each request with its credentials and the client can't check what they do.
+// They must not
+//   - add or change credentials, such as an Authorization or a Cookie header. That
+//     rules out the transport of an oauth2 client. A token belongs in token.
+//   - follow a redirect, or send the request to another server.
+//   - send an https request without TLS or without verifying the certificate.
+//   - log or export the Authorization, Cookie, Margit-Forge-Client or
+//     Margit-Reviewer-Client header.
+//   - log or export the operation ID in the URL of a merge receipt request. It is the
+//     last path segment of GetMergeReceipt, and the cursor in the query of
+//     ListMergeReceipts and in the Link header of its answer.
+//
+// A transport with its own root CAs, proxy or timeouts is fine, and so is a wrapper
+// for metrics or tracing that redacts these values.
 func New(baseURL string, token func(context.Context) (string, error), hc *http.Client) *Client {
 	if token == nil {
 		token = func(context.Context) (string, error) { return "", nil }
@@ -193,6 +222,9 @@ func (c *Client) roundTrip(ctx context.Context, method, path, accept string, in 
 	}
 	if c.reviewerClient != "" {
 		req.Header.Set("Margit-Reviewer-Client", c.reviewerClient)
+	}
+	if c.forgeClient != "" {
+		req.Header.Set("Margit-Forge-Client", c.forgeClient)
 	}
 
 	resp, err := c.hc.Do(req)
@@ -532,6 +564,10 @@ func readPreview(resp *http.Response, path string) (*BlobPreview, error) {
 // commitID is the form of a full object ID.
 var commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// errReview is the error for a comparison whose review is missing or malformed. It
+// holds nothing from the response.
+var errReview = errors.New("missing or malformed review")
+
 // Compare reads what head adds to base since their merge base. base and head
 // are full ref names or commit IDs, and an empty base means the default branch.
 // BaseOid and HeadOid are the commits the server compared. An answer without
@@ -542,13 +578,39 @@ var commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // a comparison without changes. So is a number of commits other than AheadBy,
 // unless Truncated is set, and a commit that has no full ID or is listed twice.
 // More than maxCommits commits or maxFiles files are an error too, and Compare
-// stops reading at the first one over.
+// stops reading at the first one over. Review is always nil.
 func (c *Client) Compare(ctx context.Context, org, repo, base, head string) (*storageapiv1.Comparison, error) {
-	p, err := repoPath(org, repo, "/compare")
+	cmp, _, err := c.getComparison(ctx, org, repo, compareParams(base, head))
+	return cmp, err
+}
+
+// CompareForRegistration is Compare for a caller that registers a pull request. It
+// asks for the review marker too, and Review is never nil without an error. A nil
+// Marker means that review is off or has ended. An answer without a well-formed
+// review, as for an anonymous caller or from a server that predates it, is an error,
+// because it doesn't say whether review is on. The review counts toward the size
+// limit, so ErrTooLarge doesn't show that a comparison which fits Compare changed.
+func (c *Client) CompareForRegistration(ctx context.Context, org, repo, base, head string) (*storageapiv1.Comparison, error) {
+	params := compareParams(base, head)
+	params.Set("review", "true")
+	cmp, review, err := c.getComparison(ctx, org, repo, params)
 	if err != nil {
 		return nil, err
 	}
-	p += "?" + compareParams(base, head).Encode()
+	if cmp.Review, err = parseReview(review); err != nil {
+		return nil, fmt.Errorf("client: compare for registration: %w", err)
+	}
+	return cmp, nil
+}
+
+// getComparison requests and checks a comparison. It returns the review member unread, and
+// nil if there is none.
+func (c *Client) getComparison(ctx context.Context, org, repo string, params url.Values) (*storageapiv1.Comparison, jsontext.Value, error) {
+	p, err := repoPath(org, repo, "/compare")
+	if err != nil {
+		return nil, nil, err
+	}
+	p += "?" + params.Encode()
 
 	// The pointers hide the embedded fields of the same name, and stay nil for
 	// a missing or null one.
@@ -557,6 +619,9 @@ func (c *Client) Compare(ctx context.Context, org, repo, base, head string) (*st
 		AheadBy   *int64 `json:"ahead_by"`
 		BehindBy  *int64 `json:"behind_by"`
 		Truncated *bool  `json:"truncated"`
+
+		// Review stays raw, so that only CompareForRegistration depends on it.
+		Review jsontext.Value `json:"review"`
 	}
 
 	// An empty object is 2 bytes in the response and over 100 in memory, so the
@@ -578,40 +643,63 @@ func (c *Client) Compare(ctx context.Context, org, repo, base, head string) (*st
 		}),
 	)
 	if _, err := c.getLimited(ctx, p, commitsLimit, &cmp, json.WithUnmarshalers(limits)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, tip := range []struct{ field, rev, oid string }{
-		{"base_oid", base, cmp.BaseOid},
-		{"head_oid", head, cmp.HeadOid},
+		{"base_oid", params.Get("base"), cmp.BaseOid},
+		{"head_oid", params.Get("head"), cmp.HeadOid},
 		{"merge_base", "", cmp.MergeBase},
 	} {
 		if !commitID.MatchString(tip.oid) {
-			return nil, fmt.Errorf("client: GET %s: missing or malformed %s", p, tip.field)
+			return nil, nil, fmt.Errorf("client: GET %s: missing or malformed %s", p, tip.field)
 		}
 		if commitID.MatchString(tip.rev) && tip.oid != tip.rev {
-			return nil, fmt.Errorf("client: GET %s: %s is %s, want %s", p, tip.field, tip.oid, tip.rev)
+			return nil, nil, fmt.Errorf("client: GET %s: %s is %s, want %s", p, tip.field, tip.oid, tip.rev)
 		}
 	}
 	if cmp.AheadBy == nil || cmp.BehindBy == nil || cmp.Commits == nil || cmp.Files == nil || cmp.Truncated == nil {
-		return nil, fmt.Errorf("client: GET %s: incomplete comparison", p)
+		return nil, nil, fmt.Errorf("client: GET %s: incomplete comparison", p)
 	}
 	if n := len(cmp.Commits); !*cmp.Truncated && int64(n) != *cmp.AheadBy {
-		return nil, fmt.Errorf("client: GET %s: %d commits in a comparison that is %d ahead and not truncated", p, n, *cmp.AheadBy)
+		return nil, nil, fmt.Errorf("client: GET %s: %d commits in a comparison that is %d ahead and not truncated", p, n, *cmp.AheadBy)
 	}
 	seen := make(map[string]bool, len(cmp.Commits))
 	for i := range cmp.Commits {
 		oid := cmp.Commits[i].Oid
 		if !commitID.MatchString(oid) {
-			return nil, fmt.Errorf("client: GET %s: missing or malformed oid of commit %d", p, i)
+			return nil, nil, fmt.Errorf("client: GET %s: missing or malformed oid of commit %d", p, i)
 		}
 		if seen[oid] {
-			return nil, fmt.Errorf("client: GET %s: commit %s is listed twice", p, oid)
+			return nil, nil, fmt.Errorf("client: GET %s: commit %s is listed twice", p, oid)
 		}
 		seen[oid] = true
 	}
 	out := cmp.Comparison
 	out.AheadBy, out.BehindBy, out.Truncated = *cmp.AheadBy, *cmp.BehindBy, *cmp.Truncated
-	return &out, nil
+	return &out, cmp.Review, nil
+}
+
+// parseReview decodes the review of a comparison. A marker that is missing or
+// malformed must not look like null, which means that review is off or has ended.
+func parseReview(raw jsontext.Value) (*storageapiv1.ComparisonReview, error) {
+	var in struct {
+		Marker jsontext.Value `json:"marker"`
+	}
+
+	// A missing review or marker is an empty value, which doesn't decode either.
+	if json.Unmarshal(raw, &in) != nil {
+		return nil, errReview
+	}
+	var review storageapiv1.ComparisonReview
+	if json.Unmarshal(in.Marker, &review.Marker) != nil {
+		return nil, errReview
+	}
+	if review.Marker != nil {
+		if id, ok := strings.CutPrefix(*review.Marker, "initial-"); !ok || !ulidForm.MatchString(id) {
+			return nil, errReview
+		}
+	}
+	return &review, nil
 }
 
 // ComparePatch reads the patch from the merge base of base and head to head,
@@ -752,7 +840,7 @@ func (c *Client) ListCommits(ctx context.Context, org, repo string, q CommitQuer
 	if err != nil {
 		return nil, err
 	}
-	params := url.Values{"limit": {strconv.Itoa(commitsPerPage)}}
+	params := url.Values{limitParam: {strconv.Itoa(commitsPerPage)}}
 	if q.Path != "" {
 		if err := checkPath(q.Path); err != nil {
 			return nil, err
@@ -832,7 +920,7 @@ func (c *Client) ListRefs(ctx context.Context, org, repo string, q RefQuery) (*R
 	if err != nil {
 		return nil, err
 	}
-	params := url.Values{"limit": {strconv.Itoa(refsPerPage)}}
+	params := url.Values{limitParam: {strconv.Itoa(refsPerPage)}}
 	if q.Prefix != "" {
 		params.Set("prefix", q.Prefix)
 	}

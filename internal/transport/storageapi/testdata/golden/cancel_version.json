@@ -1,0 +1,21 @@
+{
+  "binding": {
+    "actor_account_id": "<ulid>",
+    "actor_subject": "oidc-6e2977ae82314db30124ba2850e1a8d5:carol",
+    "forge_client_id": "quux-7",
+    "marker": "initial-01ARYZ6S41TSV4RRFFQ69G5FAV",
+    "merge_base": "1e83c173df10acb53a53ecd048187e053ffea54f",
+    "operation_id": "<ulid>",
+    "pull_request_id": "<ulid>",
+    "repository_id": "<ulid>",
+    "request_digest": "<key-id>",
+    "source_oid": "19efee0c21ec33c51944c77f53deb3aa59f1fa85",
+    "source_ref_raw": "cmVmcy9oZWFkcy9wcm9wb3NhbA==",
+    "target_oid": "1e83c173df10acb53a53ecd048187e053ffea54f",
+    "target_ref_raw": "cmVmcy9oZWFkcy9yZWxlYXNl",
+    "version_id": "<ulid>"
+  },
+  "entry_key": "<entry-key>",
+  "outcome": "cancelled",
+  "seq": 12
+}

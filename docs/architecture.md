@@ -165,6 +165,10 @@ The cache is disposable, and a pod deletes it at startup because a crash can lea
 
 - Before git runs, the pod reconciles the repository with the manifest.
   It downloads missing packs, checks their size and hash, removes everything else and rewrites the refs.
+- A push that retries after a lost CAS and has to advance the review index first downloads the packs of the newer manifest that the cache lacks ([ADR 0087](adr/0087-review-storage.md#index)).
+  It makes the same checks and takes at most 64 MiB in one retry.
+  It leaves the refs and older packs alone, because `git receive-pack` is still running, and it evicts nothing.
+  If compaction replaced a pack that the cache holds, or the new packs don't fit the size budget, the push is a conflict.
 - A pod refuses to start when it can't execute a script from its hooks directory, as on a `noexec` mount.
   git skips a hook it can't execute and accepts the push, which would then never reach the bucket.
 - A per-repository lock keeps files stable while git reads them.
@@ -232,6 +236,7 @@ Pods send webhooks for pushes when `-webhooks` is set.
 
 - The pod that commits a push tries to deliver its events at once.
   This can never delay or fail the push.
+  A merge through the Storage API waits for the next sweep.
 - The holder of `events/lease` sweeps all repositories every 10 seconds and delivers what is missing, so delivery doesn't depend on the first attempt.
 - A cursor per repository records what each webhook has accepted, and its values only rise.
   Delivery is therefore at least once and in order per webhook and repository, and each event has a stable ID for dropping duplicates.
@@ -358,6 +363,7 @@ Users have no personal namespaces, and only a host admin creates organizations.
 ## Authentication
 
 Every request resolves to a principal before any authorization runs, and a request without credentials resolves to the anonymous one.
+The exceptions are the Storage API routes that cancel a merge and read merge receipts, which authenticate only the forge ([ADR 0101](adr/0101-forge-cancellation-actor.md), [ADR 0108](adr/0108-merge-receipt-credentials.md)).
 A principal carries a subject, groups and token scopes.
 No subject starts with `forge:`, which is reserved for the actor of a merge cancellation ([ADR 0101](adr/0101-forge-cancellation-actor.md)).
 Token and session code refuses to issue or accept one.
@@ -548,8 +554,8 @@ Its log names the kind of failure without the text of the store's error.
 `internal/authn/forgeclient` verifies the credential that a forge will send with review requests ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
 
 - `serve` reads the clients from `-forge-clients-file`, with digests of their secrets and the IDs of the repositories each may act on.
-  Only the routes that read and write registrations take the credential.
-  Without the file it refuses every request that passed the caller's own checks.
+  The registration, merge, cancellation and merge receipt routes require the credential.
+  Without the file they refuse every request, those for registrations and merges only after the caller's own checks.
 - A pod refuses to start if a client's secret is also a session secret, a reviewer secret or the OIDC client secret.
 - The credential has its own header and is never an access token.
 
@@ -604,9 +610,183 @@ The code that registers works as follows.
 - A refusal for the manifest cap ends the request without a retry.
   It doesn't show that no other request registered the same IDs.
 
+`pkg/client` has a method of `Client` for each of the three routes that take a token, and `RegisterPullRequest` and `RegisterVersion` of `Sessions` for the two that take a browser session.
+The forge calls none of them yet.
+
+- The caller passes the whole registration it expects, and a method succeeds only if storage answers with every value of it.
+  Ref names are compared by their raw bytes.
+- `RegisterPullRequest` and `RegisterVersion` send their request once.
+  Only the codes in [Spec 13](spec/13-storage-api.md#451-registering) that prove a refusal, each with its own status and in a whole error body, count as one.
+  Every other answer and a lost reply are `ErrOutcomeUnknown`, also a 401, a 403 and a 409 without a code.
+  The methods of `Sessions` share this code, so an ended session, `write_denied` and a pod without the route leave the outcome unknown too.
+  Only the methods of `Sessions` report the code `write_denied`, because the token routes never send it.
+- The methods of `Sessions` send the author's account from the expected registration as `account_id`, and return no token.
+  They look nothing up, because `GetRegistration` accepts the session's read token.
+- Values that storage would refuse for their form are refused before anything is sent, so the outcome is known.
+  That includes the organization and repository names of [Spec 6](spec/06-names.md#2-name-rules).
+  `pkg/client` can't import storage's checks and repeats them, and `TestClientRegistrationForms` and `TestClientRegistrationNames` compare the two.
+- The values are checked before a ref is copied or an ID goes into a path, so an oversized one is refused without a copy.
+  The refs are copied before the token source runs, so a change to the caller's slices changes neither the request nor the expected answer.
+- Both credentials go only to an `https` origin and never to a redirect.
+  No error holds text from a response, the transport or the token source, which could echo them, but a cancellation or a deadline stays recognizable.
+- An access token that is over 4096 bytes or isn't `mgt_` and canonical unpadded base64url is refused before anything is sent.
+  Go refuses to send some of these, and storage answers 401 to the rest, and either would leave the registration pending.
+  This checks syntax only.
+  Storage alone parses the decoded token and verifies its MAC, claims and revocation, and a 401 from those checks is still `ErrOutcomeUnknown`.
+- The client reads at most 64 KiB of an answer.
+  It sets no deadline, so the caller's context or `http.Client` has to.
+
 `reviewindex.CheckEligible` decides from the index whether an account may approve a registered version ([Spec 4](spec/04-formats.md#3513-checking-an-approval), [ADR 0086](adr/0086-approval-attestations.md)).
 It refuses if a record it needs is missing, and fails if a node can't be read or a record is invalid.
-Nothing calls it yet, and no route takes an approval.
+`(*wal.Writer).ApproveWithReads` calls it.
+
+`reviewindex.EvaluateMerge` returns the approvals that can count for a merge into a branch that requires them ([Spec 4](spec/04-formats.md#3514-counting-approvals-for-a-merge)).
+It shares the version checks with `CheckEligible`, and leaves out the opener, everyone who introduced a proposed commit, and withdrawn approvals.
+`(*accounts.CredentialChecker).CountApprovals` then checks the accounts in the result and returns how many approvals count.
+
+- It decides about all of them from one copy of the directory, the one that the pod's credential checks use.
+- If the opener or someone who introduced a commit has no account, it refuses the merge.
+  A suspended one stays excluded and doesn't block it.
+- An approval doesn't count if its reviewer has no account or is suspended, or if its credential was issued before the account's cutoff.
+- Without a recent copy it fails, and the merge must not commit.
+
+`internal/usecases/decide` calls both again for each attempt of a merge into a branch that requires approvals.
+
+`(*wal.Writer).ApproveWithReads` and `(*wal.Writer).WithdrawWithReads` commit a decision, its record and its receipt with one CAS ([Spec 5](spec/05-wal.md#35-approvals-and-withdrawals), [ADR 0087](adr/0087-review-storage.md#operations)).
+Only `internal/usecases/decide` calls them.
+
+- Each call makes one attempt on the snapshot it gets.
+  It checks the marker and the index, then looks for a receipt.
+  It checks a new approval with `CheckEligible`, and a new withdrawal only for the registration of its pull request and version.
+- They take the person and the token from the authenticated actor and compute the request digest themselves.
+- The same request returns its receipt and writes nothing, and another request under the same operation ID gives `ErrOperationReused`.
+- `ErrConflict`, `ErrManifestTooLarge` and every other error before the CAS mean that the call committed nothing.
+  After `ErrUnknownOutcome`, only the same request on a newer snapshot can find the receipt.
+- The caller checks the account, its access and the repository ID, lists the proposed commits with git, and calls again after a conflict.
+- An approval that would grow the manifest past 2 MiB gives `ErrManifestTooLarge` ([ADR 0106](adr/0106-approval-manifest-cap.md)).
+  This check comes last, after the uploads, so a request with a receipt still gets it at the cap.
+  The refusal doesn't show that no other request with the same operation ID committed.
+- A withdrawal has no cap, and a stale version or a missing approval doesn't stop it.
+
+`(*wal.Writer).CancelMergeWithReads` commits the cancellation of a merge and its receipt with one CAS ([Spec 5](spec/05-wal.md#36-merge-cancellations), [ADR 0101](adr/0101-forge-cancellation-actor.md)).
+Only `internal/usecases/decide` calls it.
+
+- It takes the authenticated forge client, the ID of the HTTP request and the binding, and makes one attempt on the snapshot it gets.
+- It refuses a binding of another client or repository, or with another digest than its values have.
+  Then it looks for a receipt under the client and operation ID, where a merge puts its own.
+- It doesn't check the registration, because the forge must be able to cancel a merge that storage refused or never received.
+- A cancellation that would grow the manifest past 2 MiB gives `ErrManifestTooLarge` ([ADR 0107](adr/0107-merge-manifest-cap.md)).
+  Unlike for an approval, this check comes before the uploads, because the forge repeats a refused cancellation without a limit.
+  A manifest with fewer than 256 entries and fewer than 16 packs can stay full even when maintenance is healthy.
+  Deleting unused refs can free space, or a withdrawal can bring the entry count to the compaction threshold.
+  Storage only refuses and leaves no receipt.
+  Keeping the pull request reserved until a receipt exists is the forge's part, which isn't built yet.
+- Its caller checks the forge credential and calls again after a conflict, with the same request ID.
+  It passes the same `ReviewReads` to every call, so a retry reuses the nodes that earlier ones read.
+
+`(*wal.Writer).Merge` commits a fast-forward merge with one CAS, which moves the target branch and writes the entry and the receipt ([Spec 5](spec/05-wal.md#37-merges), [ADR 0087](adr/0087-review-storage.md#operations)).
+Only `internal/usecases/decide` calls it.
+
+- It takes the authenticated person and forge client and the binding, and makes one attempt on the snapshot it gets.
+- It checks the binding, the marker, the index and the digest, and then looks for a receipt.
+  The receipt can be that of a cancellation, so the caller has to look at its outcome.
+- A new merge needs both branches at the commits in the binding, in the manifest that the CAS replaces.
+  `reviewindex.CheckMergeVersion` then checks that the version is registered with the same values and that neither branch has moved since.
+- It uploads no pack and runs no Git, because the source branch already reaches every commit.
+  The registered merge base shows that the merge is a fast-forward.
+- The manifest cap applies before the uploads, as for a cancellation.
+- Its caller checks everything else on the same snapshot before each call: the credentials, the person's access, admission, the ref policy, the approvals with `EvaluateMerge` and `CountApprovals`, and the required checks.
+  It looks for a receipt before it refuses a merge for admission, the policy, approvals or checks, and calls again after a conflict.
+
+`(*wal.ReviewReads).MergeReceipt` and `(*wal.ReviewReads).MergeReceipts` get and list the receipts of one forge client, also those of cancellations ([Spec 5](spec/05-wal.md#38-reading-merge-receipts), [ADR 0087](adr/0087-review-storage.md#operations)).
+The Storage API has a route for each, `getMerge` and `listMerges` in `internal/transport/storageapi/receipts.go` ([Spec 13](spec/13-storage-api.md#471-reading-receipts)).
+
+- They read the index of the manifest they get, which comes from the guard, and write nothing.
+- They compare no marker and accept an index with a gap, so they also work after a restore.
+  A repository without a review index gives `ErrReviewUnavailable`, because that isn't the same as having no receipt.
+- A list returns at most 100 receipts in the order of their operation IDs, and continues behind the last ID of the page before.
+  `reviewindex.ForgeOperations` reads only the path to the first of them and the leaves up to the end of the page.
+- `admitForge` checks the forge credential as for a cancellation and then reads the manifest, all before the body, the query and the IDs ([ADR 0108](adr/0108-merge-receipt-credentials.md)).
+  A 401 has a challenge of its own, `Margit-Forge-Client realm="margit"`, because the routes refuse every Bearer token.
+- The client ID for the lookup comes from the credential, so two clients can use the same operation ID and each gets its own receipt.
+- The routes then compare the repository ID and read the index.
+  The manifest and the index have 30 seconds each.
+  Running out of time is 500 for the manifest, like any other failure to read it, and 503 for the index.
+  A missing receipt is 404 with the code `receipt_not_found`, a repository without a review index is 409, and an index that can't be read is 500.
+- The forge compares the binding and its marker with its own operation.
+
+`pkg/client` has a method for each of the two routes, and the forge doesn't call them yet.
+
+- `GetMergeReceipt` takes the whole binding that the caller recorded before it sent the merge, and returns a receipt only if storage holds every value of it.
+  Another binding under the same operation ID is `ErrReceiptMismatch`.
+- `ListMergeReceipts` reads one page.
+  It takes only the cursor from the `Link` header, and only if the rest of the link repeats the request, so it never requests a URL that the server names.
+  It has no binding to compare a receipt with, so a list alone never settles a merge.
+  Before the caller uses an outcome, it must compare the whole binding, digest included, with the one it recorded.
+- The client checks the form of a request digest and doesn't compute it.
+  The forge computes it before it reserves the merge, and storage computes it again ([ADR 0100](adr/0100-review-request-digest.md#who-computes-it)).
+- Both refuse an answer with a malformed value, or with a receipt of another repository or forge client.
+  They also refuse a committed receipt that isn't a fast-forward, or whose source and target are the same commit, but accept a cancelled one.
+- Neither reads the client's token or sends an `Authorization` header or a cookie, also after a 401.
+  The forge credential goes only to an `https` origin and never to a redirect.
+- These rules hold only if the HTTP transport is trusted, because a custom `http.RoundTripper` sees the credentials and can change the request after `pkg/client` built it.
+  It must not add credentials or cookies, follow a redirect, bypass HTTPS or certificate checks, or log credentials, and `client.New` states this for every method.
+  The transport of an `oauth2` client breaks the first rule.
+  A custom transport must not log or export the operation ID in a receipt URL either ([Spec 13](spec/13-storage-api.md#471-reading-receipts)).
+  That ID is the last path segment of a lookup, and the cursor in the query and the `Link` header of a list.
+  Custom root CAs are supported, and so are wrappers for metrics or tracing that redact these values.
+  `cmd/margit-forge` passes no HTTP client to `client.New`, so it uses Go's default transport, which adds no credentials to these requests.
+- Neither retries, and what a missing receipt means is left to the caller.
+  Go's HTTP transport can still send the GET again if a reused connection closes before the answer, which is safe because the routes only read.
+- No error holds text from the response or the transport, or a value of the binding.
+  It has no request ID either, because a proxy can put such a value there.
+
+`internal/usecases/decide` approves a version and withdraws an approval for an authenticated person ([Spec 5](spec/05-wal.md#351-who-may-decide)).
+It has two routes, below `/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}` ([Spec 13](spec/13-storage-api.md#46-approvals-and-withdrawals)).
+
+- `POST .../approvals` and `POST .../withdrawals` need the access token of a person with an account, and take no forge credential.
+- An approval needs `Write` before its body is read.
+  A withdrawal needs `Write` or `Admin` there, because only its body says whose approval it is, and each attempt then checks the one that the approval needs.
+- Authorizing an attempt again runs the same check as for a registration, and a failed one is never answered as an outcome of the commit.
+- A request without `latest_withdrawal_seq` is 422, because the code below reads `0` as a statement that there is no withdrawal.
+- A refusal, a reused operation ID, a lost race and a full manifest are 409 with a code each, and an unknown outcome is 503 with the code `outcome_unknown`.
+- Git takes a read slot, as for a registration.
+
+The code that decides works as follows.
+
+- The caller needs a human account.
+  An approval also needs a token whose ID is a ULID, because that ID holds the issue time that the approval records.
+- An approval and the withdrawal of one's own approval need `Write`, and the withdrawal of another person's approval needs `Admin`.
+- Each attempt asks its caller to authorize the request before it reads the manifest and again before it calls the writer.
+  It stops unless both answers name the same account, subject and token.
+  The writer reads the index for `CheckEligible` after the second answer, so an approval can commit although access was lost during that read.
+- For an approval, an attempt looks for the receipt first and then compares both branch tips with the request.
+  Only then does it list the proposed commits with git, in a slot if the pod limits them.
+  A request with a receipt, a request at other tips and a withdrawal run no git.
+- An attempt has 60 seconds until it calls the writer, whose limits come on top.
+- One `ReviewReads` serves the receipt lookup, the writer and every retry, so a request doesn't read a node again that was kept.
+- After a lost CAS, the next attempt repeats all of this on the newer manifest.
+  A request makes at most 6 attempts, and starts none more than 10 seconds after the first.
+- An unknown outcome ends the request, and the caller sends the same one again.
+
+`internal/usecases/decide` also merges a version and cancels a merge ([Spec 5](spec/05-wal.md#371-who-may-merge)).
+The Storage API has a route for each, `merge` and `cancelMerge` in `internal/transport/storageapi/merge.go`.
+The routes for a cancellation and for merge receipts are the only ones whose entries in the route table take no principal.
+`admitForge` checks the forge credential there instead, and refuses any `Authorization` header.
+A cancellation keeps the Bearer challenge in its 401.
+
+- `Merger.Merge` needs a person with `Write` and a forge client that may act on the repository.
+  `Decider.CancelMerge` needs only the forge client, and its errors hold no client ID and no value of the binding.
+- Both make attempts as above, with the same limits.
+  Each attempt checks every credential twice, before it reads the manifest and before it calls the writer.
+- Both check the binding and its digest once, before they copy the binding or check a credential.
+- An attempt of a merge checks the marker and the index, and then looks for the receipt.
+  A merge with a receipt gets it from the writer, whatever admission, the policy or the approvals say by now.
+- For a new merge, it runs push admission, compares both branch tips and calls `CheckMerge` of the [ref checker](#ref-policy), all on the snapshot that the CAS replaces.
+  Admission and the ref checker each get their own copy of the ref update, so neither can change what the other judges or what commits.
+- Git takes a slot, once for the ancestry and once for the proposed commits.
+  A merge into a branch without a rule runs no git.
+- The caller has to look at the outcome in the receipt, which can be that of a cancellation.
 
 `POST /-/api/v1/accounts/suspend` and `POST /-/api/v1/accounts/reactivate` let a signed-in host admin change the state of one account ([ADR 0083](adr/0083-account-suspension.md)).
 
@@ -724,8 +904,8 @@ Storage defines the interfaces, separate packages implement them, and `main` wir
 Storage calls policy at three points:
 
 - **Authorization** on every Smart HTTP and Storage API request.
-- **Admission** once per push, from `pre-receive`, with the principal, the ref updates and the visibility.
-- **The ref policy check** once per push, after git's object checks, with the policy and the ref updates.
+- **Admission** once per push, from `pre-receive`, and in each attempt of a merge, with the principal, the ref updates and the visibility.
+- **The ref policy check** once per push, after git's object checks, and in each attempt of a merge, with the policy and the ref updates.
 
 The built-in authorizer allows reads of public repositories and decides everything else from token scopes.
 A scope grants `read`, `write` or `admin` on one repository or on all repositories of one organization.
@@ -744,7 +924,7 @@ Every signed-in caller may read its own identity, whatever its scopes, through a
 ### Ref policy
 
 A ref policy is a list of rules that protect branches of one repository ([ADR 0093](adr/0093-ref-policy.md)).
-Pushes enforce a policy, but nothing can set one yet ([planned design](planned-design.md#ref-policy)).
+Pushes and the code that merges enforce a policy, but nothing can set one yet ([planned design](planned-design.md#ref-policy)).
 
 - Each rule names one exact branch and the number of approvals it requires, from 0 to 100.
 - A rule can also require up to 20 checks, each a name and the service account that reports it, and a policy at most 100 distinct pairs ([ADR 0098](adr/0098-required-status-checks.md#rule)).
@@ -769,13 +949,17 @@ Pushes enforce a policy, but nothing can set one yet ([planned design](planned-d
 - An error, an invalid policy or a missing checker refuses the push.
 - After a lost CAS, a push commits again only if the newer manifest has the same policy revision.
   It doesn't repeat the check, because every policy write changes the revision.
+- `CheckMerge` decides about a merge, and every attempt calls it again.
+  It accepts only a fast-forward, and requires as many valid approvals as the rule says.
+  Each required check needs a current `success` from its reporter for the exact source commit, which `internal/usecases/decide` looks up in the review index of the manifest that the merge replaces.
+  An unknown number of approvals or an unreadable result refuses the merge too.
 
-[Spec 4](spec/04-formats.md#36-ref-policy) defines the format, and [Spec 9](spec/09-auth.md#91-ref-policy-on-a-push) the check.
+[Spec 4](spec/04-formats.md#36-ref-policy) defines the format, and [Spec 9](spec/09-auth.md#91-ref-policy-on-a-push) the checks.
 
 ### Check result format
 
 A check result records what a service account reported about one commit ([ADR 0098](adr/0098-required-status-checks.md)).
-The record format in the [review index](adr/0089-review-index.md) and the WAL entry that records a report exist with their validation (`internal/reviewindex`, `internal/wal`), but nothing accepts a report or looks up a required result yet ([planned design](planned-design.md#ref-policy)).
+The record format in the [review index](adr/0089-review-index.md) and the WAL entry that records a report exist with their validation (`internal/reviewindex`, `internal/wal`), and a merge looks up the results that its target branch requires, but nothing accepts a report yet ([planned design](planned-design.md#ref-policy)).
 
 - The index holds one result for each commit, check name and reporter, so two reporters that use one name can't replace each other's result.
 - The key holds the commit and a digest of the name and the reporter, and the value holds both in full.
@@ -803,7 +987,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
   It commits with the change, so the record can't diverge from it.
 - The entry that cancels a merge names the forge client, as `forge:<client-id>`, and no token or account ([ADR 0101](adr/0101-forge-cancellation-actor.md)).
   WAL read shows only `forge`, because any signed-in reader of the repository can read the log.
-  Nothing writes such an entry yet.
+  `Decider.CancelMerge` in `internal/usecases/decide` writes it.
 - A host action, such as issuing a token or creating an organization, is a signed event under `audit/`.
   The event is written before the action, and a failed write stops the action.
   Publishing a pod's new signing key is the exception, because its event is signed with that key.
@@ -823,7 +1007,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
 | API | Covers |
 |---|---|
 | Smart HTTP | Clone, fetch, push |
-| Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, WAL read, audit log, tokens, verify, usage |
+| Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, approvals and withdrawals, merges, their cancellations and receipts, WAL read, audit log, tokens, verify, usage |
 | Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions, checking their write access and finding active accounts for them, for the forge only and off by default |
 
 All run on the same listener.
@@ -832,6 +1016,10 @@ Smart HTTP and the Storage API use the same access tokens and the same authorize
 The session routes accept only the forge's client secret, which gives no access to repositories, and the one for active accounts also needs the reviewer secret.
 Browse and compare need git objects, so they run git against the local cache as a fetch does.
 Compare returns the two commits it resolved from one manifest, so a client can pin a later request to them ([Spec 13](spec/13-storage-api.md#86-compare)).
+With `review=true` it also returns the review marker in that manifest to a signed-in caller, or null where review is off or has ended after a restore.
+A pod with a missing or wrong `initial-` marker still returns the manifest's, so that a mistake in its marker file doesn't look like the end of review.
+Only a client that registers a pull request asks for it, and it refuses an answer without a well-formed one.
+The marker counts toward the client's 16 MiB limit, so a comparison near the limit can be refused for registration and still fit without it.
 A client can also get the patch of one changed file, at most 1 MiB, between two commit IDs.
 Storage first checks that the path names that one change, so a directory never returns the files under it.
 It checks a rename against the whole change too, because git can pair two files differently when it sees only those two.
@@ -1274,7 +1462,9 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - Logout is a POST that needs a form token and a same-origin request.
   The forge clears the cookie only after storage confirms the logout, and leaves the identity provider's own session alone.
 - A private repository the visitor can't read and a missing one give the same page.
-- Pages have no scripts, and a content security policy on every response blocks inline styles and other origins.
+- One small script filters the names in the menu of branches and tags, and no other page has a script.
+  It only hides and shows rows that the server rendered, and the menu works without it.
+  A content security policy on every response blocks inline scripts, inline styles and other origins.
 - Repository text is escaped by `html/template`, except the text that is formatted, and links are built from the raw bytes of names.
 - Markdown and code are formatted on the server ([ADR 0103](adr/0103-rendered-repository-text.md)).
   `internal/markup` starts the forge's own binary with the subcommand `render`, because neither goldmark nor chroma can be stopped inside a process.
@@ -1288,7 +1478,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   Its IDs start with `md-`, and no rule for margit's own elements in the style sheet matches in it, which `TestStyleKeepsOutOfFormattedText` checks.
 - A file page redirects to the directory page if the path is a directory, because a link in Markdown doesn't say what it leads to.
 - A directory page shows at most 1,000 entries, because names and paths are the pusher's choice.
-  A repository's root directory also shows its README, with the limits of a file page, so the largest page is about 11 MiB of HTML, or 8 MiB more if its text is formatted.
+  A repository's root directory also shows its README, with the limits of a file page, so the largest page is about 13 MiB of HTML, or 8 MiB more if its text is formatted.
   If the README can't be read within 5 seconds, the page says so and still lists the files.
 - A directory page shows the last commit that changed each entry.
   Storage finds them with `git last-modified` on each request, and `git log` where that fails, without an index ([Spec 13](spec/13-storage-api.md#831-last-commits)).
@@ -1304,6 +1494,10 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - Directory, file and history pages name the ref as a branch, a tag or a commit.
   Every repository page has tabs that link to a page of branches and a page of tags.
   Each ref there opens the same path and kind of page, and its root directory, because the path may not exist on that ref.
+- Directory and file pages and the first page of a history have a menu that opens the same page at another ref.
+  It holds the first 100 branches, the first 100 tags, the default branch and the current ref, within 256 KiB of names and links.
+  Its search opens the page of branches or tags with the names that start with a text, which finds the others.
+  If the refs can't be read within 3 seconds, the page has no menu.
 - A ref page shows at most 100 refs, marks the default branch and the selected ref, and follows storage's cursor with the same check as a history.
   Its links use the raw bytes of ref names, and it shows a name as a quoted string too when replaced or invisible characters could hide a difference.
 - An annotated tag opens the commit it tags, which storage resolves.
@@ -1404,6 +1598,7 @@ It calls the Storage API through `pkg/client` and links no server code.
 - Tokens go in `hosts.json` in the user's config directory, with mode 0600, or in a Docker credential helper that the user names ([ADR 0041](adr/0041-cli-login-and-git-credentials.md)).
 - `margit org`, `margit repo` and `margit admin` map to the Storage API.
 - `margit admin account suspend` and `reactivate` send their request once, also when an HTTP/2 server refuses the stream.
+  A token that is over 4096 bytes or holds a control character is refused before that, so the outcome is known.
   They wait up to 2 minutes for the response headers, because storage can take 30 seconds to find a slot and 30 more for the change.
   The client checks the status and body together ([Spec 13](spec/13-storage-api.md#43-account-suspension)).
   A 429 from storage means the request changed nothing.

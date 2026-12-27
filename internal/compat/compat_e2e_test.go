@@ -34,8 +34,6 @@ import (
 
 const storePkg = "github.com/KimNorgaard/margit/cmd/margit-store"
 
-var tokenKeyDir = filepath.Join("..", "..", "cmd", "margit-store", "testdata", "token-keys")
-
 // TestAdjacentReleases runs a pod of the previous release and one of the
 // current code on one bucket, once with each of them doing the maintenance.
 func TestAdjacentReleases(t *testing.T) {
@@ -343,6 +341,13 @@ func (e *env) refsStatus(p *pod, tok string) int {
 // answer into into unless it is nil.
 func (e *env) call(p *pod, method, path string, body, into any) {
 	e.Helper()
+	e.send(p, method+" /-/api/v1"+path, e.admin, body, into)
+}
+
+// send is call for any route, such as "POST /-/sessions", and bearer credential.
+func (e *env) send(p *pod, route, credential string, body, into any) {
+	e.Helper()
+	method, path, _ := strings.Cut(route, " ")
 	b := []byte{}
 	if body != nil {
 		var err error
@@ -350,11 +355,11 @@ func (e *env) call(p *pod, method, path string, body, into any) {
 			e.Fatal(err)
 		}
 	}
-	req, err := http.NewRequestWithContext(e.Context(), method, "http://"+p.addr+"/-/api/v1"+path, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(e.Context(), method, "http://"+p.addr+path, bytes.NewReader(b))
 	if err != nil {
 		e.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+e.admin)
+	req.Header.Set("Authorization", "Bearer "+credential)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -384,8 +389,8 @@ type pod struct {
 	err            error
 }
 
-// serve runs bin until it listens.
-func (e *env) serve(bin string) *pod {
+// serve runs bin with the extra flags in args until it listens.
+func (e *env) serve(bin string, args ...string) *pod {
 	e.Helper()
 
 	// A path of more than 103 bytes can't be bound as the hook's socket on
@@ -401,9 +406,12 @@ func (e *env) serve(bin string) *pod {
 		e.Fatal(err)
 	}
 	defer func() { _ = stderr.Close() }()
-	p.cmd = exec.Command(bin, e.storeArgs("serve", "-listen=127.0.0.1:0", "-admin-listen=127.0.0.1:0", "-cache-dir="+cache, //nolint:noctx // stop ends it.
-		"-token-key-dir="+tokenKeyDir, "-token-issue-key-id="+tokenKeyID(e.T), "-trusted-key-ids="+e.trusted,
-		"-webhooks="+e.webhooks, "-public-url=https://git.example.com")...)
+	args = append([]string{
+		"serve", "-listen=127.0.0.1:0", "-admin-listen=127.0.0.1:0", "-cache-dir=" + cache,
+		"-token-key-dir=" + tokenKeyDir, "-token-issue-key-id=" + tokenKeyID(e.T), "-trusted-key-ids=" + e.trusted,
+		"-webhooks=" + e.webhooks, "-public-url=https://git.example.com",
+	}, args...)
+	p.cmd = exec.Command(bin, e.storeArgs(args...)...) //nolint:noctx // stop ends it.
 	p.cmd.Stderr = stderr
 	if err := p.cmd.Start(); err != nil {
 		e.Fatal(err)

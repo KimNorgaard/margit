@@ -25,6 +25,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -415,6 +416,10 @@ func (a activeAccounts) Active(ctx context.Context, ids []string) ([]string, err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+func (activeAccounts) CountApprovals(context.Context, reviewindex.MergeReview) (int, error) {
+	return 0, errors.New("no session route counts approvals")
 }
 
 // deadlineRecorder lets the handler clear the read deadline, which a recorder

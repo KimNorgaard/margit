@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/ulid"
 )
@@ -33,8 +34,9 @@ var (
 	// ErrConfig means the client file is invalid.
 	ErrConfig = errors.New("invalid forge clients")
 
-	// ErrCredential means a request has no valid forge credential.
-	ErrCredential = errors.New("forge client credential is missing, invalid or not configured")
+	// ErrCredential means a request has no valid forge credential. It wraps
+	// authn.ErrUnauthenticated, which tells it from ErrRepository.
+	ErrCredential = fmt.Errorf("%w: forge client credential is missing, invalid or not configured", authn.ErrUnauthenticated)
 
 	// ErrRepository means a valid credential doesn't cover the repository.
 	ErrRepository = errors.New("forge client has no access to the repository")

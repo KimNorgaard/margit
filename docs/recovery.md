@@ -1050,6 +1050,8 @@ It also shows that margit refuses a backup in the wrong order and a manifest tha
 `TestRestoreGapS3` in `internal/wal` restores the manifest of a repository with review state, and its bucket, and shows that no later write or compaction closes the gap in the review index.
 It does the same with a ref policy, and shows that the restored rules and revision stay as they were in the backup.
 It replaces only the storage writers, and doesn't rehearse stopping pods or the provider's confirmation.
+The `policy decide restore` cases of `TestCrash` stop two pods, restore a manifest with review state and start them with a `restored-` marker.
+Git then works, and no pod takes a registration, an approval or a withdrawal, but these cases don't rehearse the provider's confirmation either.
 
 The `TestAccountRecover` tests in `cmd/margit-store` run account recoveries from version 1 and version 2, with lost replies and failed exports, against in-memory buckets.
 The example in [Recover the account directory](#recover-the-account-directory) was not run against a real store.

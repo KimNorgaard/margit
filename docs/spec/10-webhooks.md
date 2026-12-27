@@ -1,7 +1,7 @@
 # 10. Webhooks
 
 - Status: draft
-- Updated: 2026-12-17
+- Updated: 2026-12-27
 
 ## Abstract
 
@@ -213,6 +213,7 @@ Both raise the cursor, so neither loses the other's progress, and the receiver d
 A sweep comes every 10 seconds, which is slow for a CI pipeline waiting on a push.
 So the pod that commits a push also tries to deliver it at once ([Spec 8, Git over HTTP](08-git-http.md)).
 It does so whether or not it holds the lease.
+A merge through the Storage API ([Spec 13, Storage API](13-storage-api.md), section 4.7) is a push too, but the pod that commits it leaves it to the sweep.
 
 After the manifest compare-and-swap succeeds, the pod puts the repository in the queue of each matching webhook.
 If the repository is in a turn for that webhook already, the pod queues it again when the turn ends.

@@ -122,7 +122,7 @@ var visibilities = map[string]margitv1.Visibility{
 // caller may read. It looks one readable repository past the page, so Link
 // appears only when another readable repository follows.
 func (h *handler) listRepos(w http.ResponseWriter, r *http.Request, c *call) {
-	limit, ok := parseLimit(r.URL.Query().Get("limit"))
+	limit, ok := parseLimit(r.URL.Query())
 	if !ok {
 		h.error(w, r, http.StatusUnprocessableEntity, "limit must be an integer from 1 to 100")
 		return
@@ -192,11 +192,11 @@ func setNext(w http.ResponseWriter, r *http.Request, limit int, cursor string, q
 	w.Header().Set("Link", "<"+r.URL.EscapedPath()+"?"+q.Encode()+`>; rel="next"`)
 }
 
-func parseLimit(s string) (int, bool) {
-	if s == "" {
+func parseLimit(q url.Values) (int, bool) {
+	if !q.Has("limit") {
 		return defaultLimit, true
 	}
-	n, err := strconv.Atoi(s)
+	n, err := strconv.Atoi(q.Get("limit"))
 	return n, err == nil && n >= 1 && n <= maxLimit
 }
 

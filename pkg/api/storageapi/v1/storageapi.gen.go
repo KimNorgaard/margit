@@ -52,6 +52,24 @@ func (e FileChangeStatus) Valid() bool {
 	}
 }
 
+// Defines values for MergeReceiptOutcome.
+const (
+	Cancelled MergeReceiptOutcome = "cancelled"
+	Committed MergeReceiptOutcome = "committed"
+)
+
+// Valid indicates whether the value is a known member of the MergeReceiptOutcome enum.
+func (e MergeReceiptOutcome) Valid() bool {
+	switch e {
+	case Cancelled:
+		return true
+	case Committed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RepositoryVisibility.
 const (
 	Private RepositoryVisibility = "private"
@@ -127,6 +145,36 @@ type ActiveAccounts struct {
 type ActiveAccountsRequest struct {
 	// AccountIds 0 to 100 account IDs, each a ULID and each at most once.
 	AccountIds []string `json:"account_ids"`
+}
+
+// ApproveRequest The body of a request to approve a version. It holds the comparison that the reviewer saw.
+type ApproveRequest struct {
+	// LatestWithdrawalSeq The seq in the receipt of the latest withdrawal of the caller's approval of this version, or 0 to state that there is none.
+	LatestWithdrawalSeq *uint64 `json:"latest_withdrawal_seq"`
+
+	// Marker The review marker that the client expects the repository to have.
+	Marker string `json:"marker"`
+
+	// MergeBase The merge base of both commits. Lowercase hex.
+	MergeBase string `json:"merge_base"`
+
+	// OperationId A ULID that the client chose for this request and stored before it sent it.
+	OperationId string `json:"operation_id"`
+
+	// RepositoryId The ULID of the repository that the client means. It must be that of the repository in the path.
+	RepositoryId string `json:"repository_id"`
+
+	// SourceOid The source commit. Lowercase hex.
+	SourceOid string `json:"source_oid"`
+
+	// SourceRefRaw The full name of the source branch, at most 1000 bytes. Standard base64.
+	SourceRefRaw []byte `json:"source_ref_raw"`
+
+	// TargetOid The target commit. Lowercase hex.
+	TargetOid string `json:"target_oid"`
+
+	// TargetRefRaw The full name of the target branch, as source_ref_raw.
+	TargetRefRaw []byte `json:"target_ref_raw"`
 }
 
 // AuditAccountDirectoryIntent A proposed directory change. Only a bind includes issuer and subject. Only a bind, a suspension or a reactivation includes account_id.
@@ -309,8 +357,17 @@ type Comparison struct {
 	// MergeBase Object ID in lowercase hex.
 	MergeBase string `json:"merge_base"`
 
+	// Review Whether pull requests can be registered in the repository, in the same manifest as the commits. Absent unless the request has review=true and a signed-in caller, and from an older server.
+	Review *ComparisonReview `json:"review,omitempty"`
+
 	// Truncated Set when commits or files hold fewer than there are.
 	Truncated bool `json:"truncated"`
+}
+
+// ComparisonReview Whether pull requests can be registered in the repository, in the same manifest as the commits. Absent unless the request has review=true and a signed-in caller, and from an older server.
+type ComparisonReview struct {
+	// Marker The review marker in the manifest, which a registration names. Null where review is off or has ended after a restore.
+	Marker *string `json:"marker"`
 }
 
 // CreateOrganizationRequest The body of an organization create.
@@ -406,6 +463,74 @@ type LastCommits struct {
 
 	// Truncated Set when entries of the tree are missing.
 	Truncated bool `json:"truncated"`
+}
+
+// MergeBinding Everything that identifies a merge. The body of a request to merge or to cancel, and what storage recorded.
+type MergeBinding struct {
+	// ActorAccountId The account ID of the person who merges.
+	ActorAccountId string `json:"actor_account_id"`
+
+	// ActorSubject The exact subject of that person's login, oidc-<issuer key>:<sub>.
+	ActorSubject string `json:"actor_subject"`
+
+	// ForgeClientId The client ID in the request's forge credential.
+	ForgeClientId string `json:"forge_client_id"`
+
+	// Marker The review marker that the forge expects the repository to have.
+	Marker string `json:"marker"`
+
+	// MergeBase The merge base of both commits. A merge is refused unless it is target_oid. Lowercase hex.
+	MergeBase string `json:"merge_base"`
+
+	// OperationId The ULID of the merge, which the forge chose. A cancellation names the one of the merge.
+	OperationId string `json:"operation_id"`
+
+	// PullRequestId The ULID of the pull request.
+	PullRequestId string `json:"pull_request_id"`
+
+	// RepositoryId The ULID of the repository that the forge means. It must be that of the repository in the path.
+	RepositoryId string `json:"repository_id"`
+
+	// RequestDigest The SHA-384 request digest of the other values, for a merge and its cancellation alike. 96 lowercase hex digits.
+	RequestDigest string `json:"request_digest"`
+
+	// SourceOid The commit that the source branch must be at, and that the target branch moves to. Lowercase hex.
+	SourceOid string `json:"source_oid"`
+
+	// SourceRefRaw The full name of the source branch, at most 1000 bytes. Standard base64.
+	SourceRefRaw []byte `json:"source_ref_raw"`
+
+	// TargetOid The commit that the target branch must be at. Lowercase hex.
+	TargetOid string `json:"target_oid"`
+
+	// TargetRefRaw The full name of the target branch, as source_ref_raw. It must be another branch.
+	TargetRefRaw []byte `json:"target_ref_raw"`
+
+	// VersionId The ULID of the version to merge.
+	VersionId string `json:"version_id"`
+}
+
+// MergeReceipt What storage recorded for the operation ID of a merge. A merge and its cancellation share one receipt.
+type MergeReceipt struct {
+	// Binding Everything that identifies a merge. The body of a request to merge or to cancel, and what storage recorded.
+	Binding MergeBinding `json:"binding"`
+
+	// EntryKey The object key of the WAL entry that recorded it.
+	EntryKey string `json:"entry_key"`
+
+	// Outcome Whether the merge committed or was cancelled. Neither changes later.
+	Outcome MergeReceiptOutcome `json:"outcome"`
+
+	// Seq The sequence number of the commit that recorded it.
+	Seq uint64 `json:"seq"`
+}
+
+// MergeReceiptOutcome Whether the merge committed or was cancelled. Neither changes later.
+type MergeReceiptOutcome string
+
+// MergeReceiptList One page of the merge receipts of one forge client, by operation ID.
+type MergeReceiptList struct {
+	Receipts []MergeReceipt `json:"receipts"`
 }
 
 // Organization An organization.
@@ -569,6 +694,30 @@ type RepositoryVisibility string
 // RepositoryList One page of an organization's repositories, in name order.
 type RepositoryList struct {
 	Repositories []Repository `json:"repositories"`
+}
+
+// ReviewReceipt What an approval or a withdrawal recorded.
+type ReviewReceipt struct {
+	// Marker The review marker of the request.
+	Marker string `json:"marker"`
+
+	// OperationId The operation ID of the request.
+	OperationId string `json:"operation_id"`
+
+	// PullRequestId The ULID of the pull request.
+	PullRequestId string `json:"pull_request_id"`
+
+	// RepositoryId The ULID of the repository.
+	RepositoryId string `json:"repository_id"`
+
+	// ReviewerAccountId The account ID of the reviewer whose approval was given or withdrawn.
+	ReviewerAccountId string `json:"reviewer_account_id"`
+
+	// Seq The sequence number of the commit that recorded it.
+	Seq uint64 `json:"seq"`
+
+	// VersionId The ULID of the version.
+	VersionId string `json:"version_id"`
 }
 
 // Revocation A revocation that took effect.
@@ -787,6 +936,21 @@ type WALSetVisibility struct {
 	Old string `json:"old"`
 }
 
+// WithdrawRequest The body of a request to withdraw an approval.
+type WithdrawRequest struct {
+	// Marker The review marker that the client expects the repository to have.
+	Marker string `json:"marker"`
+
+	// OperationId A ULID that the client chose for this request and stored before it sent it.
+	OperationId string `json:"operation_id"`
+
+	// RepositoryId The ULID of the repository that the client means. It must be that of the repository in the path.
+	RepositoryId string `json:"repository_id"`
+
+	// ReviewerAccountId The account ID of the reviewer whose approval is withdrawn.
+	ReviewerAccountId string `json:"reviewer_account_id"`
+}
+
 // Cursor defines model for cursor.
 type Cursor = string
 
@@ -896,6 +1060,9 @@ type CompareParams struct {
 
 	// Head A revision, as the ref parameter.
 	Head string `form:"head" json:"head"`
+
+	// Review Adds review to the comparison for a signed-in caller. Any value but true is 422.
+	Review *bool `form:"review,omitempty" json:"review,omitempty"`
 }
 
 // CompareFileParams defines parameters for CompareFile.
@@ -935,6 +1102,24 @@ type ListRefsParams struct {
 
 	// Cursor Opaque. Take it from the Link header, never build it.
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ListMergesParams defines parameters for ListMerges.
+type ListMergesParams struct {
+	// RepositoryId The ULID of the repository that the forge means. It must be that of the repository in the path.
+	RepositoryId string `form:"repository_id" json:"repository_id"`
+
+	// Limit Items per page.
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor Opaque. Take it from the Link header, never build it.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// GetMergeParams defines parameters for GetMerge.
+type GetMergeParams struct {
+	// RepositoryId The ULID of the repository that the forge means. It must be that of the repository in the path.
+	RepositoryId string `form:"repository_id" json:"repository_id"`
 }
 
 // GetRegistrationParams defines parameters for GetRegistration.
@@ -991,11 +1176,23 @@ type UpdateRepositoryJSONRequestBody = UpdateRepositoryRequest
 // GetActiveAccountsJSONRequestBody defines body for GetActiveAccounts for application/json ContentType.
 type GetActiveAccountsJSONRequestBody = ActiveAccountsRequest
 
+// CancelMergeJSONRequestBody defines body for CancelMerge for application/json ContentType.
+type CancelMergeJSONRequestBody = MergeBinding
+
+// MergePullRequestJSONRequestBody defines body for MergePullRequest for application/json ContentType.
+type MergePullRequestJSONRequestBody = MergeBinding
+
 // RegisterPullRequestJSONRequestBody defines body for RegisterPullRequest for application/json ContentType.
 type RegisterPullRequestJSONRequestBody = RegisterPullRequestRequest
 
 // RegisterVersionJSONRequestBody defines body for RegisterVersion for application/json ContentType.
 type RegisterVersionJSONRequestBody = RegisterVersionRequest
+
+// ApproveVersionJSONRequestBody defines body for ApproveVersion for application/json ContentType.
+type ApproveVersionJSONRequestBody = ApproveRequest
+
+// WithdrawApprovalJSONRequestBody defines body for WithdrawApproval for application/json ContentType.
+type WithdrawApprovalJSONRequestBody = WithdrawRequest
 
 // RevokeJSONRequestBody defines body for Revoke for application/json ContentType.
 type RevokeJSONRequestBody = RevokeRequest

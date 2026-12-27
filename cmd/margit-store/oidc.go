@@ -25,6 +25,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/requestid"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -185,6 +186,7 @@ type authSetup struct {
 	checker  interface {
 		token.AccountChecker
 		Active(ctx context.Context, ids []string) ([]string, error)
+		CountApprovals(ctx context.Context, review reviewindex.MergeReview) (int, error)
 	}
 	lookup interface {
 		LookupHuman(ctx context.Context, principal string) (string, error)

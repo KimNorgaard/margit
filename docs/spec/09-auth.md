@@ -1,7 +1,7 @@
 # 9. Authentication and authorization
 
 - Status: draft
-- Updated: 2026-12-26
+- Updated: 2026-12-27
 
 ## Abstract
 
@@ -30,7 +30,7 @@ Five trust boundaries separate the participants in this protocol.
   Pods contact the IdP over HTTPS with a 10-second timeout and follow no redirects.
 
 This document defines principals, access tokens, token keys, revocations, OIDC token exchange and browser login, browser sessions, visibility and scope-based authorization, push admission, and HTTP status behavior.
-Capabilities not yet built, including organization membership, merges under a ref policy, and an OpenFGA authorizer, are listed in Section 12.
+Capabilities not yet built, including organization membership, reporting the result of a check, and an OpenFGA authorizer, are listed in Section 12.
 
 ## 2. Requirements language
 
@@ -39,7 +39,9 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## 3. Principals
 
-Every authenticated or unauthenticated request resolves to a principal.
+Every authenticated or unauthenticated request resolves to a principal, except on three routes of the Storage API.
+The cancellation of a merge and the two reads of merge receipts take only the forge's own credential and refuse any `Authorization` header ([Spec 13, Storage API](13-storage-api.md), sections 4.7 and 4.7.1).
+A forge credential is not a principal and has no scopes.
 Separating principal resolution from authorization lets the authorizer and push admission inspect one uniform structure regardless of whether a credential came from an offline service-account token or an OIDC login.
 
 A principal has four fields, serialized inside push admission requests (Section 9) as the `Principal` protobuf message.
@@ -611,8 +613,18 @@ message LoginState {
   string nonce = 3;
   string code_verifier = 4;
   google.protobuf.Timestamp expires_at = 5;
+  string org = 6;
+  string repo = 7;
+  string repo_id = 8;
+  string pull_request_id = 9;
+  string version_id = 10;
 }
 ```
+
+Fields 6 to 10 name the pull request version that a person signs in to approve ([ADR 0091](../adr/0091-browser-approval.md)).
+They belong to schema version 2, which no pod writes or accepts yet, and an ordinary login leaves them empty.
+The new version number makes a pod that knows only ordinary logins refuse such a sign-in.
+Otherwise it would show the person an access token that they never asked for.
 
 The cookie value is the unpadded base64url encoding of `SignedToken` with no `mgt_` prefix, where `SignedToken.token` is the serialized `LoginState`, `mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.LoginState" || 0x00 || SignedToken.token`.
 Because the domain prefixes `"margit.v1.AccessToken"` and `"margit.v1.LoginState"` differ, an access token never verifies as login state and a login cookie never verifies as an access token.
@@ -1061,7 +1073,7 @@ Scopes attached to the anonymous principal are ignored.
 Authorization defines five actions, `Read`, `Write`, `Admin`, `HostAdmin` and `ReadSelf`.
 On Git over HTTP endpoints ([Spec 8, Git over HTTP](08-git-http.md)), `git-upload-pack` ref advertisement and POST map to `Read`, and `git-receive-pack` ref advertisement and POST map to `Write`.
 The active accounts route of the Storage API checks `Write` too, and needs a client secret of the forge besides the caller's token ([Spec 13, Storage API](13-storage-api.md), section 4.2).
-`Admin` covers changes to a repository's settings and repository creation.
+`Admin` covers changes to a repository's settings, repository creation and the withdrawal of another person's approval ([Spec 13, Storage API](13-storage-api.md), section 4.6).
 `HostAdmin` covers actions on the host as a whole, such as creating an organization.
 `ReadSelf` covers a caller reading its own identity ([Spec 13, Storage API](13-storage-api.md), section 4.1).
 No scope grants `ReadSelf`, because the built-in authorizer allows it for every named principal.
@@ -1206,8 +1218,37 @@ A policy that makes the manifest unreadable fails the request before this check 
 
 A push that loses its compare-and-swap keeps the answer only while the policy has the same `revision` ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 6.1).
 
-No operation sets a policy yet, so a push meets a rule only if the stored manifest already has one.
-The check on a merge is not specified yet.
+No operation sets a policy yet, so a push or a merge meets a rule only if the stored manifest already has one.
+
+### 9.2. Ref policy on a merge
+
+A branch that requires approvals or checks moves only through a merge, so the merge has to show that it has them.
+A merge ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.7) passes the same admission as a push of the same ref update, with the person who merges as the principal.
+Then the pod checks the rule of the target branch ([ADR 0093](../adr/0093-ref-policy.md#rules)).
+No role passes a rule here either.
+[Spec 13, Storage API](13-storage-api.md), section 4.7, has the route.
+
+- The pod MUST check a merge against the `ref_policy` of the manifest that the merge replaces, in every attempt and before it uploads anything.
+
+| Merge into a branch with a rule | Result |
+| --- | --- |
+| Not a fast-forward | Refused |
+| Fast-forward, `required_approvals` is `0` and `required_checks` is empty | Allowed |
+| Fast-forward, `required_approvals` is `1` or more or `required_checks` isn't empty | Allowed with at least that many approvals and a `success` for every required check |
+
+Git decides whether the merge is a fast-forward, as for a push.
+The approvals are those that count under [Spec 4, Data formats](04-formats.md), section 3.5.14.
+
+- The pod MUST refuse a merge into a branch with required checks unless the review index of the manifest that the merge replaces holds a result with the state `success` for each required `context` and `reporter` and the exact source commit.
+  A check name doesn't show who reported it, so the result of another reporter never counts ([ADR 0098](../adr/0098-required-status-checks.md#rule)).
+  The index holds only the current result, so a newer `pending` or `failure` takes an earlier `success` away.
+- The pod MUST refuse the merge if the policy is invalid, if Git can't decide the ancestry, or if the number of approvals or the result of a required check is unknown.
+  A result is unknown if a node on its path in the index can't be read or its record is invalid.
+
+A missing result, or one in any state other than `success`, is a denial, and its text names the check and the reporter.
+An unknown result is no decision.
+
+A branch without a rule needs neither Git nor approvals for this check, but the merge must still be a fast-forward of a registered version.
 
 ## 10. HTTP status behavior
 
@@ -1295,8 +1336,47 @@ The items below are left for later specifications.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.
   Groups are carried on principals and passed to admission, while the built-in authorizer grants nothing from groups.
-- Additional admission steps and the ref policy check on a merge are not specified yet.
-  Host baseline checks, commit signatures and approvals, and admission webhooks will run after repository write authorization.
+- Additional admission steps and reporting the result of a check are not specified yet.
+  Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
+  A service account will report check results under a scope of its own.
+- Approval on a page that storage serves is not specified yet ([ADR 0091](../adr/0091-browser-approval.md)).
+  Appendix A holds the message of its confirmation cookie.
+  The routes, the cookie's MAC and checks, and the audit event of the sign-in will be specified when they are built.
+
+## Appendix A. ReviewConfirmation
+
+`ReviewConfirmation` is what storage will keep in a cookie of its own between a sign-in for an approval and the approval.
+No pod writes or reads it yet.
+
+```protobuf
+message ReviewConfirmation {
+  uint32 schema_version = 1;
+  string org = 2;
+  string repo = 3;
+  string repo_id = 4;
+  string pull_request_id = 5;
+  string version_id = 6;
+  string operation_id = 7;
+  uint64 latest_withdrawal_seq = 8;
+  string subject = 9;
+  string token_id = 10;
+  google.protobuf.Timestamp issued_at = 11;
+  string form_token = 12;
+  string scope = 13;
+}
+```
+
+| Field | Content |
+| --- | --- |
+| `schema_version` | `1` |
+| `org`, `repo`, `repo_id`, `pull_request_id`, `version_id` | The version to approve, from the `LoginState` |
+| `operation_id` | A ULID that storage makes, so submitting the page again names the same approval |
+| `latest_withdrawal_seq` | The WAL sequence of the latest withdrawal of the person's approval of this version, or 0 if there is none |
+| `subject` | The person who signed in |
+| `token_id` | A ULID that the approval records as the ID of its credential |
+| `issued_at` | When storage issued the confirmation, which lasts 30 minutes |
+| `form_token` | A value that the page's form repeats |
+| `scope` | The only scope, `<org>/<repo>:write` |
 
 ## References
 
@@ -1324,7 +1404,10 @@ This document relies on the specifications and companion documents below.
 - [Spec 13, Storage API](13-storage-api.md).
 - [ADR 0075](../adr/0075-browser-sessions.md).
 - [ADR 0080](../adr/0080-account-provisioning.md).
+- [ADR 0091](../adr/0091-browser-approval.md).
 - [ADR 0093](../adr/0093-ref-policy.md).
+- [ADR 0101](../adr/0101-forge-cancellation-actor.md).
+- [ADR 0108](../adr/0108-merge-receipt-credentials.md).
 - [ADR 0098](../adr/0098-required-status-checks.md).
 - [ADR 0082](../adr/0082-forge-profiles.md).
 - [ADR 0083](../adr/0083-account-suspension.md).

@@ -1,6 +1,6 @@
 # 0101. Actor of a merge cancellation
 
-- Status: accepted
+- Status: accepted, the sentence in "Decision" that every other review request keeps its credentials, only for get and list of merge receipts, superseded by [0108](0108-merge-receipt-credentials.md)
 - Date: 2026-12-26
 - Feature: [Approval attestations #39](https://github.com/KimNorgaard/margit/issues/39) and [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51)
 - Supersedes, only for merge cancellations:

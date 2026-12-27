@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2026-12-26
+- Updated: 2026-12-27
 
 ## Abstract
 
@@ -37,7 +37,7 @@ The table below maps every bucket object defined in [Spec 3, Bucket layout](03-b
 Every Git object ID in these formats is a 40-character lowercase hexadecimal SHA-1 string, not all zeros.
 SHA-256 Git repositories are not specified yet.
 Appendix A holds the normative `.proto` definitions for every message in this document except `Revocations`.
-`Revocations`, `SubjectRevocation`, and the non-bucket wire formats `AccessToken`, `SignedToken`, `LoginState`, `AdmissionRequest`, and `Principal` are defined in [Spec 9, Authentication and authorization](09-auth.md).
+`Revocations`, `SubjectRevocation`, and the non-bucket wire formats `AccessToken`, `SignedToken`, `LoginState`, `ReviewConfirmation`, `AdmissionRequest`, and `Principal` are defined in [Spec 9, Authentication and authorization](09-auth.md).
 
 ## 2. Common fields
 
@@ -47,8 +47,9 @@ Contended objects share `schema_version` and `writer_token`, and every pointer t
 ### 2.1. Schema version
 
 `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` each carry `uint32 schema_version` as field `1`.
-The non-bucket wire messages `AccessToken`, `LoginState`, and `AdmissionRequest` also carry `uint32 schema_version` as field `1` ([Spec 9, Authentication and authorization](09-auth.md)).
+The non-bucket wire messages `AccessToken`, `LoginState`, `ReviewConfirmation`, and `AdmissionRequest` also carry `uint32 schema_version` as field `1` ([Spec 9, Authentication and authorization](09-auth.md)).
 In this specification, `schema_version` is `2`, `3` or `4` for `Manifest` (Sections 3.4 to 3.6) and `1` for every other message.
+Version `2` of `LoginState` is reserved for a sign-in that ends in an approval, and nothing writes or accepts it yet.
 
 A writer MUST set `schema_version` to `4` when encoding a `Manifest` with `ref_policy`, to `3` when encoding one with only `review`, to `2` when encoding any other `Manifest`, and to `1` when encoding any other of these messages.
 A reader MUST refuse a message whose `schema_version` is `0` or any value it does not recognize.
@@ -439,6 +440,13 @@ Once the count is over the limit, the reader stops and knows only that there are
 A refused node on the way to a count within the limit means no count, because a record in it would be missing from the number.
 A registration counts the records of its proposed commits in this way ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.1).
 
+A reader can also list the operation records of one forge client, a page at a time.
+Their keys start with `0x08`, the client ID and the zero byte that ends it, so no other client's records are among them, and they follow in the byte order of the operation IDs.
+The reader goes down to the first key behind the last operation ID of the page before, or to the client's first key, and reads on from leaf to leaf.
+It stops at the first record that the page has no room for, which shows that more follow, or at the first key of someone else.
+The number of nodes it reads therefore depends on the size of the page and not on the size of the index.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.8, says what the reader does with these records.
+
 #### 3.5.4. Splitting a node
 
 A node outgrows its size limit when a commit adds records or children to it.
@@ -508,12 +516,18 @@ With at most 9 levels and 16 KiB for each node, they take at most 125 MiB, and l
 A registration MAY keep the nodes of its own lookups for its commit in the same way and under the same limit.
 Past the 16 MiB, it holds at most 1 MiB more, the nodes that its lookups read first, until its commit has prepared the change.
 The commit changes at most two of these paths, and 1 MiB has room for at least seven.
+An approval, a withdrawal, a merge and a merge cancellation keep the nodes of their lookups in the same way, from the first lookup of the receipt to the last attempt.
+An approval can read 1,000 paths to introducer records, so the writer first looks up the operation record and the approval record.
+Their paths are the ones that the commit changes, so an attempt reads each node on them once, even if the 16 MiB are full.
 Nodes past both limits aren't kept, and the commit reads those it needs from the store again.
-A lookup that fails drops every node that was kept, because the error can come from damaged bytes.
+A lookup that fails drops every node that was kept, so the next one reads its whole path from the store.
 
 - A writer MUST refuse a change if a node on the path to one of its records is missing, cannot be read or breaks a rule of Section 3.5.2 or 3.5.3.
   Building on a damaged node would give its contents a new and valid digest.
 - A writer that uses the bytes of a node again MUST check them against the reference and the parent that name the node in the current attempt, as if it had read them from the store.
+- A writer MUST NOT keep the bytes of a node for a later read unless their size and digest match the reference that led to the node.
+  A node can be damaged on its way from an intact object, and an attempt that used those bytes again would fail although the store is healthy.
+  The writer can't rely on an error to tell it, because a count that has passed its limit ends without one.
 - A writer MUST refuse a change that has two records with the same key.
   Only one of them could stay, and nothing says which.
 - A writer MUST give each record it adds or replaces the `seq` of its own commit, except a pull request, which has none.
@@ -538,7 +552,7 @@ An index is useful only while it is complete, so a commit can extend it only if 
 - If `through_seq` equals the `seq` of the manifest that a commit replaces and the writer holds no `restored-` marker for the repository, the writer MUST refuse the commit unless the marker it holds equals `marker` in `review`.
   This includes a writer that holds no marker or a malformed one.
   It can't tell whether a restore dropped records, and a commit that left `review` as it is would end review in the repository for good.
-  The rule covers `SetDefaultBranch`, `SetVisibility`, `RegisterPullRequest` and `RegisterVersion` entries as well as pushes.
+  The rule covers `SetDefaultBranch`, `SetVisibility`, `RegisterPullRequest`, `RegisterVersion`, `Approve`, `Withdraw` and `CancelMerge` entries as well as pushes.
 - A writer that changes `review` MUST set `through_seq` to the `seq` of its own commit, which MUST be one more than the `seq` of the manifest that the commit replaces.
   If a number were skipped, `through_seq` would vouch for a commit whose records nobody checked.
 - A writer that raises `through_seq` for a push MUST write a ref record for every ref in `Push.updates`, deleted ones included, and MUST refuse a push without updates.
@@ -552,12 +566,29 @@ An index is useful only while it is complete, so a commit can extend it only if 
 - A writer MUST refuse to commit either entry if it may not raise `through_seq` under the rules above.
   A push commits without its records in such a repository, because Git access goes on after a restore.
   A registration without its records would be in the log and in no index, and nobody could approve it.
+- A writer that raises `through_seq` for an `Approve` or a `Withdraw` entry MUST write the approval or withdrawal record and the operation record in the same commit.
+  The operation record is the receipt (Section 3.5.11), and a decision without one would run again when its client retries.
+  These entries move no ref and introduce no commit, so they have no other records.
+- A writer MUST refuse to commit an `Approve` or a `Withdraw` entry if it may not raise `through_seq` under the rules above.
+  A withdrawal in the log and in no index would leave the approval counting.
+- A writer that raises `through_seq` for a `CancelMerge` entry MUST write an operation record with the outcome `REVIEW_OUTCOME_CANCELLED` in the same commit.
+  The operation record is the receipt (Section 3.5.11), and without it the merge could still commit when it arrives later.
+  The entry moves no ref, introduces no commit and changes no approval, so it has no other records.
+- A writer MUST refuse to commit a `CancelMerge` entry if it may not raise `through_seq` under the rules above.
+  A cancellation in the log and in no index would not stop the merge.
+- A writer that raises `through_seq` for a merge (Section 4.11) MUST write the ref record of the target branch and an operation record with the outcome `REVIEW_OUTCOME_COMMITTED` in the same commit.
+  The operation record is the receipt (Section 3.5.11), and without it the forge could not tell that this merge moved the branch.
+  A merge introduces no commit, so it has no other records.
+- A writer MUST refuse to commit a merge if it may not raise `through_seq` under the rules above.
+  Another push commits without its records in such a repository, but nobody could find out whether such a merge committed.
 - A writer MUST NOT raise `through_seq` for an entry whose `body` it has no rule for here.
 
 A push introduces every commit that its new ref targets reach and that no ref in the manifest it replaces reached ([ADR 0086](../adr/0086-approval-attestations.md#who-introduced-a-commit)).
 The refs that the push itself moves or deletes count with their old targets.
 A tag counts for the commit it leads to, and a ref to a tree or a blob reaches no commit.
 A push that only deletes introduces nothing.
+A merge introduces nothing either, because its source branch is in the manifest it replaces and reaches every commit ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.7).
+The rules below for the commits of a push therefore don't apply to a merge, and the writer runs no Git command for one.
 
 The writer first asks `git rev-list --stdin`, with the new OIDs and with every OID in the manifest's refs as an exclusion.
 That answer never lacks a commit that the push introduces, but it can hold too many.
@@ -590,6 +621,7 @@ Git reads the quarantine and the local copy of the repository, as in the checks 
   The local copy still has the deleted branch and would hide this.
 - A writer that raises `through_seq` for a push MUST refuse the attempt if its local copy lacks a pack of that manifest, or if Git can't read a commit it needs for the answer.
   The local copy has a pack only if the pack and its index are regular files of the sizes in the manifest.
+  A push that retries downloads the packs it lacks before this check ([Spec 8, Git over HTTP](08-git-http.md), section 4.3), and the check doesn't rely on that download.
   This holds for a push that only deletes too.
   Git reports a missing ref target, but it ignores a missing ancestor of an excluded one.
   It would then list commits that an old ref reaches.
@@ -634,7 +666,7 @@ A root that names a missing node would make every later change on that path fail
 
 The nodes that were stored before such a failure stay in the bucket, and no committed manifest reaches them.
 Once every node is stored, the commit uploads its signed entry and then sends the manifest compare-and-swap ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.2).
-Only pushes and registrations can add records so far, and only in a repository whose manifest already has `review`, which no operation adds yet (Section 3.5).
+Only pushes, registrations, approvals, withdrawals, merges and merge cancellations can add records so far, and only in a repository whose manifest already has `review`, which no operation adds yet (Section 3.5).
 
 #### 3.5.7. Observations
 
@@ -725,7 +757,8 @@ Besides the limits on the decoded fields above, a reader limits only the size of
 
 A valid record shows only that its fields are well formed.
 Whether the commits exist, were the tips of the two branches and have that merge base is for the registration to check ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.1).
-A registration commits these records with its entry ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4), but no server takes a request for one yet.
+A registration commits these records with its entry ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4).
+[Spec 13, Storage API](13-storage-api.md) describes registration with an access token (section 4.5.1) or a browser session (section 14.3).
 
 #### 3.5.9. Approval and withdrawal records
 
@@ -774,8 +807,9 @@ An approval and a withdrawal have keys of the same form, so without that rule on
 
 A valid approval record does not show that the approval counts.
 That also takes the version, the introducers, any withdrawal and the state of the reviewer's account.
-Section 3.5.13 has the rules that the index decides when a reviewer approves.
-The checks for withdrawing and counting approvals are not specified yet, and no commit writes these records yet.
+Section 3.5.13 has the rules that the index decides when a reviewer approves, and Section 3.5.14 those for a merge.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies the commit that writes either record.
+[Spec 13, Storage API](13-storage-api.md), section 4.6, describes both routes, which require the caller's own access token.
 
 #### 3.5.10. Merge bindings
 
@@ -828,7 +862,6 @@ It doesn't show that the version is registered, that the branches are at these c
 `request_digest` covers every other value of the binding, for every merge and its cancellation.
 [Spec 13, Storage API](13-storage-api.md), section 17, defines the bytes it is computed over.
 An operation record (Section 3.5.11), `Push.merge` and `CancelMerge` (Section 4.11) hold a binding.
-Nothing writes any of them yet.
 
 #### 3.5.11. Operation records
 
@@ -908,7 +941,9 @@ The rule of Section 3.5.8 for a key of another kind applies here too.
 A valid record shows only that its fields are well formed and agree with each other.
 It doesn't show that the digest is that of the request or that the entry exists.
 A refused record is not an absent one, because treating it as absent would run the operation again.
-How storage answers a retry is not specified yet, and no commit writes these records yet.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies how a writer records an approval or a withdrawal and answers its retry, and [Spec 13, Storage API](13-storage-api.md), section 4.6, has the routes.
+Sections 3.6 and 3.7 of Spec 5 and section 4.7 of Spec 13 do the same for a merge cancellation and a merge.
+Section 3.8 of Spec 5 describes how a forge's receipts are read.
 
 #### 3.5.12. Check result records
 
@@ -992,7 +1027,8 @@ A secret in the path of the link, in the value of an allowed parameter, under a 
 
 A refused record is not an absent one.
 A rule names the checks it requires as Section 3.6 describes.
-How storage accepts, orders and limits reports, and how a merge looks up the required results, are not specified yet, and no commit writes these records yet.
+[Spec 9, Authentication and authorization](09-auth.md), section 9.2, defines how a merge uses the required results.
+How storage accepts, orders and limits reports is not specified yet, and no commit writes these records yet.
 
 #### 3.5.13. Checking an approval
 
@@ -1024,7 +1060,52 @@ The person who registered a later version may approve it if they neither opened 
 A reviewer may approve the same version again, and the new record replaces the old one.
 
 These rules don't cover the caller's account and access, the marker, whether the index is current, or a retry of an earlier request.
-How storage takes an approval or a withdrawal, and how a merge counts approvals, are not specified yet.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, says when the writer checks the marker, the index and a retry.
+Section 3.5.1 there says who may send an approval or a withdrawal.
+Section 3.5.14 has the rules for a merge.
+
+#### 3.5.14. Counting approvals for a merge
+
+A merge into a branch that requires approvals has to know which ones still count.
+An approval that was right when it was written can stop counting later, because the reviewer pushed a proposed commit, someone withdrew the approval, or a branch moved.
+The writer therefore decides again from the index that the merge replaces ([ADR 0086](../adr/0086-approval-attestations.md#what-counts-at-merge)).
+The binding (Section 3.5.10) names the version and the commits, and the proposed commits are those of Section 3.5.13.
+
+- A writer MUST refuse the merge if its binding is invalid or names another repository.
+- A writer MUST refuse the merge if the index lacks the pull request or the version, or if a ref, a tip or the merge base in the binding differs from the registered one.
+  Approvals of one comparison would otherwise count for another.
+- A writer MUST refuse the merge if the ref record of the source or the target is missing or has a later `seq` than the version record.
+- A writer MUST refuse the merge if a proposed commit has an introducer record under `unattributed` or has none.
+  One of the reviewers could be the person who introduced it.
+- A writer MUST refuse the merge if the version has more than 1,000 proposed commits, if these have more than 2,000 introducer records together, or if the index holds more than 100 approval records for the version.
+  A withdrawn approval still has its record and counts towards the 100.
+- A writer MUST NOT count an approval by the account that opened the pull request, or by any account with an introducer record for a proposed commit.
+  A push after the approval can add such a record.
+- A writer MUST NOT count an approval unless its `seq` is later than that of the withdrawal record for the same version and reviewer, if the index has one.
+- A writer MUST NOT count any approval if a node or record that these rules need can't be read or is refused.
+
+A reviewer has one approval record for a version, so each account counts at most once.
+Who merges makes no difference to the count.
+A version can have any number of withdrawal records, because a withdrawal needs no approval and is never refused for a limit.
+The reader therefore looks up only the withdrawals of reviewers whose approval could still count.
+
+The index doesn't know whether an account is suspended.
+Its answer therefore has two parts for a check against the account directory (Section 5.9.5), the accounts that opened the pull request or introduced a proposed commit, and the reviewers left with the `credential_issued_at` of their approvals.
+The writer checks both parts in one copy of the directory, and checks them again for every attempt to commit the merge.
+
+- A writer MUST refuse the merge if the directory has no binding for the account that opened the pull request, or for an account with an introducer record for a proposed commit.
+  A suspended one stays excluded and doesn't block the merge.
+- A writer MUST NOT count an approval if the directory has no binding for the reviewer's account or the account is suspended.
+- A writer MUST NOT count an approval whose `credential_issued_at` is before the `not_before` of the reviewer's account.
+  A reactivation sets that time, so it doesn't bring back an approval from before the suspension.
+- A writer MUST NOT commit the merge if it can't decide from the directory.
+  [Spec 9, Authentication and authorization](09-auth.md), section 6.4, says which copy a pod may use, and the same rules apply here.
+
+A copy must be less than 10 seconds old.
+A merge can still count an approval if the reviewer was suspended after the copy was fetched.
+A reviewer who lost write access still counts, because storage can't look up another person's access.
+[Spec 9, Authentication and authorization](09-auth.md), section 9.2, compares the number with the ref policy.
+The commit of a merge is in [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.7, and it applies the first three rules of this section to every merge.
 
 ### 3.6. Ref policy
 
@@ -1146,8 +1227,7 @@ The hash covers the decoded fields and not the stored bytes, because protobuf ca
 
 Each entry signs this hash in `ref_policy_sha384` (Section 4.2).
 A `SetRefPolicy` entry records each change of the policy (Section 4.10).
-[Spec 9, Authentication and authorization](09-auth.md), section 9.1, defines the check on a push.
-The check on a merge is not specified yet.
+[Spec 9, Authentication and authorization](09-auth.md), section 9.1, defines the check on a push, and section 9.2 the one on a merge.
 
 ## 4. Entries
 
@@ -1462,7 +1542,8 @@ Refs, default branch and visibility stay as they are, so `state_sha384` equals t
 These rules look at one entry.
 They don't show that the pull request of a `RegisterVersion` was registered, or that the commits exist.
 [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4, describes what a writer checks first and the commit.
-No server takes a request for one yet.
+[Spec 13, Storage API](13-storage-api.md) describes registration with an access token (section 4.5.1) or a browser session (section 14.3).
+A server commits one only in a repository with review enabled, and no operation enables it yet (Section 3.5).
 
 ### 4.9. Approve and Withdraw
 
@@ -1528,8 +1609,9 @@ Refs, default branch and visibility stay as they are, so `state_sha384` equals t
 These rules look at one entry.
 They don't show that the version is registered with these refs and commits, that `latest_withdrawal_seq` names a withdrawal, that the digest is that of the request, or that the person may approve or withdraw.
 [Spec 13, Storage API](13-storage-api.md), section 17, defines how the digest is computed.
-No server writes these entries yet.
-The commit that does is not specified yet.
+Section 4.6 of that spec describes both routes, which require the caller's own access token.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies the commit.
+A server commits either only in a repository with review enabled, and no operation enables it yet (Section 3.5).
 
 ### 4.10. SetRefPolicy
 
@@ -1623,8 +1705,7 @@ A cancellation changes no ref, default branch or visibility, so its `state_sha38
 These rules look at one entry.
 They don't show that the version is registered or approved, that the marker is the repository's, that the digest is that of the request, that `merge_base` is what git computes, which request a `request_id` belongs to, or that the merge wasn't cancelled before.
 A `Push` without `merge` follows none of them, except that its `actor` can't start with `forge:`.
-No server writes `merge` or `CancelMerge` yet.
-The commits that do are not specified yet.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), sections 3.6 and 3.7, specifies the commit of a cancellation and of a merge, and [Spec 13, Storage API](13-storage-api.md), section 4.7, has the routes.
 
 ### 4.12. ReportCheck
 
@@ -2075,7 +2156,7 @@ Because pods on release N already read the new format or preserve unknown fields
 Post-push events and SSH keys are not specified yet.
 Audit events are specified in [Spec 11, Audit log](11-audit-log.md), and their protobuf definitions are in appendix A.8.
 When defined, they will be added as new `margit.v1` messages following the evolution rules in this section.
-Access tokens (`AccessToken`, `SignedToken`), OIDC login state (`LoginState`), admission requests (`AdmissionRequest`), and token revocations (`Revocations`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
+Access tokens (`AccessToken`, `SignedToken`), OIDC login state (`LoginState`), approval confirmations (`ReviewConfirmation`), admission requests (`AdmissionRequest`), and token revocations (`Revocations`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
 
 ## References
 

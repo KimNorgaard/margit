@@ -65,6 +65,30 @@ func TestOpenLoginLongest(t *testing.T) {
 	}
 }
 
+// A login state for an approval has a valid MAC and fits the cookie, so only its
+// schema version refuses it.
+func TestOpenLoginApproval(t *testing.T) {
+	const id = "01JF0000000000000000000009"
+	random := strings.Repeat("r", 43)
+	k := key(t, 1)
+	s, err := SealLogin(k, &margitv1.LoginState{
+		SchemaVersion: 2, State: random, Nonce: random, CodeVerifier: random,
+		ExpiresAt: timestamppb.New(now.Add(LoginLifetime)),
+		Org:       strings.Repeat("o", 39), Repo: strings.Repeat("r", 100),
+		RepoId: id, PullRequestId: id, VersionId: id,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s) > maxLogin {
+		t.Errorf("the longest names give %d bytes, over %d", len(s), maxLogin)
+	}
+	_, err = OpenLogin(Keys{k.ID: k}, s, now)
+	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "login schema version 2") {
+		t.Errorf("OpenLogin = %v, want a refused schema version", err)
+	}
+}
+
 func TestOpenLoginRefused(t *testing.T) {
 	k := key(t, 1)
 	keys := Keys{k.ID: k}
