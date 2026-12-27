@@ -1023,7 +1023,9 @@ func databaseError(err error) error {
 	case errors.Is(err, context.DeadlineExceeded):
 		return errors.New("pulls: the database took too long")
 	}
-	for _, state := range []error{collabdb.ErrMissing, collabdb.ErrOutdated, collabdb.ErrIncompatible} {
+	for _, state := range []error{
+		collabdb.ErrMissing, collabdb.ErrOutdated, collabdb.ErrIncompatible, ErrUnregistered, ErrBindingTooLarge,
+	} {
 		if errors.Is(err, state) {
 			return state
 		}

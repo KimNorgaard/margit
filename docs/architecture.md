@@ -1185,7 +1185,7 @@ Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_s
 Version 10 adds `description`, `description_revision` and `description_edited_at` to `pull_requests` ([ADR 0105](adr/0105-pull-request-description.md)).
 Version 11 adds `pull_request_registrations`, and `registration_pull_request_id` and `registration_version_id` to `idempotency_keys`, for [registration in storage](adr/0090-browser-review-actions.md#registration-and-retries).
 Version 12 adds `merge_operations`, `merge_operation_id` to `idempotency_keys`, and the states `merging` and `merged` to `pull_requests`, for [merge reservations](adr/0092-browser-merge.md#reservation).
-`pulls.ReserveMerge` and `pulls.SettleMerge` write them, but no production code calls either yet.
+`pulls.ReserveMerge` and `pulls.SettleMerge` write them, but no route or background task reaches either yet.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -1490,7 +1490,7 @@ Refreshing adds a version, with these rules:
   A retry returns the recorded operation as it is now, pending or settled, and never reserves again or changes the binding, even from another login of the account.
 - If the key was used for another request, or doesn't name the new operation after the insert, the transaction rolls back.
 - It doesn't check the intent value and sends nothing to storage.
-  Its caller has to check that value, and has to get the registration from storage again unless the key already has a reservation ([ADR 0099](adr/0099-forge-writes-after-restore.md#merge)).
+  Its caller has to check that value, and has to get the registration from storage again unless the key already has a reservation, as described below.
 
 `pulls.SettleMerge` ends an operation with the receipt that storage returned for it ([ADR 0092](adr/0092-browser-merge.md#recovery)), with these rules:
 
@@ -1522,8 +1522,25 @@ Refreshing adds a version, with these rules:
   It locks nothing, so two pods can get the same operation.
 
 `pulls.ReplayMerge` returns the operation that an idempotency key names, pending or settled, and changes nothing.
-On every request, retries included, the merge route has to check access and then the intent value before it calls this ([ADR 0099](adr/0099-forge-writes-after-restore.md#merge)).
-If there is an operation, the route skips only the registration check.
+
+`internal/forge/pulls/preflight.go` has the steps that a merge request takes before anything is sent to storage to merge ([ADR 0099](adr/0099-forge-writes-after-restore.md#merge)):
+
+1. `(*handler).reserveMerge` reads the body, checks the person, read access and write access, and then the intent value, also for a retry.
+   Until then it uses no database.
+1. `call.merge` reads the version with its registration, and then calls `ReplayMerge`.
+   If the key has an operation, that is the result, and storage isn't asked for the registration.
+   If the key was used for another request, or the pull request isn't open at a registered version, the request ends here.
+1. It gets the registration from storage with the recorded marker, and goes on only if every value matches the recorded one.
+   After a restore storage refuses this, so nothing is reserved, the key stays free and the pull request stays open.
+1. It checks write access again, because the person can lose it while storage answers.
+1. It calls `ReserveMerge`, which decides alone if another request changed the pull request or used the key in the meantime.
+1. It checks read access again before it returns the operation or a conflict about the pull request.
+
+- It holds no transaction while it waits for storage.
+- The client ID in the binding comes from the credential that asked for the registration.
+- `call.merge` leaves the first step to its caller, so the browser can later check its form token in place of the intent value.
+- No route calls `reserveMerge` yet.
+  The statuses for a version without a registration, a registration that storage doesn't confirm and a binding that is too large are left to that route.
 
 `pulls.RecoverMerge` makes one attempt to end one pending operation ([ADR 0092](adr/0092-browser-merge.md#recovery)), with these rules:
 
@@ -1576,7 +1593,7 @@ If there is an operation, the route skips only the registration check.
 - SIGTERM ends the loop and its running attempts at once, while the server finishes its requests.
   `serve` waits for both before it closes the database, also when serving fails.
 
-No production code calls `ReserveMerge` or `ReplayMerge` yet, so there is nothing to recover until a route reserves merges.
+No production route calls `ReserveMerge` or `ReplayMerge` yet, so there is nothing to recover until a route reserves merges.
 
 The routes to open and refresh register in storage only if the handler has the forge's own credential ([Spec 14](spec/14-forge-api.md#52-registering-in-storage)).
 `margit-forge` passes the one in `-forge-credential-file`, and none without that flag.

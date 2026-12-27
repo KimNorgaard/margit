@@ -1,0 +1,128 @@
+package pulls
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/KimNorgaard/margit/internal/forge/collabdb"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
+	"github.com/KimNorgaard/margit/pkg/client"
+)
+
+// ErrRegistrationUnconfirmed means that storage didn't return the registration that
+// the forge recorded for the version, as after a restore. It would then refuse the
+// merge and also its cancellation, so nothing was reserved.
+var ErrRegistrationUnconfirmed = errors.New("pulls: storage doesn't confirm the registration of the version")
+
+// reserveMerge is everything that the merge route of the API does before it sends
+// the merge to storage. No route calls it yet.
+//
+// ErrUnregistered, ErrBindingTooLarge and ErrRegistrationUnconfirmed have no status,
+// so the route has to choose one for each.
+func (h *handler) reserveMerge(r *http.Request, c call) (MergeOperation, error) {
+	// The body comes first, as in openPull. It is the same as that of a close.
+	in, err := readClose(r)
+	if err != nil {
+		return MergeOperation{}, err
+	}
+	req := MergeRequest{Version: in.Version, IdempotencyKey: in.IdempotencyKey}
+	req.Actor, req.Version.RepositoryID, err = h.intentWriter(r.Context(), c, r.Header)
+	if err != nil {
+		return MergeOperation{}, err
+	}
+	req.Version.PullRequestID = r.PathValue("id")
+	return c.merge(r.Context(), h.db, req, h.forgeCredential, func(ctx context.Context) error {
+		return h.checkWrite(ctx, c, req.Version.RepositoryID)
+	})
+}
+
+// merge is ReserveMerge with the checks that don't depend on how the caller proved
+// write access. The caller has checked write access for this request and then its
+// intent value, or the form token in the web UI, and has set the version, the actor
+// and the key of req. merge sets the rest. credential is the forge's own, and
+// checkWrite returns errors that the caller may see.
+//
+// Unless the key already has a reservation, storage has to return the registration
+// again first (docs/adr/0099-forge-writes-after-restore.md#merge). A restore stops
+// these writes before it starts, so none can begin between that answer and the
+// reservation.
+func (c call) merge(ctx context.Context, db *sql.DB, req MergeRequest, credential string, checkWrite func(context.Context) error) (MergeOperation, error) {
+	v := req.Version
+	if !ulid.MatchString(v.PullRequestID) {
+		return MergeOperation{}, databaseError(ErrNotFound)
+	}
+	req.Org, req.Repo = c.org, c.repo
+	req.ForgeClientID, _, _ = strings.Cut(credential, ":")
+
+	// The key comes last, as in StartRefresh. Otherwise a retry could miss the key of
+	// an attempt that commits in between, and report its merge as another one.
+	want, stateErr := v.wanted(ctx, db)
+	op, err := ReplayMerge(ctx, db, req)
+	if !errors.Is(err, ErrNotFound) {
+		return c.reserved(ctx, v.RepositoryID, op, err)
+	}
+	if stateErr != nil {
+		return c.reserved(ctx, v.RepositoryID, MergeOperation{}, stateErr)
+	}
+	if err := c.confirmRegistration(ctx, credential, want); err != nil {
+		return MergeOperation{}, err
+	}
+
+	// The caller can have lost access while storage answered.
+	if err := checkWrite(ctx); err != nil {
+		return MergeOperation{}, err
+	}
+	op, err = ReserveMerge(ctx, db, req)
+	return c.reserved(ctx, v.RepositoryID, op, err)
+}
+
+// reserved is created for a merge. The reservation stays after a refusal, and
+// recovery ends it.
+func (c call) reserved(ctx context.Context, repositoryID string, op MergeOperation, err error) (MergeOperation, error) {
+	if err == nil || tellsState(err) || errors.Is(err, ErrUnregistered) || errors.Is(err, ErrBindingTooLarge) {
+		if err := c.checkRead(ctx, repositoryID); err != nil {
+			return MergeOperation{}, err
+		}
+	}
+	if err != nil {
+		return MergeOperation{}, databaseError(err)
+	}
+	return op, nil
+}
+
+// confirmRegistration returns nil only if storage answers now with every value of
+// want, for the marker in it.
+func (c call) confirmRegistration(ctx context.Context, credential string, want storageapiv1.Registration) error {
+	err := c.client.GetRegistration(ctx, c.org, c.repo, credential, want)
+	if err == nil {
+		return nil
+	}
+	var code string
+	if e, ok := errors.AsType[*client.Error](err); ok {
+		code = e.Code
+	}
+	switch {
+	case code == client.CodeInvalidForgeClient:
+		return errors.New("pulls: storage refused the forge credential")
+	case code == client.CodeNotRegistered, status(err) == http.StatusConflict, errors.Is(err, client.ErrRegistrationMismatch):
+		return ErrRegistrationUnconfirmed
+	}
+	return storageError("registration", err)
+}
+
+// wanted returns what storage has to answer for the registration of v. Its errors
+// are those of registered.
+func (v VersionRef) wanted(ctx context.Context, db *sql.DB) (want storageapiv1.Registration, err error) {
+	err = collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+		_, reg, err := v.registered(ctx, tx)
+		if err != nil {
+			return err
+		}
+		want, err = reg.wanted(ctx, tx)
+		return err
+	})
+	return want, err
+}

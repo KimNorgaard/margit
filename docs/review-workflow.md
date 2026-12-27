@@ -544,9 +544,14 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       They settle a merge directly in the database, and `TestSettleMergeThenChange` repeats the changes after a receipt.
     - Built so far: `ReserveMerge` in `internal/forge/pulls`, the transaction that reserves a merge.
       `TestReserveMerge`, `TestReserveMergeReplay`, `TestReserveMergeRefused`, `TestReserveMergeKeyScope`, `TestReserveMergeInvalid`, `TestConcurrentReserveMerge`, `TestReserveMergeRetryDuringCancel`, `TestReserveMergeRacesKey`, `TestReserveMergeRacesFirstPublication`, `TestReserveMergeWithoutKey`, `TestReserveMergeLostReply`, `TestMergeDigest` and `TestCheckBinding` cover it, and `TestMergeRacesChange` races it against a close, a refresh and a publication.
-      No route calls it.
-      Its caller has to check the intent value on every request, retries included, before any lookup of the key.
-      It then calls `ReplayMerge`, and gets the registration from storage again only if that finds no operation for the key (`TestReplayMerge`).
+    - Built so far: the steps of the merge route before the reservation, in `internal/forge/pulls/preflight.go`.
+      `reserveMerge` checks access and then the intent value on every request, before any lookup.
+      `call.merge` then calls `ReplayMerge`, and gets the registration from storage again only if that finds no operation for the key (`TestReplayMerge`).
+      `TestMergeIntent` and `TestConfirmRegistration` run without a database.
+      `TestMergePreflight`, `TestMergePreflightLaterVersion`, `TestMergePreflightRefused`, `TestMergePreflightRaces` and `TestMergePreflightLosesRead` cover the order, the refusals and the races.
+      `TestMergeAfterRestore`, `TestMergeHeldOldKey` and `TestMergeReservedBeforeRestore` cover the merge cases of ADR 0099 up to the reservation, against a storage stand-in.
+      `TestMergeNotServed` checks that no production handler has the route.
+      The route still has to choose the statuses for `ErrUnregistered`, `ErrBindingTooLarge` and `ErrRegistrationUnconfirmed`, answer with the operation and send the merge to storage.
     - Built so far: `SettleMerge` in `internal/forge/pulls`, the transaction that ends a reserved merge with storage's receipt.
       `TestSettleMerge`, `TestSettleMergeReplay`, `TestSettleMergeMismatch`, `TestSettleMergeInconsistent`, `TestSettleMergeRaces`, `TestSettleMergeThenChange`, `TestSettleMergeLostReply` and `TestSettleMergeStopped` cover it.
     - Built so far: `PendingMerges` in `internal/forge/pulls`, which lists the pending operations page by page and moves on whether or not they could be settled.
