@@ -1,6 +1,6 @@
 # 0038. Storage API described by OpenAPI
 
-- Status: accepted, the decoder's error text in a 400 for a malformed body, only for merge cancellations, superseded by [0101](0101-forge-cancellation-actor.md), and only for get and list of merge receipts, superseded by [0108](0108-merge-receipt-credentials.md)
+- Status: accepted, the decoder's error text in a 400 for a malformed body, only for merge cancellations, superseded by [0101](0101-forge-cancellation-actor.md), and only for get and list of merge receipts, superseded by [0108](0108-merge-receipt-credentials.md), the decoder’s error text in a 400, only for merge ticket issuance, superseded by [0110](0110-merge-ticket-credential.md)
 - Date: 2026-12-13
 - Feature: Storage API (phase 1), [#266](https://github.com/KimNorgaard/margit/issues/266)
 
