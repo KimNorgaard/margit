@@ -36,6 +36,7 @@ func TestFormError(t *testing.T) {
 		pulls.ErrUnregistrable: webui.ErrUnregistrable,
 		pulls.ErrUnchanged:     webui.ErrUnchanged,
 		pulls.ErrMerging:       webui.ErrMerging,
+		pulls.ErrMerged:        webui.ErrMerged,
 	}
 	for from, to := range reasons {
 		err := formError(fmt.Errorf("%w: %w", from, conflict{errors.New("refused")}))

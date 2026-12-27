@@ -46,6 +46,14 @@ func assignBob(pullID, key string) reviewers.AssignRequest {
 	}
 }
 
+// notOpen has the refusal of a change for each state but open.
+var notOpen = map[string]error{"closed": reviewers.ErrClosed, "merging": pulls.ErrMerging, "merged": pulls.ErrMerged}
+
+func setState(t *testing.T, db *sql.DB, state string) {
+	t.Helper()
+	exec(t, db, `UPDATE margit_collaboration.pull_requests SET state = $1`, state)
+}
+
 func mustAssign(t *testing.T, db *sql.DB, r reviewers.AssignRequest, created bool) {
 	t.Helper()
 	want := reviewers.Assignment{ReviewerAccountID: r.ReviewerAccountID, Created: created}
@@ -231,9 +239,17 @@ func TestAssignRefused(t *testing.T) {
 	wantRefused(t, db, "expired", assignBob(pr.ID, "assign"), reviewers.ErrNotAssignable)
 	mustAdd(t, db, request("renew"))
 
-	exec(t, db, `UPDATE margit_collaboration.pull_requests SET state = 'closed'`)
-	wantRefused(t, db, "closed", assignBob(pr.ID, "assign"), reviewers.ErrClosed)
-	exec(t, db, `UPDATE margit_collaboration.pull_requests SET state = 'open'`)
+	for state, want := range notOpen {
+		setState(t, db, state)
+		wantRefused(t, db, state, assignBob(pr.ID, "assign"), want)
+		unlisted := assignBob(pr.ID, "assign")
+		unlisted.Handle = "nobody"
+		wantRefused(t, db, state+", unknown handle", unlisted, want)
+		malformed := assignBob(pr.ID, "assign")
+		malformed.Handle = "Bob"
+		wantRefused(t, db, state+", malformed handle", malformed, reviewers.ErrNotAssignable)
+	}
+	setState(t, db, "open")
 
 	wantAssignments(t, db, "refused")
 	wantAssignmentKeys(t, db, "refused")
@@ -347,6 +363,9 @@ func TestConcurrentAssign(t *testing.T) {
 func TestAssignAfterWait(t *testing.T) {
 	const (
 		closePull = `UPDATE margit_collaboration.pull_requests SET state = 'closed'`
+		reserve   = `UPDATE margit_collaboration.pull_requests SET state = 'merging'`
+		merge     = `UPDATE margit_collaboration.pull_requests SET state = 'merged'`
+		cancel    = `UPDATE margit_collaboration.pull_requests SET state = 'open'`
 		withdraw  = `DELETE FROM margit_collaboration.reviewer_listings`
 		expire    = `UPDATE margit_collaboration.reviewer_listings SET expires_at = clock_timestamp()`
 		touch     = `SELECT FROM margit_collaboration.reviewer_listings FOR UPDATE`
@@ -358,12 +377,16 @@ func TestAssignAfterWait(t *testing.T) {
 	for name, tt := range map[string]struct {
 		before, first, second string
 		want                  error
+		created               bool
 	}{
 		"closed":               {first: closePull, want: reviewers.ErrClosed},
+		"merge reserved":       {first: reserve, want: pulls.ErrMerging},
+		"merged":               {before: reserve, first: merge, want: pulls.ErrMerged},
 		"withdrawn":            {first: withdraw, want: reviewers.ErrNotAssignable},
 		"expired by an update": {first: expire, want: reviewers.ErrNotAssignable},
 		"expired by waiting":   {before: soon, first: touch, second: `SELECT pg_sleep(1.1)`, want: reviewers.ErrNotAssignable},
 		"assigned":             {first: lockPull, second: assign},
+		"merge canceled":       {before: reserve, first: cancel, created: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db, _ := newDatabase(t)
@@ -398,11 +421,11 @@ func TestAssignAfterWait(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := <-done
-			if !errors.Is(got.err, tt.want) || got.Created {
-				t.Errorf("got %+v, want %v and no new assignment", got, tt.want)
+			if !errors.Is(got.err, tt.want) || got.Created != tt.created {
+				t.Errorf("got %+v, want %v and a new assignment %t", got, tt.want, tt.created)
 			}
 			keys := 0
-			if tt.want == nil {
+			if tt.want == nil && !tt.created {
 				keys = 1
 			}
 			if n := count(t, db, "idempotency_keys WHERE assignment_operation = 'keep'"); n != keys {

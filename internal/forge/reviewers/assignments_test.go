@@ -23,6 +23,8 @@ const (
 	staleIntent = "intent value is stale"
 	keyReused   = "the Idempotency-Key was used for another request"
 	pullClosed  = "the pull request is closed"
+	pullMerging = "a merge of the pull request is pending"
+	pullMerged  = "the pull request is already merged"
 	unavailable = http.StatusServiceUnavailable
 )
 
@@ -121,6 +123,47 @@ func TestHandlerAssignAndRemove(t *testing.T) {
 	a.wantConflict(a.assign("mgt_alice", pr.ID, "assign-2", "robert"), pullClosed)
 	a.wantConflict(a.remove("mgt_alice", pr.ID, "remove-2", "robert"), pullClosed)
 	wantAssignmentCounts(t, db, "retried", 0, 3)
+}
+
+// Each state has a message of its own. A refusal changes nothing and leaves the key
+// free, so the same request succeeds after the merge is canceled, and a retry of an
+// earlier change gets its first answer in every state.
+func TestHandlerAssignmentMergeStates(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newSelfAPI(t, db)
+	pr := newAssignable(t, db)
+	addPerson(t, db, 0, repo, "carl")
+	a.wantAssigned(a.assign("mgt_alice", pr.ID, "first", "bob"), http.StatusCreated)
+	a.want(a.remove("mgt_alice", pr.ID, "first-remove", "bob"), http.StatusNoContent)
+	a.wantAssigned(a.assign("mgt_alice", pr.ID, "again", "bob"), http.StatusCreated)
+
+	assign := func() *http.Request { return a.assign("mgt_alice", pr.ID, "assign", "carl") }
+	remove := func() *http.Request { return a.remove("mgt_alice", pr.ID, "remove", "bob") }
+	for state, message := range map[string]string{"merging": pullMerging, "merged": pullMerged, "closed": pullClosed} {
+		setState(t, db, state)
+		a.wantConflict(assign(), message)
+		a.wantConflict(remove(), message)
+		a.wantConflict(a.assign("mgt_alice", pr.ID, "first", "carl"), keyReused)
+		a.wantAssigned(a.assign("mgt_alice", pr.ID, "first", "bob"), http.StatusCreated)
+		a.want(a.remove("mgt_alice", pr.ID, "first-remove", "bob"), http.StatusNoContent)
+		wantAssignmentCounts(t, db, state, 1, 3)
+		a.wantHandles(reviewersOf("app", pr.ID), "", "", "bob")
+
+		// Only a writer may learn the state from a refusal.
+		for _, build := range []func() *http.Request{assign, remove} {
+			a.batches = nil
+			a.onActive = func([]string) { a.writers["mgt_alice"] = len(a.batches) < 2 }
+			a.want(build(), http.StatusForbidden)
+			a.onActive, a.writers["mgt_alice"] = nil, true
+		}
+	}
+
+	setState(t, db, "open")
+	if text, _ := a.send(assign(), http.StatusCreated); text != `{"handle":"carl"}` {
+		t.Errorf("got %s, want carl's handle", text)
+	}
+	a.want(remove(), http.StatusNoContent)
+	wantAssignmentCounts(t, db, "canceled", 1, 5)
 }
 
 // The suspended reviewer's own credentials no longer work, so another writer

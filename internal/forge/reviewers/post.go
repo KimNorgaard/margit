@@ -85,7 +85,8 @@ type AssignmentPost struct {
 //
 // The rules for errors are those of PostListing, and no error holds the handle.
 // The API and the forms share the keys and their results, so a retry with either
-// changes nothing.
+// changes nothing. A refusal wraps pulls.ErrMerging if a merge of the pull request
+// is pending, and pulls.ErrMerged if the pull request is merged.
 func PostAssignment(ctx context.Context, db *sql.DB, storage *client.Client, credential string, p AssignmentPost) error {
 	caller, s, err := p.begin(ctx, storage, sessionActive(credential, p.ActiveAccounts))
 	if err != nil {

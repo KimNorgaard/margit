@@ -126,9 +126,26 @@ SELECT EXISTS (SELECT FROM margit_collaboration.reviewer_assignments a JOIN marg
 		t.Errorf("another handle gets the form back:\n%s", body)
 	}
 	wantAssigned("another handle", "zz_person08", false)
+
+	// A merge refuses each form, and names its own state. While it is pending, the
+	// page keeps the key, which works after a cancellation.
+	merges := func(route string, form url.Values, assigned bool) {
+		t.Helper()
+		for state, title := range map[string]string{"merging": "Merge pending", "merged": "Pull request merged"} {
+			exec(`UPDATE margit_collaboration.pull_requests SET state = $1`, state)
+			body := post(route, form, http.StatusConflict)
+			if !strings.Contains(body, title) || strings.Contains(body, form.Get("idempotency_key")) != (state == "merging") {
+				t.Errorf("%s%s: want %q, and the form only while the merge is pending:\n%s", state, route, title, body)
+			}
+			wantAssigned(state+route, "zz_person07", assigned)
+		}
+		exec(`UPDATE margit_collaboration.pull_requests SET state = 'open'`)
+	}
+	merges("", assign, false)
 	post("", assign, http.StatusSeeOther)
 	wantAssigned("assign", "zz_person07", true)
 	remove := open("", "zz_person07")
+	merges("/remove", remove, true)
 	post("/remove", remove, http.StatusSeeOther)
 	wantAssigned("remove", "zz_person07", false)
 	post("", assign, http.StatusSeeOther)

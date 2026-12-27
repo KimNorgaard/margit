@@ -119,9 +119,17 @@ func TestRemoveRefused(t *testing.T) {
 		tt.change(&r)
 		wantRemove(t, db, name, r, tt.want)
 	}
-	exec(t, db, `UPDATE margit_collaboration.pull_requests SET state = 'closed'`)
-	wantRemove(t, db, "closed", removeBob(pr.ID, "remove"), reviewers.ErrClosed)
-	exec(t, db, `UPDATE margit_collaboration.pull_requests SET state = 'open'`)
+	for state, want := range notOpen {
+		setState(t, db, state)
+		wantRemove(t, db, state, removeBob(pr.ID, "remove"), want)
+		unassigned := removeBob(pr.ID, "remove")
+		unassigned.Handle = "carol"
+		wantRemove(t, db, state+", not assigned", unassigned, want)
+		malformed := removeBob(pr.ID, "remove")
+		malformed.Handle = "Bob"
+		wantRemove(t, db, state+", malformed handle", malformed, reviewers.ErrNotAssigned)
+	}
+	setState(t, db, "open")
 
 	wantAssignments(t, db, "refused", bobAssigned)
 	wantAssignmentKeys(t, db, "refused", assignedKey)
@@ -214,6 +222,9 @@ func TestConcurrentRemove(t *testing.T) {
 func TestRemoveAfterWait(t *testing.T) {
 	const (
 		closePull = `UPDATE margit_collaboration.pull_requests SET state = 'closed'`
+		reserve   = `UPDATE margit_collaboration.pull_requests SET state = 'merging'`
+		merge     = `UPDATE margit_collaboration.pull_requests SET state = 'merged'`
+		cancel    = `UPDATE margit_collaboration.pull_requests SET state = 'open'`
 		lock      = `SELECT FROM margit_collaboration.pull_requests FOR NO KEY UPDATE`
 		remove    = `DELETE FROM margit_collaboration.reviewer_assignments`
 		assign    = `INSERT INTO margit_collaboration.reviewer_assignments
@@ -224,9 +235,12 @@ func TestRemoveAfterWait(t *testing.T) {
 		want                  error
 		left                  int
 	}{
-		"closed":   {first: closePull, want: reviewers.ErrClosed, left: 1},
-		"removed":  {first: lock, second: remove, want: reviewers.ErrNotAssigned},
-		"assigned": {before: remove, first: lock, second: assign},
+		"closed":         {first: closePull, want: reviewers.ErrClosed, left: 1},
+		"merge reserved": {first: reserve, want: pulls.ErrMerging, left: 1},
+		"merged":         {before: reserve, first: merge, want: pulls.ErrMerged, left: 1},
+		"merge canceled": {before: reserve, first: cancel},
+		"removed":        {first: lock, second: remove, want: reviewers.ErrNotAssigned},
+		"assigned":       {before: remove, first: lock, second: assign},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db, _ := newDatabase(t)

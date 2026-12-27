@@ -566,8 +566,9 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Built so far: the page after a refused close or refresh in the browser names a pending or finished merge.
       While the merge is pending, the page keeps the form and its key (`TestCloseMerging` and `TestRefreshMerging` in `internal/transport/webui`, `TestFormError`, `TestServeComment` and `TestServeRegistrationForms` in `cmd/margit-forge`).
     - Built so far: the web UI shows `merging` and `merged` as such, and [Spec 14](spec/14-forge-api.md#63-the-pull-request-body) describes every `state` (`TestPullStates`, `TestClose` and `TestRegisterFormsHidden` in `internal/transport/webui`, `TestServeComment` in `cmd/margit-forge`, `TestHandlerMergeStates` and `TestHandlerList` in `internal/forge/pulls`).
+    - Built so far: assigning and removing reviewers, in the API and in the browser, say that a merge is pending or done, and not that the pull request is closed.
+      While the merge is pending, the page keeps the form and its key (`TestAssignRefused`, `TestAssignAfterWait`, `TestRemoveRefused`, `TestRemoveAfterWait`, `TestHandlerAssignmentMergeStates` and `TestPostAssignmentMergeStates` in `internal/forge/reviewers`, `TestReviewerFormMerging` in `internal/transport/webui`, `TestFormError` and `TestServeAssignment` in `cmd/margit-forge`).
     - Before a route reserves a merge:
-        - Assigning and removing reviewers say that a merge is pending or done, and not that the pull request is closed.
         - The code keeps the rules that the tables don't ([architecture.md](architecture.md#forge-database-migrations)).
     - Gate: no production build serves the merge route of the Forge API without the [intent value and the registration check of ADR 0099](adr/0099-forge-writes-after-restore.md#merge).
     - Done when close, refresh and merge can't both win, and recovery finishes from the row alone after the forge stops at any step.

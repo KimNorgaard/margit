@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	"github.com/KimNorgaard/margit/internal/forge/reviewers"
 )
 
@@ -102,6 +103,36 @@ func TestPostAssignmentAndRemoval(t *testing.T) {
 	want(http.StatusConflict, send("mgt_alice", true, "assign-2", "bob"))
 	want(http.StatusConflict, send("mgt_alice", false, "remove-2", "bob"))
 	wantAssignmentCounts(t, db, "closed", 0, 3)
+}
+
+// The web UI explains a pending and a finished merge, so the refusals say which it
+// is. The same form succeeds after the merge is canceled.
+func TestPostAssignmentMergeStates(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newSelfAPI(t, db)
+	pr := newAssignable(t, db)
+	for _, assign := range []bool{true, false} {
+		send := func() error {
+			return a.assignmentPost(t, "mgt_alice", assign, reviewers.AssignmentPost{
+				PullRequestID: pr.ID, Handle: "bob", IdempotencyKey: map[bool]string{true: "assign", false: "remove"}[assign],
+			}, nil)
+		}
+		for state, want := range notOpen {
+			setState(t, db, state)
+			err := send()
+			wantStatus(t, nil, "", err, http.StatusConflict)
+			for _, reason := range []error{pulls.ErrMerging, pulls.ErrMerged} {
+				if got := errors.Is(err, reason); got != (reason == want) { //nolint:errorlint // Both are sentinel values.
+					t.Errorf("assign %t, %s: is %v: %t", assign, state, reason, got)
+				}
+			}
+		}
+		setState(t, db, "open")
+		if err := send(); err != nil {
+			t.Errorf("assign %t after the cancellation: %v", assign, err)
+		}
+	}
+	wantAssignmentCounts(t, db, "assigned and removed", 0, 2)
 }
 
 // Nobody learns from a form why a person can't be assigned, also while storage

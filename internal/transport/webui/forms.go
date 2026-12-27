@@ -42,10 +42,14 @@ var (
 	errBusy       = errors.New("webui: too many pages at once")
 )
 
-// ErrMerging is wrapped by a refusal of Auth.ClosePull or Auth.RefreshPull with status
-// 409, while a merge of the pull request is pending. The same form can succeed if the
-// merge is canceled.
+// ErrMerging is wrapped by a refusal of Auth.ClosePull, Auth.RefreshPull,
+// Auth.AssignReviewer or Auth.RemoveReviewer with status 409, while a merge of the
+// pull request is pending. The same form can succeed if the merge is canceled.
 var ErrMerging = errors.New("webui: a merge of the pull request is pending")
+
+// ErrMerged is wrapped by a refusal of Auth.AssignReviewer or Auth.RemoveReviewer with
+// status 409, if the pull request is merged. The form can never succeed.
+var ErrMerged = errors.New("webui: the pull request is merged")
 
 // retryContext covers every encoding of 48 bytes, which leaves no unused bits.
 var retryContext = regexp.MustCompile(`^[A-Za-z0-9_-]{64}$`)

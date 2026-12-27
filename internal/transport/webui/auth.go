@@ -200,8 +200,10 @@ type Auth struct {
 	// AssignReviewer assigns a listed person to an open pull request, and
 	// RemoveReviewer removes an assignment. They are set or nil together with
 	// ReadReviewers, and their rules are those of AddComment, except that status 409
-	// means that the pull request is closed or the key was used for another request,
-	// and 422 that the person can't be assigned, without the reason. A removal has
+	// means that the form changed nothing. The refusal wraps ErrMerging if a merge is
+	// pending, and ErrMerged if the pull request is merged. Otherwise the pull request
+	// is closed or the key was used for another request. Status 422 means that the
+	// person can't be assigned, without the reason. A removal has
 	// status 404 also if the person isn't assigned. Their errors never hold a handle.
 	AssignReviewer func(ctx context.Context, c *client.Client, p AssignmentPost) error
 	RemoveReviewer func(ctx context.Context, c *client.Client, p AssignmentPost) error

@@ -3,6 +3,7 @@ package webui_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"html"
 	"net/http"
 	"net/url"
@@ -301,6 +302,48 @@ func TestReviewerFormStaleToken(t *testing.T) {
 				e.sendReviewer(t, path, fresh, http.StatusSeeOther)
 				if len(s.keys) != 1 {
 					t.Errorf("keys %v, want one", s.keys)
+				}
+			})
+		}
+	}
+}
+
+// A pending merge can be canceled, so the page asks for the reviewer again, and the
+// same key then makes the change. After a merge the refusal is final.
+func TestReviewerFormMerging(t *testing.T) {
+	merging := fmt.Errorf("%w: %w", webui.ErrMerging, refused(http.StatusConflict))
+	merged := fmt.Errorf("%w: %w", webui.ErrMerged, refused(http.StatusConflict))
+	for name, end := range map[string]error{"canceled": nil, "merged": merged} {
+		for path, nothing := range map[string]string{reviewersPath: "This attempt assigned nobody", removePath: "This attempt removed nobody"} {
+			t.Run(name+path, func(t *testing.T) {
+				e, s := newReviewersEnv(t)
+				assign := path == reviewersPath
+				form := e.openReviewer(t, path)
+				s.before = merging
+				for range 2 {
+					body := e.sendReviewer(t, path, form, http.StatusConflict)
+					contains(t, body, "Merge pending", nothing)
+					if strings.Contains(body, "is closed") {
+						t.Errorf("the page calls the pull request closed:\n%s", body)
+					}
+					form = wantReviewerForm(t, body, path, form)
+				}
+				s.before = end
+				if end == nil {
+					e.sendReviewer(t, path, form, http.StatusSeeOther)
+					if s.assigned[annHandle] != assign || len(s.keys) != 1 {
+						t.Errorf("assigned %v with the keys %v", s.assigned, s.keys)
+					}
+					return
+				}
+				body := e.sendReviewer(t, path, form, http.StatusConflict)
+				contains(t, body, "Pull request merged", nothing)
+				if strings.Contains(body, "is closed") {
+					t.Errorf("the page calls the pull request closed:\n%s", body)
+				}
+				wantReviewersLink(t, body, form)
+				if len(s.keys) != 0 {
+					t.Errorf("a refused form used the keys %v", s.keys)
 				}
 			})
 		}

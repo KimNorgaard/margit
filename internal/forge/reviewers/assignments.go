@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 
@@ -155,7 +156,8 @@ func (s search) outcome(ctx context.Context, err error) error {
 }
 
 // assignmentError maps an error of StartAssignment, Assign or Remove whose
-// idempotency key is well-formed. It returns nil for nil.
+// idempotency key is well-formed. It returns nil for nil. The refusals for
+// pulls.ErrMerging and pulls.ErrMerged wrap them, because the web UI explains each.
 func assignmentError(err error) error {
 	switch {
 	case err == nil:
@@ -168,6 +170,10 @@ func assignmentError(err error) error {
 		return &searchRefusal{http.StatusConflict, "the Idempotency-Key was used for another request"}
 	case errors.Is(err, ErrClosed):
 		return &searchRefusal{http.StatusConflict, "the pull request is closed"}
+	case errors.Is(err, pulls.ErrMerging):
+		return fmt.Errorf("%w: %w", pulls.ErrMerging, &searchRefusal{http.StatusConflict, "a merge of the pull request is pending"})
+	case errors.Is(err, pulls.ErrMerged):
+		return fmt.Errorf("%w: %w", pulls.ErrMerged, &searchRefusal{http.StatusConflict, "the pull request is already merged"})
 	case errors.Is(err, ErrNotAssignable):
 		return &searchRefusal{http.StatusUnprocessableEntity, "nobody with this handle can be assigned"}
 	}

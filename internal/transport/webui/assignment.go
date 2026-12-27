@@ -149,6 +149,10 @@ func reviewerFailure(action string, again bool, err error) (int, *view) {
 		return page("Request refused", "The form belongs to another account, repository, pull request, reviewer or action. "+nothing+retry)
 	case errors.Is(err, errStaleForm):
 		return page("Form out of date", "You signed in again or the form expired. "+nothing+" Look at who is assigned first, and send this form only if you still want this change."+retry)
+	case errors.Is(err, ErrMerging):
+		return page("Merge pending", "A merge of the pull request is pending. "+nothing+" Wait until the merge has ended. If it was canceled, this form works again. The reviewers of a merged pull request can't be changed."+retry)
+	case errors.Is(err, ErrMerged):
+		return page("Pull request merged", "The pull request is merged, so its reviewers can't be changed. "+nothing)
 	}
 	switch status {
 	case http.StatusBadRequest:
