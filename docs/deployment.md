@@ -2168,6 +2168,7 @@ Upgrade every storage pod before the forge, because this route is 422 for every 
 |---|---|---|
 | `-reviewer-secret-file` | empty | File with the reviewer secret, which turns on the API and the web UI's pull request pages. Needs `-database-dsn-file`, and so [sign-in](#sign-in) |
 | `-forge-credential-file` | none | File with the forge's own credential, which [registers pull requests in storage](#register-pull-requests-in-storage). Needs `-reviewer-secret-file` |
+| `-recover-merges` | `false` | [Settles pending merges](#recover-merges) in the background. Needs `-forge-credential-file` and grants of its own |
 
 The API needs all of these:
 
@@ -2548,7 +2549,8 @@ It must return no rows, and it lists the grants to merge if the role still has t
 #### Grants to merge
 
 A forge that merges records each merge in `merge_operations` before it asks storage for it, and settles it with storage's receipt ([ADR 0092](adr/0092-browser-merge.md#reservation)).
-No build of `serve` does this yet, so no role needs these grants today.
+No build of `serve` reserves a merge yet, so no role needs all of these grants today.
+A role that only [recovers merges](#recover-merges) needs fewer.
 You can give them ahead of a build that merges, but only to the role of a forge that will merge and that already has the [grants to register](#register-pull-requests-in-storage).
 Reserving a merge reads the marker of the registration, which those grants cover.
 
@@ -2604,12 +2606,89 @@ To add the grants to a role that already registers:
 
 If you run the block of the pull request API later for another reason, run the block to register and then this one again after it.
 
+#### Recover merges
+
+With `-recover-merges`, every forge pod gets the receipts of pending merges from storage in the background and settles them ([ADR 0092](adr/0092-browser-merge.md#recovery)).
+After the deadline of a merge, it cancels the merge if storage has no receipt.
+The flag is off by default, because its queries need grants that the role of an existing forge doesn't have.
+It depends on no flag for merging in the browser, so it can finish earlier merges after merging is turned off.
+
+The forge refuses to start with `-recover-merges` if `-forge-credential-file` is missing.
+Besides the grants of the [pull request API](#pull-request-api) and those to [register](#register-pull-requests-in-storage), the role needs only this block, which the [grants to merge](#grants-to-merge) already contain:
+
+```sql
+BEGIN;
+GRANT SELECT (repository_id, operation_id, org, repo, request_digest, marker, forge_client_id, pull_request_id, version_id,
+    source_ref, target_ref, source_oid, target_oid, merge_base_oid, actor_account_id, actor_subject, deadline, state)
+  ON margit_collaboration.merge_operations TO forge_serve;
+GRANT UPDATE (state) ON margit_collaboration.merge_operations TO forge_serve;
+COMMIT;
+```
+
+The role can't reserve a merge with it.
+To check the grants, run the query of the pull request API with the lines for registration and the two lines for `SELECT` and `UPDATE` on `merge_operations` from [Grants to merge](#grants-to-merge).
+It must return no rows.
+That query lists only privileges beyond the blocks, so also run this one, which lists every privilege that recovery needs and the role lacks.
+It must return no rows either:
+
+```sql
+WITH required (tab, privilege, cols) AS (VALUES
+  ('schema_migrations', 'SELECT', '{version, name, checksum}'::text[]),
+  ('pull_requests', 'SELECT', '{repository_id, id, state, current_version_id}'),
+  ('pull_requests', 'UPDATE', '{state}'),
+  ('merge_operations', 'SELECT',
+    '{repository_id, operation_id, org, repo, request_digest, marker, forge_client_id, pull_request_id, version_id,
+      source_ref, target_ref, source_oid, target_oid, merge_base_oid, actor_account_id, actor_subject, deadline, state}'),
+  ('merge_operations', 'UPDATE', '{state}')
+)
+SELECT 'schema margit_collaboration' AS missing, 'USAGE' AS privilege
+WHERE NOT has_schema_privilege('forge_serve', 'margit_collaboration', 'USAGE')
+UNION ALL
+SELECT 'column ' || tab || '.' || col, privilege
+FROM required, unnest(cols) AS col
+WHERE NOT has_column_privilege('forge_serve', 'margit_collaboration.' || tab, col, privilege)
+ORDER BY missing, privilege;
+```
+
+The block above restores only what is missing on `merge_operations`.
+For the other rows, run these as the owner of the tables, and then both queries again:
+
+| Missing on | Run |
+|---|---|
+| `schema margit_collaboration` or `schema_migrations` | The block of the [database role](#database-role) |
+| `pull_requests` | The block of the [pull request API](#pull-request-api), and then the one to [register](#register-pull-requests-in-storage), because the first takes back `INSERT` on `created_at` |
+| `merge_operations` | The block above |
+
+The block of the pull request API also takes back `SELECT` on `merge_operation_id`.
+Recovery doesn't need it, but if the forge merges, run the block of the [grants to merge](#grants-to-merge) last.
+
+Without `UPDATE` on `state` of `merge_operations`, recovery still reads the pending merges and gets or cancels them in storage, but can't record the result, so the pull requests stay `merging`.
+
+Turn recovery on in this order, before any forge pod can reserve a merge:
+
+1. [Migrate the forge database](#forge-database) to version 12.
+1. Run the block above as the owner of the tables, and then both queries.
+1. Upgrade every forge pod to a build that has the flag, because an older one exits on it.
+1. Add `-recover-merges` to every forge pod.
+
+- A pod starts its first round within 10 seconds, and the next one 5 to 10 seconds after each round ends.
+- The forge checks neither the grants nor the database at startup.
+  If a grant is missing or the database is down, the log has a `list pending merges` or `recover merge` line with a fixed text, and the pod keeps serving and tries again.
+- Recovery shares the pod's 10 database connections with its requests and uses at most 9 of them.
+- When a pod stops, it cancels its running attempts at once.
+  The merges stay pending, and another pod or the next start continues with them.
+
+Keep the flag on every pod while a merge is pending.
+[Take back the grants to merge](#take-back-the-grants-to-merge) says when to remove it.
+
 #### Take back the grants to merge
 
-Do this before you turn [registration](#register-pull-requests-in-storage) off, or to stop merging and keep registration.
+Do this before you turn [registration](#register-pull-requests-in-storage) off, or to stop merging and recovery and keep registration.
+To stop merging while the forge keeps `-recover-merges`, [keep the grants to recover merges](#keep-only-the-grants-to-recover-merges) instead, because the last block here takes those back too.
 Until the last step, keep all of these, because the forge needs them to settle a pending merge ([ADR 0092](adr/0092-browser-merge.md#rollout)):
 
 - `-forge-credential-file` on every forge pod, with the same client ID.
+- [`-recover-merges`](#recover-merges) on every forge pod.
 - The [forge client](#forge-clients) on storage, with every repository that has a pending merge.
 - The grants of the pull request API, and the grants to register, which a forge with that flag needs for its other requests.
 
@@ -2634,6 +2713,8 @@ Until the last step, keep all of these, because the forge needs them to settle a
    After a [restore](recovery.md#restore-with-the-pull-request-api), storage refuses to cancel, so a merge without a receipt stays pending until an operator reconciles it.
    No procedure for that exists yet, so stop here and keep everything in the list above.
 
+1. Remove `-recover-merges` from every forge pod, and wait until the old pods have stopped.
+   With the flag but without the grants, a pod logs a failed query in every round.
 1. Take the other grants back.
    The block waits for transactions that use the table, and fails without a change if a merge is pending:
 
@@ -2657,6 +2738,23 @@ Until the last step, keep all of these, because the forge needs them to settle a
 
 Merged pull requests stay `merged`.
 A retry of an earlier merge request can't read its result without these grants.
+
+#### Keep only the grants to recover merges
+
+Do this to stop merging while every forge pod keeps `-recover-merges`.
+It is safe while a merge is pending, because recovery needs neither of the two grants that it takes back.
+Run this as the owner of the tables:
+
+```sql
+BEGIN;
+REVOKE INSERT ON margit_collaboration.merge_operations FROM forge_serve;
+REVOKE SELECT (merge_operation_id) ON margit_collaboration.idempotency_keys FROM forge_serve;
+COMMIT;
+```
+
+Then run both queries of [Recover merges](#recover-merges).
+If the second one returns rows, run the blocks that the table there names for them.
+A retry of an earlier merge request can't read its result any more.
 
 #### Reviewers
 

@@ -558,8 +558,12 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       It calls `RecoverMerge`, which limits the time of each step, and retries with a backoff.
       `TestRecoveryBackoff`, `TestRecoveryProgress`, `TestRecoveryBounds`, `TestRecoveryOverflow`, `TestRecoveryForgets`, `TestRecoveryListFails`, `TestRecoveryStops`, `TestRecoveryPodsSpread` and `TestRecoveryLog` cover the schedule and the log without a database.
       `TestMergeRecoveryPods` runs three pods on one database and holds each merge until all three have asked for its receipt, and `TestMergeRecoveryRestart` stops a pod during a cancellation.
-      `margit-forge` doesn't start it yet.
-      It has to start before a route reserves a merge, and to run without the forge's `-browser-merge` too.
+    - Built so far: `margit-forge serve -recover-merges` runs that loop until the process stops, and [deployment.md](deployment.md#recover-merges) has the grants that it needs, which can't reserve a merge.
+      `TestRecoverMergesFlag` and `TestServeRecoveryLifecycle` in `cmd/margit-forge` cover the flag, a forge without it, a stop during a query and the log without a database.
+      `TestServeRecoversMerges` there runs it with only the documented grants, and stops it during a cancellation.
+      It also checks that the documented query lists each missing grant and that the blocks named for it restore the grant.
+      While the merge is pending, it gives the role all the grants to merge and follows the steps that leave only those to recover, and the documented queries then find none missing and none in excess.
+      It runs without the forge's `-browser-merge`, which isn't built, and the code that turns on a merge route has to require it.
     - Built so far: [deployment.md](deployment.md#grants-to-merge) has the additional grants for a role that merges, with the lines for the check query and the upgrade order.
       `TestMergeWithDocumentedGrants` in `internal/forge/pulls` reserves, retries, reads and settles merges with only the documented grants, still registers a version, and checks what the role can't do.
       `TestDocumentedGrants` there checks that a role without them can't use the table, and `TestServeRegisters` in `cmd/margit-forge` runs the check query.

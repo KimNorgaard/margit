@@ -4,8 +4,8 @@
 // See docs/adr/0074-web-ui-architecture.md, docs/adr/0075-browser-sessions.md,
 // docs/adr/0076-pull-request-versions.md, docs/adr/0078-forge-persistence.md,
 // docs/adr/0082-forge-profiles.md, docs/adr/0084-reviewer-search-and-assignment.md,
-// docs/adr/0090-browser-review-actions.md, docs/adr/0091-browser-approval.md and
-// docs/adr/0095-browser-reviewer-assignment.md.
+// docs/adr/0090-browser-review-actions.md, docs/adr/0091-browser-approval.md,
+// docs/adr/0092-browser-merge.md and docs/adr/0095-browser-reviewer-assignment.md.
 package main
 
 import (
@@ -151,6 +151,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		reviewerAPI := reviewers.NewHandler(store.db, anonymous, reviewerSecret, auth.CSRFKey, log)
 		handler = withAPI(pullAPI, reviewerAPI, handler)
 	}
+
+	// This stops before the deferred close of the database, also when serving fails.
+	defer prc.startRecovery(ctx, store, anonymous, forgeCredential, log)()
 	return serveHTTP(ctx, ln, handler)
 }
 
