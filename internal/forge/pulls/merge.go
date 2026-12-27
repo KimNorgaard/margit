@@ -139,21 +139,12 @@ func ReserveMerge(ctx context.Context, db *sql.DB, r MergeRequest) (MergeOperati
 // request, so it stays open at the version until the transaction ends. A version
 // and its published registration never change.
 func (r MergeRequest) binding(ctx context.Context, tx *sql.Tx) (*margitv1.MergeBinding, error) {
-	pr, err := r.Version.open(ctx, tx)
+	pr, reg, err := r.Version.registered(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	var marker string
-	err = tx.QueryRowContext(ctx, selectMarker, pr.RepositoryID, pr.ID, pr.Version.ID).Scan(&marker)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrUnregistered
-	}
-	if err != nil {
-		return nil, fmt.Errorf("pulls: read the marker of a version: %w", err)
-	}
-
 	b := &margitv1.MergeBinding{
-		OperationId: newID(time.Now()), Marker: marker, ForgeClientId: r.ForgeClientID,
+		OperationId: newID(time.Now()), Marker: reg.Marker, ForgeClientId: r.ForgeClientID,
 		RepoId: pr.RepositoryID, PullRequestId: pr.ID, VersionId: pr.Version.ID,
 		SourceRef: []byte(pr.Version.SourceRef), TargetRef: []byte(pr.Version.TargetRef),
 		SourceOid: pr.Version.SourceOID, TargetOid: pr.Version.TargetOID, MergeBase: pr.Version.MergeBaseOID,
@@ -161,6 +152,24 @@ func (r MergeRequest) binding(ctx context.Context, tx *sql.Tx) (*margitv1.MergeB
 	}
 	b.RequestDigest = reviewdigest.Merge(b)
 	return b, checkBinding(b)
+}
+
+// registered returns the pull request, which is open at v, and the registration that
+// v was published with. Its errors are those of open, and ErrUnregistered.
+func (v VersionRef) registered(ctx context.Context, tx *sql.Tx) (PullRequest, Registration, error) {
+	pr, err := v.open(ctx, tx)
+	if err != nil {
+		return PullRequest{}, Registration{}, err
+	}
+	reg := Registration{RepositoryID: pr.RepositoryID, PullRequestID: pr.ID, State: statePublished, Version: pr.Version}
+	err = tx.QueryRowContext(ctx, selectPublication, pr.RepositoryID, pr.ID, pr.Version.ID).Scan(&reg.Marker, &reg.ExpectedVersionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PullRequest{}, Registration{}, ErrUnregistered
+	}
+	if err != nil {
+		return PullRequest{}, Registration{}, fmt.Errorf("pulls: read the registration of a version: %w", err)
+	}
+	return pr, reg, nil
 }
 
 func checkBinding(b *margitv1.MergeBinding) error {
@@ -233,8 +242,8 @@ SELECT FROM margit_collaboration.pull_requests
 WHERE repository_id = $1 AND id = $2
 FOR NO KEY UPDATE`
 
-const selectMarker = `
-SELECT marker FROM margit_collaboration.pull_request_registrations
+const selectPublication = `
+SELECT marker, coalesce(expected_version_id, '') FROM margit_collaboration.pull_request_registrations
 WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3 AND state = 'published'`
 
 // reserveMerge changes the pull request and inserts the operation and its key. If

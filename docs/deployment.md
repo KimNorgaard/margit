@@ -2552,7 +2552,7 @@ A forge that merges records each merge in `merge_operations` before it asks stor
 No build of `serve` reserves a merge yet, so no role needs all of these grants today.
 A role that only [recovers merges](#recover-merges) needs fewer.
 You can give them ahead of a build that merges, but only to the role of a forge that will merge and that already has the [grants to register](#register-pull-requests-in-storage).
-Reserving a merge reads the marker of the registration, which those grants cover.
+Reserving a merge reads the registration of the version and that of the first version, which those grants cover.
 
 Run this as the owner of the tables:
 

@@ -1,0 +1,93 @@
+package pulls
+
+import (
+	"encoding/json/v2"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
+	"github.com/KimNorgaard/margit/pkg/client"
+)
+
+// Only the whole recorded registration confirms it. Everything else is an error, and
+// only what storage says about the caller becomes a refusal.
+func TestConfirmRegistration(t *testing.T) {
+	const (
+		id    = "01JR0000000000000000000001"
+		after = `","request_id":"` + id + `","code":"`
+	)
+	oid := strings.Repeat("1", 40)
+	subject := "oidc-0123456789abcdef0123456789abcdef:alice"
+	want := storageapiv1.Registration{
+		RepositoryId: id, Marker: "initial-" + id, PullRequestId: id, VersionId: id, FirstVersionId: id,
+		OpenerAccountId: id, OpenerSubject: subject, AuthorAccountId: id, AuthorSubject: subject,
+		SourceRefRaw: []byte("refs/heads/topic"), TargetRefRaw: []byte("refs/heads/main"),
+		SourceOid: oid, TargetOid: oid, MergeBase: oid,
+	}
+	other := want
+	other.AuthorSubject += "-2"
+	restored := want
+	restored.Marker = "restored-" + id
+	refused := func(code string) string { return `{"message":"sentinel` + after + code + `"}` }
+
+	for name, tt := range map[string]struct {
+		status int
+		body   any    // a string, or a registration
+		log    string // "" for no error
+		want   int    // the status of a refusal
+	}{
+		"registered":       {http.StatusOK, want, "", 0},
+		"other values":     {http.StatusOK, other, "confirm", 0},
+		"other marker":     {http.StatusOK, restored, "no valid answer", 0},
+		"malformed":        {http.StatusOK, "{}", "no valid answer", 0},
+		"restored":         {http.StatusConflict, `{"message":"sentinel","request_id":"` + id + `"}`, "confirm", 0},
+		"not registered":   {http.StatusNotFound, refused(client.CodeNotRegistered), "confirm", 0},
+		"404 without code": {http.StatusNotFound, "sentinel", "status 404", 0},
+		"forge credential": {http.StatusForbidden, refused(client.CodeInvalidForgeClient), "forge credential", 0},
+		"no read access":   {http.StatusForbidden, "sentinel", "forbidden", http.StatusForbidden},
+		"token refused":    {http.StatusUnauthorized, "sentinel", "token", http.StatusUnauthorized},
+		"busy":             {http.StatusTooManyRequests, "sentinel", "busy", http.StatusTooManyRequests},
+		"index unreadable": {http.StatusInternalServerError, "sentinel", "status 500", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := r.URL.Query().Get("marker"); r.Method != http.MethodGet || got != want.Marker {
+					t.Errorf("%s with the marker %q, want a GET with %q", r.Method, got, want.Marker)
+				}
+				w.WriteHeader(tt.status)
+				b, ok := tt.body.(string)
+				if !ok {
+					raw, err := json.Marshal(tt.body)
+					if err != nil {
+						t.Error(err)
+					}
+					b = string(raw)
+				}
+				_, _ = w.Write([]byte(b))
+			}))
+			defer srv.Close()
+
+			c := call{client: client.New(srv.URL, nil, srv.Client()).WithToken("mgt_xQ"), org: "acme", repo: "app"}
+			err := c.confirmRegistration(t.Context(), "forge:"+strings.Repeat("s", 43), want)
+			if (err == nil) != (tt.log == "") || refusalStatus(err) != tt.want {
+				t.Fatalf("got %v, want an error with %q and status %d", err, tt.log, tt.want)
+			}
+			if errors.Is(err, ErrRegistrationUnconfirmed) != (tt.log == "confirm") {
+				t.Errorf("got %v, want ErrRegistrationUnconfirmed: %t", err, tt.log == "confirm")
+			}
+			if err != nil && (!strings.Contains(err.Error(), tt.log) || strings.Contains(err.Error(), "sentinel")) {
+				t.Errorf("got the error %q, want one with %q", err, tt.log)
+			}
+		})
+	}
+
+	t.Run("no forge credential", func(t *testing.T) {
+		c := call{client: client.New("https://storage.invalid", nil, http.DefaultClient).WithToken("mgt_xQ"), org: "acme", repo: "app"}
+		if err := c.confirmRegistration(t.Context(), "", want); err == nil {
+			t.Error("got no error")
+		}
+	})
+}
