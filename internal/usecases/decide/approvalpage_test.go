@@ -25,20 +25,24 @@ import (
 	"github.com/KimNorgaard/margit/internal/wal/waltest"
 )
 
-// page loads bob's page on a pod with an empty cache, whose git runs are steps too.
-func (b *browser) page(latestWithdrawal uint64) (decide.ApprovalPage, error) {
+// decider is a pod with an empty cache, whose git runs are steps too.
+func (b *browser) decider() decide.Decider {
 	runner := b.runner
 	if runner == nil {
 		runner = gitexectest.Runner()
 	}
-	d := decide.Decider{
+	return decide.Decider{
 		Guard: b.Guard, WAL: b.WAL, Cache: cache.New(b.t.TempDir(), b.s, b.Guard, cache.Options{}), Git: runner,
 		Slot: func(_ context.Context, fn func() error) error {
 			b.step("git")
 			return fn()
 		},
 	}
-	return d.ApprovalPage(b.t.Context(), b.BrowserAccess, principal(b.bob), b.version, latestWithdrawal)
+}
+
+// page loads bob's page.
+func (b *browser) page(latestWithdrawal uint64) (decide.ApprovalPage, error) {
+	return b.decider().ApprovalPage(b.t.Context(), b.BrowserAccess, principal(b.bob), b.version, latestWithdrawal)
 }
 
 func (b *browser) mustPage(latestWithdrawal uint64) decide.ApprovalPage {

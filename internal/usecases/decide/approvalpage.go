@@ -52,22 +52,13 @@ type ApprovalPage struct {
 // d.RequirePatch is set. It accepts another approval under a new operation ID.
 func (d Decider) ApprovalPage(ctx context.Context, access BrowserAccess, p authn.Principal, v BrowserVersion, latestWithdrawal uint64) (ApprovalPage, error) {
 	var page ApprovalPage
-	authorize := func(ctx context.Context) error {
+	authorize := samePerson(&page.Reviewer, func(ctx context.Context) (wal.Actor, error) {
 		a, _, err := access.Check(ctx, p, v)
-		if err != nil {
-			return err
-		}
-		if page.Reviewer != (wal.Actor{}) && page.Reviewer != a {
-			return ErrOtherCaller
-		}
-		page.Reviewer = a
-		return nil
-	}
+		return a, err
+	})
 	_, _, err := d.prepare(ctx, authorize, v.RepositoryID, func(ctx context.Context, snap manifest.Snapshot) ([]string, error) {
 		page.Marker = snap.Manifest.GetReview().GetMarker()
-		got, err := register.Registrar{WAL: d.WAL}.Get(ctx, v.RepositoryID, snap.Manifest, register.ID{
-			RepositoryID: v.RepositoryID, Marker: page.Marker, PullRequestID: v.PullRequestID, VersionID: v.VersionID,
-		})
+		got, err := d.registration(ctx, snap, v)
 		if err != nil {
 			return nil, err
 		}
@@ -84,7 +75,7 @@ func (d Decider) ApprovalPage(ctx context.Context, access BrowserAccess, p authn
 		if err != nil {
 			return nil, err
 		}
-		page.Patch, err = d.approvalPatch(ctx, v.RepositoryID, snap, page.Approval)
+		page.Patch, err = d.approvalPatch(ctx, v.RepositoryID, snap, approved(page.Approval), page.Approval.GetMergeBase(), reviewindex.ErrApprovalRefused)
 		if errors.Is(err, reviewindex.ErrApprovalRefused) || errors.Is(err, ErrPatchNotShown) {
 			if page.Refusal == nil {
 				page.Refusal = err
@@ -97,6 +88,30 @@ func (d Decider) ApprovalPage(ctx context.Context, access BrowserAccess, p authn
 		return ApprovalPage{}, err
 	}
 	return page, nil
+}
+
+// samePerson returns an authorize for prepare. It stores in by whom check finds first,
+// and gives ErrOtherCaller if a later call finds someone else.
+func samePerson(by *wal.Actor, check func(context.Context) (wal.Actor, error)) func(context.Context) error {
+	return func(ctx context.Context) error {
+		a, err := check(ctx)
+		if err != nil {
+			return err
+		}
+		if *by != (wal.Actor{}) && *by != a {
+			return ErrOtherCaller
+		}
+		*by = a
+		return nil
+	}
+}
+
+// registration returns the registration of v in the index of snap, whose marker must be
+// the pod's.
+func (d Decider) registration(ctx context.Context, snap manifest.Snapshot, v BrowserVersion) (register.Registration, error) {
+	return register.Registrar{WAL: d.WAL}.Get(ctx, v.RepositoryID, snap.Manifest, register.ID{
+		RepositoryID: v.RepositoryID, Marker: snap.Manifest.GetReview().GetMarker(), PullRequestID: v.PullRequestID, VersionID: v.VersionID,
+	})
 }
 
 // checkApproval returns nil if by may approve r on snap and has no approval of the

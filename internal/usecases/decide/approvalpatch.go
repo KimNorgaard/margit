@@ -18,10 +18,10 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// maxApprovalPatch bounds the patch of an approval page, as Git prints it.
+// maxApprovalPatch bounds the patch of an approval or merge page, as Git prints it.
 const maxApprovalPatch = 1 << 20
 
-// ErrPatchNotShown means that a person can't approve the version in the browser,
+// ErrPatchNotShown means that a person can't approve or merge the version in the browser,
 // because the page can't show its patch. They can still use the API. The message is
 // safe to show them.
 var ErrPatchNotShown = errors.New("this page can't show the patch")
@@ -68,16 +68,15 @@ func (d Decider) checkPatchShown(ctx context.Context, accountID, repoID string, 
 	if err := reviewindex.CheckEligible(ctx, reads, repoID, review.GetRoot(), review.GetThroughSeq(), accountID, r, commits); err != nil {
 		return err
 	}
-	_, err = d.approvalPatch(ctx, repoID, snap, r)
+	_, err = d.approvalPatch(ctx, repoID, snap, approved(r), r.GetMergeBase(), reviewindex.ErrApprovalRefused)
 	return err
 }
 
-// approvalPatch reads the patch of the version that r names. It returns
-// reviewindex.ErrApprovalRefused if a branch has moved, because the repository may lack
-// the commits then, and ErrPatchNotShown for a patch that is too large or isn't UTF-8.
-func (d Decider) approvalPatch(ctx context.Context, repoID string, snap manifest.Snapshot, r *margitv1.Approve) (*ApprovalPatch, error) {
-	c := comparison{r.GetSourceRef(), r.GetTargetRef(), r.GetSourceOid(), r.GetTargetOid()}
-	if err := checkTips(snap.Manifest, c, reviewindex.ErrApprovalRefused); err != nil {
+// approvalPatch reads the patch from mergeBase to the source of c. It returns refusal if
+// a branch has moved, because the repository may lack the commits then, and
+// ErrPatchNotShown for a patch that is too large or isn't UTF-8.
+func (d Decider) approvalPatch(ctx context.Context, repoID string, snap manifest.Snapshot, c comparison, mergeBase string, refusal error) (*ApprovalPatch, error) { //nolint:revive // argument-limit: as listProposed, with the merge base.
+	if err := checkTips(snap.Manifest, c, refusal); err != nil {
 		return nil, err
 	}
 	var text []byte
@@ -85,7 +84,7 @@ func (d Decider) approvalPatch(ctx context.Context, repoID string, snap manifest
 	var binary []BinaryFile
 	err := d.withGit(ctx, repoID, snap, func(ctx context.Context, gitDir string, _ *margitv1.Manifest) error {
 		diff := func(args ...string) ([]byte, bool, error) {
-			args = append(append([]string{"diff"}, args...), "--find-renames", "--end-of-options", r.GetMergeBase(), r.GetSourceOid())
+			args = append(append([]string{"diff"}, args...), "--find-renames", "--end-of-options", mergeBase, c.sourceOID)
 			return gitexec.Capture(ctx, maxApprovalPatch, func(ctx context.Context) *exec.Cmd {
 				return d.Git.Command(ctx, gitDir, gitexec.Read, []string{"GIT_DIR=" + gitDir}, args...)
 			})

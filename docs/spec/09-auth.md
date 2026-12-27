@@ -819,7 +819,7 @@ The name differs from that of an approval, so neither sign-in replaces the confi
   An event from before that stays, as after a refused account confirmation.
 
 The callback doesn't look up the registration or compute the request digest.
-It can therefore give a cookie to a person other than the one whom the forge named.
+It can therefore give a cookie to a person other than the one whom the forge named, and Section 8.10 finds that out.
 The cookie alone merges nothing.
 
 ### 7.5. CLI login and refresh
@@ -1323,7 +1323,7 @@ A missing record means that there is no withdrawal only if the index is complete
   The approval would then name none, and storage would refuse it although the person did nothing wrong.
 
 The callback of a sign-in for a merge (Section 7.4.2) runs the same check with the names and the repository ID of the ticket, and looks up no withdrawal.
-The checks after that callback are not specified yet.
+Section 8.10 has the checks after that callback.
 
 ### 8.6. Data of the approval page
 
@@ -1599,6 +1599,52 @@ It holds the IDs and the digest of the ticket, but not the ticket's MAC, so nobo
 
 The error pages and the redirect have the headers of the routes in Section 8.8.
 Section 10 lists the statuses.
+
+### 8.10. Data of the merge page
+
+After the sign-in for a merge, storage decides whether the person may confirm it, and collects what they have to see first ([ADR 0092](../adr/0092-browser-merge.md#confirmation)).
+The ticket shows only that the forge asked for a merge.
+It leaves out the refs, the commits and the person, and covers them with the request digest.
+The route and the page that show the data, and the request that commits the merge, are not specified yet.
+
+A pod first checks that the forge client in the ticket may still act on the repository ID.
+It then makes the access check of Section 8.5 with the names and the repository ID of the ticket, and last compares the ticket's deadline with the current time.
+A forge client that may not act on the repository gives the same answer as a missing repository.
+A passed deadline ends the confirmation as an expiry does.
+The deadline comes last because the other checks take time.
+
+- A pod MUST make all of these checks before it reads the registration, and again after it has collected the data and before it returns any of it.
+  Git can run for most of a minute in between, and the forge starts to cancel the merge at the deadline.
+
+The data is the account ID and subject from the access check, the whole merge binding ([Spec 4, Data formats](04-formats.md), section 3.5.10) and the patch of Section 8.6.
+
+- A pod MUST take the refs, tips and merge base from the registration and the marker from its own records, and MUST NOT take them from the request or the forge.
+
+The pod computes the request digest ([Spec 13, Storage API](13-storage-api.md), section 17) from these values, the IDs in the ticket and the person who signed in.
+
+- A pod MUST NOT say that the person may merge unless this digest equals the one in the ticket.
+  Another digest means that another person signed in, or that the forge asked for a version with other values.
+
+The data also says whether the person may confirm the merge, and holds the reason if they may not.
+
+- A pod MUST NOT say that the person may merge if the index has a receipt under the ticket's forge client ID and operation ID.
+  If the digest in the receipt equals the one in the ticket, this merge or its cancellation has committed, and a cancellation leaves both branches where they were.
+- A pod MUST NOT say that this merge has ended if the digest in that receipt differs from the one in the ticket.
+  The forge used the operation ID for another merge, so the reason is a conflict, as for the merge itself ([Spec 13, Storage API](13-storage-api.md), section 4.7).
+- A pod MUST NOT say that the person may merge if a rule for merges refuses it on the manifest that the data comes from.
+  The rules are those of a new merge, which are admission, the ref policy with its approvals and required checks (Section 9.2), and a fast-forward of a registered version that isn't stale ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.7).
+- A pod MUST NOT say that the person may merge unless the data holds the whole patch.
+  The limits of Section 8.6 apply, and there is no patch if a branch isn't at its registered tip.
+- A pod MUST NOT return data for the page if it can't read the registration or decide whether the person may merge.
+  That includes a receipt that breaks the rules of [Spec 4, Data formats](04-formats.md), section 3.5.11.
+  An error isn't a refusal, and the person could take it for one.
+
+The rules for who may approve don't apply.
+The opener, whoever introduced the commits and a reviewer can all merge.
+
+The answer is only advice.
+The merge has to make every check again on the manifest that it replaces.
+The data doesn't say whether the receipt would fit the manifest ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.3), which only the commit can tell.
 
 ## 9. Admission
 
