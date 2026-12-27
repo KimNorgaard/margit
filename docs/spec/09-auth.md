@@ -1261,28 +1261,48 @@ A missing record means that there is no withdrawal only if the index is complete
 
 After the access check, storage collects what the person has to see before they approve.
 The forge can link to the wrong version or show a false diff, so nothing here comes from it.
-The code exists, but no route serves the page yet, and the patch isn't part of the data yet (Section 12).
+The code exists, but no route serves the page yet (Section 12).
 
 The data is the account ID and subject from the access check, the review marker, both full refs, both tips, the merge base and the latest withdrawal that the confirmation names.
 The refs, tips and merge base are those of the registration ([Spec 4, Data formats](04-formats.md), section 3.5.8).
 The withdrawal comes from the sign-in, so an approval through an old page can't undo a withdrawal that the person hasn't seen.
+
+The data also holds the patch from the registered merge base to the registered source tip, with renames detected.
+It is Git's text for every change between the two commits, and an empty patch means that they hold the same files.
+Git leaves out the content of a binary file, so the data lists the path of each file that Git reports as binary, with the old path of a renamed one.
+That includes a binary file that only moved or changed its mode, which the patch itself doesn't call binary.
+The list comes from the line counts that Git prints for every changed file, which are two decimal numbers, or two dashes for a binary file.
+A file that only moved or changed its mode has a count too.
+A path in the list is quoted and escaped if it holds a quote, a backslash, a byte that isn't UTF-8 or a character that isn't printable, so two paths never look the same.
+
+- A pod MUST NOT return part of a patch, because the person would approve changes that they can't see.
+- A pod MUST replace every bidirectional control character in the patch with U+FFFD, and MUST say in the data that it did, because these characters can make code appear in another order than it runs in.
+- A pod MUST escape bidirectional control characters in the listed paths.
+
+There is no patch if a branch isn't at its registered tip, because the repository can lack the commits by then.
 
 The data also says whether the person may approve.
 They may not in these cases, and the data then holds the reason.
 
 - The version is stale, the person isn't independent, or another rule for approvals refuses them ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5).
 - The confirmation doesn't name the latest withdrawal, and the person has to sign in again.
+- The patch is over 1 MiB (1,048,576 bytes) as Git prints it, or it isn't valid UTF-8.
+  The data then holds no patch, and the person can still approve through the Storage API.
 - Their approval counts already.
   It counts if it is later than their latest withdrawal, and their account still accepts the issue time of the credential that approved.
 
 - A pod MUST take the refs, tips and merge base of the page from the registration, and MUST NOT take them from the request or the forge.
 - A pod MUST make the access check again after it has collected the data and before it returns any of it, because Git can run for most of a minute in between.
+- A pod MUST NOT say that the person may approve unless the data holds the whole patch.
+- A pod MUST NOT return data for the page if Git fails to produce the patch or the list of binary files.
+  A pod stops Git once the patch passes the limit, and that isn't a failure.
+- A pod MUST NOT return data for the page if a line count is malformed, or if only one of Git's two outputs reports a change, because the page could then hide a change or leave out a binary file.
 - A pod MUST NOT return data for the page if it can't read the registration or decide whether the person may approve.
   An error isn't a refusal, and the person could take it for one.
 
 The answer is only advice.
-The approval itself makes these checks again on the manifest that it replaces, except whether an approval counts already.
-Only the page refuses for that reason.
+The approval itself makes these checks again on the manifest that it replaces, except whether the patch can be shown and whether an approval counts already.
+Only the page refuses for those two reasons.
 A new approval of the same version replaces the old one ([Spec 4, Data formats](04-formats.md), section 3.5.13).
 
 ## 9. Admission
@@ -1496,7 +1516,7 @@ The items below are left for later specifications.
   Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
   A service account will report check results under a scope of its own.
 - Approval on a page that storage serves is not specified yet ([ADR 0091](../adr/0091-browser-approval.md)).
-  Section 7.4 specifies the login state and the callback of its sign-in, Section 8.5 its access check, Section 8.6 the data of the page without the patch, and Appendix A the value of its confirmation cookie.
+  Section 7.4 specifies the login state and the callback of its sign-in, Section 8.5 its access check, Section 8.6 the data of the page, and Appendix A the value of its confirmation cookie.
   The route that starts the sign-in, the page and the setting that turns them on will be specified when they are built.
 
 ## Appendix A. ReviewConfirmation

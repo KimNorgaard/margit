@@ -14,6 +14,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
+	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -56,6 +57,9 @@ type browser struct {
 	// authzErr is its failure.
 	denied   map[authz.Action]bool
 	authzErr error
+
+	// runner runs git for the page. Nil means the real one.
+	runner *gitexec.Runner
 }
 
 func newBrowser(t *testing.T) *browser {

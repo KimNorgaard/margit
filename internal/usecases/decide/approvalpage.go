@@ -17,8 +17,8 @@ import (
 // The message is safe to show them.
 var ErrAlreadyApproved = errors.New("your approval of this version already counts")
 
-// ApprovalPage is what a person sees before they approve a version in the browser,
-// except the patch. See docs/adr/0091-browser-approval.md.
+// ApprovalPage is what a person sees before they approve a version in the browser. See
+// docs/adr/0091-browser-approval.md.
 type ApprovalPage struct {
 	// Reviewer is the person's checked account and subject.
 	Reviewer wal.Actor
@@ -30,9 +30,14 @@ type ApprovalPage struct {
 	// The caller adds the operation ID.
 	Approval *margitv1.Approve
 
+	// Patch is nil if a branch has moved or the page can't show the patch. Refusal is
+	// then set.
+	Patch *ApprovalPatch
+
 	// Refusal is nil if the person may approve the version. Otherwise it is
-	// ErrAlreadyApproved or wraps reviewindex.ErrApprovalRefused, and its message is
-	// safe to show them.
+	// ErrAlreadyApproved or wraps reviewindex.ErrApprovalRefused or ErrPatchNotShown,
+	// and its message is safe to show them. A rule that refuses the person comes before
+	// ErrPatchNotShown.
 	Refusal error
 }
 
@@ -43,8 +48,8 @@ type ApprovalPage struct {
 // A page with a Refusal is still an answer. An error means that there is no page. It is
 // one of access.Check, register.ErrNotRegistered, wal.ErrReviewUnavailable, or a failure
 // that decided nothing. The page promises nothing, because Approve makes the checks
-// again, except the one for ErrAlreadyApproved. It accepts another approval under a new
-// operation ID.
+// again, except those for ErrAlreadyApproved and ErrPatchNotShown. It accepts another
+// approval under a new operation ID, and one of a patch that the page can't show.
 func (d Decider) ApprovalPage(ctx context.Context, access BrowserAccess, p authn.Principal, v BrowserVersion, latestWithdrawal uint64) (ApprovalPage, error) {
 	var page ApprovalPage
 	authorize := func(ctx context.Context) error {
@@ -75,6 +80,16 @@ func (d Decider) ApprovalPage(ctx context.Context, access BrowserAccess, p authn
 		err = d.checkApproval(ctx, access, page.Reviewer, v.RepositoryID, snap, page.Approval)
 		if errors.Is(err, reviewindex.ErrApprovalRefused) || errors.Is(err, ErrAlreadyApproved) {
 			page.Refusal, err = err, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		page.Patch, err = d.approvalPatch(ctx, v.RepositoryID, snap, page.Approval)
+		if errors.Is(err, reviewindex.ErrApprovalRefused) || errors.Is(err, ErrPatchNotShown) {
+			if page.Refusal == nil {
+				page.Refusal = err
+			}
+			err = nil
 		}
 		return nil, err
 	})
