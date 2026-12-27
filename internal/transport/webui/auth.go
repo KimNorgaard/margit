@@ -190,6 +190,19 @@ type Auth struct {
 	OpenPull    func(ctx context.Context, c *client.Client, p OpenPost) (id string, err error)
 	RefreshPull func(ctx context.Context, c *client.Client, p RefreshPost) error
 
+	// MergePull reserves a merge that the person then has to confirm on storage's page,
+	// and never merges or asks for a ticket itself. It returns nil also for a retry of
+	// a merge that is pending or committed. It is nil when browser merges are off, and
+	// set only together with AddComment, and only if the forge recovers pending merges,
+	// because nothing else ends one that nobody confirms.
+	//
+	// The rules are those of AddComment, except that status 409 or 422 means that the
+	// form has no pending merge. A 409 wraps ErrMerging if another merge is pending, and
+	// only then does the page offer the same form again. After any other 409 or 422 the
+	// person has to decide again on the page of the pull request, even if the form could
+	// succeed once storage confirms the registration.
+	MergePull func(ctx context.Context, c *client.Client, p MergePost) error
+
 	// ListReviewer lists the visitor as a reviewer in a repository or renews the
 	// listing, and WithdrawReviewer removes it. They are set or nil together with
 	// AddComment, and their rules are the same, except that status 409 means that

@@ -23,7 +23,7 @@
   {{- if .CSRF}}
   <form class="account" action="/-/logout" method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Sign out</button></form>
   {{- else if .SignIn}}
-  <a class="account" href="/-/login"{{if or .CommentForm .CloseForm .OpenForm .RefreshForm .ListForm .WithdrawForm .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Sign in</a>
+  <a class="account" href="/-/login"{{if or .CommentForm .CloseForm .OpenForm .RefreshForm .MergeForm .ListForm .WithdrawForm .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Sign in</a>
   {{- end}}
 </header>
 {{template "tabs" .}}<main>
@@ -391,6 +391,12 @@
 </form>
 {{end}}{{end}}
 
+{{define "merge-form"}}{{with .MergeForm}}<form class="merge" action="{{.URL}}" method="post">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+{{template "handle" .}}  <button type="submit">Reserve merge</button> <span class="muted">This only reserves the merge. You then have to confirm it on a page of the storage server.</span>
+</form>
+{{end}}{{end}}
+
 {{define "list-form"}}{{if .ListForm}}<p id="listing-notice">If you list yourself, everyone with write access to this repository can find your handle and assign you as a reviewer of its pull requests. The listing ends after 30 days unless you renew it, and you can withdraw it earlier. Writers can still see your assignments after the listing ends or you withdraw it.</p>
 <form class="listing" action="{{.ListForm.URL}}" method="post">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -494,10 +500,10 @@
 {{define "error"}}{{template "head" .}}
 <div class="bar"><h1>{{.Title}}</h1></div>
 <p>{{.Message}}</p>
-{{template "comment-form" .}}{{template "close-form" .}}{{template "open-form" .}}{{template "refresh-form" .}}{{template "list-form" .}}{{template "withdraw-form" .}}{{template "reviewer-form" .}}{{if .Reviewers}}<p><a href="{{.Reviewers.URL}}"{{if .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Open the reviewers page</a></p>
+{{template "comment-form" .}}{{template "close-form" .}}{{template "open-form" .}}{{template "refresh-form" .}}{{template "merge-form" .}}{{template "list-form" .}}{{template "withdraw-form" .}}{{template "reviewer-form" .}}{{if .Reviewers}}<p><a href="{{.Reviewers.URL}}"{{if .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Open the reviewers page</a></p>
 {{end}}{{if .Listing}}<p><a href="{{.Listing}}"{{if or .ListForm .WithdrawForm}} target="_blank" rel="noopener"{{end}}>Open the reviewer listing</a></p>
 {{end}}{{if .PullList}}<p><a href="{{.PullList}}"{{if .OpenForm}} target="_blank" rel="noopener"{{end}}>Show pull requests</a></p>
 {{end}}{{if .Restart}}<p><a href="{{.Restart}}">Show the current version</a></p>
-{{end}}{{if .OfferSignIn}}<p><a href="/-/login"{{if or .CommentForm .CloseForm .OpenForm .RefreshForm .ListForm .WithdrawForm .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Sign in again</a></p>
+{{end}}{{if .OfferSignIn}}<p><a href="/-/login"{{if or .CommentForm .CloseForm .OpenForm .RefreshForm .MergeForm .ListForm .WithdrawForm .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Sign in again</a></p>
 {{end}}<p><a href="/">Browse repositories</a></p>
 {{template "foot" .}}{{end}}

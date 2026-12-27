@@ -961,7 +961,7 @@ Another site can make a browser send a form, so a logout has to prove that it ca
 Every page for a request with a session cookie has a form that sends `POST /-/logout` with the field `csrf`.
 Its value is the unpadded base64url of HMAC-SHA-384, under the form key, over the value of the session cookie.
 Two answers to the forms of [Spec 14, Forge API](14-forge-api.md), are exceptions, and have no form and no form token.
-One is the answer to a form that fails the origin check below, because the request may come from another site (sections 6.9, 6.10, 6.15, 6.17 and 6.19 to 6.21).
+One is the answer to a form that fails the origin check below, because the request may come from another site (sections 6.9, 6.10, 6.15, 6.17, 6.19 to 6.21 and 6.24.1).
 The other is the answer to a form to list oneself as a reviewer whose form token is stale, because an old decision must not get a new token (section 6.15).
 A visitor who wants to sign out opens another page first.
 
@@ -974,7 +974,8 @@ A visitor who wants to sign out opens another page first.
 1. The forge MUST NOT clear the session cookie until storage confirms the logout.
    It then redirects with 303 to `/`.
 
-The forms of [Spec 14, Forge API](14-forge-api.md), sections 6.9, 6.10, 6.15, 6.17 and 6.19 to 6.21, use the same origin check and the same form token.
+The forms of [Spec 14, Forge API](14-forge-api.md), sections 6.9, 6.10, 6.15, 6.17, 6.19 to 6.21 and 6.24.1, use the same origin check and the same form token.
+The form of section 6.24.1 is also refused without `Sec-Fetch-Site`.
 
 A refused logout is a 403 page, and an unconfirmed one is a 503 page with the form, so the visitor can try again.
 Logout leaves the session at the IdP alone.
