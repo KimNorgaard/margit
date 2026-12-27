@@ -1012,6 +1012,7 @@ func (e *crashEnv) rival(oid string) faultproxy.Rule {
 // TestCrash kills a process at every point of docs/adr/0059-crash-failpoints.md,
 // and around the writes of a settings change, a registration, an approval and a
 // withdrawal, and checks that readers see a whole state and that a restart recovers.
+// It also restores manifests with review state, which ends review.
 func TestCrash(t *testing.T) {
 	isolate(t)
 	seed := newCrashSeed(t)
@@ -1038,6 +1039,7 @@ func TestCrash(t *testing.T) {
 
 	// A decision doesn't read the ref policy, so one seed keeps the suite short.
 	crashDecide(t, protected)
+	restoreDecide(t, protected)
 }
 
 // crashPush kills a pod around every store request of a push, and at each step
