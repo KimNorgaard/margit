@@ -21,7 +21,7 @@ const idPrefix = "md-"
 
 var errUnstable = errors.New("markup: the HTML reads differently each time")
 
-// allowed are the tags that stay. input is handled apart.
+// allowed are the tags that stay. input, img, picture and source are handled apart.
 var allowed = set("a b blockquote br caption code dd del details div dl dt em h1 h2 h3 h4 h5 h6 hr i ins kbd " +
 	"li ol p pre s strong sub summary sup table tbody td tfoot th thead tr ul")
 
@@ -92,6 +92,9 @@ type writer struct {
 	first bool
 	ids   map[string]int
 
+	// images counts the images and sources of the first tree.
+	images int
+
 	// languages has the language of each code block by the block's text, because
 	// the output doesn't name it. color is set for the last pass, which
 	// highlights them.
@@ -118,6 +121,8 @@ func (w *writer) element(n *html.Node, inLink bool) {
 		return
 	case tag == "img":
 		w.image(n, inLink)
+		return
+	case tag == "picture" && w.picture(n, inLink):
 		return
 	case tag == "input":
 		if strings.EqualFold(attr(n, "type"), "checkbox") {
@@ -153,9 +158,7 @@ func (w *writer) element(n *html.Node, inLink bool) {
 func (w *writer) attributes(n *html.Node) {
 	switch n.Data {
 	case "p", "div", "td", "th":
-		if v := strings.ToLower(attr(n, "align")); v == "left" || v == "center" || v == "right" {
-			w.attribute("align", v)
-		}
+		w.align(n)
 	case "details":
 		w.flag(n, "open")
 	case "ol":
@@ -163,9 +166,18 @@ func (w *writer) attributes(n *html.Node) {
 			w.attribute("start", strconv.FormatInt(v, 10))
 		}
 	case "h1", "h2", "h3", "h4", "h5", "h6":
+		if w.text.Kind == File {
+			w.align(n)
+		}
 		if id := w.headingID(n); id != "" {
 			w.attribute("id", id)
 		}
+	}
+}
+
+func (w *writer) align(n *html.Node) {
+	if v := strings.ToLower(attr(n, "align")); v == "left" || v == "center" || v == "right" {
+		w.attribute("align", v)
 	}
 }
 
@@ -209,8 +221,13 @@ func (w *writer) openLink(href, title string) {
 	w.b.WriteString(">")
 }
 
-// image writes a link to an image, because the page can't load it.
+// image writes an image from the repository, or a link to any other one, because the
+// page can't load it.
 func (w *writer) image(n *html.Node, inLink bool) {
+	if src := w.imageURL(attr(n, "src")); src != "" {
+		w.writeImage(n, src)
+		return
+	}
 	alt := strings.TrimSpace(attr(n, "alt"))
 	if alt == "" {
 		alt = "image"
@@ -243,7 +260,7 @@ func (w *writer) target(href string) string {
 	default:
 		return ""
 	}
-	if w.text.Kind != File || u.Host != "" || u.User != nil || strings.HasPrefix(href, "//") {
+	if !w.relative(href, u) {
 		return ""
 	}
 	fragment := u.Fragment
@@ -253,12 +270,8 @@ func (w *writer) target(href string) string {
 		}
 		return (&url.URL{Fragment: idPrefix + fragment}).String()
 	}
-	p := u.Path
-	if !strings.HasPrefix(p, "/") {
-		p = path.Join(path.Dir(w.text.Name), p)
-	}
-	p = strings.TrimPrefix(path.Clean(p), "/")
-	if p == ".." || strings.HasPrefix(p, "../") {
+	p, ok := w.inRepository(u.Path)
+	if !ok {
 		return ""
 	}
 	route := "/blob/"
@@ -270,6 +283,21 @@ func (w *writer) target(href string) string {
 	}
 	to := url.URL{Path: w.text.Repo + route + p, RawQuery: url.Values{"ref": {w.text.Ref}}.Encode(), Fragment: fragment}
 	return to.String()
+}
+
+// relative reports whether href, parsed as u, is a path that the text can use.
+func (w *writer) relative(href string, u *url.URL) bool {
+	return w.text.Kind == File && u.Scheme == "" && u.Host == "" && u.User == nil && !strings.HasPrefix(href, "//")
+}
+
+// inRepository returns p, a path in a link of the text, from the root of the
+// repository, or false if it leads out of it.
+func (w *writer) inRepository(p string) (string, bool) {
+	if !strings.HasPrefix(p, "/") {
+		p = path.Join(path.Dir(w.text.Name), p)
+	}
+	p = strings.TrimPrefix(path.Clean(p), "/")
+	return p, p != ".." && !strings.HasPrefix(p, "../")
 }
 
 // headingID returns the ID of a heading in a file, made as GitHub makes it.

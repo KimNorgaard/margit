@@ -503,6 +503,16 @@ func TestBlobPreviewLimit(t *testing.T) {
 	}
 }
 
+func TestGetBlobLimited(t *testing.T) {
+	for limit, tooLarge := range map[int64]bool{2: true, 3: false, PreviewLimit + 1: false} {
+		c, _, _ := serve(t, http.StatusOK, "abc", nil)
+		got, err := c.GetBlobLimited(t.Context(), "acme", "app", "", "f", limit)
+		if err != nil || got.TooLarge != tooLarge || got.Size != 3 {
+			t.Errorf("limit %d: %+v, err %v", limit, got, err)
+		}
+	}
+}
+
 func TestBlobPreviewErrors(t *testing.T) {
 	c, _, _ := serve(t, http.StatusNotFound, `{"message":"file not found"}`, nil)
 	_, err := c.GetBlobPreview(t.Context(), "acme", "app", "", "f")

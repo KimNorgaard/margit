@@ -1962,6 +1962,11 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   So no text can close an element of margit's page.
 - Formatted text sits in an element with the class `md`.
   Its IDs start with `md-`, and no rule for margit's own elements in the style sheet matches in it, which `TestStyleKeepsOutOfFormattedText` checks.
+- A Markdown file shows images from its own repository ([ADR 0111](adr/0111-repository-images.md)).
+  The filter writes `img`, `picture` and `source` only with paths of the route `/{org}/{repo}/image/{path...}`, at most 50 in a text.
+  The route serves PNG, JPEG, GIF, WebP and SVG files of at most 5 MiB with the visitor's own access.
+  Its answers have a policy of their own with `sandbox`, and `Content-Disposition: attachment`, so an SVG file can't run as a page of the forge.
+  A pod serves 8 images at once, apart from the pages, and a request waits up to 5 seconds for its turn.
 - A file page redirects to the directory page if the path is a directory, because a link in Markdown doesn't say what it leads to.
 - A directory page shows at most 1,000 entries, because names and paths are the pusher's choice.
   A repository's root directory also shows its README, with the limits of a file page, so the largest page is about 13 MiB of HTML, or 8 MiB more if its text is formatted.

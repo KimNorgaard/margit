@@ -134,6 +134,9 @@ type handler struct {
 	log   *slog.Logger
 	pages chan struct{}
 
+	// images holds one slot for each image that maxImages allows.
+	images chan struct{}
+
 	// registrations holds one slot for each form that maxRegistrations allows. Such
 	// a form takes a slot of pages too.
 	registrations chan struct{}
@@ -399,7 +402,7 @@ type entry struct {
 func New(c *client.Client, auth *Auth, format Formatter, cloneOrigin string, log *slog.Logger) http.Handler {
 	h := &handler{
 		client: c, auth: auth, formatter: format, cloneOrigin: cloneOrigin, log: log,
-		pages: make(chan struct{}, 16), registrations: make(chan struct{}, maxRegistrations),
+		pages: make(chan struct{}, 16), images: make(chan struct{}, maxImages), registrations: make(chan struct{}, maxRegistrations),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", h.home)
@@ -407,6 +410,7 @@ func New(c *client.Client, auth *Auth, format Formatter, cloneOrigin string, log
 	mux.HandleFunc("GET /{org}/{repo}", h.page((*handler).tree))
 	mux.HandleFunc("GET /{org}/{repo}/tree/{path...}", h.page((*handler).tree))
 	mux.HandleFunc("GET /{org}/{repo}/blob/{path...}", h.page((*handler).file))
+	mux.HandleFunc("GET /{org}/{repo}/image/{path...}", h.image)
 	mux.HandleFunc("GET /{org}/{repo}/commits/{path...}", h.page((*handler).history))
 	mux.HandleFunc("GET /{org}/{repo}/branches/{path...}", h.page((*handler).branches))
 	mux.HandleFunc("GET /{org}/{repo}/tags/{path...}", h.page((*handler).tags))
@@ -458,6 +462,9 @@ func New(c *client.Client, auth *Auth, format Formatter, cloneOrigin string, log
 		hd.Set("Cache-Control", "no-store")
 		hd.Set("X-Content-Type-Options", "nosniff")
 		hd.Set("Referrer-Policy", "no-referrer")
+		if isImagePath(r.URL.Path) {
+			setImageHeaders(hd)
+		}
 		if len(r.RequestURI) > maxURI {
 			http.Error(w, "URL too long", http.StatusRequestURITooLong)
 			return

@@ -286,6 +286,7 @@ Headers set after the body started were silently dropped ([#21833](https://githu
 margit rules, extending the rule under [Smaller gotchas from Zabaca](#smaller-gotchas-from-zabaca):
 
 - margit chooses the content type of raw content, never the file name, sniffing or a client header.
+  The web UI's image route is the exception: it picks from five image types by signature, or by the extension for SVG ([ADR 0111](adr/0111-repository-images.md)).
 - Raw responses carry `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, and anything but `text/plain` is an attachment.
 - Security headers are set by middleware before the handler runs, and tests assert them on error responses too.
 
