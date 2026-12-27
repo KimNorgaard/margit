@@ -40,7 +40,7 @@ const (
 	closePath   = pullsPath + "/" + repo + "/close"
 	closeJSON   = `{"version_id":"` + repo + `"}`
 
-	// A refresh has the body of a close.
+	// A refresh has the body of a close. A GET of its path lists the versions.
 	refreshPath = pullsPath + "/" + repo + "/versions"
 
 	intentPath = "/-/forge/v1/repos/acme/app/write-intent"
@@ -53,7 +53,7 @@ var csrfKey, newKey = [32]byte{1}, [32]byte{2}
 var comparisonHeaders = []string{"Margit-Source-Ref-Raw", "Margit-Target-Ref-Raw", "Margit-Source-Oid", "Margit-Target-Oid", "Margit-Merge-Base"}
 
 // readPaths has one path of each route that reads.
-var readPaths = []string{pullsPath, pullsPath + "/" + repo, noDiff, noFile, noComments}
+var readPaths = []string{pullsPath, pullsPath + "/" + repo, noDiff, noFile, noComments, refreshPath}
 
 var secret = strings.Repeat("s", 43)
 
@@ -919,8 +919,11 @@ func TestHandlerReadLosesAccess(t *testing.T) {
 		setup.want(setup.comment("mgt_alice", key, id, version, "Why?"), http.StatusCreated)
 	}
 
+	setup.want(setup.refresh("mgt_alice", "key-5", id, version), http.StatusCreated)
+	versions := pull + "/versions?limit=1"
+
 	for name, tt := range lostAccess {
-		for route, path := range map[string]string{"list": list, "pull": pull, "comments": comments} {
+		for route, path := range map[string]string{"list": list, "pull": pull, "comments": comments, "versions": versions} {
 			t.Run(name+"/"+route+" during query", func(t *testing.T) {
 				var a *api
 				queried := false
@@ -1086,7 +1089,7 @@ func TestHandlerRefusesPage(t *testing.T) {
 		"limit=10&limit=101": http.StatusUnprocessableEntity, "limit=101&limit=10": http.StatusUnprocessableEntity,
 		"cursor=x": http.StatusUnprocessableEntity, "limit=1;cursor=x": http.StatusBadRequest,
 	} {
-		for _, path := range []string{pullsPath, noComments} {
+		for _, path := range []string{pullsPath, noComments, refreshPath} {
 			a.want(a.request("mgt_alice", path+"?"+query, ""), status)
 		}
 	}
@@ -1527,6 +1530,7 @@ func TestHandlerWithoutDatabase(t *testing.T) {
 		"POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/comments",
 		"POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/close",
 		"POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions",
+		"GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions",
 		"GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions/{version}/comments",
 	} {
 		if !strings.Contains(a.log.String(), `"route":"`+route+`"`) {
@@ -1563,7 +1567,7 @@ func TestHandlerWithoutKeyTable(t *testing.T) {
 func TestHandlerPaths(t *testing.T) {
 	a := newAPI(t, nil)
 	for _, path := range []string{
-		pullsPath + "/", intentPath + "/", pullsPath + "/" + repo + "/versions", noDiff + "/", "/-/forge/v1/", "/-/forge/v1/repos/acme//pulls/" + repo,
+		pullsPath + "/", intentPath + "/", refreshPath + "/", refreshPath + "/" + repo, noDiff + "/", "/-/forge/v1/", "/-/forge/v1/repos/acme//pulls/" + repo,
 		"/-/forge/v1/repos/x/../acme/app/pulls/" + repo, "/-/forge/v1/repos/acme/%2e%2e/pulls/" + repo,
 	} {
 		a.want(a.request("mgt_alice", path, ""), http.StatusNotFound)

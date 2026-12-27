@@ -53,6 +53,13 @@ func wantHidden(t *testing.T, db *sql.DB, reg pulls.Registration) {
 	if got, err := pulls.GetVersion(t.Context(), db, repo, reg.PullRequestID, reg.Version.ID); !errors.Is(err, pulls.ErrNotFound) {
 		t.Errorf("GetVersion: got %+v, %v, want ErrNotFound", got, err)
 	}
+	versions, current, _, err := pulls.ListVersions(t.Context(), db, repo, reg.PullRequestID, "", 10)
+	if opening := reg.ExpectedVersionID == ""; opening != errors.Is(err, pulls.ErrNotFound) || !opening && err != nil {
+		t.Errorf("ListVersions: got error %v, first version %v", err, opening)
+	}
+	if current == reg.Version.ID || slices.ContainsFunc(versions, func(v pulls.Version) bool { return v.ID == reg.Version.ID }) {
+		t.Errorf("ListVersions shows %s in %+v, current %s", reg.Version.ID, versions, current)
+	}
 	prs, _, err := pulls.List(t.Context(), db, repo, "", 10)
 	if err != nil {
 		t.Fatal(err)

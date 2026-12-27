@@ -421,6 +421,9 @@ func TestRefusesOtherSchema(t *testing.T) {
 	if _, _, err := pulls.List(t.Context(), db, repo, "", 1); !errors.Is(err, collabdb.ErrIncompatible) {
 		t.Errorf("List: got %v, want ErrIncompatible", err)
 	}
+	if _, _, _, err := pulls.ListVersions(t.Context(), db, repo, pr.ID, "", 1); !errors.Is(err, collabdb.ErrIncompatible) {
+		t.Errorf("ListVersions: got %v, want ErrIncompatible", err)
+	}
 	if _, err := pulls.AddComment(t.Context(), db, comment(pr)); !errors.Is(err, collabdb.ErrIncompatible) {
 		t.Errorf("AddComment: got %v, want ErrIncompatible", err)
 	}
