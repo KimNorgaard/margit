@@ -30,7 +30,7 @@ Five trust boundaries separate the participants in this protocol.
   Pods contact the IdP over HTTPS with a 10-second timeout and follow no redirects.
 
 This document defines principals, access tokens, token keys, revocations, OIDC token exchange and browser login, browser sessions, visibility and scope-based authorization, push admission, and HTTP status behavior.
-Capabilities not yet built, including organization membership, required checks on a merge, and an OpenFGA authorizer, are listed in Section 12.
+Capabilities not yet built, including organization membership, reporting the result of a check, and an OpenFGA authorizer, are listed in Section 12.
 
 ## 2. Requirements language
 
@@ -1212,7 +1212,7 @@ No operation sets a policy yet, so a push or a merge meets a rule only if the st
 
 ### 9.2. Ref policy on a merge
 
-A branch that requires approvals moves only through a merge, so the merge has to show that it has them.
+A branch that requires approvals or checks moves only through a merge, so the merge has to show that it has them.
 A merge ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.7) passes the same admission as a push of the same ref update, with the person who merges as the principal.
 Then the pod checks the rule of the target branch ([ADR 0093](../adr/0093-ref-policy.md#rules)).
 No role passes a rule here either.
@@ -1224,15 +1224,19 @@ No role passes a rule here either.
 | --- | --- |
 | Not a fast-forward | Refused |
 | Fast-forward, `required_approvals` is `0` and `required_checks` is empty | Allowed |
-| Fast-forward, `required_approvals` is `1` or more and `required_checks` is empty | Allowed with at least that many approvals |
-| `required_checks` isn't empty | Refused |
+| Fast-forward, `required_approvals` is `1` or more or `required_checks` isn't empty | Allowed with at least that many approvals and a `success` for every required check |
 
 Git decides whether the merge is a fast-forward, as for a push.
 The approvals are those that count under [Spec 4, Data formats](04-formats.md), section 3.5.14.
 
-- The pod MUST refuse a merge into a branch with required checks.
-  How a merge looks up their results is not specified yet, and a branch that needs a successful check must not move without one.
-- The pod MUST refuse the merge if the policy is invalid, if Git can't decide the ancestry, or if the number of approvals is unknown.
+- The pod MUST refuse a merge into a branch with required checks unless the review index of the manifest that the merge replaces holds a result with the state `success` for each required `context` and `reporter` and the exact source commit.
+  A check name doesn't show who reported it, so the result of another reporter never counts ([ADR 0098](../adr/0098-required-status-checks.md#rule)).
+  The index holds only the current result, so a newer `pending` or `failure` takes an earlier `success` away.
+- The pod MUST refuse the merge if the policy is invalid, if Git can't decide the ancestry, or if the number of approvals or the result of a required check is unknown.
+  A result is unknown if a node on its path in the index can't be read or its record is invalid.
+
+A missing result, or one in any state other than `success`, is a denial, and its text names the check and the reporter.
+An unknown result is no decision.
 
 A branch without a rule needs neither Git nor approvals for this check, but the merge must still be a fast-forward of a registered version.
 
@@ -1322,8 +1326,9 @@ The items below are left for later specifications.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.
   Groups are carried on principals and passed to admission, while the built-in authorizer grants nothing from groups.
-- Additional admission steps and the lookup of required checks on a merge are not specified yet.
+- Additional admission steps and reporting the result of a check are not specified yet.
   Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
+  A service account will report check results under a scope of its own.
 
 ## References
 

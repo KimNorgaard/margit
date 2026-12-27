@@ -29,14 +29,18 @@ type RefChecker interface {
 	CheckRefs(ctx context.Context, p *margitv1.RefPolicy, updates []*margitv1.RefUpdate, isAncestor Ancestry) error
 
 	// CheckMerge decides whether a merge may make u, which moves an existing branch,
-	// under p, as for CheckRefs. It calls isAncestor and approvals only if a rule
-	// needs them.
-	CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *margitv1.RefUpdate, isAncestor Ancestry, approvals Approvals) error
+	// under p, as for CheckRefs. It calls isAncestor, succeeded and approvals only if a
+	// rule needs them.
+	CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *margitv1.RefUpdate, isAncestor Ancestry, succeeded Succeeded, approvals Approvals) error
 }
 
 // Ancestry reports whether the commit old is next or an ancestor of it. With an
 // error, the answer is unknown.
 type Ancestry func(ctx context.Context, old, next string) (bool, error)
+
+// Succeeded reports whether the current result that c.Reporter gave the check c.Context
+// for the commit oid is a success. With an error, the answer is unknown.
+type Succeeded func(ctx context.Context, oid string, c *margitv1.RequiredCheck) (bool, error)
 
 // Approvals returns how many valid approvals the merge has. With an error, the number
 // is unknown.

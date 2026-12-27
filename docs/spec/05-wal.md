@@ -483,7 +483,7 @@ A merge checks the credentials of the person and of the forge, and a cancellatio
 
 - The writer MUST check every credential of a merge or a cancellation in every attempt, first before it reads the manifest and again before it calls for the commit, and MUST end the request if a check fails or finds another account, subject, token or forge client than the request started with.
 - After a lost compare-and-swap, the writer MUST repeat admission, the ref policy check and the count of approvals on the newer manifest before it commits a merge there, or report conflict.
-  A push can keep its answer while the policy has the same revision (Section 6.1), but a withdrawal changes the answer for a merge and leaves the revision alone.
+  A push can keep its answer while the policy has the same revision (Section 6.1), but a withdrawal or a new check result changes the answer for a merge and leaves the revision alone.
 - It MUST NOT retry a merge or a cancellation more than 5 times, and MUST NOT start a retry once 10 seconds have passed since the request's first attempt began.
 - It MUST stop an attempt whose preparation isn't done 60 seconds after it began.
   The preparation is everything before the writer calls for the commit.

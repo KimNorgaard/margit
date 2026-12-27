@@ -230,10 +230,9 @@ func TestMergeRefused(t *testing.T) {
 		"unknown accounts": {approved, func(_ *env, m *decide.Merger, _ *decide.MergeRequest) {
 			m.CountApprovals = func(context.Context, reviewindex.MergeReview) (int, error) { return 1, errDirectory }
 		}, errDirectory},
-
-		// Until C3 no result can satisfy a check.
 		"required check":           {func(e *env) { e.protect(0, ciCheck) }, nil, denied},
 		"required check, approved": {func(e *env) { e.protect(1, ciCheck); e.approveMerge(bob, op2) }, nil, denied},
+		"check passed, unapproved": {func(e *env) { e.protect(1, ciCheck); e.report(ciCheck, e.source, passed) }, nil, denied},
 		"admission":                {nil, func(_ *env, _ *decide.Merger, r *decide.MergeRequest) { r.Repo = "other" }, denied},
 		"source moved":             {func(e *env) { e.move(carol, nil, devRef, e.source, e.base) }, nil, refused},
 		"source moved back": {func(e *env) {
@@ -372,6 +371,7 @@ func TestMergeLostCAS(t *testing.T) {
 		"reviewer pushed":     {func(e *env) { e.move(bob, []string{e.source}, "refs/heads/copy", "", e.source) }, denied, 0, 0},
 		"policy needs more":   {func(e *env) { e.protect(2) }, denied, 0, 0},
 		"policy needs check":  {func(e *env) { e.protect(1, ciCheck) }, denied, 0, 0},
+		"needs passed check":  {func(e *env) { e.report(ciCheck, e.source, passed); e.protect(1, ciCheck) }, nil, committed, 1},
 		"policy needs less":   {func(e *env) { e.protect(0) }, nil, committed, 1},
 		"became public":       {func(e *env) { e.publish() }, denied, 0, 0},
 		"same request":        {func(e *env) { e.must(e.merge(merger(e.pod(nil)))) }, nil, committed, 0},
@@ -596,8 +596,8 @@ func (f admitFunc) Admit(_ context.Context, r *margitv1.AdmissionRequest) error 
 // changingRefs changes the update after the policy judged it.
 type changingRefs struct{ policy.RefChecker }
 
-func (c changingRefs) CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *margitv1.RefUpdate, isAncestor admission.Ancestry, approvals admission.Approvals) error {
-	err := c.RefChecker.CheckMerge(ctx, p, u, isAncestor, approvals)
+func (c changingRefs) CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *margitv1.RefUpdate, isAncestor admission.Ancestry, succeeded admission.Succeeded, approvals admission.Approvals) error { //nolint:revive // argument-limit: the arguments of admission.RefChecker.
+	err := c.RefChecker.CheckMerge(ctx, p, u, isAncestor, succeeded, approvals)
 	copy(u.GetRef(), devRef)
 	return err
 }

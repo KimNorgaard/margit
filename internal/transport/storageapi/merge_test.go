@@ -576,9 +576,13 @@ func TestMergePolicy(t *testing.T) {
 			}
 		})
 	}
-	m.setPolicy(&margitv1.RefPolicyRule{RequiredChecks: []*margitv1.RequiredCheck{{Context: "ci", Reporter: "serviceaccount:ci"}}})
-	refused("required checks", `"refs/heads/release" requires checks`)
-	m.setPolicy(&margitv1.RefPolicyRule{RequiredApprovals: 1})
+	m.setPolicy(&margitv1.RefPolicyRule{
+		RequiredApprovals: 1, RequiredChecks: []*margitv1.RequiredCheck{{Context: "ci/build", Reporter: "serviceaccount:ci"}},
+	})
+	refused("no check result", `"refs/heads/release" requires the check "ci/build", and "serviceaccount:ci" has reported no success for the source commit`)
+	report := checkReport()
+	report.GetReportCheck().Commit = m.source
+	waltest.ReportCheck(t, m.s, signingtest.Signer(), m.repoID, report)
 	refused("no approval", `"refs/heads/release" requires 1 approvals, and 0 count`)
 	other := m.binding(2)
 	m.settled("cancel", doCancel.send(e, other), other, outcomeCanceled)

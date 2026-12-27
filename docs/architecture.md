@@ -915,15 +915,15 @@ Pushes and the code that merges enforce a policy, but nothing can set one yet ([
   It doesn't repeat the check, because every policy write changes the revision.
 - `CheckMerge` decides about a merge, and every attempt calls it again.
   It accepts only a fast-forward, and requires as many valid approvals as the rule says.
-  It refuses every merge into a branch with required checks, because nothing looks up their results yet.
-  An unknown number of approvals refuses the merge too.
+  Each required check needs a current `success` from its reporter for the exact source commit, which `internal/usecases/decide` looks up in the review index of the manifest that the merge replaces.
+  An unknown number of approvals or an unreadable result refuses the merge too.
 
 [Spec 4](spec/04-formats.md#36-ref-policy) defines the format, and [Spec 9](spec/09-auth.md#91-ref-policy-on-a-push) the checks.
 
 ### Check result format
 
 A check result records what a service account reported about one commit ([ADR 0098](adr/0098-required-status-checks.md)).
-The record format in the [review index](adr/0089-review-index.md) and the WAL entry that records a report exist with their validation (`internal/reviewindex`, `internal/wal`), but nothing accepts a report or looks up a required result yet ([planned design](planned-design.md#ref-policy)).
+The record format in the [review index](adr/0089-review-index.md) and the WAL entry that records a report exist with their validation (`internal/reviewindex`, `internal/wal`), and a merge looks up the results that its target branch requires, but nothing accepts a report yet ([planned design](planned-design.md#ref-policy)).
 
 - The index holds one result for each commit, check name and reporter, so two reporters that use one name can't replace each other's result.
 - The key holds the commit and a digest of the name and the reporter, and the value holds both in full.
