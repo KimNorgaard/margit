@@ -20,7 +20,7 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, refs, trees, files, history, compare, tags, registrations, approvals and their withdrawals, merges, their cancellations and the receipts of both, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
+This version covers the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, refs, trees, files, history, compare, tags, registrations, approvals and their withdrawals, merges, their cancellations and the receipts of both, merge tickets, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
 Section 17 defines the digest that storage computes for a review request, and section 18 lists what later revisions add.
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md) and [ADR 0038](../adr/0038-storage-api-openapi.md).
 The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route under `/-/api/v1/` and the schema of every body, and the Go types are generated from it.
@@ -69,7 +69,7 @@ Every error response has this body:
 `request_id` is the ULID the server assigned to the request and returned in `X-Request-Id` ([Spec 11, Audit log](11-audit-log.md)).
 A server MUST NOT copy a client's `X-Request-Id` into it.
 Where a client has to tell apart two errors with the same status, the body also has a `code`, a fixed string.
-The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2), `invalid_forge_client` and `not_registered` (section 4.5), `registration_refused`, `registration_mismatch`, `registration_conflict`, `manifest_too_large` and `outcome_unknown` (section 4.5.1), `decision_refused`, `decision_conflict` and `operation_reused` (section 4.6), `merge_refused` and `merge_conflict` (section 4.7), `receipt_not_found` (section 4.7.1), and `write_denied` (sections 14.1, 14.2 and 14.3), and every other error leaves the field out.
+The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2), `invalid_forge_client` and `not_registered` (section 4.5), `registration_refused`, `registration_mismatch`, `registration_conflict`, `manifest_too_large` and `outcome_unknown` (section 4.5.1), `decision_refused`, `decision_conflict` and `operation_reused` (section 4.6), `merge_refused` (sections 4.7 and 4.7.2), `merge_conflict` (section 4.7), `receipt_not_found` (section 4.7.1), and `write_denied` (sections 14.1, 14.2 and 14.3), and every other error leaves the field out.
 A 409 from the routes of section 4.3 also has `account`, the current state of the account.
 A failed check of a name or value in a body is 422.
 A 500 response carries no detail, and the server logs the cause with the request ID.
@@ -79,7 +79,7 @@ A 500 response carries no detail, and the server logs the cause with the request
 A server MUST set `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Content-Security-Policy: sandbox` on every API response, including errors.
 A browser that opens a response directly then runs no script from it.
 A server MUST NOT send `Access-Control-*` headers and MUST NOT reflect `Origin`.
-A 401 response carries `WWW-Authenticate: Bearer realm="margit"`, except from the two routes that read merge receipts, which refuse every Bearer token and have a challenge of their own (section 4.7.1).
+A 401 response carries `WWW-Authenticate: Bearer realm="margit"`, except from the two routes that read merge receipts and the one that issues merge tickets, which refuse every Bearer token and have a challenge of their own (section 4.7.1).
 
 ### 3.4. Pagination
 
@@ -95,7 +95,7 @@ There are no page numbers and no totals, because counting the items would mean r
 ## 4. Authorization
 
 Every request passes these steps, in this order, before the route does anything.
-The cancellation of a merge and the reads of merge receipts have no caller, and section 4.7 says what replaces steps 2 to 4 for them.
+The cancellation of a merge, the reads of merge receipts and the request for a merge ticket have no caller, and section 4.7 says what replaces steps 2 to 4 for them.
 
 1. Match the route, and check the organization and repository names in the path with the rules of [Spec 6, Names and repository creation](06-names.md).
    An unknown path, method or version, a path that isn't in clean form (with `//`, `.` or `..` segments, or a trailing `/`), or an invalid name, is 404.
@@ -124,7 +124,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 | The repository in the path | Repository get and update, active accounts, registrations, approvals and withdrawals, merges, refs, browse, write-ahead log |
 
 The repository list checks `Read` on each item instead (section 6.1).
-The cancellation of a merge and the reads of merge receipts have no action, because there is no principal to check it for.
+The cancellation of a merge, the reads of merge receipts and the request for a merge ticket have no action, because there is no principal to check it for.
 
 ### 4.1. Caller identity
 
@@ -322,9 +322,7 @@ The server holds only digests of the secret, two while it rotates, and a list of
 - A server without a client file MUST refuse every forge credential.
 - A server MUST NOT take the forge credential for an access token, on this API or for Git.
   It says nothing about a person, so it gives no access through Git and can't replace a person's token where an operation needs one.
-  Without a person's token, it only lets a forge cancel its own merges and read their receipts (section 4.7).
-  It will also let a forge request tickets for merges in the browser.
-  A ticket merges nothing until a person signs in to storage and confirms the merge there ([ADR 0092](../adr/0092-browser-merge.md#ticket)).
+  Without a person's token, it only lets a forge cancel its own merges, read their receipts and ask for merge tickets (section 4.7).
 
 ### 4.5. Registrations
 
@@ -651,7 +649,7 @@ The answer to a merge can say `cancelled`, and the answer to a cancellation can 
   A proxy can replace the answer to a merge that committed, as for a registration (section 4.5.1).
 - A client MUST NOT send the credentials of a merge or a cancellation over plain HTTP or follow a redirect from these routes.
 
-Merging in the browser is not specified yet.
+A merge in the browser starts with a ticket (section 4.7.2).
 
 #### 4.7.1. Reading receipts
 
@@ -725,6 +723,59 @@ A pod of an older version answers 404 without the code, so the code marks an ans
 - An error or a log line about these requests MUST NOT hold the client ID, the operation ID or a value of a binding, except the repository ID.
 
 [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.8, says what a forge can conclude from a missing receipt.
+
+#### 4.7.2. Merge tickets
+
+A browser session can't merge, because a compromised forge could then merge as any visitor.
+For a merge in the browser, the forge reserves the merge in its own database and asks storage for a ticket, and a person later confirms the merge on a page that storage serves ([ADR 0092](../adr/0092-browser-merge.md), [ADR 0110](../adr/0110-merge-ticket-credential.md)).
+That page is not specified yet, and no release can turn browser merges on.
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `POST /-/api/v1/repos/{org}/{repo}/review/merge-tickets` | The forge credential of section 4.4 alone | 200 and a `MergeTicket` |
+
+The body is a `MergeTicketRequest`.
+
+| Field | Content |
+| --- | --- |
+| `binding` | The `MergeBinding` of section 4.7 that the forge reserved |
+| `deadline` | When the merge can no longer be confirmed, in RFC 3339 |
+
+Both fields are required.
+`MergeTicket` has one field, `ticket`, a string in the encoding of [Spec 9, Authentication and authorization](09-auth.md), appendix B.
+It holds the names in the path, the client ID from the credential, the deadline, and the IDs and the digest of the binding.
+
+- A server MUST check the credentials of this route as for a cancellation, with the same statuses, before it reads the body.
+- A server MUST send exactly one challenge with a 401 from this route, the `Margit-Forge-Client` challenge of section 4.7.1, and no Bearer challenge.
+- A server MUST read and verify the manifest after that check and before it reads the body, and check the body against that manifest.
+- A server MUST bound the time of that read and answer 500, and not 503, when it runs past the bound.
+  margit gives it 30 seconds, as for a receipt.
+- A server with browser merges off MUST answer 501 to every request that passes the checks of the credentials and the manifest.
+  The forge can then tell the setting from an older version, which answers 404.
+- A server MUST refuse the request unless the binding passes the checks of form, repository, forge client and digest that a cancellation's binding has to pass.
+  A person's login has to give the same digest later, so a wrong one could never be confirmed.
+- A server MUST refuse the request unless the binding's marker, the one it holds and the one in the current manifest are the same and the review index is complete.
+  Every request for a review operation has this rule, so no ticket is issued after a restore.
+- A server MUST refuse a deadline that isn't in the future or is more than 16 minutes ahead.
+- A server MUST answer a body that it refuses with 400 or 422 with a fixed message, for the reason given for a cancellation.
+- An error or a log line about these requests MUST NOT hold the ticket, the client ID or a value of the request, except the repository ID.
+
+The server doesn't look up the registration, compare the branches or count approvals, because nobody with access to the repository has signed in yet.
+It writes nothing.
+A forge that loses the reply asks again with the same body and gets a new ticket with the same deadline.
+
+| Outcome | Status | Code |
+| --- | --- | --- |
+| The ticket | 200 | |
+| The body is malformed JSON, or has an unknown or repeated field | 400 | |
+| A value has the wrong type or form, the binding names another forge client or has the wrong digest, or the deadline is refused | 422 | |
+| The repository has another ID, or takes no review request with this marker | 409 | `merge_refused` |
+| Browser merges are off | 501 | |
+| The manifest can't be read or verified, or its read takes longer than the server's bound | 500 | |
+
+The server checks the field names of the whole body before any value, so a body with both an unknown field and a value of the wrong type gets 400.
+
+No answer changes the forge's reservation, so after a refusal the forge keeps the merge pending ([ADR 0110](../adr/0110-merge-ticket-credential.md#what-an-answer-means)).
 
 ### 4.8. Signer keys
 
@@ -1670,8 +1721,8 @@ This table covers the routes under `/-/api/v1/`.
 | An approval gets no read slot in time (section 4.6) | 429 |
 | An approval or a withdrawal runs past a time limit before its compare-and-swap (section 4.6) | 503 |
 | The forge credential of a merge is missing, wrong or not for the repository, or the caller has no human account (section 4.7) | 403 |
-| A cancellation or a read of merge receipts has an `Authorization` header or no valid forge credential (section 4.7) | 401 |
-| The repository of a cancellation or a read of merge receipts doesn't exist, or the forge client may not act on it (section 4.7) | 403 |
+| A cancellation, a read of merge receipts or a request for a merge ticket has an `Authorization` header or no valid forge credential (section 4.7) | 401 |
+| The repository of a cancellation, a read of merge receipts or a request for a merge ticket doesn't exist, or the forge client may not act on it (section 4.7) | 403 |
 | The binding of a merge or a cancellation is malformed, names another person or forge client, or has the wrong digest (section 4.7) | 422 |
 | A merge or a cancellation is refused by a rule, reuses an operation ID, loses to other writes or finds no room in the manifest (section 4.7) | 409 |
 | A merge gets no read slot in time (section 4.7) | 429 |
@@ -1680,6 +1731,9 @@ This table covers the routes under `/-/api/v1/`.
 | The forge client has no receipt under the operation ID (section 4.7.1) | 404 |
 | The repository has another ID than a read of merge receipts names, or no review index (section 4.7.1) | 409 |
 | A read of merge receipts runs past the server's bound for the index (section 4.7.1) | 503 |
+| The binding or the deadline of a request for a merge ticket fails its check (section 4.7.2) | 422 |
+| The repository has another ID than a request for a merge ticket names, or takes no review request with its marker (section 4.7.2) | 409 |
+| A request for a merge ticket reaches a server with browser merges off (section 4.7.2) | 501 |
 | The `account_ids` of an active accounts request fail their check (section 4.2) | 422 |
 | The `subject` or `suspension_event_id` of a suspension or reactivation fails its check (section 4.3) | 422 |
 | The subject of a suspension or reactivation has no account (section 4.3) | 404 |
@@ -1708,7 +1762,7 @@ A retry after the first create succeeded gets 409, and the read tells the two ca
 
 ## 16. Security considerations
 
-Every route under `/-/api/v1/` passes the single check of section 4, with the forge credential in place of a principal for a cancellation and a read of merge receipts, and each route declares its action and target in one place, so no route can skip the check.
+Every route under `/-/api/v1/` passes the single check of section 4, with the forge credential in place of a principal for a cancellation, a read of merge receipts and a merge ticket, and each route declares its action and target in one place, so no route can skip the check.
 Responses never depend on whether a repository exists unless the caller may read it, including the `Link` header of a list.
 The caller route tells a caller only about itself, so it can't be used to find out who else has an account.
 The active accounts route does tell whether a known account ID is active, so it needs the forge's secret as well as a writer's token.
@@ -1721,6 +1775,8 @@ It can merge as that person too, within the ref policy.
 The forge credential on its own approves and merges nothing.
 It does cancel merges of its own client, and a cancelled merge changes no branch.
 It also reads the receipts of its own client, and never those of another client.
+With browser merges on, it gets a ticket for any merge of its own client, also for one that it never reserved.
+The ticket alone merges nothing, because a person still has to confirm the merge on storage's page.
 A receipt names a person, but that of a cancelled merge doesn't show that this person asked for it.
 Storage may never have received the merge, and the forge alone supplied the name ([ADR 0101](../adr/0101-forge-cancellation-actor.md#signed-entry)).
 The suspension routes tell whether a subject has an account and whether it is suspended, so only a host admin reaches them.
@@ -1840,7 +1896,7 @@ The source ref ends in the byte `0xe9` and isn't valid UTF-8.
 
 ## 18. Not specified yet
 
-- Rename, transfer, deletion, membership, merging in the browser, status checks and user-managed webhooks are not specified yet.
+- Rename, transfer, deletion, membership, the page that confirms a merge in the browser, status checks and user-managed webhooks are not specified yet.
 
 ## References
 

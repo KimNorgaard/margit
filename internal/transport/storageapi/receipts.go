@@ -17,7 +17,8 @@ import (
 // without the route.
 const receiptNotFound = "receipt_not_found"
 
-// receiptTimeout bounds the read of the manifest, and then those of the index.
+// receiptTimeout bounds the read of the manifest, also for a merge ticket, and then
+// those of the index.
 var receiptTimeout = 30 * time.Second
 
 // getMerge answers the receipt that the forge client has under an operation ID. As in
@@ -124,10 +125,11 @@ func (h *handler) receiptRequest(w http.ResponseWriter, r *http.Request) (repoID
 	return ids[0], true
 }
 
-// receiptManifest reads the manifest that a request for receipts is answered from. It is
-// the last check of the route's admission, so it comes before the body and the query.
-// Any failure is a 500, also a timeout. See docs/adr/0108-merge-receipt-credentials.md.
-func (h *handler) receiptManifest(w http.ResponseWriter, r *http.Request, c *call) bool {
+// forgeManifest reads the manifest that a request for receipts or a merge ticket is
+// answered from. It is the last check of the route's admission, so it comes before the
+// body. Any failure is a 500, also a timeout. See
+// docs/adr/0108-merge-receipt-credentials.md and docs/adr/0110-merge-ticket-credential.md.
+func (h *handler) forgeManifest(w http.ResponseWriter, r *http.Request, c *call) bool {
 	ctx, cancel := context.WithTimeout(r.Context(), receiptTimeout)
 	defer cancel()
 	snap, err := h.Guard.Read(ctx, c.repoID)

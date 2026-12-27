@@ -639,6 +639,21 @@ type MergeReceiptList struct {
 	Receipts []MergeReceipt `json:"receipts"`
 }
 
+// MergeTicket Proof that the forge asked for a merge. A person still has to sign in to storage and confirm it.
+type MergeTicket struct {
+	// Ticket Opaque, at most 1024 characters of unpadded base64url.
+	Ticket string `json:"ticket"`
+}
+
+// MergeTicketRequest The merge that the forge has reserved.
+type MergeTicketRequest struct {
+	// Binding Everything that identifies a merge. The body of a request to merge or to cancel, and what storage recorded.
+	Binding MergeBinding `json:"binding"`
+
+	// Deadline When the merge can no longer be confirmed, at most 16 minutes ahead. RFC 3339. A new ticket for the same merge has the same deadline.
+	Deadline time.Time `json:"deadline"`
+}
+
 // Organization An organization.
 type Organization struct {
 	// Id The ULID set at create.
@@ -1376,6 +1391,9 @@ type GetActiveAccountsJSONRequestBody = ActiveAccountsRequest
 
 // CancelMergeJSONRequestBody defines body for CancelMerge for application/json ContentType.
 type CancelMergeJSONRequestBody = MergeBinding
+
+// IssueMergeTicketJSONRequestBody defines body for IssueMergeTicket for application/json ContentType.
+type IssueMergeTicketJSONRequestBody = MergeTicketRequest
 
 // MergePullRequestJSONRequestBody defines body for MergePullRequest for application/json ContentType.
 type MergePullRequestJSONRequestBody = MergeBinding

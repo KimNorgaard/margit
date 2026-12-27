@@ -39,8 +39,8 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## 3. Principals
 
-Every authenticated or unauthenticated request resolves to a principal, except on three routes of the Storage API.
-The cancellation of a merge and the two reads of merge receipts take only the forge's own credential and refuse any `Authorization` header ([Spec 13, Storage API](13-storage-api.md), sections 4.7 and 4.7.1).
+Every authenticated or unauthenticated request resolves to a principal, except on four routes of the Storage API.
+The cancellation of a merge, the two reads of merge receipts and the request for a merge ticket take only the forge's own credential and refuse any `Authorization` header ([Spec 13, Storage API](13-storage-api.md), sections 4.7, 4.7.1 and 4.7.2).
 A forge credential is not a principal and has no scopes.
 Separating principal resolution from authorization lets the authorizer and push admission inspect one uniform structure regardless of whether a credential came from an offline service-account token or an OIDC login.
 
@@ -1854,7 +1854,8 @@ The forge has reserved the merge in its own database, which storage can't read, 
 A ticket merges nothing.
 A person has to sign in to storage and confirm the merge there.
 
-No route issues or accepts a ticket yet.
+[Spec 13, Storage API](13-storage-api.md), section 4.7.2, specifies the route that issues tickets.
+It is off, no release can turn it on, and no route accepts a ticket yet.
 
 ### B.1. Message
 

@@ -46,7 +46,7 @@ func TestRoutesWrapped(t *testing.T) {
 			continue
 		}
 		// Without a principal there is no action to check.
-		if rt.serve == nil || (rt.act == 0) != (rt.caller == forgeOnly || rt.caller == receiptReader) || rt.kind == 0 || rt.caller == 0 {
+		if rt.serve == nil || (rt.act == 0) != rt.caller.byForge() || rt.kind == 0 || rt.caller == 0 {
 			t.Errorf("%q: missing handler, action, kind or caller", rt.pattern)
 			continue
 		}
@@ -55,7 +55,7 @@ func TestRoutesWrapped(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader("{}")))
 		switch {
-		case rt.caller == signedIn, rt.caller == forgeOnly, rt.caller == receiptReader:
+		case rt.caller == signedIn, rt.caller.byForge():
 			// A caller without credentials is refused before any lookup or check.
 			if w.Code != http.StatusUnauthorized || len(checked) != 0 {
 				t.Errorf("%q: status %d, checks %v, want 401 before any check", rt.pattern, w.Code, checked)
@@ -121,7 +121,7 @@ func TestPathsNotLogged(t *testing.T) {
 
 			// A list checks each item and denies none here, because it is empty. A
 			// route for the forge alone never learns who sent a token.
-			if name != "fails" && rt.caller != forgeOnly && rt.caller != receiptReader && (name != "denied" || rt.kind != perItem) && !strings.Contains(got, "subject=alice token_id=T1") {
+			if name != "fails" && !rt.caller.byForge() && (name != "denied" || rt.kind != perItem) && !strings.Contains(got, "subject=alice token_id=T1") {
 				t.Errorf("%s: %q: log %q, want the subject and token ID", name, rt.pattern, got)
 			}
 		}

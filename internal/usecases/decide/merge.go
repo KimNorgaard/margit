@@ -103,7 +103,7 @@ func (m Merger) Merge(ctx context.Context, r MergeRequest) (wal.ReviewReceipt, e
 	if r.Principal.Subject != r.By.Actor.Subject || r.Principal.TokenID != r.By.Actor.TokenID {
 		return wal.ReviewReceipt{}, ErrOtherCaller
 	}
-	if err := checkBinding(r.Binding, r.Forge.ClientID, r.RepoID); err != nil {
+	if err := CheckBinding(r.Binding, r.Forge.ClientID, r.RepoID); err != nil {
 		return wal.ReviewReceipt{}, err
 	}
 	if r.Binding.GetActorAccountId() != r.By.Actor.AccountID || r.Binding.GetActorSubject() != r.By.Actor.Subject {
@@ -213,7 +213,7 @@ func (d Decider) CancelMerge(ctx context.Context, f Forge, requestID, repoID str
 	if err := f.check(); err != nil {
 		return wal.ReviewReceipt{}, err
 	}
-	if err := checkBinding(b, f.ClientID, repoID); err != nil {
+	if err := CheckBinding(b, f.ClientID, repoID); err != nil {
 		return wal.ReviewReceipt{}, err
 	}
 
@@ -227,10 +227,11 @@ func (d Decider) CancelMerge(ctx context.Context, f Forge, requestID, repoID str
 	})
 }
 
-// checkBinding returns nil only if b is a valid binding of clientID for repoID with the
-// digest of its values. The writer checks this too, but not before the caller's own
+// CheckBinding returns nil only if b is a valid binding of clientID for repoID with the
+// digest of its values. Otherwise it returns ErrInvalid or ErrOtherRepository, and
+// neither holds a value of b. The writer checks this too, but not before the caller's own
 // lookup of the receipt.
-func checkBinding(b *margitv1.MergeBinding, clientID, repoID string) error {
+func CheckBinding(b *margitv1.MergeBinding, clientID, repoID string) error {
 	if _, err := reviewindex.EncodeMergeBinding(b); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}

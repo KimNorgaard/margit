@@ -116,8 +116,8 @@ type tokens interface {
 }
 
 var (
-	// ErrInvalid is wrapped by the errors of a tokens implementation for
-	// input that fails a check.
+	// ErrInvalid is wrapped by the errors of a tokens implementation and of
+	// Config.SealMergeTicket for input that fails a check.
 	ErrInvalid = errors.New("storageapi: invalid")
 
 	// ErrNoIssueKey means the server has no key to sign tokens with.
@@ -172,6 +172,10 @@ type Config struct {
 	// ForgeClients verifies the credential that the review routes require from
 	// the forge. nil refuses every request to them.
 	ForgeClients forgeClients
+	// SealMergeTicket returns the ticket for a merge in the browser. It fails with an
+	// error that wraps ErrInvalid if the deadline has passed or is too far ahead. nil
+	// means browser merges are off, and the route answers 501.
+	SealMergeTicket func(*margitv1.MergeTicket) (string, error)
 	// Admit and Refs decide on a merge as they do on a push. Without either, every
 	// merge fails.
 	Admit admission.Admitter
@@ -236,11 +240,20 @@ const (
 	// refuses any Authorization header. The route's action isn't used, because there
 	// is no principal to check it for.
 	forgeOnly
+	// ticketIssuer is forgeOnly for the route that issues merge tickets. Its 401 asks for
+	// the forge credential, and the manifest is read before the body. See
+	// docs/adr/0110-merge-ticket-credential.md.
+	ticketIssuer
 	// receiptReader is forgeOnly for the reads of merge receipts. Its 401 asks for the
 	// forge credential, and a malformed query is refused only after the credentials. See
 	// docs/adr/0108-merge-receipt-credentials.md.
 	receiptReader
 )
+
+// byForge reports whether the route takes only the credential of a forge.
+func (c caller) byForge() bool {
+	return c == forgeOnly || c == ticketIssuer || c == receiptReader
+}
 
 // call is what the wrapper learned about a request before the handler runs.
 type call struct {
@@ -307,6 +320,7 @@ var routes = []route{
 	{"POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}/withdrawals", authz.Write, repositoryOrAdmin, (*handler).withdraw, signedIn},
 	{"POST /-/api/v1/repos/{org}/{repo}/review/merges", authz.Write, repository, (*handler).merge, signedIn},
 	{"POST /-/api/v1/repos/{org}/{repo}/review/merge-cancellations", 0, repository, (*handler).cancelMerge, forgeOnly},
+	{"POST /-/api/v1/repos/{org}/{repo}/review/merge-tickets", 0, repository, (*handler).issueMergeTicket, ticketIssuer},
 	{"GET /-/api/v1/repos/{org}/{repo}/review/merges", 0, repository, (*handler).listMerges, receiptReader},
 	{"GET /-/api/v1/repos/{org}/{repo}/review/merges/{operation_id}", 0, repository, (*handler).getMerge, receiptReader},
 	// WAL entries name the principals that acted.
@@ -424,7 +438,7 @@ func (h *handler) wrap(rt route) http.Handler {
 // learned. It answers the request and returns false when the request may not go
 // on. A route that writes in several attempts calls it again for each.
 func (h *handler) admit(w http.ResponseWriter, r *http.Request, c *call) bool {
-	if c.route.caller == forgeOnly || c.route.caller == receiptReader {
+	if c.route.caller.byForge() {
 		return h.admitForge(w, r, c)
 	}
 	p, accountID, err := h.Authn.Authenticate(r)
@@ -542,12 +556,12 @@ func (h *handler) decode(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 // unmarshal reads the JSON object b into v. Its error can repeat what b holds.
-func unmarshal(b []byte, v any) error {
+func unmarshal(b []byte, v any, opts ...json.Options) error {
 	// Unmarshal takes null for an object and leaves v unchanged.
 	if jsontext.Value(bytes.TrimLeft(b, " \t\r\n")).Kind() != '{' {
 		return errors.New("the body must be an object")
 	}
-	return json.Unmarshal(b, v, json.RejectUnknownMembers(true))
+	return json.Unmarshal(b, v, append(opts, json.RejectUnknownMembers(true))...)
 }
 
 // readBody returns the body of a JSON request. It answers the request and returns
