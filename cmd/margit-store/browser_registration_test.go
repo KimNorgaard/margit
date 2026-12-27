@@ -286,6 +286,114 @@ WHERE state = 'pending'`).Scan(&pending); err != nil {
 	}
 }
 
+// dave refreshes a pull request and the forge publishes his version, but his browser
+// loses the answer. alice then refreshes the same pull request. dave sends his form
+// again on another forge pod and gets the first answer, although the version that it
+// names is no longer current. alice's version stays, and storage gets no request to
+// register or look up.
+// See docs/adr/0090-browser-review-actions.md.
+func TestBrowserRefreshRetryAfterOther(t *testing.T) {
+	const list = "/acme/app/pulls"
+	db := newForgeDatabase(t)
+	h := newReviewHost(t, "alice")
+	first, sent := registeringForge(t, h.registerPod, db, [32]byte{2})
+	second, retried := registeringForge(t, h.registerPod, db, [32]byte{2})
+	as := func(person string) *http.Cookie {
+		t.Helper()
+		h.idp.subject = func(string) string { return person }
+		return signIn(t, first, first)
+	}
+	post := func(name string, pod http.Handler, path string, form url.Values, session *http.Cookie) *httptest.ResponseRecorder {
+		t.Helper()
+		w := browse(t, pod, path, form, session)
+		if w.Code != http.StatusSeeOther {
+			t.Fatalf("%s: status %d, want 303\n%s", name, w.Code, w.Body)
+		}
+		return w
+	}
+
+	dave := as("dave")
+	form := wantForm(t, "list", browse(t, first, list, nil, dave), http.StatusOK, list)
+	maps.Copy(form, url.Values{
+		"title": {"Add search"}, "description": {""}, "source_ref": {"refs/heads/dev"}, "target_ref": {"refs/heads/main"},
+	})
+	pull := post("open", first, list, form, dave).Header().Get("Location")
+	id := strings.TrimPrefix(pull, list+"/")
+
+	// current returns the pull request with its current version, after checking who
+	// opened it, who added that version and at which commit.
+	current := func(name, author, tip string) pulls.PullRequest {
+		t.Helper()
+		pr, err := pulls.Get(t.Context(), db, h.repo, id)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		actor := func(person string) pulls.Actor {
+			return pulls.Actor{AccountID: h.binding(person).GetAccountId(), Subject: authn.HumanSubject(h.idp.URL, person)}
+		}
+		if !pr.Registered || pr.Opener != actor("dave") || pr.Version.Author != actor(author) || pr.Version.SourceOID != tip {
+			t.Fatalf("%s: got %+v, want dave's pull request with a registered version by %s at %s", name, pr, author, tip)
+		}
+		return pr
+	}
+	opened := current("open", "dave", h.dev)
+
+	h.moveDev(h.dev, h.main)
+	form = wantForm(t, "dave's page", browse(t, first, pull, nil, dave), http.StatusOK, pull+"/versions")
+	lost := post("dave's refresh", first, pull+"/versions", form, dave)
+	daves := current("dave's refresh", "dave", h.main)
+
+	h.moveDev(h.main, h.dev)
+	alice := as("alice")
+	other := wantForm(t, "alice's page", browse(t, first, pull, nil, alice), http.StatusOK, pull+"/versions")
+	if form.Get("version_id") != opened.Version.ID || other.Get("version_id") != daves.Version.ID {
+		t.Fatalf("forms for %q and %q, want %q and %q", form.Get("version_id"), other.Get("version_id"), opened.Version.ID, daves.Version.ID)
+	}
+	post("alice's refresh", first, pull+"/versions", other, alice)
+	alices := current("alice's refresh", "alice", h.dev)
+
+	before := h.read().Version
+	for _, name := range []string{"retry", "second retry"} {
+		w := post(name, second, pull+"/versions", form, dave)
+		if got := w.Header().Get("Location"); got != pull || got != lost.Header().Get("Location") || w.Body.String() != lost.Body.String() {
+			t.Errorf("%s: redirect to %q with %q, want the lost answer, to %q with %q", name, got, w.Body, pull, lost.Body)
+		}
+		if got := current(name, "alice", h.dev); got != alices {
+			t.Errorf("%s: got %+v, want %+v", name, got, alices)
+		}
+	}
+	if h.read().Version != before || sent.sends != 3 || retried.sends != 0 || len(retried.lookups) != 0 {
+		t.Errorf("the retries changed the manifest, or made %d sends and lookups %q after %d sends, want none after 3",
+			retried.sends, retried.lookups, sent.sends)
+	}
+
+	var versions int
+	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM margit_collaboration.pull_request_versions`).Scan(&versions); err != nil {
+		t.Fatal(err)
+	}
+	if versions != 3 {
+		t.Errorf("%d versions published, want 3", versions)
+	}
+
+	// The log has each refresh once, in order and by its own author.
+	var got []string
+	for _, ref := range h.read().Manifest.GetEntries() {
+		_, e, err := wal.Read(t.Context(), h.st, signingtest.Verifier(t, fake.New(nil)), h.repo, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := e.GetRegisterVersion(); r != nil {
+			got = append(got, strings.Join([]string{r.GetPullRequestId(), r.GetVersionId(), e.GetActorAccountId(), r.GetVersion().GetSourceOid()}, " "))
+		}
+	}
+	line := func(v pulls.Version) string {
+		return strings.Join([]string{id, v.ID, v.Author.AccountID, v.SourceOID}, " ")
+	}
+	if want := []string{line(daves.Version), line(alices.Version)}; !slices.Equal(got, want) {
+		t.Errorf("versions in the log %q, want %q", got, want)
+	}
+}
+
 var approveLink = regexp.MustCompile(`<a href="([^"]+)">Approve</a>`)
 
 // carol pushes, dave opens a pull request with the form, and both dave and alice follow
