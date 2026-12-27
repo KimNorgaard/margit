@@ -780,6 +780,17 @@ The code that decides works as follows.
   `main` has to pass it `token.ConfirmationLifetime`, because a use case can't import that package, and without a lifetime it refuses every confirmation.
 - Both use the pod's revocation cache, credential checker, name cache, guard and authorizer, and keep no answer of their own.
 
+`Decider.ApprovalPage` collects what the page shows, except the patch ([Spec 9](spec/09-auth.md#86-data-of-the-approval-page)).
+No route calls it yet.
+
+- It runs `BrowserAccess.Check` before it reads the manifest that it answers from, and again after Git and the index have answered, in the same 60 seconds as an attempt to approve.
+- `register.Registrar.Get` reads the registration, and `reviewindex.CheckEligible` applies the rules that the commit applies later.
+  Git lists the proposed commits in a slot, and only if both branches are at the registered tips.
+- A version that the person can't approve still gives its data, with the reason in `Refusal`.
+  `ErrAlreadyApproved` there means that their approval counts already.
+- Only the page refuses a second approval.
+  `Decider.Approve` still takes one under a new operation ID, as the API does.
+
 `internal/authn/oidc` completes the sign-in for an approval in the callback of the ordinary login, and shares its checks up to admission ([Spec 9](spec/09-auth.md#741-callback-of-a-sign-in-for-an-approval)).
 
 - `HandlerConfig.Approvals` turns this on.

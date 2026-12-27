@@ -1257,6 +1257,34 @@ A missing record means that there is no withdrawal only if the index is complete
 - A pod MUST NOT treat an index that it can't use, or an invalid withdrawal record, as one without a withdrawal.
   The approval would then name none, and storage would refuse it although the person did nothing wrong.
 
+### 8.6. Data of the approval page
+
+After the access check, storage collects what the person has to see before they approve.
+The forge can link to the wrong version or show a false diff, so nothing here comes from it.
+The code exists, but no route serves the page yet, and the patch isn't part of the data yet (Section 12).
+
+The data is the account ID and subject from the access check, the review marker, both full refs, both tips, the merge base and the latest withdrawal that the confirmation names.
+The refs, tips and merge base are those of the registration ([Spec 4, Data formats](04-formats.md), section 3.5.8).
+The withdrawal comes from the sign-in, so an approval through an old page can't undo a withdrawal that the person hasn't seen.
+
+The data also says whether the person may approve.
+They may not in these cases, and the data then holds the reason.
+
+- The version is stale, the person isn't independent, or another rule for approvals refuses them ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5).
+- The confirmation doesn't name the latest withdrawal, and the person has to sign in again.
+- Their approval counts already.
+  It counts if it is later than their latest withdrawal, and their account still accepts the issue time of the credential that approved.
+
+- A pod MUST take the refs, tips and merge base of the page from the registration, and MUST NOT take them from the request or the forge.
+- A pod MUST make the access check again after it has collected the data and before it returns any of it, because Git can run for most of a minute in between.
+- A pod MUST NOT return data for the page if it can't read the registration or decide whether the person may approve.
+  An error isn't a refusal, and the person could take it for one.
+
+The answer is only advice.
+The approval itself makes these checks again on the manifest that it replaces, except whether an approval counts already.
+Only the page refuses for that reason.
+A new approval of the same version replaces the old one ([Spec 4, Data formats](04-formats.md), section 3.5.13).
+
 ## 9. Admission
 
 HTTP authorization checks whether a principal may invoke `git-receive-pack` on a repository, while push admission inspects the push itself before any object is uploaded to the bucket.
@@ -1468,7 +1496,7 @@ The items below are left for later specifications.
   Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
   A service account will report check results under a scope of its own.
 - Approval on a page that storage serves is not specified yet ([ADR 0091](../adr/0091-browser-approval.md)).
-  Section 7.4 specifies the login state and the callback of its sign-in, Section 8.5 its access check, and Appendix A the value of its confirmation cookie.
+  Section 7.4 specifies the login state and the callback of its sign-in, Section 8.5 its access check, Section 8.6 the data of the page without the patch, and Appendix A the value of its confirmation cookie.
   The route that starts the sign-in, the page and the setting that turns them on will be specified when they are built.
 
 ## Appendix A. ReviewConfirmation
