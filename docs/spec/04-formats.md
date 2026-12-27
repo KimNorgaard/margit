@@ -738,7 +738,8 @@ Besides the limits on the decoded fields above, a reader limits only the size of
 
 A valid record shows only that its fields are well formed.
 Whether the commits exist, were the tips of the two branches and have that merge base is for the registration to check ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.1).
-A registration commits these records with its entry ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4), but no server takes a request for one yet.
+A registration commits these records with its entry ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4).
+[Spec 13, Storage API](13-storage-api.md) describes registration with an access token (section 4.5.1) or a browser session (section 14.3).
 
 #### 3.5.9. Approval and withdrawal records
 
@@ -788,8 +789,9 @@ An approval and a withdrawal have keys of the same form, so without that rule on
 A valid approval record does not show that the approval counts.
 That also takes the version, the introducers, any withdrawal and the state of the reviewer's account.
 Section 3.5.13 has the rules that the index decides when a reviewer approves, and Section 3.5.14 those for a merge.
-[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies the commit that writes either record, but no server takes a request for one yet.
-The check of the reviewer's account at a merge is not specified yet.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies the commit that writes either record.
+[Spec 13, Storage API](13-storage-api.md), section 4.6, describes both routes, which require the caller's own access token.
+Section 3.5.14 describes how a merge checks the reviewer's account.
 
 #### 3.5.10. Merge bindings
 
@@ -1522,7 +1524,8 @@ Refs, default branch and visibility stay as they are, so `state_sha384` equals t
 These rules look at one entry.
 They don't show that the pull request of a `RegisterVersion` was registered, or that the commits exist.
 [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4, describes what a writer checks first and the commit.
-No server takes a request for one yet.
+[Spec 13, Storage API](13-storage-api.md) describes registration with an access token (section 4.5.1) or a browser session (section 14.3).
+A server commits one only in a repository with review enabled, and no operation enables it yet (Section 3.5).
 
 ### 4.9. Approve and Withdraw
 
@@ -1588,8 +1591,9 @@ Refs, default branch and visibility stay as they are, so `state_sha384` equals t
 These rules look at one entry.
 They don't show that the version is registered with these refs and commits, that `latest_withdrawal_seq` names a withdrawal, that the digest is that of the request, or that the person may approve or withdraw.
 [Spec 13, Storage API](13-storage-api.md), section 17, defines how the digest is computed.
-No server writes these entries yet.
-[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies the commit that does.
+Section 4.6 of that spec describes both routes, which require the caller's own access token.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies the commit.
+A server commits either only in a repository with review enabled, and no operation enables it yet (Section 3.5).
 
 ### 4.10. SetRefPolicy
 
