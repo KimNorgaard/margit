@@ -24,7 +24,8 @@ import (
 )
 
 // ErrName reports an organization, repository or file name that would change
-// the request path, such as "", "." or a name with a "/".
+// the request path, such as "", "." or a name with a "/". The registration methods
+// also return it for every other name that storage refuses.
 var ErrName = errors.New("client: invalid name")
 
 // ErrLink reports a Link header whose next URI isn't path-absolute, or isn't

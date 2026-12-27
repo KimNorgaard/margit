@@ -606,15 +606,21 @@ The code that registers works as follows.
 - A refusal for the manifest cap ends the request without a retry.
   It doesn't show that no other request registered the same IDs.
 
-`pkg/client` has a method for each of the three routes, and the forge doesn't call them yet.
+`pkg/client` has a method of `Client` for each of the three routes that take a token, and `RegisterPullRequest` and `RegisterVersion` of `Sessions` for the two that take a browser session.
+The forge calls none of them yet.
 
 - The caller passes the whole registration it expects, and a method succeeds only if storage answers with every value of it.
   Ref names are compared by their raw bytes.
 - `RegisterPullRequest` and `RegisterVersion` send their request once.
   Only the codes in [Spec 13](spec/13-storage-api.md#451-registering) that prove a refusal, each with its own status and in a whole error body, count as one.
   Every other answer and a lost reply are `ErrOutcomeUnknown`, also a 401, a 403 and a 409 without a code.
+  The methods of `Sessions` share this code, so an ended session, `write_denied` and a pod without the route leave the outcome unknown too.
+  Only the methods of `Sessions` report the code `write_denied`, because the token routes never send it.
+- The methods of `Sessions` send the author's account from the expected registration as `account_id`, and return no token.
+  They look nothing up, because `GetRegistration` accepts the session's read token.
 - Values that storage would refuse for their form are refused before anything is sent, so the outcome is known.
-  `pkg/client` can't import storage's checks and repeats them, and `TestClientRegistrationForms` compares the two.
+  That includes the organization and repository names of [Spec 6](spec/06-names.md#2-name-rules).
+  `pkg/client` can't import storage's checks and repeats them, and `TestClientRegistrationForms` and `TestClientRegistrationNames` compare the two.
 - The values are checked before a ref is copied or an ID goes into a path, so an oversized one is refused without a copy.
   The refs are copied before the token source runs, so a change to the caller's slices changes neither the request nor the expected answer.
 - Both credentials go only to an `https` origin and never to a redirect.

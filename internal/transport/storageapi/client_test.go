@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
@@ -246,5 +247,59 @@ func checkClientRefusal(t *testing.T, name string, err error, code string) {
 	t.Helper()
 	if e, ok := errors.AsType[*client.Error](err); !ok || e.Code != code || errors.Is(err, client.ErrOutcomeUnknown) {
 		t.Errorf("%s: err %v, want a refusal with the code %s", name, err, code)
+	}
+}
+
+// The client sends a registration or a lookup exactly for the names that storage
+// accepts, because a refused name would leave the outcome unknown.
+func TestClientRegistrationNames(t *testing.T) {
+	first := storageapiv1.Registration{
+		RepositoryId: latePull, Marker: reviewMarker, PullRequestId: latePull, VersionId: firstVersionID, FirstVersionId: firstVersionID,
+		OpenerAccountId: carolID, OpenerSubject: carol, AuthorAccountId: carolID, AuthorSubject: carol,
+		SourceRefRaw: []byte("refs/heads/feature"), TargetRefRaw: []byte("refs/heads/target"),
+		SourceOid: strings.Repeat("a", 40), TargetOid: strings.Repeat("b", 40), MergeBase: strings.Repeat("c", 40),
+	}
+	later := first
+	later.VersionId = latePull
+
+	sent := false
+	hc := &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+		sent = true
+		return nil, errors.New("sent")
+	})}
+	_, secret, _ := strings.Cut(forgeCredential, ":")
+	c := client.New("https://git.example", func(context.Context) (string, error) { return carolToken, nil }, hc)
+	s := client.NewSessions("https://git.example", secret, hc)
+	calls := map[string]func(org, repo string) error{
+		"get": func(org, repo string) error { return c.GetRegistration(t.Context(), org, repo, forgeCredential, first) },
+		"open": func(org, repo string) error {
+			return c.RegisterPullRequest(t.Context(), org, repo, forgeCredential, first)
+		},
+		"version": func(org, repo string) error { return c.RegisterVersion(t.Context(), org, repo, forgeCredential, later) },
+		"session open": func(org, repo string) error {
+			return s.RegisterPullRequest(t.Context(), client.SessionRegistration{ID: latePull, Digest: secret, Org: org, Repo: repo, Credential: forgeCredential}, first)
+		},
+		"session version": func(org, repo string) error {
+			return s.RegisterVersion(t.Context(), client.SessionRegistration{ID: latePull, Digest: secret, Org: org, Repo: repo, Credential: forgeCredential}, later)
+		},
+	}
+	for _, name := range []string{
+		"a", "0", "a-b", "a--b", "apis", "api", "API", "Acme", "a-", "-a", "a.b", "a_b", "a.", "a_", ".a", "_a", "", ".", "..", "a/b", "a b", "a\n", "é",
+		"a.git", ".git", "git", "a.gitx", "a.git.git", "a.GIT",
+		strings.Repeat("a", 39), strings.Repeat("a", 40), strings.Repeat("a", 100), strings.Repeat("a", 101), strings.Repeat("a", 97) + ".git",
+	} {
+		for _, pair := range [][2]string{{name, "app"}, {"acme", name}} {
+			accepted := names.CheckOrg(pair[0]) == nil && names.CheckRepo(pair[1]) == nil
+			for method, call := range calls {
+				sent = false
+				err := call(pair[0], pair[1])
+				if sent != accepted || errors.Is(err, client.ErrName) == accepted {
+					t.Errorf("%s of %q: sent %t with err %v, but storage accepts the names: %t", method, pair, sent, err, accepted)
+				}
+				if !accepted && errors.Is(err, client.ErrOutcomeUnknown) {
+					t.Errorf("%s of %q: unknown outcome though nothing was sent", method, pair)
+				}
+			}
+		}
 	}
 }
