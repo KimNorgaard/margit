@@ -50,3 +50,20 @@ review/enable  LiveExists      R=2
 review/enable  LiveExists      D=2
 review/enable  LiveExists      F=2
 review/enable  LiveExists      S=2
+
+# Merges and cancellations. The first two show that both can commit.
+review/merge   NeverMerged     Broken="none"
+review/merge   NeverCancelled  Broken="none"
+review/merge   OneOutcome      Broken="noLookup"
+review/merge   OneOutcome      Broken="noRecheck"
+review/merge   MergeCurrent    Broken="noRecheck"
+review/merge   MergeCurrent    Broken="targetOnly"
+review/merge   MergeCurrent    Broken="tipsOnly"
+review/merge   ReceiptMatches  Broken="noReceipt"
+review/merge   AnswerKept      Broken="ownReceipt"
+review/merge   RefsAtomic      Broken="noTargetMove"
+review/merge   RefsAtomic      Broken="sourceMoves"
+review/merge   RefsAtomic      Broken="cancelMoves"
+review/merge   RefusalKept     Broken="refsFirst"
+review/cancel  OneOutcome      Broken="noCancelReplay"
+review/cancel  RefusalKept     Broken="noAnswerEnds"

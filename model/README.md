@@ -134,3 +134,50 @@ It leaves out:
 The ADR keeps that check as a second safeguard, and no variant covers it.
 
 Run `just model review/nodes review/two-gcs review/enable` for the three configurations.
+
+## Merges and cancellations
+
+[Review.tla](review/Review.tla) also models the race of one merge with its cancellation ([ADR 0087](../docs/adr/0087-review-storage.md#operations), [Spec 5, section 3.6](../docs/spec/05-wal.md#36-merge-cancellations)).
+Every request has the same operation ID and binding, and a retry by the forge is another request.
+A request reads the manifest, looks for a receipt, checks the branches of a merge and sends one CAS, and starts over on a newer manifest if the CAS lost.
+It can end without an answer at any point after its first read, and the store can still apply its CAS after that.
+Pushes move the source, the target or another branch, also away and back.
+
+The model checks six properties:
+
+- `OneOutcome` says that the merge commits or is cancelled, at most once.
+- `ReceiptMatches` says that the receipt is that of the committed entry.
+- `AnswerKept` says that every receipt that the forge got names the committed entry, by outcome, request and attempt, so all requests get the same one, and that no merge commits after a cancelled receipt.
+- `RefusalKept` says that a merge refused because a branch moved has not committed and never will.
+- `MergeCurrent` says that a merge commits only if neither branch has moved since the version was registered.
+- `RefsAtomic` says that the CAS that commits a merge moves the target to the reviewed head and leaves the source, and that the one that commits a cancellation leaves both.
+
+| Configuration | Bounds |
+|---|---|
+| `review/merge` | 2 merge requests, 1 cancellation and 2 pushes, with 1 retry each on a newer manifest |
+| `review/cancel` | 1 merge request, 2 cancellations and 1 push, with 1 retry each on a newer manifest |
+
+`review/cancel` covers a cancellation that the forge sends again after a lost reply.
+`broken.txt` has a variant for each rule, and two that show that a merge and a cancellation can commit.
+Three variants can fail only through the race they are for:
+
+- `tipsOnly` needs two pushes that move a branch away and back, because a push never moves a branch to where it already is.
+- `noAnswerEnds` needs the CAS of the only merge request to land after that request ended.
+- `noCancelReplay` needs a second cancellation after the first one committed.
+
+Run `just model review/merge review/cancel` for the two configurations.
+
+The merge follows ADR 0087, because Spec 5 doesn't specify its commit yet.
+`just conformance` covers neither requests nor receipts, so nothing compares the Go code with this part.
+
+It leaves out:
+
+- GC and compaction during a merge, and the review nodes that a receipt changes.
+- Approvals, withdrawals, the ref policy, required checks and account suspension, which a merge also has to check on each manifest.
+- Reuse of an operation ID with another binding, and other operations.
+  Another merge into the target counts as a push that moves it.
+- Markers, restores, a gap in `through_seq` and credentials.
+- The size cap as a rule.
+  A refusal for size is a request that ends without an answer.
+- The forge's own state.
+  The model doesn't show that a pending merge ever gets a receipt.
