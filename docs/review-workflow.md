@@ -53,12 +53,12 @@ These items can proceed at the same time.
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
 | Review storage | R1 | S9 | Policy, in `internal/manifest` and `internal/wal` |
-| Review messages | S14, B1 | B3 and B4 after B1, B5 after S14 and B1 | Policy, in `wal.proto` |
-| Ref policy | None until R1 or S14 | P3 after R1, C3 after S14 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
+| Review messages | B1 | B3, B4 and B5 after B1 | Policy, in `wal.proto` |
+| Ref policy | C3 | P3 after R1 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
 
 B9 can start when the server API of D1 is merged, before D1 is checked.
-C3 waits for S14.
+R2 can start too, and has to finish before release N+1.
 Release M (R8) waits for C3, and C2 and C5 wait for release M.
 
 Release N (R1) joins the first three lanes.
@@ -248,10 +248,12 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
     - Other items own the rest of ADR 0086: reconciliation after a restore (D7), the cases that need a merge (S14) and the changed forge database (B4).
     - No route reads the latest withdrawal, so a reviewer whose approval an admin withdrew withdraws again and names the `seq` of that receipt in their next approval.
       A route that reads it needs an ADR on who may.
-- [ ] **S14. Merge, cancel, get and list.** One CAS moves the target ref and commits the receipt.
+- [x] **S14. Merge, cancel, get and list.** One CAS moves the target ref and commits the receipt.
   ADRs [0076], [0086], [0087] and [0093].
-    - Needs S13 and P2.
-    - Built so far: `EvaluateMerge` in `internal/reviewindex` decides from the index which approvals can count for a merge, and returns the accounts that the caller has to check (`TestEvaluateMerge`, `TestEvaluateMergeIssueTime`, `TestEvaluateMergeRefused`, `TestEvaluateMergeLimits`, `TestApprovalLimitStopsReads`, `TestEvaluateMergeReads` and `TestEvaluateMergeDamaged`).
+    - Evidence: PRs 1031 to 1035, 1037 to 1039 and 1041, the pull request from branch `feat/merge-receipts`, and the account and manifest cap tests in this pull request.
+      The tests use fixtures for the review state and the policy, because nothing can enable review before S9 or set a policy before P3.
+
+      `EvaluateMerge` in `internal/reviewindex` decides from the index which approvals can count for a merge, and returns the accounts that the caller has to check (`TestEvaluateMerge`, `TestEvaluateMergeIssueTime`, `TestEvaluateMergeRefused`, `TestEvaluateMergeLimits`, `TestApprovalLimitStopsReads`, `TestEvaluateMergeReads` and `TestEvaluateMergeDamaged`).
       `CountApprovals` in `internal/accounts` checks those accounts against one verified directory snapshot (`TestCountApprovals`, `TestCountApprovalsLimits`, `TestCountApprovalsExpiry`, `TestCountApprovalsFailedRead` and `TestCountApprovalsRefusedArchive`).
 
       `CancelMerge` in `internal/wal` commits a cancellation and its receipt with one CAS, and answers a retry, or the cancellation of a merge that committed first, from the receipt (`TestCancelMerge`, `TestCancelMergeReplay`, `TestCancelMergeRefused` and `TestCancelMergeLostCAS`).
@@ -266,7 +268,11 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
         - Rules and approvals: `TestMerge` and `TestMergeRefused`, and `TestCheckMerge` in `internal/admission/policy`.
         - Copies of the request: `TestMergeCopiesBinding`, `TestMergeCopiesUpdate` and `TestOversizedBinding`.
         - Replays: `TestMergeReplay` and `TestCancelMerge`.
+        - Reviewer accounts and credentials: `TestMergeCountsAccounts` merges against a stored account directory.
+          It refuses the approval of a suspended reviewer, also after reactivation, and a merge if the opener or an introducer has no account or the directory can't be read.
+          `TestMergeKeepsApproval` still counts an approval after the reviewer's token expired or was revoked, or after they lost `Write` or changed their email and profile.
         - Races: `TestMergeLostCAS` and `TestMergeCountsAgain`.
+        - Manifest cap after a lost CAS: `TestMergeManifestCapLostCAS` refuses a merge and a cancellation if the winning write filled the manifest, and commits them if it made room.
         - Credentials: `TestMergeReauthorized` and `TestCancelMergeRefused`.
         - Time limits and lost replies: `TestMergeDeadline`, `TestMergeCommitsAfterPreparation` and `TestMergeUnknownOutcome`.
       `just model review/merge review/cancel` checks the target update and receipt when a merge races its cancellation ([model bounds](../model/README.md)).
@@ -284,10 +290,9 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
         - Client isolation, also under the same operation ID, pages and reads after a restore, with and without a gap: `TestMergeReceipts` in `internal/transport/storageapi`.
         - Credentials and the challenge of [ADR 0108](adr/0108-merge-receipt-credentials.md): `TestMergeReceiptsPermissions` and `TestMergeReceiptsLookupFails` there, and `TestForgeClientRegistration` in `cmd/margit-store`.
         - Malformed requests, unreadable indexes, the time limit and leaks: `TestMergeReceiptsRequest`, `TestMergeReceiptsUnavailable` and `FuzzReceiptRequest`.
-    - Left: the merge tests for changes to reviewer accounts and credentials, and the manifest cap after a lost CAS.
-      B5 covers the forge client's response to a 401 under [ADR 0108](adr/0108-merge-receipt-credentials.md).
-    - Done when a merge passes `Admit` and the ref policy on every attempt, merge and cancel can't both win, and the merge tests of ADRs 0076, 0086, 0087 and 0093 pass in storage.
-      Other items own the merge tests for required checks (C3), for the forge's reservation (B5), and for restores and policy changes through PUT (R3).
+
+      `just e2e` runs `TestCrash` in `cmd/margit-store`.
+    - Other items own the merge tests for required checks (C3), for the forge's reservation and its client (B5), and for restores and policy changes through PUT (R3).
       Until C3, a merge into a branch with required checks is refused.
 - [x] **S15. Session registration.** `/-/sessions/register-pull-request` and `/-/sessions/register-version`.
   [#53], ADR [0090].
@@ -414,7 +419,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       margit has no client of the Forge API yet, so D10 owns the ADR's tests of what a client does.
       D1 owns the tests for assignments, and B5 those for merges.
 - [ ] **B5. Merge reservation and recovery.** `merge_operations`, the state `merging`, the merge route of the Forge API and recovery on every pod.
-  [#50], [#51], ADRs [0076], [0078], [0092] and [0099].
+  [#50], [#51], ADRs [0076], [0078], [0092], [0099], [0107](adr/0107-merge-manifest-cap.md) and [0108](adr/0108-merge-receipt-credentials.md).
     - Needs B1, B10 and S14.
     - Gate: no production build serves the merge route of the Forge API without the [intent value and the registration check of ADR 0099](adr/0099-forge-writes-after-restore.md#merge).
     - Done when close, refresh and merge can't both win, and recovery finishes from the row alone after the forge stops at any step.
@@ -422,6 +427,9 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       The merge tests of ADR 0099 pass, so a stale value or a refused registration check creates no reservation and records no key.
       A stale value also leaves an existing reservation and its key unchanged.
       A retry with a fresh value and that key skips the registration check and creates no second reservation, and recovery needs no value.
+      The forge's client gets and lists receipts with only its forge credential, and after a 401 it sends no request with an `Authorization` header (ADR 0108).
+      The forge checks a person's access before it shows them a value from a receipt.
+      If storage refuses a merge and its cancellation at the manifest cap, the pull request stays `merging`, also after a restart, until one matching receipt ends the operation (ADR 0107).
 - [ ] **B6. Browser merge.** Tickets, storage's confirmation page and the merge form.
   [#51], [#53], ADR [0092].
     - Needs B4 and B5.

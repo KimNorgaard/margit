@@ -1,6 +1,7 @@
 package decide_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"runtime"
@@ -32,6 +33,7 @@ import (
 const (
 	client    = "forge-1"
 	requestID = "01ARYZ6S41TSV4RRFFQ69G5FR1"
+	fillRef   = "refs/heads/fill"
 	committed = margitv1.ReviewOutcome_REVIEW_OUTCOME_COMMITTED
 	canceled  = margitv1.ReviewOutcome_REVIEW_OUTCOME_CANCELLED //nolint:misspell // the spelling of ADR 0087
 )
@@ -41,21 +43,27 @@ const (
 func newMergeEnv(t *testing.T) *env {
 	t.Helper()
 	e := newEnv(t)
-	_, err := e.w.RegisterPullRequest(t.Context(), alice, repoID, e.snapshot(), &margitv1.RegisterPullRequest{
+	e.openSide(alice)
+	return e
+}
+
+// openSide registers the second pull request, from dev to side, for opener.
+func (e *env) openSide(opener wal.Actor) {
+	e.t.Helper()
+	_, err := e.w.RegisterPullRequest(e.t.Context(), opener, repoID, e.snapshot(), &margitv1.RegisterPullRequest{
 		PullRequestId: pr2,
 		PullRequest: &margitv1.ReviewPullRequest{
-			OpenerAccountId: alice.AccountID, OpenerSubject: alice.Subject,
+			OpenerAccountId: opener.AccountID, OpenerSubject: opener.Subject,
 			SourceRef: []byte(devRef), TargetRef: []byte(sideRef), FirstVersionId: v2,
 		},
 		FirstVersion: &margitv1.ReviewVersion{
-			AuthorAccountId: alice.AccountID, AuthorSubject: alice.Subject,
+			AuthorAccountId: opener.AccountID, AuthorSubject: opener.Subject,
 			SourceOid: e.source, TargetOid: e.base, MergeBase: e.base,
 		},
 	}, nil)
 	if err != nil {
-		t.Fatal(err)
+		e.t.Fatal(err)
 	}
-	return e
 }
 
 // binding is alice's merge of the second pull request, changed by edit.
@@ -134,6 +142,14 @@ func (e *env) side() string {
 		}
 	}
 	return ""
+}
+
+// sideAfter returns where side must be after outcome, if nothing else moved it.
+func (e *env) sideAfter(outcome margitv1.ReviewOutcome) string {
+	if outcome == committed {
+		return e.source
+	}
+	return e.base
 }
 
 // last returns the newest entry.
@@ -382,8 +398,12 @@ func TestMergeLostCAS(t *testing.T) {
 			if seq := e.snapshot().Manifest.GetSeq(); won == 0 || seq != won+tc.commits {
 				t.Errorf("seq %d, want %d after the rival's %d", seq, won+tc.commits, won)
 			}
-			if merged := e.side() == e.source; merged != (tc.outcome == committed) {
-				t.Errorf("merged %v with outcome %v", merged, tc.outcome)
+			want := e.sideAfter(tc.outcome)
+			if name == "target moved" {
+				want = e.target
+			}
+			if got := e.side(); got != want {
+				t.Errorf("side at %q with outcome %v, want %s", got, tc.outcome, want)
 			}
 		})
 	}
@@ -414,6 +434,85 @@ func TestMergeCountsAgain(t *testing.T) {
 	}
 	if got, err := e.merge(m); !errors.Is(err, admission.ErrDenied) || calls != 2 || e.side() != e.base {
 		t.Errorf("Merge = %v, %v after %d counts, want a denial after 2", got, err, calls)
+	}
+}
+
+// fill pushes a branch with a long name, which leaves about free bytes under the cap.
+func (e *env) fill(free int) {
+	e.t.Helper()
+	snap := e.snapshot()
+	m := proto.CloneOf(snap.Manifest)
+
+	// The push adds an entry like the last one.
+	m.Entries = append(m.Entries, m.GetEntries()[len(m.GetEntries())-1])
+	ref := &margitv1.Ref{Name: []byte(fillRef), Oid: e.base}
+	m.Refs = append(m.Refs, ref)
+	ref.Name = append(ref.Name, bytes.Repeat([]byte("f"), wal.MaxManifestSize-free-manifest.Size(m))...)
+	review := wal.Review{Introduced: func(context.Context, *margitv1.Manifest, []*margitv1.RefUpdate) ([]wal.IntroducedCommit, error) {
+		return nil, nil
+	}}
+	if _, err := e.w.PushReview(e.t.Context(), wal.Actor{}, repoID, snap, []*margitv1.RefUpdate{{Ref: ref.GetName(), NewOid: e.base}}, nil, nil, review); err != nil {
+		e.t.Fatal(err)
+	}
+	if got := wal.MaxManifestSize - manifest.Size(e.snapshot().Manifest); got < free-10 || got > free+10 {
+		e.t.Fatalf("%d bytes free, want about %d", got, free)
+	}
+}
+
+// makeRoom deletes the branch that fill pushed.
+func (e *env) makeRoom() {
+	e.t.Helper()
+	for _, r := range e.snapshot().Manifest.GetRefs() {
+		if bytes.HasPrefix(r.GetName(), []byte(fillRef)) {
+			e.move(wal.Actor{}, nil, string(r.GetName()), r.GetOid(), "")
+			return
+		}
+	}
+	e.t.Fatal("no branch to delete")
+}
+
+// The retry after a lost CAS measures the manifest that won. A merge or a cancellation
+// adds about 140 bytes to it.
+func TestMergeManifestCapLostCAS(t *testing.T) {
+	for op, tc := range map[string]struct {
+		send    func(*env, decide.Decider) (wal.ReviewReceipt, error)
+		outcome margitv1.ReviewOutcome
+	}{
+		"merge":  {func(e *env, d decide.Decider) (wal.ReviewReceipt, error) { return e.merge(merger(d)) }, committed},
+		"cancel": {(*env).cancel, canceled},
+	} {
+		t.Run(op+", filled", func(t *testing.T) {
+			e := newMergeEnv(t)
+			cas, won := 0, uint64(0)
+			got, err := tc.send(e, e.pod(func() {
+				if cas++; cas == 1 {
+					e.fill(50)
+					won = e.snapshot().Manifest.GetSeq()
+				}
+			}))
+			if !errors.Is(err, wal.ErrManifestTooLarge) || errors.Is(err, wal.ErrConflict) || got.Operation != nil || cas != 1 {
+				t.Errorf("got %v, %v after %d CASes, want ErrManifestTooLarge after one", got, err, cas)
+			}
+			if seq := e.snapshot().Manifest.GetSeq(); seq != won || e.side() != e.base {
+				t.Errorf("seq %d with side at %s, want only the rival's %d", seq, e.side(), won)
+			}
+		})
+		t.Run(op+", room made", func(t *testing.T) {
+			e := newMergeEnv(t)
+			e.fill(200)
+			cas := 0
+			got, err := tc.send(e, e.pod(func() {
+				if cas++; cas == 1 {
+					e.makeRoom()
+				}
+			}))
+			if err != nil || got.Operation.GetOutcome() != tc.outcome || cas != 2 {
+				t.Errorf("got %v, %v after %d CASes, want outcome %v after 2", got, err, cas, tc.outcome)
+			}
+			if side, want := e.side(), e.sideAfter(tc.outcome); side != want {
+				t.Errorf("side at %q with outcome %v, want %s", side, tc.outcome, want)
+			}
+		})
 	}
 }
 
