@@ -647,6 +647,9 @@ The answer to a merge can say `cancelled`, and the answer to a cancellation can 
 - A client MUST take the result from `outcome` and not from the status, because both results are 200.
 - A client MUST NOT treat a merge as ended until it has a receipt with the same binding.
   A refusal proves only that this request recorded nothing, and an earlier send of the merge can still commit ([ADR 0107](../adr/0107-merge-manifest-cap.md#refusal-and-retries)).
+- A client MUST NOT take any answer except a 409 with a code in the table as proof that its merge recorded nothing.
+  A proxy can replace the answer to a merge that committed, as for a registration (section 4.5.1).
+- A client MUST NOT send the credentials of a merge or a cancellation over plain HTTP or follow a redirect from these routes.
 
 Merging in the browser is not specified yet.
 

@@ -716,8 +716,9 @@ The Storage API has a route for each, `getMerge` and `listMerges` in `internal/t
   A missing receipt is 404 with the code `receipt_not_found`, a repository without a review index is 409, and an index that can't be read is 500.
 - The forge compares the binding and its marker with its own operation.
 
-`pkg/client` has a method for each of the two routes and one for the cancellation.
+`pkg/client` has a method for each of the two routes, one for the cancellation and one for the merge itself.
 In the forge only `pulls.RecoverMerge` calls them, and only the get and the cancellation ([Forge pull requests](#forge-pull-requests)).
+Nothing calls `SubmitMerge` yet.
 
 - `GetMergeReceipt` takes the whole binding that the caller recorded before it sent the merge, and returns a receipt only if storage holds every value of it.
   Another binding under the same operation ID is `ErrReceiptMismatch`.
@@ -732,22 +733,33 @@ In the forge only `pulls.RecoverMerge` calls them, and only the get and the canc
   After a restore, storage refuses every cancellation, but `GetMergeReceipt` still finds a receipt that storage holds.
   The client doesn't know the deadline and doesn't look for a receipt first.
   Its caller must do both, because a cancellation can't be undone ([ADR 0092](adr/0092-browser-merge.md#recovery)).
+- `SubmitMerge` sends the whole binding once, with the forge credential and the token of the person in the binding, and compares the receipt in the same way.
+  The receipt can be that of a cancellation.
+  Only a 409 with a code of the route proves that this request recorded nothing.
+  Every other answer, a lost reply and a receipt that doesn't match are `ErrOutcomeUnknown`, as for a registration.
+  The operation stays pending after every error, because another request for it can still commit.
+  It refuses a malformed access token, and a name that storage never accepts, before it sends anything.
 - The client checks the form of a request digest and doesn't compute it.
   The forge computes it before it reserves the merge, and storage computes it again ([ADR 0100](adr/0100-review-request-digest.md#who-computes-it)).
-- All three refuse an answer with a malformed value, or with a receipt of another repository or forge client.
+- All of them refuse an answer with a malformed value, or with a receipt of another repository or forge client.
   They also refuse a committed receipt that isn't a fast-forward, or whose source and target are the same commit, but accept a cancelled one.
-- None of them reads the client's token or sends an `Authorization` header or a cookie, also after a 401.
-  The forge credential goes only to an `https` origin and never to a redirect.
+- Only `SubmitMerge` reads the client's token and sends an `Authorization` header.
+  The others don't, also after a 401, and none of them sends a cookie.
+  The credentials go only to an `https` origin and never to a redirect.
 - These rules hold only if the HTTP transport is trusted, because a custom `http.RoundTripper` sees the credentials and can change the request after `pkg/client` built it.
   It must not add credentials or cookies, follow a redirect, bypass HTTPS or certificate checks, or log credentials, and `client.New` states this for every method.
   The transport of an `oauth2` client breaks the first rule.
   A custom transport must not log or export the operation ID in a receipt URL either ([Spec 13](spec/13-storage-api.md#471-reading-receipts)).
   That ID is the last path segment of a lookup, and the cursor in the query and the `Link` header of a list.
-  Custom root CAs are supported, and so are wrappers for metrics or tracing that redact these values.
+- A custom transport must not retry the POST of a merge, a cancellation, a registration or an account change either.
+  The client sees only the last answer.
+  If the first request gets a 503 with `outcome_unknown` and a retry gets a 409 with `merge_refused`, for example from a pod with another marker, `SubmitMerge` reports a refusal although the first request can still commit.
+  The client clears `GetBody` on these requests, which keeps Go's own transport from sending the body again, but it can't stop a wrapper that buffers the body.
+- Custom root CAs are supported, and so are wrappers for metrics or tracing that redact these values.
   `cmd/margit-forge` passes no HTTP client to `client.New`, so it uses Go's default transport, which adds no credentials to these requests.
-- Neither retries, and what a missing receipt means is left to the caller.
+- None of them retries, and what a missing receipt means is left to the caller.
   Go's HTTP transport can still send the GET again if a reused connection closes before the answer, which is safe because the routes only read.
-- No error holds text from the response or the transport, or a value of the binding.
+- No error holds text from the response, the transport or the token source, or a value of the binding.
   It has no request ID either, because a proxy can put such a value there.
 
 `internal/usecases/decide` approves a version and withdraws an approval for an authenticated person ([Spec 5](spec/05-wal.md#351-who-may-decide)).

@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -22,13 +23,15 @@ import (
 // failed, because an earlier request can still commit.
 const CodeReceiptNotFound = "receipt_not_found"
 
-// Codes of an *Error from CancelMerge, with CodeManifestTooLarge and
-// CodeOutcomeUnknown. None of them ends the merge.
+// Codes of an *Error from SubmitMerge and CancelMerge, with CodeManifestTooLarge and
+// CodeOutcomeUnknown. SubmitMerge also has CodeInvalidForgeClient. None of them ends
+// the merge.
 const (
-	// CodeMergeRefused means that storage takes no cancellation with the binding's
-	// marker or repository ID, even if it holds a receipt of the merge. After a
-	// restore that never changes, but GetMergeReceipt still works, and a matching
-	// receipt settles the merge. Without one, only an operator can settle it.
+	// CodeMergeRefused means that storage takes no request with the binding's marker or
+	// repository ID, even if it holds a receipt of the merge. After a restore that never
+	// changes, but GetMergeReceipt still works, and a matching receipt settles the
+	// merge. Without one, only an operator can settle it. From SubmitMerge it can also
+	// mean that admission, the ref policy or another rule refused the merge.
 	CodeMergeRefused = "merge_refused"
 
 	// CodeOperationReused means that storage has a receipt of another merge under the
@@ -40,8 +43,8 @@ const (
 )
 
 var (
-	// ErrReceiptRequest reports a binding, a repository ID, a credential or a server
-	// URL that the receipt methods refuse before they send anything.
+	// ErrReceiptRequest reports a binding, a repository ID, a credential, a token or a
+	// server URL that the merge and receipt methods refuse before they send anything.
 	ErrReceiptRequest = errors.New("client: invalid merge receipt request")
 
 	// ErrReceiptMismatch reports that storage holds a receipt for the operation ID
@@ -52,8 +55,8 @@ var (
 	errReceiptResponse = errors.New("client: malformed merge receipt response")
 )
 
-// getReceiptStatus and cancelStatus are registrationStatus for GetMergeReceipt and
-// CancelMerge. The list has no codes.
+// getReceiptStatus, cancelStatus and submitStatus are registrationStatus for
+// GetMergeReceipt, CancelMerge and SubmitMerge. The list has no codes.
 var (
 	getReceiptStatus = map[string]int{CodeReceiptNotFound: http.StatusNotFound}
 	cancelStatus     = map[string]int{
@@ -62,6 +65,14 @@ var (
 		CodeMergeConflict:    http.StatusConflict,
 		CodeManifestTooLarge: http.StatusConflict,
 		CodeOutcomeUnknown:   http.StatusServiceUnavailable,
+	}
+	submitStatus = map[string]int{
+		CodeInvalidForgeClient: http.StatusForbidden,
+		CodeMergeRefused:       http.StatusConflict,
+		CodeOperationReused:    http.StatusConflict,
+		CodeMergeConflict:      http.StatusConflict,
+		CodeManifestTooLarge:   http.StatusConflict,
+		CodeOutcomeUnknown:     http.StatusServiceUnavailable,
 	}
 )
 
@@ -143,6 +154,67 @@ func (c *Client) CancelMerge(ctx context.Context, org, repo, credential string, 
 		return nil, err
 	}
 	return matchReceipt(b, &want)
+}
+
+// SubmitMerge asks storage to commit the merge that want names, and returns the receipt
+// that storage then holds. That is the receipt of a cancellation if one came first, so
+// the caller takes the result from Outcome.
+//
+// want and credential are as for GetMergeReceipt, and the caller stores want before it
+// calls this. The client's token is that of the person in want, and storage refuses the
+// merge if it is someone else's. Both credentials go only to an https server and never
+// to a redirect, and no cookie goes with them.
+//
+// Only a receipt ends the merge, so the caller keeps it pending after every error. An
+// error without ErrOutcomeUnknown means that this request recorded nothing. It is an
+// *Error with one of the codes for a 409, or nothing was sent. Another request for the
+// same operation may still have committed or can still commit. Every other answer, and
+// a lost one, is ErrOutcomeUnknown, also a 401, a 403 or a 409 without a known code,
+// because a proxy can send it after storage has committed. With ErrReceiptMismatch,
+// storage holds another merge under the operation ID.
+//
+// The client sends the request once and sets no deadline of its own. An error proves
+// that nothing was recorded only with an HTTP transport that keeps the rules of New,
+// because one that retries can hide an unknown outcome behind a refusal. Calling
+// SubmitMerge again with the same binding is safe. As for GetMergeReceipt, the errors hold no text from the response,
+// the transport or the token source and no value of a binding, and an *Error has no
+// RequestID.
+func (c *Client) SubmitMerge(ctx context.Context, org, repo, credential string, want storageapiv1.MergeBinding) (*storageapiv1.MergeReceipt, error) {
+	one, err := c.forBinding(credential, &want)
+	if err != nil {
+		return nil, err
+	}
+
+	// Storage's answer to a name that it never accepts would leave the merge pending.
+	path, err := registrationPath(org, repo, "/review/merges")
+	if err != nil {
+		return nil, err
+	}
+
+	// The token source can change the caller's slices.
+	want.SourceRefRaw, want.TargetRefRaw = bytes.Clone(want.SourceRefRaw), bytes.Clone(want.TargetRefRaw)
+	tok, err := c.readToken(ctx, ErrReceiptRequest)
+	if err != nil {
+		return nil, err
+	}
+	if !decodableToken(tok) {
+		return nil, fmt.Errorf("%w: missing or malformed access token", ErrReceiptRequest)
+	}
+	one.token = func(context.Context) (string, error) { return tok, nil }
+
+	_, b, err := one.readReceipts(ctx, http.MethodPost, path, want, submitStatus)
+	if err != nil {
+		// A code comes only with its own status, and every 409 code is a refusal.
+		if e, ok := errors.AsType[*Error](err); ok && e.Code != "" && e.StatusCode == http.StatusConflict {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
+	}
+	got, err := matchReceipt(b, &want)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
+	}
+	return got, nil
 }
 
 // forBinding is forReceipts for a request about the merge that want names.
@@ -251,7 +323,7 @@ func (c *Client) forReceipts(credential string) (one *Client, clientID string, e
 	hc := *c.hc
 	hc.Jar = nil
 
-	// This drops the Location header and sends a cancellation only once. A GET has no
+	// This drops the Location header and sends a merge or a cancellation only once. A GET has no
 	// body, so http.Transport can still send it again if a reused connection closes
 	// before the answer.
 	hc.Transport = singleSend{hc.Transport}
