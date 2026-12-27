@@ -1065,6 +1065,8 @@ Version 7 adds `reviewer_listings` and `reviewer_assignments` ([ADR 0084](adr/00
 Version 8 adds `listing_operation`, `listing_expires_at` and `listing_subject` to `idempotency_keys`, for [reviewer listings](#forge-reviewer-listings).
 Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_subject` to `idempotency_keys`, for [reviewer assignments](#forge-reviewer-assignments).
 Version 10 adds `description`, `description_revision` and `description_edited_at` to `pull_requests` ([ADR 0105](adr/0105-pull-request-description.md)).
+Version 11 adds `pull_request_registrations`, and `registration_pull_request_id` and `registration_version_id` to `idempotency_keys`, for [registration in storage](adr/0090-browser-review-actions.md#registration-and-retries).
+No code uses them yet.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -1072,9 +1074,10 @@ Version 10 adds `description`, `description_revision` and `description_edited_at
 | `pull_requests` | `repository_id`, `id` | Opener's account ID and subject, `title`, `state`, `current_version_id`, `created_at`, closer's account ID and subject, `description`, `description_revision`, `description_edited_at` |
 | `pull_request_versions` | `repository_id`, `pull_request_id`, `id` | Author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `created_at` |
 | `pull_request_comments` | `repository_id`, `pull_request_id`, `version_id`, `id` | Author's account ID and subject, `body`, `created_at`, `parent_id` |
-| `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id`, `listing_operation`, `listing_expires_at`, `listing_subject`, `assignment_operation`, `assignment_account_id`, `assignment_subject` |
+| `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id`, `listing_operation`, `listing_expires_at`, `listing_subject`, `assignment_operation`, `assignment_account_id`, `assignment_subject`, `registration_pull_request_id`, `registration_version_id` |
 | `reviewer_listings` | `repository_id`, `account_id` | `acting_subject`, `expires_at` |
 | `reviewer_assignments` | `repository_id`, `pull_request_id`, `account_id` | Assigner's account ID and subject, `created_at` |
+| `pull_request_registrations` | `repository_id`, `pull_request_id`, `version_id` | `expected_version_id`, `marker`, author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `state`, `unresolved_sends`, `created_at` |
 
 - Foreign keys include the repository ID and the pull request ID, so a version can't belong to a pull request of another repository, and the current version can't be one of another pull request.
   A comment belongs to one version in the same way.
@@ -1096,13 +1099,17 @@ Version 10 adds `description`, `description_revision` and `description_edited_at
 - Refs are stored as bytes, because Git's names need not be UTF-8.
   The table requires two different names under `refs/heads/`, and the code that writes a version must refuse NUL in them.
   Git's other rules aren't checked again, because storage must have found both branches in the comparison.
-- Only versions hold the refs.
+- The refs of a pull request are those of its current version, and `pull_requests` has no copy.
   The code that adds a version must copy them from the current one, because a pull request can't be retargeted.
+- A registration also holds both refs, but they are only what the forge sends to storage, and say nothing about the pull request until publication.
+  When opening, publication copies them to the first version.
+  For a refresh, code must copy them from the expected version when it inserts the registration.
+  The statement that publishes a refresh must also require that they equal those of the expected version, because no constraint compares them.
 - OIDs are non-zero SHA-1 in lowercase hex, as in the manifest.
 - One table holds the idempotency keys of all operations, because a key is unique per repository and account, whichever operation used it.
   A key is 1 to 255 visible ASCII characters.
-  Its row holds the SHA-384 digest of the request and its result.
-  If `listing_operation` and `assignment_operation` are null, the row names a comment if `comment_id` is set, and otherwise the version that was opened, added or closed, or that was current when the description was edited.
+  Its row holds the SHA-384 digest of the request and, except for a registration, its result.
+  If `listing_operation`, `assignment_operation` and the registration columns are null, the row names a comment if `comment_id` is set, and otherwise the version that was opened, added or closed, or that was current when the description was edited.
 - A key with `listing_operation` belongs to a reviewer listing and names no pull request, version or comment.
   The operation is `list`, with the finite expiry it gave in `listing_expires_at`, or `withdraw`, without one.
   `listing_subject` is the login that acted ([ADR 0077](adr/0077-storage-accounts.md#account-and-subject)), and both operations require it.
@@ -1114,7 +1121,23 @@ Version 10 adds `description`, `description_revision` and `description_edited_at
     - `assignment_account_id` is the reviewer, with a foreign key to `profiles`.
     - `assignment_subject` is the login that acted, and `account_id` is its account.
       The key keeps both after a removal, which deletes the row in `reviewer_assignments`.
-- A check refuses a key that mixes the columns of two kinds of operation, and requires a pull request and a version on every key of neither a listing nor an assignment.
+- A registration holds the values that every send to storage repeats, and is a table of its own so that a pending pull request or version isn't in the tables that the API reads.
+  `expected_version_id` is the version that a refresh replaces, and null when opening.
+  The table holds no title or description, because storage doesn't get them.
+  The digest in the key covers both, and the request that publishes brings them.
+- `state` of a registration is `pending`, `published`, `superseded` or `refused`.
+  A `superseded` one is in storage, but a close or another refresh came before its publication.
+  Only a version with a `published` registration is registered, so every version from before version 11 is unregistered.
+- `unresolved_sends` counts the sends not proven to have registered nothing ([ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome)).
+  A check requires 0 for `refused`, so a refusal can't end an attempt while a send is unresolved, and no send can start after it.
+  Code must add a send only while the state is `pending`, and record each result once, because the count can't tell two sends apart.
+- A key with the registration columns belongs to a registration by the same account, and a registration has at most one key.
+  The key never changes, and its `pull_request_id` and `version_id` stay null.
+  Its result is the registered pull request and version once the state is `published`, and until then it has none.
+  A check refuses any value in those two columns, even the registered IDs, because a copy could disagree with the registration.
+  Code must insert the registration and its key in one transaction, because the table accepts a registration without a key.
+  The key of a description edit has no registration columns, also when the version that it names is registered.
+- A check refuses a key that mixes the columns of two kinds of operation, and requires a pull request and a version on every key of neither a listing, an assignment nor a registration.
 - The tables don't stop an `UPDATE` of a version, a comment or a key.
   The role that writes them must get only `SELECT` and `INSERT` on those tables, and on `idempotency_keys` `SELECT` of only the columns that the code reads.
   On `pull_requests` it needs `UPDATE` of `state`, `current_version_id`, the closer columns and the description columns, and of no other column.

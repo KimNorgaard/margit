@@ -1762,9 +1762,13 @@ Version 9 adds the columns `assignment_operation`, `assignment_account_id` and `
 They are null on every existing key.
 Version 10 adds the columns `description`, `description_revision` and `description_edited_at` to `pull_requests`.
 Existing pull requests get an empty description.
+Version 11 adds the `pull_request_registrations` table, and the columns `registration_pull_request_id` and `registration_version_id` to `idempotency_keys`, for registering pull requests in storage.
+The columns are null on every existing key.
+Nothing writes the table or the columns yet, and they need no new grant.
+Existing pull requests stay unregistered.
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after the migration, before you start the new `serve` pods.
-Also run it if the schema already has version 9 but an earlier build served the API, because older blocks have no grants on the reviewer tables.
+Also run it if the schema already has version 9 or later but an earlier build served the API, because older blocks have no grants on the reviewer tables.
 
 - Earlier instructions granted `SELECT` and `INSERT` on the whole `pull_requests` table, and such a grant also covers columns added later.
   Until you revoke it, the role can insert a pull request that is already closed and name anyone as its closer.
@@ -2095,7 +2099,7 @@ The API needs all of these:
 - [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open, refresh, describe or close a pull request, comment or use the reviewer routes.
 - The same reviewer secret on every storage pod, in the flag of the same name on `margit-store serve`.
   While storage has no secret or another one, every attempt to open, refresh, describe or close a pull request or to comment is 503, and so is every reviewer route.
-- The [forge database](#forge-database) at schema version 10.
+- The [forge database](#forge-database) at schema version 11.
 - These grants besides those for [profiles](#database-role), for a new role and for one from an earlier version.
   Run the block as the owner of the tables, which is the role that ran the migrations:
 

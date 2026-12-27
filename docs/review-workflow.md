@@ -70,7 +70,7 @@ S9 and P3 wait for it, because the release after N is the first that may turn on
   [#715], [#717], [#718], ADRs [0077], [0081], [0083] and [0088].
     - Evidence: PRs 768, 803, 804, 827 and 828.
       `TestAuthenticateAccount`, `TestCaller`, `TestServeAccountsCredentials`, `TestServeAccountsSuspension` and `TestPushRetry`.
-- [x] **F2. Forge database.** Explicit migrations up to schema version 10 hold profiles, pull requests with descriptions, versions, comments, reviewer listings and assignments, and idempotency keys.
+- [x] **F2. Forge database.** Explicit migrations up to schema version 11 hold profiles, pull requests with descriptions, versions, comments, reviewer listings and assignments, registrations, and idempotency keys.
   [#719], [#720], [#721], ADRs [0078], [0082] and [0084].
     - Evidence: PRs 767, 806, 819, 830, 864, 906, 908 and 921.
       `TestBootstrap`, `TestConcurrentMigrators`, `TestPullRequestConstraints`, `TestReplyConstraints`, `TestListingConstraints`, `TestAssignmentConstraints`, `TestListingKeyConstraints` and `TestAssignmentKeyConstraints` in `internal/forge/collabdb`.
@@ -398,6 +398,8 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       The client method is `CompareForRegistration`, and `Compare` never asks for the marker.
       `TestCompareReview`, `TestCompareReviewOptIn` and `TestCompareReviewSnapshot` in `internal/transport/storageapi`, `TestReviewMarker` in `internal/wal`, and `TestCompareForRegistration`, `TestCompareForRegistrationRefusesReview`, `TestCompareForRegistrationLimit` and `FuzzCompareForRegistration` in `pkg/client` cover it.
       The forge doesn't use it yet, and must not take `ErrTooLarge` from this method for a branch that moved.
+    - Built so far: schema version 11 of the forge database, with the table for pending registrations (`TestUpgradeLeavesVersionsUnregistered`, `TestRegistrationConstraints`, `TestRegistrationSends` and `TestRegistrationKeyConstraints` in `internal/forge/collabdb`).
+      Nothing writes it yet.
 - [x] **B2. Close form.** POST `/{org}/{repo}/pulls/{id}/close` behind `-browser-pull-requests`.
   [#51], [#53], ADR [0090].
     - Evidence: the pull request from branch `feat/browser-close`.
