@@ -470,6 +470,12 @@ func TestApproveStale(t *testing.T) {
 	e.move(wal.Actor{}, nil, devRef, e.source, "")
 	e.move(carol, nil, devRef, "", e.source)
 	refuses("source recreated", e.approval(op1, 0))
+
+	e = newEnv(t)
+	d = e.pod(nil)
+	e.move(wal.Actor{}, nil, mainRef, e.target, "")
+	e.move(wal.Actor{}, nil, mainRef, "", e.target)
+	refuses("target recreated", e.approval(op1, 0))
 }
 
 // A restore drops a withdrawal, a branch movement, or the push that introduced the

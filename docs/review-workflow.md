@@ -52,11 +52,10 @@ These items can proceed at the same time.
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
 | Review storage | R1 | S9 | Policy, in `internal/manifest` and `internal/wal` |
-| Review messages | S13, B1 | S14 after S13 | Policy, in `wal.proto` |
+| Review messages | S14, B1 | B3 and B4 after B1, B5 after S14 and B1 | Policy, in `wal.proto` |
 | Ref policy | None until R1 or S14 | P3 after R1, C3 after S14 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
 
-B3 and B4 wait for S13 and B1.
 B9 can start when the server API of D1 is merged, before D1 is checked.
 C3 waits for S14.
 Release M (R8) waits for C3, and C2 and C5 wait for release M.
@@ -182,7 +181,8 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
         - Request digest of [Spec 13](spec/13-storage-api.md#17-review-request-digest): `TestVectors` in `pkg/api/reviewdigest`.
 
       The routes of S12 write `RegisterPullRequest` and `RegisterVersion` entries with their pull request and version records.
-      No server writes the item's other entries and records, sets `Push.merge` or computes the digest until S9, S13 and S14.
+      Those of S13 write `Approve` and `Withdraw` entries with their records, receipts and request digests.
+      No server writes the item's other entries and records or sets `Push.merge` until S9 and S14.
 - [x] **S11. Forge client credential.** `serve -forge-clients-file` and the `Margit-Forge-Client` header, with two digests per client during rotation.
   ADR [0087].
     - Evidence: PR 922.
@@ -210,16 +210,22 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
           Then they look the registration up and send it again, and check that it exists once and matches its signed entry.
 
       `just e2e` runs `TestCrash` in `cmd/margit-store`.
-- [ ] **S13. Approve and withdraw.** Storage API routes that count only independent human accounts.
+- [x] **S13. Approve and withdraw.** Storage API routes that count only independent human accounts.
   ADRs [0086] and [0087].
-    - Needs S12.
-    - Built so far: `CheckEligible` in `internal/reviewindex` decides from the index whether a reviewer may approve a version (`TestCheckEligible`, `TestCheckEligibleCommits`, `TestCheckEligibleLimits` and `TestCheckEligibleDamaged`).
+    - Evidence: PRs 1013, 1021, 1024, 1026 and 1027, plus the tests below.
+      The tests use fixtures for the review state, because nothing can enable review before S9.
+
+      `CheckEligible` in `internal/reviewindex` decides from the index whether a reviewer may approve a version (`TestCheckEligible`, `TestCheckEligibleCommits`, `TestCheckEligibleLimits` and `TestCheckEligibleDamaged`).
       `Approve` and `Withdraw` in `internal/wal` commit the entry, its record and its receipt with one CAS, and answer a retry from the receipt (`TestDecide`, `TestDecideReplay`, `TestDecideRefusedBeforeUpload`, `TestDecideLostCAS`, `TestDecideLostReply`, `TestDecideUnknownOutcome`, `TestDecideReceiptEntry` and `TestWithdrawUnlimited`).
       An approval reads each index node once (`TestApproveReadsOnce`) and stops at the manifest cap of [ADR 0106](adr/0106-approval-manifest-cap.md) (the `approval` cases of `TestRegisterManifestSize` and the other tests in its file, `TestApproveManifestSizeLast`, `TestApproveManifestSizeOverlap` and `TestApproveManifestSizeAfterWithdrawal`).
       `TestDecideLinearizable` and `TestDecideCrash` race both and kill a pod at each upload, against the fake store.
       `internal/usecases/decide` checks who may decide, lists the proposed commits and tries again after a lost CAS.
         - Person and token: `TestDecide`, `TestApproveRefused`, `TestWithdrawRefused`, `TestAccess`, `TestReauthorized` and `TestReplayAuthorized`.
         - Registered values, tips and stale versions: `TestApproveRefused`, `TestApproveStale` and `TestApproveTooManyCommits`.
+        - Introducers: `TestApproveAfterCompetingPushes` races two people who push the same new commit to different branches.
+          Only the one whose CAS wins first is refused as a reviewer of that commit, and the other one can approve it.
+          `TestApproveAfterReintroduction` deletes a branch and has someone else push its commits again, also when the deletion wins the CAS against that push.
+          Both people are refused, and a third one can approve.
         - Races, replays and lost replies: `TestDecide`, `TestLostCAS`, `TestRetries`, `TestRetryWindow` and `TestUnknownOutcome`.
         - Git, time limits and failures: `TestSlot`, `TestPrepareDeadline`, `TestReadsNodesOnce` and `TestUnreadableIndex`.
 
@@ -238,15 +244,9 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
           Every decision is refused on running and restarted pods, also with the old marker after the first push.
 
       `just e2e` runs `TestCrash` in `cmd/margit-store`.
-    - Left: the ADR 0086 test of competing pushers, which is separate from the crash tests.
-      Two people with accounts push the same new commit to different branches at the same time.
-      Only the one whose CAS wins first may be refused as a reviewer of that commit, and the other one may approve it.
-      `TestReviewRecordsPush` has a winner without an account, and `TestAttemptAttributesRetry` has a commit that was pushed again after its branch was deleted.
-      Neither test approves anything.
-
-      No route reads the latest withdrawal, so a reviewer whose approval an admin withdrew withdraws again and names the `seq` of that receipt in their next approval.
+    - Other items own the rest of ADR 0086: reconciliation after a restore (D7), the cases that need a merge (S14) and the changed forge database (B4).
+    - No route reads the latest withdrawal, so a reviewer whose approval an admin withdrew withdraws again and names the `seq` of that receipt in their next approval.
       A route that reads it needs an ADR on who may.
-    - Done when every row and test of ADR 0086 passes, except reconciliation after a restore (D7), the cases that need a merge (S14) and the changed forge database (B4).
 - [ ] **S14. Merge, cancel, get and list.** One CAS moves the target ref and commits the receipt.
   ADRs [0076], [0086], [0087] and [0093].
     - Needs S13 and P2.
@@ -533,12 +533,12 @@ The work below isn't needed for either, except the client tests of ADR [0097] in
 | D2 | Host baseline policy, [#35] | Reviewed changes | Needs its own decision (ADR [0093]) |
 | D3 | Commit status compat API, [#41] | Reviewed changes | Needs C2 and its own decision on the order of reports (ADR [0098]) |
 | D4 | WAL projector, [#49] | Reviewed changes | ADR [0078] is accepted, not built |
-| D5 | Approvals route of the Forge API and line comments, [#50], [#51] | Reviewed changes | ADR [0076] is accepted, not built. The approvals route needs S13 |
-| D6 | Withdrawal in the browser, [#39], [#53] | Reviewed changes | No accepted ADR covers it. S13 provides it through the API |
+| D5 | Approvals route of the Forge API and line comments, [#50], [#51] | Reviewed changes | ADR [0076] is accepted, not built. The approvals route can use the storage routes of S13 |
+| D6 | Withdrawal in the browser, [#39], [#53] | Reviewed changes | No accepted ADR covers it. The Storage API has a route for it (S13) |
 | D7 | Review after a restore, [#39] | Reviewed changes | Refused until a new ADR defines reconciliation (ADR [0087]) |
 | D8 | Rules for tags and commit signatures, [#36], [#37], [#47] | Reviewed changes, Git compatibility | Need their own decisions (ADR [0093]) |
 | D9 | OpenFGA, teams, CODEOWNERS and admission webhooks, [#31], [#32], [#42], [#43] | Relationship-based access and policy | Scoped tokens are enough for the first workflow |
-| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | Needs S13, C2 and the Forge API. Owns the tests of ADRs [0097] and [0099] that need a client, and D1 waits for those of ADR 0097 |
+| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | Needs C2 and the Forge API. Owns the tests of ADRs [0097] and [0099] that need a client, and D1 waits for those of ADR 0097 |
 | D11 | Server-created merge commits, merge queue, reviewer-signed approvals and forks | None | Listed under [Later](features.md#later) |
 
 [#31]: https://github.com/KimNorgaard/margit/issues/31
