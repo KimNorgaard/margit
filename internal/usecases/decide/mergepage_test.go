@@ -55,7 +55,7 @@ func (b *browser) confirmation(mb *margitv1.MergeBinding) decide.BrowserMerge {
 		},
 		Covers: func(id, repo string) bool {
 			b.step("forge")
-			return id == client && repo == repoID
+			return id == client && repo == repoID && !b.uncovered
 		},
 	}
 }

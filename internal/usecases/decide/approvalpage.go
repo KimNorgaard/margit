@@ -58,7 +58,7 @@ func (d Decider) ApprovalPage(ctx context.Context, access BrowserAccess, p authn
 	})
 	_, _, err := d.prepare(ctx, authorize, v.RepositoryID, func(ctx context.Context, snap manifest.Snapshot) ([]string, error) {
 		page.Marker = snap.Manifest.GetReview().GetMarker()
-		got, err := d.registration(ctx, snap, v)
+		got, err := d.registration(ctx, snap, v, d.WAL.ReviewReads())
 		if err != nil {
 			return nil, err
 		}
@@ -107,9 +107,9 @@ func samePerson(by *wal.Actor, check func(context.Context) (wal.Actor, error)) f
 }
 
 // registration returns the registration of v in the index of snap, whose marker must be
-// the pod's.
-func (d Decider) registration(ctx context.Context, snap manifest.Snapshot, v BrowserVersion) (register.Registration, error) {
-	return register.Registrar{WAL: d.WAL}.Get(ctx, v.RepositoryID, snap.Manifest, register.ID{
+// the pod's. reads are the request's.
+func (d Decider) registration(ctx context.Context, snap manifest.Snapshot, v BrowserVersion, reads *wal.ReviewReads) (register.Registration, error) {
+	return register.Registrar{WAL: d.WAL}.GetWithReads(ctx, reads, v.RepositoryID, snap.Manifest, register.ID{
 		RepositoryID: v.RepositoryID, Marker: snap.Manifest.GetReview().GetMarker(), PullRequestID: v.PullRequestID, VersionID: v.VersionID,
 	})
 }

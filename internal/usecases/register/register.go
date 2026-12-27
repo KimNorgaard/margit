@@ -148,10 +148,16 @@ func (r Registrar) Version(ctx context.Context, by Caller, repoID string, id ID,
 // ErrNotRegistered doesn't show that the request failed, because its CAS can still
 // land.
 func (r Registrar) Get(ctx context.Context, repoID string, m *margitv1.Manifest, id ID) (Registration, error) {
+	return r.GetWithReads(ctx, r.WAL.ReviewReads(), repoID, m, id)
+}
+
+// GetWithReads is Get for a caller that commits a review operation on m. reads are those
+// of all its lookups for the request, so that a kept node is not read again.
+func (r Registrar) GetWithReads(ctx context.Context, reads *wal.ReviewReads, repoID string, m *margitv1.Manifest, id ID) (Registration, error) {
 	if err := checkRepository(repoID, id); err != nil {
 		return Registration{}, err
 	}
-	got, err := r.lookUp(ctx, r.WAL.ReviewReads(), repoID, m, id)
+	got, err := r.lookUp(ctx, reads, repoID, m, id)
 	if err != nil {
 		return Registration{}, err
 	}

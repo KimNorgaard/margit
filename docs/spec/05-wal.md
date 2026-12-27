@@ -470,6 +470,7 @@ A person has to be allowed to move the branch, and only the forge knows whether 
 A merge therefore needs both of them, and neither credential stands in for the other ([ADR 0087](../adr/0087-review-storage.md#operations)).
 
 - A writer MUST refuse a merge unless the caller has a human account and may write to the repository, and the forge credential is valid for the repository.
+  A merge confirmed in the browser carries neither a token nor a forge credential, and [Spec 9, Authentication and authorization](09-auth.md), section 8.13, says what stands in for them.
 - Without a receipt, a writer MUST refuse a merge unless push admission and the ref policy allow its ref update ([Spec 9, Authentication and authorization](09-auth.md), sections 9 and 9.2).
 
 The first rule applies to a retry too, so a person who lost access gets no receipt.
@@ -494,7 +495,7 @@ It has limits of its own for that and for the rest (Section 4), which start afte
 An attempt that used most of its 60 seconds can therefore still commit after they are over.
 
 The writer compares both branches with the binding before it runs Git, because the repository may lack the commits of a stale one.
-A merge into a branch without a rule runs no Git at all.
+A merge into a branch without a rule runs no Git at all, unless a person confirmed it in the browser, where Git has to print the patch.
 All attempts share the review nodes they read ([Spec 4, Data formats](04-formats.md), section 3.5.6).
 An account can be suspended without a change to the manifest, so a merge can still commit if that happens after the count.
 
