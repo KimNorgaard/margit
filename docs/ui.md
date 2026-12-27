@@ -11,8 +11,18 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
   Without the sign-in flags it has neither.
 - With [profiles](deployment.md#profiles) on, the header also links a signed-in user to a page with their own handle.
 - After sign-in the user lands on the home page.
-- Every page of a repository except an error page has the same tabs: Files, History, Branches, Tags and, with the pull request API on, Pull requests.
-  They keep the branch, tag or commit of the page, and open the default branch from a pull request page.
+- With the pull request API on, every page of a repository except an error page has two tabs, Files and Pull requests.
+  Files keeps the branch, tag or commit of the page, and opens the default branch from a pull request page.
+  Without that API there are no tabs, because Files would be the only one.
+- Directory, file and history pages link to the pages of branches and tags.
+  Where they have the menu below, they say how many there are, up to "100+".
+- An icon and its tooltip say whether a page shows a branch, a tag or a commit.
+  The word is there too if the name could pass for another kind, such as a branch named `refs/tags/v1`.
+  Each of those two pages links to the other.
+- Directory and file pages have a bar with the last commit that changed them and a link to their history.
+  If that commit can't be read, only the link is there.
+- A commit page links to the files and the history at that commit.
+- An icon always comes with text or a label for screen readers, and is drawn in the templates in one line style.
 - Directory and file pages and the first page of a history have a menu of branches and tags that opens the same page at another one.
   Typing in it filters the names, and Search finds names that aren't in the menu by how they start.
   Without JavaScript, only the filter is missing.

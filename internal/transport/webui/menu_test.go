@@ -79,6 +79,7 @@ func TestRefMenuLarge(t *testing.T) {
 	h := start(t, s)
 	_, body := get(t, h, "/acme/app?ref=refs/heads/zz")
 	menu := menuOf(body)
+	contains(t, body, "</svg> 100&#43; branches</a>", "</svg> 1 tag</a>")
 	contains(t, menu, "This list is incomplete.", `aria-current="true"><bdi>zz</bdi>`)
 	if links := hrefs(menu, "<bdi>"); len(links) != 103 || !strings.HasSuffix(links[0], "main") || !strings.HasSuffix(links[1], "zz") {
 		t.Errorf("%d links, starting with %q", len(links), links[:2])
@@ -106,7 +107,7 @@ func TestRefMenuFailure(t *testing.T) {
 	if w.Code != http.StatusOK || menuOf(body) != "" || strings.Contains(w.Body.String(), "<script") {
 		t.Errorf("status %d:\n%s", w.Code, body)
 	}
-	contains(t, body, "</svg> Branch <bdi>main</bdi>", "<bdi>README.md</bdi>")
+	contains(t, body, "<title>Branch</title>", "</svg> <bdi>main</bdi>", "</svg> Branches</a>", "</svg> Tags</a>", "<bdi>README.md</bdi>")
 }
 
 func TestRefMenuUnborn(t *testing.T) {

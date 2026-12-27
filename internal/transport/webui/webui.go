@@ -48,6 +48,9 @@ const (
 	// git may have to walk the whole history for it.
 	lastCommitsTimeout = 3 * time.Second
 
+	// latestTimeout bounds the call for the last commit of a directory or a file.
+	latestTimeout = 3 * time.Second
+
 	// menuTimeout bounds the calls for the refs of the menu, and menuBytes the
 	// names and links in it, because each link repeats the path of the page.
 	menuTimeout = 3 * time.Second
@@ -211,14 +214,23 @@ type view struct {
 	Repos []storageapiv1.Repository
 
 	// RefKind is "Branch", "Tag", "Commit" or "Ref", and Ref is the name
-	// without the prefix that RefKind stands for.
+	// without the prefix that RefKind stands for. NameKind is set when Ref could
+	// pass for another kind, so the page has the word and not only an icon.
 	RefKind   string
+	NameKind  bool
 	RefQuoted string
 	Ref       string
 
 	// Branches and Tags are the URLs of the pages that switch to another ref.
-	Branches string
-	Tags     string
+	// BranchCount and TagCount say how many there are, such as "100+ branches", and
+	// are empty if the refs can't be read.
+	Branches, BranchCount string
+	Tags, TagCount        string
+
+	// Latest is the last commit that changed the directory or file of the page, or
+	// nil if it can't be read, and LatestAge is how long ago that was.
+	Latest    *commitRow
+	LatestAge string
 
 	// Menu switches to another ref, on the pages of a directory, a file and a
 	// history. It is nil if the refs can't be read.
@@ -249,7 +261,7 @@ type view struct {
 	Truncated bool
 
 	// History and Files are the URLs of the history and of the root directory
-	// at the page's revision. They are empty where the tabs link to those of the
+	// at the page's revision. They are empty where the page links to those of the
 	// default branch.
 	History string
 	Files   string
@@ -548,6 +560,7 @@ func (h *handler) open(ctx context.Context, r *http.Request) (*storageapiv1.Repo
 	kind, name := splitRef(ref)
 	v.RefKind, v.Ref = kind, v.plain(display(name))
 	v.RefQuoted = quotedRef(name)
+	v.NameKind = kind == "Ref" || strings.HasPrefix(name, "refs/") || objectID.MatchString(name)
 	if path != "" {
 		v.Title = v.plain(display(path)) + " · " + v.Title
 		for i := range v.Crumbs {
@@ -744,6 +757,8 @@ func (h *handler) menu(ctx context.Context, v *view, repo *storageapiv1.Reposito
 		}
 		return
 	}
+	v.BranchCount = count(len(pages[0].Refs), pages[0].Next != "", "branch", "branches")
+	v.TagCount = count(len(pages[1].Refs), pages[1].Next != "", "tag", "tags")
 	m := &refMenu{Branches: pageURL(repo, "branches", at.ref, at.path), Tags: pageURL(repo, "tags", at.ref, at.path), Kind: at.kind}
 	// The form sends the parameters, not the URLs.
 	m.Branches, _, _ = strings.Cut(m.Branches, "?")
@@ -791,6 +806,50 @@ func (h *handler) menu(ctx context.Context, v *view, repo *storageapiv1.Reposito
 	}
 }
 
+// count says how many things there are, or that there are more than n.
+func count(n int, more bool, one, many string) string {
+	switch {
+	case more:
+		return fmt.Sprintf("%d+ %s", n, many)
+	case n == 1:
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+// toolbar adds the menu of refs and the last commit to v, the page of a directory
+// or a file.
+func (h *handler) toolbar(ctx context.Context, v *view, repo *storageapiv1.Repository, at place) {
+	var latest *storageapiv1.Commit
+	var wg sync.WaitGroup
+	wg.Go(func() { latest = h.latest(ctx, repo, at) })
+	h.menu(ctx, v, repo, at)
+	wg.Wait()
+	if latest != nil {
+		row := v.commitRow(repo, *latest)
+		v.Latest, v.LatestAge = &row, age(time.Now(), latest.Author.Time)
+	}
+}
+
+// latest reads the last commit that changed at. The page is useful without it, so a
+// failure returns nil.
+func (h *handler) latest(ctx context.Context, repo *storageapiv1.Repository, at place) *storageapiv1.Commit {
+	readCtx, cancel := context.WithTimeout(ctx, latestTimeout)
+	defer cancel()
+	page, err := h.client.ListCommits(readCtx, repo.Org, repo.Name, client.CommitQuery{Ref: at.ref, Path: at.path, Limit: 1})
+	if err != nil {
+		// The browser may be gone, as in fail.
+		if ctx.Err() == nil {
+			h.log.WarnContext(ctx, "read the last commit", "error", err)
+		}
+		return nil
+	}
+	if len(page.Commits) == 0 {
+		return nil
+	}
+	return &page.Commits[0]
+}
+
 // tree shows a directory. Without a path and a ref, it is the repository's
 // overview.
 func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
@@ -821,7 +880,7 @@ func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
 	if last := h.lastCommits(ctx, repo, ref, path); last != nil && last.Oid == tree.Oid {
 		v.addLast(repo, last)
 	}
-	h.menu(ctx, v, repo, place{"", ref, path})
+	h.toolbar(ctx, v, repo, place{"", ref, path})
 	return v, nil
 }
 
@@ -955,9 +1014,7 @@ func (h *handler) history(ctx context.Context, r *http.Request) (*view, error) {
 	if err != nil {
 		return nil, err
 	}
-	if path != "" {
-		v.Crumbs[len(v.Crumbs)-1].URL = pageURL(repo, route, ref, path)
-	}
+	v.Crumbs[len(v.Crumbs)-1].URL = pageURL(repo, route, ref, path)
 	if cursor != "" {
 		// Storage follows the cursor independently of the ref in the URL.
 		v.Ref, v.HasBidi = "", false
@@ -1300,7 +1357,7 @@ func (h *handler) file(ctx context.Context, r *http.Request) (*view, error) {
 	}
 	v.setText(blob)
 	v.Lines = lineNumbers(v.Text)
-	h.menu(ctx, v, repo, place{viewFile, ref, path})
+	h.toolbar(ctx, v, repo, place{viewFile, ref, path})
 	markdown, plain := isMarkdown(path), r.URL.Query().Get("plain") == "1"
 	if markdown && !plain {
 		v.formatFile(repo, ref, path)

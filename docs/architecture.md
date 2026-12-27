@@ -1972,12 +1972,14 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   The link to older commits carries only storage's opaque cursor, which holds the commit the history starts at, so a push doesn't move commits between pages.
   `pkg/client` refuses a next link from storage that isn't the next page of the same history.
 - Directory, file and history pages name the ref as a branch, a tag or a commit.
-  Every repository page has tabs that link to a page of branches and a page of tags.
+  They link to a page of branches and a page of tags, with their number from the menu's lists, up to "100+".
   Each ref there opens the same path and kind of page, and its root directory, because the path may not exist on that ref.
 - Directory and file pages and the first page of a history have a menu that opens the same page at another ref.
   It holds the first 100 branches, the first 100 tags, the default branch and the current ref, within 256 KiB of names and links.
   Its search opens the page of branches or tags with the names that start with a text, which finds the others.
-  If the refs can't be read within 3 seconds, the page has no menu.
+  If the refs can't be read within 3 seconds, the page has no menu and no numbers.
+- Directory and file pages show the last commit that changed them, which is one more call for a history of one commit.
+  If it can't be read within 3 seconds, the page leaves it out.
 - A ref page shows at most 100 refs, marks the default branch and the selected ref, and follows storage's cursor with the same check as a history.
   Its links use the raw bytes of ref names, and it shows a name as a quoted string too when replaced or invisible characters could hide a difference.
 - An annotated tag opens the commit it tags, which storage resolves.
