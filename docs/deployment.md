@@ -1898,6 +1898,9 @@ Releases don't include it, so build it with `just build`.
   Opening the file page of a directory makes one more.
   The last commit of a file or directory comes from its history.
   Git reads the whole history of the ref if only one commit changed that path, and the page waits at most 3 seconds for it.
+- Each image that a Markdown file shows from its repository is one more Storage API call, or two when the visitor is signed in, on every view.
+  A pod serves 8 at once, which takes up to 40 MiB of memory.
+  An `image failed` line in the log means that storage or the limit refused one, and the visitor sees its alternative text.
 - Leave room for 512 MiB of memory and 2 more processes with their threads in each pod.
   The forge starts its own binary to format Markdown and color code, at most twice at a time.
   Without that room the kernel can stop the whole container.

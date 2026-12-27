@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/url"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -32,6 +34,9 @@ func file(text string) Text {
 
 func TestRenderFile(t *testing.T) {
 	const ref = "?ref=refs%2Fheads%2Fa%26b"
+	img := func(path, attributes string) string {
+		return `<img src="/acme/app/image/` + path + ref + `" ` + attributes + `loading="lazy">`
+	}
 	for name, c := range map[string]struct{ in, want string }{
 		"heading":        {"# Hello, *World* 2.0_x\n\n## Caf\u00e9 au lait\n\n## Caf\u00e9 au lait", `<h1 id="md-hello-world-20_x">Hello, <em>World</em> 2.0_x</h1>` + "\n" + `<h2 id="md-café-au-lait">Café au lait</h2>` + "\n" + `<h2 id="md-café-au-lait-1">Café au lait</h2>`},
 		"taken heading":  {"# a\n# a\n# a-1\n# a", `<h1 id="md-a">a</h1>` + "\n" + `<h1 id="md-a-1">a</h1>` + "\n" + `<h1 id="md-a-1-1">a-1</h1>` + "\n" + `<h1 id="md-a-2">a</h1>`},
@@ -47,7 +52,11 @@ func TestRenderFile(t *testing.T) {
 		"script":         {"[a](javascript:alert(1)) <a href='&#106;ava&#10;script:x'>b</a> <a href=' JaVaScRiPt:x'>c</a> [d](data:text/html,x)", "<p>a b c d</p>"},
 		"absolute":       {"https://a.example/?q=1&r=2 <mailto:a@b.example>", `<p><a href="https://a.example/?q=1&amp;r=2" rel="nofollow noreferrer">https://a.example/?q=1&amp;r=2</a> <a href="mailto:a@b.example" rel="nofollow noreferrer">mailto:a@b.example</a></p>`},
 		"two targets":    {`<a href="https://a.example" href="javascript:x">a</a>`, `<p><a href="https://a.example" rel="nofollow noreferrer">a</a></p>`},
-		"image":          {`![Logo](logo.png) ![](https://a.example/x.png) [![Build](b.svg)](https://ci.example)`, `<p><a href="/acme/app/blob/docs/guide/logo.png` + ref + `">Logo</a> <a href="https://a.example/x.png" rel="nofollow noreferrer">image</a> <a href="https://ci.example" rel="nofollow noreferrer">Build</a></p>`},
+		"image":          {`![Logo](logo.png "T") ![](https://a.example/x.png) [![Build](b.svg)](https://ci.example) ![x](/n.txt) ![y](../../../z.png)`, `<p>` + img("docs/guide/logo.png", `alt="Logo" title="T" `) + ` <a href="https://a.example/x.png" rel="nofollow noreferrer">image</a> <a href="https://ci.example" rel="nofollow noreferrer">` + img("docs/guide/b.svg", `alt="Build" `) + `</a> <a href="/acme/app/blob/n.txt` + ref + `">x</a> y</p>`},
+		"image size":     {`<h1 align="Center"><img src="/A.PNG" width="0200" height="5000" onerror="x()" srcset="b.png" style="x"></h1>`, `<h1 align="center">` + img("A.PNG", `alt="" width="200" `) + `</h1>`},
+		"picture":        {`<picture><!-- c --> <source media="(prefers-color-scheme:dark)" srcset="/d.svg"><source srcset="/e.svg"><source media="(prefers-color-scheme: light)" srcset="/f.svg 2x"><source media="(prefers-color-scheme: light)" srcset="https://a.example/g.svg"><img src="/l.svg" alt="L"></picture>`, `<p><picture><source srcset="/acme/app/image/d.svg` + ref + `" media="(prefers-color-scheme: dark)">` + img("l.svg", `alt="L" `) + `</picture></p>`},
+		"other picture":  {`<picture><source media="(prefers-color-scheme: dark)" srcset="/d.svg"><img src="https://a.example/l.svg" alt="L"></picture>`, `<p><a href="https://a.example/l.svg" rel="nofollow noreferrer">L</a></p>`},
+		"open picture":   {"<picture>\n<img src=\"/l.svg\">\n\ntext", img("l.svg", `alt="" `) + "\n<p>text</p>"},
 		"table":          {"|a|b|\n|:-:|-|\n|1|2|", "<table>\n<thead>\n<tr>\n<th align=\"center\">a</th>\n<th>b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td align=\"center\">1</td>\n<td>2</td>\n</tr>\n</tbody>\n</table>"},
 		"tasks":          {"- [x] done\n- [ ] ~~open~~", "<ul>\n<li><input type=\"checkbox\" disabled=\"\" checked=\"\"> done</li>\n<li><input type=\"checkbox\" disabled=\"\"> <del>open</del></li>\n</ul>"},
 		"form":           {`<form action="/x"><input name="csrf"><button>Go</button><textarea>x</textarea></form>`, "Go"},
@@ -120,13 +129,16 @@ var attacks = []string{
 	"<noscript><p title=\"</noscript><img src=x onerror=alert(1)>\">",
 	"<pre>\n\n<b>x</pre>", "<p align=center><button><p>x</p></button></p>",
 	"<b><i><p>x</b>y</i>", "<ruby><rt>a<rp>b", "<select><option><script>x</script>", "&lt;script&gt;",
+	"<picture><source srcset='/a.png, //evil.example/b.png' media='(prefers-color-scheme: dark)'><img src=/a.png></picture>",
+	"<picture><img src='/a.png?\"onerror=alert(1)'><p>x", "<img src='//evil.example/a.png'><img src='/..//evil.example/a.png'>",
 	"<a title='\"><img src=x onerror=alert(1)>' href='https://a.b'>x</a>",
 }
 
 var tagAttributes = map[string]string{
 	"a": "href title rel", "p": "align", "div": "align", "td": "align", "th": "align", "details": "open",
 	"ol": "start", "input": "type disabled checked", "span": "class",
-	"h1": "id", "h2": "id", "h3": "id", "h4": "id", "h5": "id", "h6": "id",
+	"h1": "id align", "h2": "id align", "h3": "id align", "h4": "id align", "h5": "id align", "h6": "id align",
+	"img": "src alt title width height loading", "source": "srcset media",
 }
 
 // checkInPage puts out where a comment is and checks the page that a browser
@@ -161,7 +173,7 @@ func checkInPage(t *testing.T, out string) {
 		if n.Type != html.ElementNode {
 			continue
 		}
-		if !allowed[n.Data] && n.Data != "input" && n.Data != "span" || n.Namespace != "" {
+		if !allowed[n.Data] && n.Data != "input" && n.Data != "span" && n.Data != "img" && n.Data != "picture" && n.Data != "source" || n.Namespace != "" {
 			t.Fatalf("tag %s:\n%s", n.Data, out)
 		}
 		for _, a := range n.Attr {
@@ -177,6 +189,9 @@ func checkAttribute(t *testing.T, tag string, a html.Attribute) {
 	case "href":
 		ok = ok && (strings.HasPrefix(a.Val, "/acme/app/") || strings.HasPrefix(a.Val, "#"+idPrefix) ||
 			strings.HasPrefix(a.Val, "http://") || strings.HasPrefix(a.Val, "https://") || strings.HasPrefix(a.Val, "mailto:"))
+	case "src", "srcset":
+		u, err := url.Parse(a.Val)
+		ok = ok && err == nil && strings.HasPrefix(a.Val, "/acme/app/image/") && path.Clean(u.Path) == u.Path && !strings.ContainsAny(a.Val, " \t\r\n\f")
 	case "id":
 		ok = ok && strings.HasPrefix(a.Val, idPrefix)
 	case "class":
@@ -184,6 +199,16 @@ func checkAttribute(t *testing.T, tag string, a html.Attribute) {
 	}
 	if !ok {
 		t.Fatalf("attribute %s=%q of %s", a.Key, a.Val, tag)
+	}
+}
+
+func TestRenderImageLimit(t *testing.T) {
+	got := render(file(strings.Repeat("![a](b.png)\n", maxImages+1)))
+	if images, links := strings.Count(got.HTML, "<img "), strings.Count(got.HTML, "<a "); images != maxImages || links != 1 {
+		t.Errorf("%d images and %d links, want %d and 1", images, links, maxImages)
+	}
+	if got := render(Text{Kind: Comment, Text: "![a](b.png)"}); strings.TrimSpace(got.HTML) != "<p>a</p>" {
+		t.Errorf("comment: %s", got.HTML)
 	}
 }
 

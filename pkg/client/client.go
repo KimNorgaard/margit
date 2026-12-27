@@ -522,8 +522,8 @@ func browsePath(org, repo, route, ref, path string) (string, error) {
 // returns.
 const PreviewLimit = 1 << 20
 
-// BlobPreview is a file of at most PreviewLimit bytes, or the size alone of a
-// larger one.
+// BlobPreview is a file within the limit of the call that read it, or the size
+// alone of a larger one.
 type BlobPreview struct {
 	// Data is the whole file, and nil when TooLarge is set.
 	Data []byte
@@ -539,6 +539,11 @@ type BlobPreview struct {
 // reads nothing of a file whose declared length is over PreviewLimit, and
 // never more than PreviewLimit plus one byte.
 func (c *Client) GetBlobPreview(ctx context.Context, org, repo, ref, path string) (*BlobPreview, error) {
+	return c.GetBlobLimited(ctx, org, repo, ref, path, PreviewLimit)
+}
+
+// GetBlobLimited is GetBlobPreview with limit in place of PreviewLimit.
+func (c *Client) GetBlobLimited(ctx context.Context, org, repo, ref, path string, limit int64) (*BlobPreview, error) { //nolint:revive // argument-limit: GetBlobPreview and its limit
 	if path == "" {
 		return nil, fmt.Errorf("%w: %q", ErrName, path)
 	}
@@ -551,20 +556,20 @@ func (c *Client) GetBlobPreview(ctx context.Context, org, repo, ref, path string
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	return readPreview(resp, p)
+	return readPreview(resp, p, limit)
 }
 
 // readPreview reads the body of resp, the response to a GET of path, within
-// the limits of GetBlobPreview.
-func readPreview(resp *http.Response, path string) (*BlobPreview, error) {
-	if resp.ContentLength > PreviewLimit {
+// the limits of GetBlobLimited.
+func readPreview(resp *http.Response, path string, limit int64) (*BlobPreview, error) {
+	if resp.ContentLength > limit {
 		return &BlobPreview{Size: resp.ContentLength, TooLarge: true}, nil
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, PreviewLimit+1))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("client: read GET %s: %w", path, err)
 	}
-	if len(b) > PreviewLimit {
+	if int64(len(b)) > limit {
 		return &BlobPreview{Size: -1, TooLarge: true}, nil
 	}
 	return &BlobPreview{Data: b, Size: int64(len(b))}, nil
@@ -852,7 +857,7 @@ func (c *Client) readPatch(ctx context.Context, p string) ([]byte, http.Header, 
 	if ct := resp.Header.Get("Content-Type"); !isPlainText(ct) {
 		return nil, nil, fmt.Errorf("client: GET %s: content type %q, want text/plain", p, ct)
 	}
-	patch, err := readPreview(resp, p)
+	patch, err := readPreview(resp, p, PreviewLimit)
 	if err != nil {
 		return nil, nil, err
 	}

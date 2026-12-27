@@ -33,7 +33,9 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 - The root directory of a repository shows its README below the files.
 - Markdown files, comments and pull request descriptions are formatted, and other text files, diffs and code blocks have colors ([ADR 0103](adr/0103-rendered-repository-text.md)).
   The page of a Markdown file has a link to its source.
-- Images in Markdown are shown as links, and Mermaid diagrams as code.
+- A Markdown file shows images from its own repository, with `<picture>` for a dark and a light one ([ADR 0111](adr/0111-repository-images.md)).
+  Images from other sites, such as badges, are links, and comments and descriptions show no images.
+- Mermaid diagrams are shown as code.
 - Text that can't be formatted in time is shown as it is, with a notice.
 - History, commit and pull request pages and the list of tags have a label on each signed commit or tag ([ADR 0104](adr/0104-ssh-commit-signatures.md#web-ui)).
   It says "Verified" with the signer's handle, "Signed" where the visitor can't see a handle, or "Unverified".
