@@ -860,7 +860,6 @@ It doesn't show that the version is registered, that the branches are at these c
 `request_digest` covers every other value of the binding, for every merge and its cancellation.
 [Spec 13, Storage API](13-storage-api.md), section 17, defines the bytes it is computed over.
 An operation record (Section 3.5.11), `Push.merge` and `CancelMerge` (Section 4.11) hold a binding.
-No server writes any binding yet.
 
 #### 3.5.11. Operation records
 
@@ -941,8 +940,8 @@ A valid record shows only that its fields are well formed and agree with each ot
 It doesn't show that the digest is that of the request or that the entry exists.
 A refused record is not an absent one, because treating it as absent would run the operation again.
 [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies how a writer records an approval or a withdrawal and answers its retry, and [Spec 13, Storage API](13-storage-api.md), section 4.6, has the routes.
-Sections 3.6 and 3.7 of Spec 5 do the same for a merge cancellation and a merge, and section 3.8 there says how a forge's receipts are read.
-No server writes a record with `merge` yet, because no route takes either request.
+Sections 3.6 and 3.7 of Spec 5 and section 4.7 of Spec 13 do the same for a merge cancellation and a merge.
+Section 3.8 of Spec 5 describes how a forge's receipts are read.
 
 #### 3.5.12. Check result records
 
@@ -1703,8 +1702,7 @@ A cancellation changes no ref, default branch or visibility, so its `state_sha38
 These rules look at one entry.
 They don't show that the version is registered or approved, that the marker is the repository's, that the digest is that of the request, that `merge_base` is what git computes, which request a `request_id` belongs to, or that the merge wasn't cancelled before.
 A `Push` without `merge` follows none of them, except that its `actor` can't start with `forge:`.
-No server writes `merge` or `CancelMerge` yet, because no route takes either request.
-[Spec 5, The write-ahead log and commit protocol](05-wal.md), sections 3.6 and 3.7, specifies the commit of a cancellation and of a merge.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), sections 3.6 and 3.7, specifies the commit of a cancellation and of a merge, and [Spec 13, Storage API](13-storage-api.md), section 4.7, has the routes.
 
 ### 4.12. ReportCheck
 

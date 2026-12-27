@@ -397,7 +397,7 @@ The entry carries no pack and changes no ref, default branch or visibility, and 
 
 A request names the whole binding of the merge ([Spec 4, Data formats](04-formats.md), section 3.5.10), with the marker and the digest that the forge computed.
 The forge credential alone authenticates it, so there is no caller, and the person in the binding is the forge's claim ([ADR 0101](../adr/0101-forge-cancellation-actor.md)).
-No route takes a cancellation yet.
+[Spec 13, Storage API](13-storage-api.md), section 4.7, has the route.
 
 - A writer MUST refuse a cancellation whose binding is invalid, or names another forge client than the authenticated one or another repository than its own.
   Otherwise one forge could cancel the merges of another.
@@ -429,7 +429,7 @@ The commit adds no pack and no introducer record, because the source branch alre
 
 A request names the binding with the marker and the digest that the forge computed, as for a cancellation.
 A person sends it through the forge, so the writer knows both the caller and the forge client.
-No route takes a merge yet.
+[Spec 13, Storage API](13-storage-api.md), section 4.7, has the route.
 
 - A writer MUST refuse a merge whose binding is invalid, or names another forge client than the authenticated one, another repository than its own, or another account or subject than the caller's.
   The entry would otherwise say that someone else merged.
@@ -517,8 +517,8 @@ Each page comes from the manifest that is current when the forge asks for it.
 A receipt that appears between two pages is therefore missing from the list if its operation ID sorts before the place where the next page starts.
 A forge that waits for one operation asks for it by its ID.
 
-No route returns these receipts yet.
-The form of the request and the answer, and what a server answers for a repository without `review`, are not specified yet.
+The merge and cancellation routes return these receipts ([Spec 13, Storage API](13-storage-api.md), section 4.7).
+Dedicated get and list routes are not specified yet.
 
 ## 4. Time bounds
 

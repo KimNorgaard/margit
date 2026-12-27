@@ -141,6 +141,13 @@ func TestGolden(t *testing.T) {
 		check(q.name+"_version", http.StatusOK, sendJSON(deciding, q.path, "carol", q.body))
 	}
 
+	merged := newMergeEnv(t)
+	settling := merged.merging(nil)
+	for i, s := range []settle{doCancel, doMerge} {
+		check(s.name+"_version", http.StatusOK, s.send(settling, merged.binding(i)))
+	}
+	check("error_merge_refused", http.StatusConflict, doMerge.send(settling, merged.binding(2)))
+
 	admin := &administrator{status: suspendedAlice}
 	accountEnv := newAdminEnv(t, admin)
 	check("suspend_account", http.StatusOK, accountEnv.do("POST", suspendPath, "human", suspendBody(alice)))
@@ -207,6 +214,11 @@ func normalize(v any) any {
 			v[k] = normalize(x)
 			if packSizes[k] {
 				v[k] = sizePlaceholder(x)
+			}
+
+			// It holds the repository ID and a ULID.
+			if _, ok := x.(string); ok && k == "entry_key" {
+				v[k] = "<entry-key>"
 			}
 		}
 	case []any:

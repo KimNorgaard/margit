@@ -1214,7 +1214,7 @@ A branch that requires approvals moves only through a merge, so the merge has to
 A merge ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.7) passes the same admission as a push of the same ref update, with the person who merges as the principal.
 Then the pod checks the rule of the target branch ([ADR 0093](../adr/0093-ref-policy.md#rules)).
 No role passes a rule here either.
-No route takes a merge yet.
+[Spec 13, Storage API](13-storage-api.md), section 4.7, has the route.
 
 - The pod MUST check a merge against the `ref_policy` of the manifest that the merge replaces, in every attempt and before it uploads anything.
 

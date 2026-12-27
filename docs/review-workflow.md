@@ -9,10 +9,11 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 
 - Pull requests can be opened, listed, read, refreshed, closed and commented on through the Forge API.
   The browser shows them, can post comments and replies, and can close them.
-- Nothing protects a branch, and there is no check or merge.
+- Nothing protects a branch, and there is no check.
   Storage has routes that register a pull request and its versions and read a registration, for a forge with its client credential.
   They take the person's access token, or their browser session to register.
   Two more routes approve a version and withdraw an approval, with the person's access token only.
+  A route for merges takes the person's token and the forge's client credential, and one that cancels a merge takes the client credential alone.
   They all work only in a repository with review enabled, so none can use them yet.
 - The code that maintains the review index and the GC of its nodes are merged, and production code reads and writes manifests with review state.
   Nothing can enable review before S9, so no repository can use the index.
@@ -20,7 +21,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Pushes check the ref policy, and production code reads and writes manifests with a policy, also one with required checks.
   No route sets one before P3, so no repository can have a policy.
 - Storage can load forge clients and verify their credential.
-  Only the routes for registrations accept it.
+  Only the routes for registrations, merges and merge cancellations accept it.
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
   In the browser they can do the same.
 - The Forge API refuses to open, refresh, comment, close, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
@@ -182,7 +183,7 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
 
       The routes of S12 write `RegisterPullRequest` and `RegisterVersion` entries with their pull request and version records.
       Those of S13 write `Approve` and `Withdraw` entries with their records, receipts and request digests.
-      No server writes the item's other entries and records or sets `Push.merge` until S9 and S14.
+      The S14 routes write `Push.merge` and `CancelMerge` for repositories with review enabled.
 - [x] **S11. Forge client credential.** `serve -forge-clients-file` and the `Margit-Forge-Client` header, with two digests per client during rotation.
   ADR [0087].
     - Evidence: PR 922.
@@ -261,7 +262,7 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
       `Merge` in `internal/wal` moves the target branch and commits the receipt with one CAS, for a registered version whose branches haven't moved (`TestMergeCommit`, `TestMergeReplay`, `TestMergeCommitRefused`, `TestMergeLostCAS` and `TestMergeReusesReads`).
       A merge that races its cancellation gives one receipt, and the target moves only if the merge won (`TestMergeRacesCancelAfterCap`, `TestDecideLinearizable` and `TestDecideCrash`).
 
-      `Merger.Merge` and `Decider.CancelMerge` in `internal/usecases/decide` make every check that the writer leaves to its caller, and no route calls them yet.
+      `Merger.Merge` and `Decider.CancelMerge` in `internal/usecases/decide` make every check that the writer leaves to its caller.
         - Rules and approvals: `TestMerge` and `TestMergeRefused`, and `TestCheckMerge` in `internal/admission/policy`.
         - Copies of the request: `TestMergeCopiesBinding`, `TestMergeCopiesUpdate` and `TestOversizedBinding`.
         - Replays: `TestMergeReplay` and `TestCancelMerge`.
@@ -269,8 +270,15 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
         - Credentials: `TestMergeReauthorized` and `TestCancelMergeRefused`.
         - Time limits and lost replies: `TestMergeDeadline`, `TestMergeCommitsAfterPreparation` and `TestMergeUnknownOutcome`.
       `just model review/merge review/cancel` checks the target update and receipt when a merge races its cancellation ([model bounds](../model/README.md)).
-    - Left: the routes for merge, cancel, get and list, which give the use case both credentials and `CountApprovals`.
-      Of the tests in ADR 0107, those for credentials at the cap and for maintenance at the cap are left too.
+      `TestMergeReceipts`, `TestMergeReceiptsRefused` and `TestMergeReceiptsDamaged` in `internal/wal` cover receipt reads.
+
+      The Storage API has a route that merges and one that cancels ([Spec 13](spec/13-storage-api.md#47-merges-and-cancellations)).
+        - Outcomes and receipts: `TestMergeRoute`, `TestCancelMergeRoute`, `TestMergeRefused`, `TestMergePolicy`, `TestMergeConflict`, `TestMergeUnknownOutcome` and `TestMergeManifestTooLarge` in `internal/transport/storageapi`.
+        - Credentials: `TestMergePermissions`, `TestCancelMergePermissions` and `TestMergeReauthorized` there, and `TestForgeClientRegistration` in `cmd/margit-store`.
+          `TestMergeManifestTooLarge` repeats the credential cases at the cap, with and without a receipt.
+        - Requests and leaks: `TestMergeBody`, `TestCancelMergeLeaks` and `FuzzMergeBody`.
+    - Left: the routes for get and list.
+      Of the tests in ADR 0107, those for maintenance at the cap are left too.
       The `TestCrash` cases with real pods and a real store are still open.
     - Done when a merge passes `Admit` and the ref policy on every attempt, merge and cancel can't both win, and the merge tests of ADRs 0076, 0086, 0087 and 0093 pass in storage.
       Other items own the merge tests for required checks (C3), for the forge's reservation (B5), and for restores and policy changes through PUT (R3).

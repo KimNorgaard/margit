@@ -102,17 +102,26 @@ func (h *handler) caller(w http.ResponseWriter, r *http.Request, c *call) regist
 // The manifest it reads is never older than the one that the attempt has read. If it
 // is newer, the attempt loses its CAS, or returns what the caller may still see.
 func (h *handler) readmit(ctx context.Context, w http.ResponseWriter, r *http.Request, c *call, act authz.Action, refused string) (wal.Actor, error) { //nolint:revive // argument-limit: the request, and what differs between the routes.
+	again, err := h.admitAgain(ctx, w, r, c, act, refused)
+	if err != nil {
+		return wal.Actor{}, err
+	}
+	return again.actor(r), nil
+}
+
+// admitAgain is readmit for a route whose caller need not be a person.
+func (h *handler) admitAgain(ctx context.Context, w http.ResponseWriter, r *http.Request, c *call, act authz.Action, refused string) (*call, error) { //nolint:revive // argument-limit: as for readmit.
 	r = r.WithContext(ctx)
 	again := &call{route: c.route, org: c.org, repo: c.repo}
 	again.route.act, again.route.kind = act, repository
 	if !h.admit(w, r, again) {
-		return wal.Actor{}, errAnswered
+		return nil, errAnswered
 	}
 	if again.repoID != c.repoID {
 		h.errorCode(w, r, http.StatusConflict, refused, otherRepository)
-		return wal.Actor{}, errAnswered
+		return nil, errAnswered
 	}
-	return again.actor(r), nil
+	return again, nil
 }
 
 // registered answers the result of a registration.

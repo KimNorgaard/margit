@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/admission"
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz"
@@ -149,8 +150,8 @@ type Config struct {
 	// Accounts finds the caller's account. nil means accounts are disabled,
 	// and every human caller then has a null account ID.
 	Accounts accountLookup
-	// AccountStates finds the active ones of a list of accounts. nil makes the
-	// active accounts route fail.
+	// AccountStates finds the active ones of a list of accounts, and counts the
+	// approvals of a merge. nil makes the active accounts route and every merge fail.
 	AccountStates accountStates
 	// AccountAdmin suspends and reactivates accounts. nil means the server can't,
 	// and both routes answer 501.
@@ -162,6 +163,10 @@ type Config struct {
 	// ForgeClients verifies the credential that the review routes require from
 	// the forge. nil refuses every request to them.
 	ForgeClients forgeClients
+	// Admit and Refs decide on a merge as they do on a push. Without either, every
+	// merge fails.
+	Admit admission.Admitter
+	Refs  admission.RefChecker
 	// Tokens issues and revokes access tokens.
 	Tokens tokens
 	WAL    *wal.Writer
@@ -214,6 +219,10 @@ const (
 	// signedIn refuses anonymous callers before the lookup, even where the
 	// action is allowed, so the answer doesn't depend on the repository.
 	signedIn
+	// forgeOnly takes the credential of a forge that may act on the repository, and
+	// refuses any Authorization header. The route's action isn't used, because there
+	// is no principal to check it for.
+	forgeOnly
 )
 
 // call is what the wrapper learned about a request before the handler runs.
@@ -224,7 +233,12 @@ type call struct {
 	accountID string
 	org, repo string
 
-	// repoID and snap are set for a repository route.
+	// forgeClient is the ID of the authenticated forge client, on a route that takes
+	// its credential.
+	forgeClient string
+
+	// repoID and snap are set for a repository route. snap is empty if the route is
+	// forgeOnly.
 	repoID string
 	snap   manifest.Snapshot
 }
@@ -270,6 +284,8 @@ var routes = []route{
 	// caller's own, and Admin for anyone else's.
 	{"POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}/approvals", authz.Write, repository, (*handler).approve, signedIn},
 	{"POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}/withdrawals", authz.Write, repositoryOrAdmin, (*handler).withdraw, signedIn},
+	{"POST /-/api/v1/repos/{org}/{repo}/review/merges", authz.Write, repository, (*handler).merge, signedIn},
+	{"POST /-/api/v1/repos/{org}/{repo}/review/merge-cancellations", 0, repository, (*handler).cancelMerge, forgeOnly},
 	// WAL entries name the principals that acted.
 	{"GET /-/api/v1/repos/{org}/{repo}/wal", authz.Read, repository, (*handler).listWAL, signedIn},
 	{"GET /-/api/v1/repos/{org}/{repo}/wal/{seq}", authz.Read, repository, (*handler).getWAL, signedIn},
@@ -282,6 +298,7 @@ type handler struct {
 
 	registrar register.Registrar
 	decider   decide.Decider
+	merger    decide.Merger
 
 	// waiting is the sum that maxWaiting bounds.
 	waiting atomic.Int64
@@ -320,6 +337,10 @@ func newHandler(c Config) *handler {
 		decider:   decide.Decider{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git},
 	}
 	h.registrar.Slot, h.decider.Slot = h.read, h.read
+	h.merger = decide.Merger{Decider: h.decider, Admit: c.Admit, Refs: c.Refs}
+	if c.AccountStates != nil {
+		h.merger.CountApprovals = c.AccountStates.CountApprovals
+	}
 	return h
 }
 
@@ -366,6 +387,9 @@ func (h *handler) wrap(rt route) http.Handler {
 // learned. It answers the request and returns false when the request may not go
 // on. A route that writes in several attempts calls it again for each.
 func (h *handler) admit(w http.ResponseWriter, r *http.Request, c *call) bool {
+	if c.route.caller == forgeOnly {
+		return h.admitForge(w, r, c)
+	}
 	p, accountID, err := h.Authn.Authenticate(r)
 	if errors.Is(err, authn.ErrUnauthenticated) {
 		h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
@@ -469,41 +493,55 @@ func (h *handler) authorize(w http.ResponseWriter, r *http.Request, c *call, res
 // decode reads a JSON object into v and refuses unknown and duplicate fields.
 // It answers the request and returns false when the body is refused.
 func (h *handler) decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	b, ok := h.readBody(w, r)
+	if !ok {
+		return false
+	}
+	if err := unmarshal(b, v); err != nil {
+		h.error(w, r, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return false
+	}
+	return true
+}
+
+// unmarshal reads the JSON object b into v. Its error can repeat what b holds.
+func unmarshal(b []byte, v any) error {
+	// Unmarshal takes null for an object and leaves v unchanged.
+	if jsontext.Value(bytes.TrimLeft(b, " \t\r\n")).Kind() != '{' {
+		return errors.New("the body must be an object")
+	}
+	return json.Unmarshal(b, v, json.RejectUnknownMembers(true))
+}
+
+// readBody returns the body of a JSON request. It answers the request and returns
+// false when the body is refused.
+func (h *handler) readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 		h.error(w, r, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
-		return false
+		return nil, false
 	}
 	rc := http.NewResponseController(w)
 	b, err := io.ReadAll(&idleReader{r: http.MaxBytesReader(w, r.Body, maxBody), rc: rc})
 	switch mbe := (*http.MaxBytesError)(nil); {
 	case errors.As(err, &mbe):
 		h.error(w, r, http.StatusRequestEntityTooLarge, "body too large")
-		return false
+		return nil, false
 	case errors.Is(err, os.ErrDeadlineExceeded):
 		w.Header().Set("Connection", "close")
 		h.error(w, r, http.StatusRequestTimeout, "body stalled")
-		return false
+		return nil, false
 	case errors.Is(err, http.ErrNotSupported):
 		h.fail(w, r, err)
-		return false
+		return nil, false
 	case err != nil:
 		h.error(w, r, http.StatusBadRequest, "can't read body")
-		return false
+		return nil, false
 	}
 	if err := rc.SetReadDeadline(time.Time{}); err != nil {
 		h.fail(w, r, err)
-		return false
+		return nil, false
 	}
-	// Unmarshal takes null for an object and leaves v unchanged.
-	if jsontext.Value(bytes.TrimLeft(b, " \t\r\n")).Kind() != '{' {
-		h.error(w, r, http.StatusBadRequest, "invalid JSON: the body must be an object")
-		return false
-	}
-	if err := json.Unmarshal(b, v, json.RejectUnknownMembers(true)); err != nil {
-		h.error(w, r, http.StatusBadRequest, "invalid JSON: "+err.Error())
-		return false
-	}
-	return true
+	return b, true
 }
 
 // write sends v as JSON with status.

@@ -3,7 +3,7 @@
   "info": {
     "title": "margit Storage API",
     "version": "v1",
-    "description": "The Storage API serves the caller's identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, approvals, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
+    "description": "The Storage API serves the caller's identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, approvals, merges, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -2356,6 +2356,252 @@
         ]
       }
     },
+    "/-/api/v1/repos/{org}/{repo}/review/merges": {
+      "post": {
+        "operationId": "mergePullRequest",
+        "summary": "Merge a registered version by fast-forward. Needs Write, a human caller with an account, and the forge's client credential.",
+        "description": "Only the forge calls this route, with the caller's bearer token and its own credential. The binding must name both. The same request by the same login returns the first receipt, also after a branch has moved. If the merge was cancelled first, the receipt says so.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MergeBinding"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What was recorded for the operation ID, by this request or an earlier one. The outcome can be cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The caller was denied or has no human account. With the code invalid_forge_client, the Margit-Forge-Client header is missing or invalid, or the client may not act on the repository.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "With the code merge_refused, the ID in the path or the marker isn't the one in the binding, review is unavailable, the merge isn't a fast-forward, the version isn't current, or admission or the ref policy refuses the update. With the code operation_reused, the operation ID was used for another merge. With manifest_too_large, the receipt would grow the manifest past 2 MiB. With merge_conflict, the repository kept changing during the request. None of these ends the merge, because an earlier send of it can still commit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "The binding is malformed, names another forge client or person, or has a request digest that isn't that of its values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "With the code outcome_unknown, it isn't known whether the operation was recorded, and the client sends the same request again. Without a code, the request took too long and recorded nothing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "forgeClient": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/review/merge-cancellations": {
+      "post": {
+        "operationId": "cancelMerge",
+        "summary": "Cancel a merge that the forge may have sent. Needs only the forge's client credential.",
+        "description": "The request must have no Authorization header. The binding is that of the merge, with the same request digest. If the merge committed first, the receipt says so. The person in the binding is only the forge's claim.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MergeBinding"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What was recorded for the operation ID, by this request or an earlier one. The outcome can be committed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "The request has an Authorization header, or its Margit-Forge-Client header is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer realm=\"margit\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The repository doesn't exist, or the client may not act on it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The path has an invalid name, or the server doesn't know the route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "With the code merge_refused, the ID in the path or the marker isn't the one in the binding, or review is unavailable. With the code operation_reused, the operation ID was used for another merge. With manifest_too_large, the receipt would grow the manifest past 2 MiB. With merge_conflict, the repository kept changing during the request. None of these ends the merge, because an earlier send of it can still commit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "The binding is malformed, names another forge client, or has a request digest that isn't that of its values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "With the code outcome_unknown, it isn't known whether the operation was recorded, and the client sends the same request again. Without a code, the request took too long and recorded nothing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "forgeClient": []
+          }
+        ]
+      }
+    },
     "/-/api/v1/repos/{org}/{repo}/wal": {
       "get": {
         "operationId": "listWAL",
@@ -2659,6 +2905,120 @@
           "suspended",
           "not_before",
           "event_id"
+        ]
+      },
+      "MergeBinding": {
+        "type": "object",
+        "description": "Everything that identifies a merge. The body of a request to merge or to cancel, and what storage recorded.",
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "description": "The ULID of the merge, which the forge chose. A cancellation names the one of the merge."
+          },
+          "request_digest": {
+            "type": "string",
+            "description": "The SHA-384 request digest of the other values, for a merge and its cancellation alike. 96 lowercase hex digits."
+          },
+          "marker": {
+            "type": "string",
+            "description": "The review marker that the forge expects the repository to have."
+          },
+          "forge_client_id": {
+            "type": "string",
+            "description": "The client ID in the request's forge credential."
+          },
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository that the forge means. It must be that of the repository in the path."
+          },
+          "pull_request_id": {
+            "type": "string",
+            "description": "The ULID of the pull request."
+          },
+          "version_id": {
+            "type": "string",
+            "description": "The ULID of the version to merge."
+          },
+          "source_ref_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The full name of the source branch, at most 1000 bytes. Standard base64."
+          },
+          "target_ref_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The full name of the target branch, as source_ref_raw. It must be another branch."
+          },
+          "source_oid": {
+            "type": "string",
+            "description": "The commit that the source branch must be at, and that the target branch moves to. Lowercase hex."
+          },
+          "target_oid": {
+            "type": "string",
+            "description": "The commit that the target branch must be at. Lowercase hex."
+          },
+          "merge_base": {
+            "type": "string",
+            "description": "The merge base of both commits. A merge is refused unless it is target_oid. Lowercase hex."
+          },
+          "actor_account_id": {
+            "type": "string",
+            "description": "The account ID of the person who merges."
+          },
+          "actor_subject": {
+            "type": "string",
+            "description": "The exact subject of that person's login, oidc-<issuer key>:<sub>."
+          }
+        },
+        "required": [
+          "operation_id",
+          "request_digest",
+          "marker",
+          "forge_client_id",
+          "repository_id",
+          "pull_request_id",
+          "version_id",
+          "source_ref_raw",
+          "target_ref_raw",
+          "source_oid",
+          "target_oid",
+          "merge_base",
+          "actor_account_id",
+          "actor_subject"
+        ]
+      },
+      "MergeReceipt": {
+        "type": "object",
+        "description": "What storage recorded for the operation ID of a merge. A merge and its cancellation share one receipt.",
+        "properties": {
+          "binding": {
+            "$ref": "#/components/schemas/MergeBinding"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "committed",
+              "cancelled"
+            ],
+            "description": "Whether the merge committed or was cancelled. Neither changes later."
+          },
+          "seq": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "The sequence number of the commit that recorded it."
+          },
+          "entry_key": {
+            "type": "string",
+            "description": "The object key of the WAL entry that recorded it."
+          }
+        },
+        "required": [
+          "binding",
+          "outcome",
+          "seq",
+          "entry_key"
         ]
       },
       "SuspendAccountRequest": {

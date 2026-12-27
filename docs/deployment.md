@@ -668,7 +668,7 @@ More pods don't raise one repository's push rate ([performance.md](performance.m
 
 ## Fetches
 
-A pod runs at most `-max-reads` git processes for fetches, Storage API browse requests, registrations and approvals at once ([ADR 0050](adr/0050-read-and-request-limits.md)).
+A pod runs at most `-max-reads` git processes for fetches, Storage API browse requests, registrations, approvals and merges at once ([ADR 0050](adr/0050-read-and-request-limits.md)).
 A request takes a slot only while git runs, so requests waiting for a repository's lock or download hold none.
 A request waits up to 30 seconds for a slot and then gets `429 Too Many Requests` with `Retry-After: 10`.
 git retries a refused `GET` when `http.maxRetries` is set, and fails a refused fetch `POST`, so pipelines that fetch should retry too.
@@ -2661,9 +2661,12 @@ Follow the [restore steps in ADR 0087](adr/0087-review-storage.md#restore), whic
 
 `-forge-clients-file` names a JSON file with the forges that may send review requests, and the repositories each may act on ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
 The flag is optional.
-Only the routes that read and write registrations take the credential, and `margit-forge` can't send it yet, so no deployment needs the file today.
-Those routes check the caller's access token or browser session and their access to the repository first, and answer 401 or 403 without the code below if either fails.
+Only the routes for registrations, merges and merge cancellations take the credential, and `margit-forge` can't send it yet, so no deployment needs the file today.
+The routes for registrations and merges check the caller's access token or browser session and their access to the repository first, and answer 401 or 403 without the code below if either fails.
 After that they answer 403 with the code `invalid_forge_client` to a request without a valid credential for the repository, which on a pod without the file is every request.
+The route that cancels a merge takes only this credential.
+It answers 401 to a request without a valid one or with an `Authorization` header, and 403 if the client may not act on the repository.
+A proxy that adds an `Authorization` header therefore breaks it.
 
 | Flag | Default | Meaning |
 |---|---|---|

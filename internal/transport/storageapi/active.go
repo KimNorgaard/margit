@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
@@ -38,6 +39,10 @@ type accountStates interface {
 	// decides from a confirmed directory read that began less than 10 seconds
 	// ago, and any error means the state is unknown.
 	Active(ctx context.Context, ids []string) ([]string, error)
+
+	// CountApprovals returns how many approvals of a merge count by the state of
+	// their accounts, and any error means the number is unknown.
+	CountApprovals(ctx context.Context, review reviewindex.MergeReview) (int, error)
 }
 
 // getActiveAccounts answers which of the given accounts are active, for the
