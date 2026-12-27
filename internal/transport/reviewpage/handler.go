@@ -206,10 +206,10 @@ func (h *handler) refuse(w http.ResponseWriter, r *http.Request, p authn.Princip
 	// It wraps authn.ErrUnauthenticated, so it comes first.
 	case errors.Is(err, decide.ErrAccountRefused):
 		h.refusals.Unauthenticated(ctx, r.Pattern, err)
-		h.page(w, http.StatusForbidden, "Your account can't approve with this sign-in.")
+		h.accountRefused(w, r)
 	case errors.Is(err, decide.ErrNoAccount), errors.Is(err, decide.ErrOtherCaller):
 		h.refusals.Denied(ctx, r.Pattern, "", p)
-		h.page(w, http.StatusForbidden, "Your account can't approve with this sign-in.")
+		h.accountRefused(w, r)
 	case errors.Is(err, authn.ErrUnauthenticated):
 		h.refusals.Unauthenticated(ctx, r.Pattern, err)
 		h.signInAgain(w)
@@ -230,6 +230,17 @@ func (h *handler) refuse(w http.ResponseWriter, r *http.Request, p authn.Princip
 		h.Log.ErrorContext(ctx, "review page failed", "route", r.Pattern, "repo", repoID, "error", err)
 		h.page(w, http.StatusInternalServerError, "The server couldn't complete the request. Try again later.")
 	}
+}
+
+// accountRefused gives the same answer for every reason. After a first sign-in, this pod's
+// copy of the account directory can lack the new account for up to 10 seconds, so the
+// page, but not the form, suggests a reload.
+func (h *handler) accountRefused(w http.ResponseWriter, r *http.Request) {
+	msg := "Your account can't approve with this sign-in."
+	if r.Method != http.MethodPost {
+		msg += " If you signed in for the first time just now, wait 10 seconds and reload this page."
+	}
+	h.page(w, http.StatusForbidden, msg)
 }
 
 func (h *handler) signInAgain(w http.ResponseWriter) {

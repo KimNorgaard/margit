@@ -402,7 +402,7 @@ func TestSubmitAccess(t *testing.T) {
 		}, http.StatusBadRequest, "no valid sign-in"},
 		"suspended": {func(p *pod) {
 			p.cfg.Access.Accepts = func(context.Context, string, time.Time) (string, bool, error) { return accountID, false, nil }
-		}, http.StatusForbidden, "Your account"},
+		}, http.StatusForbidden, "Your account can't approve with this sign-in.</p>"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newPod(t)
