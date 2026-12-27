@@ -1261,6 +1261,7 @@ A missing record means that there is no withdrawal only if the index is complete
 
 After the access check, storage collects what the person has to see before they approve.
 The forge can link to the wrong version or show a false diff, so nothing here comes from it.
+Section 8.7 specifies the page that shows it.
 The code exists, but no route serves the page yet (Section 12).
 
 The data is the account ID and subject from the access check, the review marker, both full refs, both tips, the merge base and the latest withdrawal that the confirmation names.
@@ -1273,11 +1274,14 @@ Git leaves out the content of a binary file, so the data lists the path of each 
 That includes a binary file that only moved or changed its mode, which the patch itself doesn't call binary.
 The list comes from the line counts that Git prints for every changed file, which are two decimal numbers, or two dashes for a binary file.
 A file that only moved or changed its mode has a count too.
-A path in the list is quoted and escaped if it holds a quote, a backslash, a byte that isn't UTF-8 or a character that isn't printable, so two paths never look the same.
+A path in the list is quoted and escaped if it holds a quote, a backslash or anything but printable ASCII.
+Other characters can be invisible, look like each other or change the order in which a browser shows the path.
+A path that starts or ends with a space is quoted too, because `logo.bin` and `logo.bin` with a space after it are two files that look the same.
 
 - A pod MUST NOT return part of a patch, because the person would approve changes that they can't see.
 - A pod MUST replace every bidirectional control character in the patch with U+FFFD, and MUST say in the data that it did, because these characters can make code appear in another order than it runs in.
-- A pod MUST escape bidirectional control characters in the listed paths.
+- A pod MUST escape every character outside printable ASCII in the listed paths.
+- A pod MUST quote a listed path that starts or ends with a space.
 
 There is no patch if a branch isn't at its registered tip, because the repository can lack the commits by then.
 
@@ -1304,6 +1308,83 @@ The answer is only advice.
 The approval itself makes these checks again on the manifest that it replaces, except whether the patch can be shown and whether an approval counts already.
 Only the page refuses for those two reasons.
 A new approval of the same version replaces the old one ([Spec 4, Data formats](04-formats.md), section 3.5.13).
+
+### 8.7. The approval page
+
+The page puts the data of Section 8.6 in front of the person, with a form that approves the version.
+Storage serves it from the origin that also signs people in, and most of what it shows was written by somebody else.
+The names and the patch must therefore stay text, and must look like what they are.
+The code exists, but no route serves the page yet (Section 12).
+
+The page is a single HTML document without a script and without another file.
+It shows the following.
+
+- The account ID and subject of the person, because this sign-in can select another account than the one in the web UI.
+- The name and ID of the repository, the IDs of the pull request and the version, both full refs, both tips and the merge base.
+  Two versions can have the same refs and commits, and only the IDs tell them apart.
+- The reason, if the person may not approve.
+  If the patch can't be shown, the page also points to the Storage API.
+- The path of each binary file, the whole patch, and a notice if bidirectional control characters in the patch were replaced.
+- A link to `/<org>/<repo>/pulls/<pull_request_id>` on the configured origin of the forge.
+  It is the only link.
+
+A browser hides many characters, and shows a CR as a line break.
+It also shows right-to-left letters in another order than the bytes have, so the refs `refs/heads/א/1` and `refs/heads/1/א` look the same.
+The page therefore shows some characters as escapes, such as `\r`, `\x00` or `\u202e`.
+
+In the subject and the refs, only printable ASCII stays as it is.
+A backslash is shown as `\\`, and a byte that isn't UTF-8 as an escape such as `\xff`.
+The patch has to stay readable, so it keeps letters of every script, backslashes and line feeds.
+Its escapes are for the characters that aren't printable or that a browser doesn't show, such as variation selectors and fillers.
+White space can also change what a file does.
+A tab in a Makefile looks like spaces, and a space after the backslash at the end of a shell line stops the line from continuing.
+The patch therefore shows a tab as `\t` and each space at the end of a line as `\x20`.
+The space that Git puts in front of an unchanged line isn't part of the file, so it stays as it is when the line is empty.
+
+Long lines wrap, because a person could miss text that needs scrolling.
+The rest of a wrapped line can start with `-` or `+` and look like another line of the patch, so each line has a number and a row that continues one has none.
+
+- A pod MUST escape every value on the page for HTML.
+- A pod MUST escape a backslash and every character outside printable ASCII in the subject and the refs.
+- A pod MUST escape every character of the patch that isn't printable, that Unicode lists as a default ignorable code point or that is U+2800 (the blank braille pattern), except line feeds.
+- A pod MUST escape each space at the end of a line of the patch, except the one in the first column of an unchanged line.
+- A pod MUST show where each line of the patch starts, so that the rest of a wrapped line can't pass for a line of its own.
+- A pod MUST show each escape of a character in markup of its own, because a file can hold the text `\r` too.
+- A pod MUST NOT put a form on the page if the data says that the person may not approve.
+- A pod MUST NOT send any of the page if it can't render all of it, if a value of the form is missing, or if the data is for another version, person, credential or withdrawal than the confirmation.
+
+The form sends a POST to `/-/review/confirm` with these fields.
+All of them are hidden, and the person only presses the button.
+
+| Field | Value |
+| --- | --- |
+| `form_token` | `form_token` of the confirmation |
+| `operation_id` | `operation_id` of the confirmation |
+| `account_id` | The account ID that the page shows |
+| `marker` | The review marker in the data |
+| `repository_id`, `pull_request_id`, `version_id` | The IDs that the page shows |
+| `source_ref_raw`, `target_ref_raw` | The bytes of the full refs in padded base64, as in the Storage API, because a ref can hold bytes that a form can't send |
+| `source_oid`, `target_oid`, `merge_base` | The commits that the page shows |
+| `latest_withdrawal_seq` | The sequence in the confirmation in decimal, `0` if there is no withdrawal |
+
+- The form MUST repeat every field of this table, so that storage can compare what the page showed with the cookie and the registration.
+  A second tab replaces the cookie, and the form of the first one would otherwise approve what the second one shows.
+
+The subject isn't a field.
+The form token belongs to one confirmation, which names the subject.
+
+- A pod MUST send all six headers below with the page.
+
+- `Content-Type: text/html; charset=utf-8`
+- `Cache-Control: no-store`
+- `Referrer-Policy: no-referrer`
+- `X-Content-Type-Options: nosniff`
+- `X-Frame-Options: DENY`
+- `Content-Security-Policy: default-src 'none'; style-src 'sha256-<hash>'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`
+
+`<hash>` is the base64 SHA-256 of the page's only style sheet, which is part of the document.
+A browser then refuses any other style, and every script.
+The status is 200, also for a page without a form.
 
 ## 9. Admission
 
@@ -1516,8 +1597,8 @@ The items below are left for later specifications.
   Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
   A service account will report check results under a scope of its own.
 - Approval on a page that storage serves is not specified yet ([ADR 0091](../adr/0091-browser-approval.md)).
-  Section 7.4 specifies the login state and the callback of its sign-in, Section 8.5 its access check, Section 8.6 the data of the page, and Appendix A the value of its confirmation cookie.
-  The route that starts the sign-in, the page and the setting that turns them on will be specified when they are built.
+  Section 7.4 specifies the login state and the callback of its sign-in, Section 8.5 its access check, Section 8.6 the data of the page, Section 8.7 the page, and Appendix A the value of its confirmation cookie.
+  The route that starts the sign-in, the routes of the page, the check of its form and the setting that turns them on will be specified when they are built.
 
 ## Appendix A. ReviewConfirmation
 

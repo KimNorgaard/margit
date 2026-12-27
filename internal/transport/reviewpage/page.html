@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Approve a pull request version - margit</title><style>{{template "style"}}</style></head><body>
+<h1>Approve a pull request version</h1>
+<p>You are signed in to margit's storage with this account. The approval will be in its name.</p>
+<table>
+<tr><th scope="row">Account ID</th><td><code>{{.Reviewer.AccountID}}</code></td></tr>
+<tr><th scope="row">Subject</th><td><code>{{template "text" escape .Reviewer.Subject}}</code></td></tr>
+</table>
+<h2>Version</h2>
+<table>
+<tr><th scope="row">Repository</th><td><code>{{.Confirmation.GetOrg}}/{{.Confirmation.GetRepo}}</code></td></tr>
+<tr><th scope="row">Repository ID</th><td><code>{{.Confirmation.GetRepoId}}</code></td></tr>
+<tr><th scope="row">Pull request ID</th><td><code>{{.Approval.GetPullRequestId}}</code></td></tr>
+<tr><th scope="row">Version ID</th><td><code>{{.Approval.GetVersionId}}</code></td></tr>
+<tr><th scope="row">Source branch</th><td><code>{{template "text" escape .SourceRef}}</code></td></tr>
+<tr><th scope="row">Source commit</th><td><code>{{.Approval.GetSourceOid}}</code></td></tr>
+<tr><th scope="row">Target branch</th><td><code>{{template "text" escape .TargetRef}}</code></td></tr>
+<tr><th scope="row">Target commit</th><td><code>{{.Approval.GetTargetOid}}</code></td></tr>
+<tr><th scope="row">Merge base</th><td><code>{{.Approval.GetMergeBase}}</code></td></tr>
+</table>
+{{if .Refusal}}<p><strong>You can't approve this version on this page.</strong> Reason: {{template "text" escape .Refusal.Error}}.</p>
+{{if .UseAPI}}<p>Read the patch with git, and approve the version through the Storage API.</p>
+{{end}}{{end}}{{with .Patch}}{{if .Binary}}<h2>Binary files</h2>
+<p>The patch doesn't show what changed in these files.</p>
+<ul>
+{{range .Binary}}<li><code>{{.Path}}</code>{{if .OldPath}}, renamed from <code>{{.OldPath}}</code>{{end}}</li>
+{{end}}</ul>
+{{end}}<h2>Patch</h2>
+<p>This is every change from the merge base to the source commit. A tab, a space at the end of a line and any character that would be invisible are shown as escapes, such as <mark>\t</mark> and <mark>\x20</mark>. Each line of the patch has a number, and a row without one continues the line above it.</p>
+{{if .HasBidi}}<p>This patch has bidirectional control characters, which can make code appear in another order than it runs in. Each is replaced with �.</p>
+{{end}}{{if .Text}}<pre>
+{{range lines .Text}}<span>{{template "text" escapePatch .}}</span>{{end}}</pre>
+{{else}}<p>This version changes no files.</p>
+{{end}}{{end}}{{if not .Refusal}}<form action="/-/review/confirm" method="post" autocomplete="off">
+{{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+{{end}}<button type="submit">Approve this version</button>
+</form>
+{{end}}<p><a href="{{.PullURL}}">Back to the pull request</a></p>
+</body></html>
+{{define "text"}}{{range $text, $escaped := .}}{{$text}}{{if $escaped}}<mark>{{$escaped}}</mark>{{end}}{{end}}{{end}}
