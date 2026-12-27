@@ -27,8 +27,9 @@ const (
 // docs/adr/0023-oidc-login.md.
 type LoginState struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 1 for an ordinary login, and 2 for a sign-in that ends in an approval. No
-	// release writes or accepts 2 yet. A reader refuses versions it doesn't know.
+	// 1 for an ordinary login, 2 for a sign-in that ends in an approval, and 3 for
+	// one that ends in a merge. No release writes or accepts 2 or 3 yet. A reader
+	// refuses versions it doesn't know.
 	SchemaVersion uint32 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	// 32 random bytes each, unpadded base64url.
 	State        string `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
@@ -44,6 +45,9 @@ type LoginState struct {
 	RepoId        string `protobuf:"bytes,8,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
 	PullRequestId string `protobuf:"bytes,9,opt,name=pull_request_id,json=pullRequestId,proto3" json:"pull_request_id,omitempty"`
 	VersionId     string `protobuf:"bytes,10,opt,name=version_id,json=versionId,proto3" json:"version_id,omitempty"`
+	// The ticket for the merge, without its own MAC. Set only in version 3. See
+	// docs/adr/0092-browser-merge.md.
+	MergeTicket   *MergeTicket `protobuf:"bytes,11,opt,name=merge_ticket,json=mergeTicket,proto3" json:"merge_ticket,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -146,6 +150,13 @@ func (x *LoginState) GetVersionId() string {
 		return x.VersionId
 	}
 	return ""
+}
+
+func (x *LoginState) GetMergeTicket() *MergeTicket {
+	if x != nil {
+		return x.MergeTicket
+	}
+	return nil
 }
 
 // ReviewConfirmation lets one signed-in person approve one version on storage's
@@ -432,7 +443,7 @@ var File_margit_v1_login_proto protoreflect.FileDescriptor
 
 const file_margit_v1_login_proto_rawDesc = "" +
 	"\n" +
-	"\x15margit/v1/login.proto\x12\tmargit.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xc5\x02\n" +
+	"\x15margit/v1/login.proto\x12\tmargit.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x80\x03\n" +
 	"\n" +
 	"LoginState\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x14\n" +
@@ -447,7 +458,8 @@ const file_margit_v1_login_proto_rawDesc = "" +
 	"\x0fpull_request_id\x18\t \x01(\tR\rpullRequestId\x12\x1d\n" +
 	"\n" +
 	"version_id\x18\n" +
-	" \x01(\tR\tversionId\"\xbb\x03\n" +
+	" \x01(\tR\tversionId\x129\n" +
+	"\fmerge_ticket\x18\v \x01(\v2\x16.margit.v1.MergeTicketR\vmergeTicket\"\xbb\x03\n" +
 	"\x12ReviewConfirmation\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x10\n" +
 	"\x03org\x18\x02 \x01(\tR\x03org\x12\x12\n" +
@@ -500,13 +512,14 @@ var file_margit_v1_login_proto_goTypes = []any{
 }
 var file_margit_v1_login_proto_depIdxs = []int32{
 	3, // 0: margit.v1.LoginState.expires_at:type_name -> google.protobuf.Timestamp
-	3, // 1: margit.v1.ReviewConfirmation.issued_at:type_name -> google.protobuf.Timestamp
-	3, // 2: margit.v1.MergeTicket.deadline:type_name -> google.protobuf.Timestamp
-	3, // [3:3] is the sub-list for method output_type
-	3, // [3:3] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	2, // 1: margit.v1.LoginState.merge_ticket:type_name -> margit.v1.MergeTicket
+	3, // 2: margit.v1.ReviewConfirmation.issued_at:type_name -> google.protobuf.Timestamp
+	3, // 3: margit.v1.MergeTicket.deadline:type_name -> google.protobuf.Timestamp
+	4, // [4:4] is the sub-list for method output_type
+	4, // [4:4] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_login_proto_init() }

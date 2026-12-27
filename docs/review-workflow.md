@@ -568,6 +568,8 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Needs B4 and B5.
     - Built so far: the message `MergeTicket`, and the code that seals and opens a ticket under the token keys ([Spec 9](spec/09-auth.md#appendix-b-mergeticket)).
       `TestMergeTicket`, `TestMergeTicketDeadline`, `TestMergeTicketFormat`, `TestMergeTicketFields`, `TestOpenMergeTicketRefused` and `TestMergeTicketNotInterchangeable` in `internal/authn/token` cover them.
+      The code also seals and opens the `LoginState` of a sign-in for a merge, schema version 3, which holds the ticket ([Spec 9](spec/09-auth.md#74-browser-login-and-loginstate-cookie)).
+      `TestMergeLogin`, `TestMergeLoginDeadline`, `TestMergeLoginLifetime`, `TestMergeLoginFields`, `TestLoginWithMergeTicket`, `TestLoginFormat` and `TestLoginKindsNotInterchangeable` there cover it, and `TestMergeCallbackRefused` in `internal/authn/oidc` checks that the callback refuses it.
       No route uses them yet.
     - Done when the tests of ADR 0092 pass, and storage refuses to start with `-browser-merge` unless it enforces ref policy on every merge.
 - [ ] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.

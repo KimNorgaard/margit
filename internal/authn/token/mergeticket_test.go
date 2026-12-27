@@ -259,6 +259,7 @@ func TestMergeTicketNotInterchangeable(t *testing.T) {
 		"access token":   func() error { _, err := Verify(keys, Prefix+s, now); return err },
 		"login":          func() error { _, err := OpenLogin(keys, s, now); return err },
 		"approval login": func() error { _, err := OpenApprovalLogin(keys, s, now); return err },
+		"merge login":    func() error { _, err := OpenMergeLogin(keys, s, now); return err },
 		"confirmation":   func() error { _, err := OpenConfirmation(keys, s, now); return err },
 		"observation":    func() error { _, err := OpenObservation(keys, obsRepo, obsID, obsMarker, raw); return err },
 	} {

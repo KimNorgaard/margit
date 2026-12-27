@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn/token"
@@ -298,6 +299,48 @@ func TestApprovalCallbackNoRedeem(t *testing.T) {
 		if w.Code != http.StatusBadRequest || cleared(w) != clears || e.posts.Load() != 0 || len(e.asked)+len(e.grants(t)) != 0 {
 			t.Errorf("%s: %d, cleared %v, %d codes redeemed", query, w.Code, cleared(w), e.posts.Load())
 		}
+	}
+}
+
+// No callback completes a sign-in for a merge yet, with approvals off or on. It redeems
+// no code and issues nothing.
+func TestMergeCallbackRefused(t *testing.T) {
+	approvals := newApprovals(t)
+	for name, e := range map[string]*browserEnv{"approvals off": newBrowser(t, nil), "approvals on": approvals.browserEnv} {
+		var k token.Key
+		for _, k = range e.keys {
+		}
+		s, err := token.SealMergeLogin(k, &margitv1.LoginState{
+			SchemaVersion: token.MergeLoginSchemaVersion, State: "s", Nonce: "n", CodeVerifier: "v",
+			ExpiresAt: timestamppb.New(now.Add(token.LoginLifetime)),
+			MergeTicket: &margitv1.MergeTicket{
+				SchemaVersion: token.MergeTicketSchemaVersion, Org: "acme", Repo: "app",
+				RepoId:        "01JF0000000000000000000001",
+				PullRequestId: "01JF0000000000000000000002",
+				VersionId:     "01JF0000000000000000000003",
+				OperationId:   "01JF0000000000000000000004",
+				ForgeClientId: "web-1",
+				Deadline:      timestamppb.New(now.Add(15 * time.Minute)),
+				RequestDigest: make([]byte, 48),
+			},
+		}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := e.callback(t, &http.Cookie{Name: loginCookie, Value: s}, "code=c1&state=s")
+		if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), token.Prefix) || len(w.Result().Cookies()) != 0 {
+			t.Errorf("%s: %d, cookies %v\n%s", name, w.Code, w.Result().Cookies(), w.Body)
+		}
+		if !strings.Contains(e.log.String(), "login schema version 3") {
+			t.Errorf("%s: refused for another reason\n%s", name, e.log.String())
+		}
+		if e.posts.Load() != 0 || e.issued != 0 {
+			t.Errorf("%s: %d codes redeemed and %d issued tokens, want none", name, e.posts.Load(), e.issued)
+		}
+	}
+	if len(approvals.policy.admitted)+len(approvals.asked)+len(approvals.grants(t)) != 0 {
+		t.Errorf("%d admissions, %d access checks and %d grants, want none",
+			len(approvals.policy.admitted), len(approvals.asked), len(approvals.grants(t)))
 	}
 }
 

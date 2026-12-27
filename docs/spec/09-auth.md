@@ -618,6 +618,7 @@ message LoginState {
   string repo_id = 8;
   string pull_request_id = 9;
   string version_id = 10;
+  MergeTicket merge_ticket = 11;
 }
 ```
 
@@ -627,6 +628,12 @@ The new version number makes a pod that knows only ordinary logins refuse such a
 Otherwise it would show the person an access token that they never asked for.
 Section 8.8 specifies the route that starts such a sign-in, and Section 7.4.1 the callback that completes it.
 Both are off by default (Section 8.8.2).
+
+Field 11 holds the values of the merge ticket that a sign-in for a merge starts from (Appendix B), without the ticket's MAC, because the login state has its own ([ADR 0092](../adr/0092-browser-merge.md#confirmation)).
+It belongs to schema version 3, and the other versions leave it out.
+A pod that knows only versions 1 and 2 refuses such a sign-in, for the same reason as above.
+The routes that start and complete it are not specified yet.
+Until they are, the callback refuses a version 3 login state as a cookie that fails verification.
 
 The cookie value is the unpadded base64url encoding of `SignedToken` with no `mgt_` prefix, where `SignedToken.token` is the serialized `LoginState`, `mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.LoginState" || 0x00 || SignedToken.token`.
 Because the domain prefixes `"margit.v1.AccessToken"` and `"margit.v1.LoginState"` differ, an access token never verifies as login state and a login cookie never verifies as an access token.
@@ -654,7 +661,7 @@ When verifying the cookie, the pod runs these checks in order.
 1. Decode `LoginState`.
 1. Reject if `schema_version` is not `1`.
 1. Reject if `state`, `nonce`, or `code_verifier` is empty.
-1. Reject if `org`, `repo`, `repo_id`, `pull_request_id`, or `version_id` is not empty.
+1. Reject if `org`, `repo`, `repo_id`, `pull_request_id`, or `version_id` is not empty, or if `merge_ticket` is present.
 1. Reject if the current time is greater than or equal to `expires_at`.
 1. Reject if `expires_at` is strictly greater than the current time plus 11 minutes.
    The extra minute allows the starting pod's clock to run up to 1 minute ahead of the verifying pod's, as for access tokens.
@@ -666,12 +673,27 @@ Its checks differ in two places.
 - `org` and `repo` follow the name rules of [Spec 6, Names and repository creation](06-names.md), and `repo_id`, `pull_request_id` and `version_id` are ULIDs of 26 uppercase characters.
   A pod checks only their form, because nobody has signed in yet who may learn whether they exist.
 
-These requirements keep the two kinds of sign-in apart.
+A sign-in for a merge also uses the same cookie, MAC and lifetime.
+These rules apply to its login state.
 
-- A pod MUST NOT seal or accept a version 1 login state that sets any of the five values, because an ordinary login approves nothing.
-- A pod MUST NOT seal or accept a version 2 login state whose five values break these rules, because the approval takes them from there.
-- A pod MUST NOT issue an access token for a version 2 login state.
-  The person asked to approve one version, and a token would give them every scope they have for 8 hours.
+- `schema_version` is `3`.
+- `org`, `repo`, `repo_id`, `pull_request_id` and `version_id` are empty, because the ticket names the version.
+- `merge_ticket` follows the rules of Appendix B.1.
+  Its deadline is after the current time and at most 17 minutes after it, as when a pod checks a ticket (Appendix B.2).
+- `expires_at` is a valid `Timestamp` after the current time.
+  It is at most 10 minutes after it when a pod seals the login state, and at most 11 minutes when a pod checks it, because only the check has to allow for another pod's clock.
+- No message in the login state has an unknown field.
+
+The deadline is checked again when the cookie comes back, so a sign-in that outlasts the deadline is refused.
+With the longest names, the cookie value is 943 bytes, which fits the limit of 1024.
+
+These requirements keep the three kinds of sign-in apart.
+
+- A pod MUST NOT seal or accept a version 1 login state that sets any of the five values or `merge_ticket`, because an ordinary login approves and merges nothing.
+- A pod MUST NOT seal or accept a version 2 login state whose five values break these rules or that sets `merge_ticket`, because the approval takes its version from the five values.
+- A pod MUST NOT seal or accept a version 3 login state that breaks the rules for a merge, because the merge takes its values from the ticket there.
+- A pod MUST NOT issue an access token for a version 2 or version 3 login state.
+  The person asked to approve or merge one version, and a token would give them every scope they have for 8 hours.
 
 On `GET /-/auth/callback`, the pod runs the following steps in order.
 For a version 2 login state, Section 7.4.1 replaces the last three.
