@@ -5,6 +5,7 @@ package client
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	jsonv1 "encoding/json"
 	"encoding/json/jsontext"
@@ -891,6 +892,9 @@ type CommitQuery struct {
 	// Cursor is the Next of the page before, and "" for the first page.
 	Cursor string
 
+	// Limit is the number of commits on the page, and 0 means 30.
+	Limit int
+
 	// Signatures asks for the result of checking each commit's signature. A server
 	// that is too old for it leaves Commit.Signature nil.
 	Signatures bool
@@ -910,7 +914,7 @@ func (c *Client) ListCommits(ctx context.Context, org, repo string, q CommitQuer
 	if err != nil {
 		return nil, err
 	}
-	params := url.Values{limitParam: {strconv.Itoa(commitsPerPage)}}
+	params := url.Values{limitParam: {strconv.Itoa(cmp.Or(q.Limit, commitsPerPage))}}
 	if q.Path != "" {
 		if err := checkPath(q.Path); err != nil {
 			return nil, err

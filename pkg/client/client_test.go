@@ -1254,6 +1254,14 @@ func TestListCommitsSignatures(t *testing.T) {
 	}
 }
 
+func TestListCommitsLimit(t *testing.T) {
+	c, rec, _ := serve(t, http.StatusOK, `{"commits":[{"oid":"a1"}]}`, http.Header{"Link": {`</-/api/v1/repos/acme/app/commits?cursor=c&limit=1>; rel="next"`}})
+	page, err := c.ListCommits(t.Context(), "acme", "app", CommitQuery{Limit: 1})
+	if err != nil || len(page.Commits) != 1 || page.Next != "c" || rec.path != "/-/api/v1/repos/acme/app/commits?limit=1" {
+		t.Errorf("%+v, %v, request %s", page, err, rec.path)
+	}
+}
+
 func TestCompareSigned(t *testing.T) {
 	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	c, rec, _ := serve(t, http.StatusOK, `{"base_oid":"`+a+`","head_oid":"`+b+`","merge_base":"`+a+`","ahead_by":1,"behind_by":0,"files":[],"truncated":false,

@@ -1882,7 +1882,7 @@ Releases don't include it, so build it with `just build`.
   It never forwards the browser's cookies or headers.
   Only the pull request API forwards a caller's own access token.
 - Set request rate and connection limits per address at its ingress.
-  A branch or tag page makes two Storage API calls, a file page or the first page of a history four, and a repository or directory page five.
+  A branch or tag page makes two Storage API calls, the first page of a history four, a file page five, and a repository or directory page six.
   The root directory of a repository makes one more if it has a README.
   A commit page makes two, or one for an initial commit.
   A tag page makes one more if storage can't answer with the signatures.

@@ -25,16 +25,22 @@
 {{template "tabs" .}}<main>
 {{end}}
 
-{{define "tabs"}}{{if and .Repo (ne .Template "error")}}<nav class="tabs" aria-label="Repository">
-  <a href="{{if .Files}}{{.Files}}{{else}}/{{.Org}}/{{.Repo}}{{end}}"{{if eq .Template "repo" "file"}} aria-current="page"{{end}}>Files</a>
-  <a href="{{if .History}}{{.History}}{{else}}/{{.Org}}/{{.Repo}}/commits/{{end}}"{{if eq .Template "history" "commit"}} aria-current="page"{{end}}>History</a>
-  <a href="{{if .Branches}}{{.Branches}}{{else}}/{{.Org}}/{{.Repo}}/branches/{{end}}"{{if eq .Heading "Branches"}} aria-current="page"{{end}}>Branches</a>
-  <a href="{{if .Tags}}{{.Tags}}{{else}}/{{.Org}}/{{.Repo}}/tags/{{end}}"{{if eq .Heading "Tags"}} aria-current="page"{{end}}>Tags</a>
-{{- if .PullsLink}}
+{{define "tabs"}}{{if and .Repo .PullsLink (ne .Template "error")}}<nav class="tabs" aria-label="Repository">
+  <a href="{{template "files-url" .}}"{{if eq .Template "repo" "file"}} aria-current="page"{{else if eq .Template "history" "commit" "refs"}} aria-current="true"{{end}}>Files</a>
   <a href="/{{.Org}}/{{.Repo}}/pulls"{{if eq .Template "pulls" "pull" "changes" "reviewers" "listing"}} aria-current="page"{{end}}>Pull requests</a>
-{{- end}}
 </nav>
 {{end}}{{end}}
+
+{{define "files-url"}}{{if .Files}}{{.Files}}{{else}}/{{.Org}}/{{.Repo}}{{end}}{{end}}
+
+{{define "history-link"}}<a href="{{if .History}}{{.History}}{{else}}/{{.Org}}/{{.Repo}}/commits/{{end}}">{{template "icon" "History"}} History</a>{{end}}
+
+{{define "icon"}}<svg aria-hidden="true" viewBox="0 0 16 16">{{template "icon-path" .}}</svg>{{end}}
+
+{{define "icon-path"}}{{if eq . "Tag"}}<path d="M2 2h5.5L14 8.5 8.5 14 2 7.5Z"/><circle cx="5" cy="5" r=".8"/>
+{{- else if eq . "Commit"}}<circle cx="8" cy="8" r="2.5"/><path d="M1 8h4.5M10.5 8H15"/>
+{{- else if eq . "History"}}<path d="M2.5 3v3h3M2.8 6A5.7 5.7 0 1 1 2.3 8.5M8 5v3.3l2.3 1.4"/>
+{{- else}}<circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="5" r="1.5"/><path d="M4 5v6M12 6.5C12 9 4 8 4 11"/>{{end}}{{end}}
 
 {{define "foot"}}</main>
 </body>
@@ -61,10 +67,15 @@
 {{end}}{{template "foot" .}}{{end}}
 
 {{define "path"}}<div class="bar">
-  <h1>{{range $i, $c := .Crumbs}}{{if $i}} <span class="muted">/</span> {{end}}{{if $c.URL}}<a href="{{$c.URL}}"><bdi>{{$c.Name}}</bdi></a>{{else}}<bdi>{{$c.Name}}</bdi>{{end}}{{end}}</h1>
   {{if .Menu}}{{template "menu" .}}{{else if .Ref}}{{template "ref" .}}{{end}}
+  <h1{{if and (eq .Template "repo") (eq (len .Crumbs) 1)}} class="unseen"{{end}}>{{if eq .Template "history"}}History of {{end}}{{range $i, $c := .Crumbs}}{{if $i}} <span class="muted">/</span> {{end}}{{if $c.URL}}<a href="{{$c.URL}}"><bdi>{{$c.Name}}</bdi></a>{{else}}<bdi>{{$c.Name}}</bdi>{{end}}{{end}}</h1>
+  <span class="links"><a href="{{.Branches}}">{{template "icon" "Branch"}} {{or .BranchCount "Branches"}}</a> <a href="{{.Tags}}">{{template "icon" "Tag"}} {{or .TagCount "Tags"}}</a></span>
 </div>
 {{template "bidi" .}}{{end}}
+
+{{define "latest"}}<div class="latest">
+{{- with .Latest}}<bdi>{{.Author.Name}}</bdi> <a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a> <span class="muted"><code>{{.ShortOID}}</code><i> · </i><span title="{{.Author.Date}}">{{or $.LatestAge .Author.Date}}</span></span>{{end}} {{template "history-link" .}}</div>
+{{end}}
 
 {{define "menu"}}<details class="menu">
 <summary aria-label="Switch branch or tag, now {{.RefKind}} {{.Ref}}">{{template "ref" .}} <svg aria-hidden="true" viewBox="0 0 16 16"><path d="m5 6.5 3 3 3-3"/></svg></summary>
@@ -82,7 +93,7 @@
 {{end}}</details>
 <script src="/-/assets/refs.js" defer></script>{{end}}
 
-{{define "ref"}}<span class="ref"><svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="5" r="1.5"/><path d="M4 5v6M12 6.5C12 9 4 8 4 11"/></svg> {{.RefKind}} <bdi>{{.Ref}}</bdi>{{if .RefQuoted}} <code>{{.RefQuoted}}</code>{{end}}</span>{{end}}
+{{define "ref"}}<span class="ref"><svg role="img" aria-label="{{.RefKind}}" viewBox="0 0 16 16">{{template "icon-path" .RefKind}}</svg> <bdi>{{.Ref}}</bdi>{{if .RefQuoted}} <code>{{.RefQuoted}}</code>{{end}}</span>{{end}}
 
 {{define "signature"}}{{with .}}{{if .Label}} <button type="button" class="tag signature{{if .Handle}} verified{{end}}" popovertarget="{{.ID}}">{{.Label}}{{if .Handle}} · {{.Handle}}{{end}}</button>
 <div class="popover" id="{{.ID}}" popover aria-label="Signature">
@@ -92,7 +103,7 @@
 </div>{{end}}{{end}}{{end}}
 
 {{define "refs"}}{{template "head" .}}
-<div class="bar"><h1>{{.Heading}}</h1></div>
+<div class="bar"><h1>{{.Heading}}</h1><span class="links">{{if eq .Heading "Tags"}}<a href="{{.Branches}}">{{template "icon" "Branch"}} Branches</a>{{else}}<a href="{{.Tags}}">{{template "icon" "Tag"}} Tags</a>{{end}}</span></div>
 {{template "bidi" .}}<p class="notice">Selected: {{template "ref" .}}{{if .Current}} · <a href="{{.Current}}">Back to it</a>{{end}}</p>
 {{if .Search}}<p class="notice">Names that start with <bdi>{{.Search}}</bdi> · <a href="{{.All}}">Show all</a></p>
 {{end}}{{if .Path}}<p class="notice">Each name opens <bdi>{{.Path}}</bdi>, which may not exist there. Root opens the top directory.</p>
@@ -115,13 +126,13 @@
 {{template "path" .}}
 {{if .Unborn}}<p>The default branch has no commits yet.</p>
 {{else if or .Entries .Truncated}}{{if .Truncated}}<p class="notice">This directory is too large to show in full. Only the first {{len .Entries}} entries are listed.</p>
-{{end}}<table class="files" aria-label="Files on {{.Ref}}">
+{{end}}{{template "latest" .}}<table class="files" aria-label="Files on {{.Ref}}">
 <thead><tr><th scope="col">Name</th>{{if .HasLast}}<th scope="col" class="last">Last commit</th><th scope="col" class="age">Changed</th>{{end}}<th scope="col">Size</th></tr></thead>
 <tbody>
 {{range $entry := .Entries}}<tr><td><svg {{if eq .Kind "Directory"}}role="img" aria-label="Directory"{{else}}aria-hidden="true"{{end}} viewBox="0 0 16 16">{{if eq .Kind "Directory"}}<path d="M1 3h5l2 2h7v9H1Z"/>{{else}}<path d="M3 1h6l4 4v10H3ZM9 1v4h4"/>{{end}}</svg>{{if .URL}}<a href="{{.URL}}"><bdi>{{.Name}}</bdi></a>{{else}}<bdi>{{.Name}}</bdi>{{end}}{{if not (eq .Kind "Directory" "File")}} <span class="tag">{{.Kind}}</span>{{end}}</td>{{if $.HasLast}}<td class="last">{{with .Last}}<a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a>{{end}}</td><td class="age">{{with .Last}}<span title="{{.Author.Date}}">{{or $entry.Age .Author.Date}}</span>{{end}}</td>{{end}}<td>{{.Size}}</td></tr>
 {{end}}</tbody>
 </table>
-{{else}}<p>This directory is empty.</p>
+{{else}}{{template "latest" .}}<p>This directory is empty.</p>
 {{end}}{{if .Readme}}<section class="readme" aria-labelledby="readme"><h2 id="readme"><a href="{{.Readme.URL}}">{{.Readme.Name}}</a></h2>
 {{if .Message}}<p>{{.Message}}</p>
 {{else if .Markdown}}<section class="md" dir="auto">{{.Markdown}}</section>
@@ -132,7 +143,7 @@
 
 {{define "file"}}{{template "head" .}}
 {{template "path" .}}
-<p class="notice muted">{{.Size}}{{if .SourceURL}} · <a href="{{.SourceURL}}">Source</a>{{end}}{{if .FormattedURL}} · <a href="{{.FormattedURL}}">Formatted</a>{{end}}</p>
+{{template "latest" .}}<p class="notice muted">{{.Size}}{{if .SourceURL}} · <a href="{{.SourceURL}}">Source</a>{{end}}{{if .FormattedURL}} · <a href="{{.FormattedURL}}">Formatted</a>{{end}}</p>
 {{if .Message}}<p>{{.Message}}</p>
 {{else if .Markdown}}<section class="md" dir="auto">{{.Markdown}}</section>
 {{else if .Text}}<div class="code"><pre aria-hidden="true">{{.Lines}}</pre><pre tabindex="0" role="region" aria-label="File content"><code>{{if .Code}}{{.Code}}{{else}}{{.Text}}{{end}}</code></pre></div>
@@ -150,7 +161,7 @@
 {{end}}{{template "foot" .}}{{end}}
 
 {{define "commit"}}{{template "head" .}}
-<div class="bar"><h1><bdi>{{.Commit.Subject}}</bdi></h1></div>
+<div class="bar"><h1><bdi>{{.Commit.Subject}}</bdi></h1><span class="links"><a href="{{.Files}}">Browse files</a> {{template "history-link" .}}</span></div>
 {{template "bidi" .}}{{if .Truncated}}<p class="notice">This message is too large to show in full. Only the first 1 MiB is shown.</p>
 {{end}}{{if .Text}}<pre class="message"><code>{{.Text}}</code></pre>
 {{end}}<dl>

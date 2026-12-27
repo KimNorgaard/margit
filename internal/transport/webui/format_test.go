@@ -168,7 +168,7 @@ var (
 	cssRule    = regexp.MustCompile(`([^{};]+)\{`)
 
 	// Formatted text is never inside an element with one of these classes.
-	outside = regexp.MustCompile(`^\.(tabs|repos|files|commits|patch|choice|tree|select|code|unified|split|menu|popover)(\[[^]]*\])?[ >]`)
+	outside = regexp.MustCompile(`^\.(tabs|repos|files|commits|patch|choice|tree|select|code|unified|split|menu|popover|links|latest)(\[[^]]*\])?[ >]`)
 
 	// anyOf matches :is and :where with their selectors.
 	anyOf  = regexp.MustCompile(`:(?:is|where)\(((?:[^()]|\([^()]*\))*)\)`)

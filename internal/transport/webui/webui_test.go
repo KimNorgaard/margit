@@ -440,26 +440,25 @@ func TestPages(t *testing.T) {
 			`</svg><bdi>vendored</bdi> <span class="tag">Submodule</span></td><td></td>`,
 		}},
 		{"/acme/app/tree/?ref=refs/tags/v1", []string{
-			`</svg> Tag <bdi>v1</bdi>`, `href="/acme/app/tree/old?ref=refs%2Ftags%2Fv1"`,
-			`<a href="/acme/app/branches/?ref=refs%2Ftags%2Fv1">Branches</a>`, `<a href="/acme/app/tags/?ref=refs%2Ftags%2Fv1">Tags</a>`,
+			`aria-label="Tag"`, `</svg> <bdi>v1</bdi>`, `href="/acme/app/tree/old?ref=refs%2Ftags%2Fv1"`,
+			`<a href="/acme/app/branches/?ref=refs%2Ftags%2Fv1"><svg`, `<a href="/acme/app/tags/?ref=refs%2Ftags%2Fv1"><svg`,
 		}},
 		{"/acme/app/branches/", []string{
-			"<title>Branches · acme/app · margit</title>", `</svg> Branch <bdi>main</bdi>`,
+			"<title>Branches · acme/app · margit</title>", `aria-label="Branch"`, `</svg> <bdi>main</bdi>`,
 			`<a href="/acme/app/tree/?ref=refs%2Fheads%2Ffeature%2Fx"><bdi>feature/x</bdi></a></li>`,
 			`<a href="/acme/app/tree/?ref=refs%2Fheads%2Fmain" aria-current="true"><bdi>main</bdi></a> <span class="tag">Default</span> <span class="tag">Selected</span></li>`,
-			`<a href="/acme/app/tags/?ref=refs%2Fheads%2Fmain">Tags</a>`,
-			`<a href="/acme/app">Files</a>`,
+			`<a href="/acme/app/tags/?ref=refs%2Fheads%2Fmain"><svg`,
 		}},
 		{"/acme/app/branches/src?ref=refs/tags/v1", []string{
-			`</svg> Tag <bdi>v1</bdi></span> · <a href="/acme/app/tree/src?ref=refs%2Ftags%2Fv1">Back to it</a>`,
+			`</svg> <bdi>v1</bdi></span> · <a href="/acme/app/tree/src?ref=refs%2Ftags%2Fv1">Back to it</a>`,
 			`<a href="/acme/app/tree/src?ref=refs%2Fheads%2Fmain"><bdi>main</bdi></a> <span class="tag">Default</span> <span><a href="/acme/app/tree/?ref=refs%2Fheads%2Fmain" aria-label="Root of main">Root</a></span></li>`,
 			"Each name opens <bdi>src</bdi>",
 		}},
 		{"/acme/app/tags/?ref=" + oid(1), []string{
-			"<title>Tags · acme/app · margit</title>", `</svg> Commit <bdi>` + oid(1) + `</bdi>`,
+			"<title>Tags · acme/app · margit</title>", `aria-label="Commit"`, `</svg> <bdi>` + oid(1) + `</bdi>`,
 			`<a href="/acme/app/tree/?ref=refs%2Ftags%2Fv1"><bdi>v1</bdi></a></li>`,
 		}},
-		{"/acme/empty/branches/", []string{"No branches found.", `<a href="/acme/empty">Files</a>`}},
+		{"/acme/empty/branches/", []string{"No branches found."}},
 		{"/acme/empty/tags/", []string{"No tags found."}},
 		{"/acme/app/tree/src?ref=refs/heads/main", []string{
 			"<title>src · acme/app · margit</title>",
@@ -471,12 +470,12 @@ func TestPages(t *testing.T) {
 			"This directory is empty.",
 		}},
 		{"/acme/empty", []string{"The default branch has no commits yet."}},
-		{"/acme/app/tree/src", []string{`<a href="/acme/app/commits/src?ref=refs%2Fheads%2Fmain">History</a>`}},
-		{"/acme/app/blob/README.md", []string{`<a href="/acme/app/commits/README.md?ref=refs%2Fheads%2Fmain&amp;view=blob">History</a>`}},
+		{"/acme/app/tree/src", []string{`<a href="/acme/app/commits/src?ref=refs%2Fheads%2Fmain"><svg`}},
+		{"/acme/app/blob/README.md", []string{`<a href="/acme/app/commits/README.md?ref=refs%2Fheads%2Fmain&amp;view=blob"><svg`}},
 		{"/acme/app/commits/", []string{
 			"<title>History · acme/app · margit</title>",
 			`<bdi>main</bdi>`,
-			`<a href="/acme/app">Files</a>`,
+			`History of <a href="/acme/app/tree/?ref=refs%2Fheads%2Fmain"><bdi>app</bdi></a></h1>`,
 			`<a href="/acme/app/commit/` + oid(1) + `"><bdi>first commit</bdi></a>`,
 			`<bdi>Ann Author</bdi> · 2023-11-15 00:13 &#43;0200 · <code>0000000</code>`,
 		}},
@@ -493,13 +492,13 @@ func TestPages(t *testing.T) {
 			`<bdi>Carl Committer</bdi> · 2023-11-14 18:44 -0330`,
 			"<dd>None</dd>",
 			"<h1><bdi>first commit</bdi></h1>", "<code>With a body.</code>",
-			`<a href="/acme/app/tree/?ref=` + oid(1) + `">Files</a>`,
-			`<a href="/acme/app/commits/?ref=` + oid(1) + `" aria-current="page">History</a>`,
+			`<a href="/acme/app/tree/?ref=` + oid(1) + `">Browse files</a>`,
+			`<a href="/acme/app/commits/?ref=` + oid(1) + `"><svg`,
 			"no parent to compare with",
 		}},
 		{"/acme/app/commit/" + oid(5), []string{
 			"<title>0000000 · acme/app · margit</title>", "<h1><bdi>second</bdi></h1>",
-			`<a href="/acme/app/tree/?ref=` + oid(5) + `">Files</a>`,
+			`<a href="/acme/app/tree/?ref=` + oid(5) + `">Browse files</a>`,
 			`<a href="/acme/app/commit/` + oid(1) + `"><code>0000000</code></a>`,
 			"1 changed file<", `<a href="/acme/app/blob/run?ref=` + oid(5) + `">View file</a>`,
 			`<p class="muted">old mode 100644</p>`, `<p class="muted">new mode 100755</p>`,
@@ -870,6 +869,16 @@ func href(t *testing.T, body, label string) string {
 	return found[0]
 }
 
+// refsPage returns the target of the page's only link to the branches or tags page.
+func refsPage(t *testing.T, body, route string) string {
+	t.Helper()
+	found := regexp.MustCompile(`<a href="(/acme/app/`+route+`/[^"]*)"`).FindAllStringSubmatch(body, -1)
+	if len(found) != 1 {
+		t.Fatalf("links %q to the %s, want one, in:\n%s", found, route, body)
+	}
+	return html.UnescapeString(found[0][1])
+}
+
 // TestSwitchRef follows the links from each kind of page to another ref and
 // checks that the path and the kind of page stay.
 func TestSwitchRef(t *testing.T) {
@@ -900,8 +909,8 @@ func TestSwitchRef(t *testing.T) {
 			for _, to := range []struct {
 				page, name string
 				n          int
-			}{{"Branches", "<bdi>feature/x</bdi>", 2}, {"Tags", "<bdi>v1</bdi>", 3}} {
-				_, list := get(t, h, href(t, from, to.page))
+			}{{"branches", "<bdi>feature/x</bdi>", 2}, {"tags", "<bdi>v1</bdi>", 3}} {
+				_, list := get(t, h, refsPage(t, from, to.page))
 				switched := href(t, list, to.name)
 				w, body := get(t, h, switched)
 				if w.Code != http.StatusOK {
@@ -968,7 +977,7 @@ func TestHostileRefs(t *testing.T) {
 			}
 
 			// Only the ref the visitor came from is selected.
-			_, list := get(t, h, href(t, page, map[string]string{"branches": "Branches", "tags": "Tags"}[route]))
+			_, list := get(t, h, refsPage(t, page, route))
 			if n := strings.Count(list, `aria-current="true"`); n != 1 {
 				t.Errorf("%s: %d selected refs, want 1", link, n)
 			}
@@ -977,7 +986,7 @@ func TestHostileRefs(t *testing.T) {
 
 	// A branch can't pass for the tag that its short name spells.
 	_, body := get(t, h, "/acme/app?ref=refs/heads/refs/tags/v1")
-	contains(t, body, "</svg> Branch <bdi>refs/tags/v1</bdi>")
+	contains(t, body, `aria-label="Branch"`, "</svg> <bdi>refs/tags/v1</bdi>")
 }
 
 func TestRefDisplay(t *testing.T) {
@@ -1020,7 +1029,7 @@ func TestRefPages(t *testing.T) {
 			}
 			seen++
 		}
-		contains(t, body, "Tag <bdi>v1</bdi>")
+		contains(t, body, `aria-label="Tag"`, "</svg> <bdi>v1</bdi>")
 		first := hrefs(body, "First")
 		if (len(first) == 1) != (pages > 0) {
 			t.Errorf("page %d: links to the first page %q", pages, first)
@@ -1311,7 +1320,7 @@ func TestBrowseAtCommit(t *testing.T) {
 	s.trees["acme/app "+oid(1)+" "] = storageapiv1.Tree{Entries: []storageapiv1.TreeEntry{file("then.txt", "100644", 1)}}
 	h := start(t, s)
 	_, body := get(t, h, "/acme/app/commit/"+oid(1))
-	m := regexp.MustCompile(`<a href="([^"]*)">Files</a>`).FindStringSubmatch(body)
+	m := regexp.MustCompile(`<a href="([^"]*)">Browse files</a>`).FindStringSubmatch(body)
 	if m == nil {
 		t.Fatalf("no link to the files in:\n%s", body)
 	}
@@ -1412,8 +1421,8 @@ func TestNoCredentialsForwarded(t *testing.T) {
 		r.Header.Set("X-Forwarded-User", "browser-user")
 		do(t, h, r)
 	}
-	if len(s.requests) != 21 {
-		t.Fatalf("%d storage requests, want 21", len(s.requests))
+	if len(s.requests) != 23 {
+		t.Fatalf("%d storage requests, want 23", len(s.requests))
 	}
 	for _, r := range s.requests {
 		if s := fmt.Sprint(r.Header, r.URL); strings.Contains(s, "browser-") {

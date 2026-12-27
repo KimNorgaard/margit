@@ -40,7 +40,19 @@ header:has(+.tabs){border-bottom:0}
 .tabs a[aria-current]{color:var(--text);border-color:var(--accent)}
 main{padding:8px 24px 48px}
 .bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;min-height:56px;padding:12px 0}
+.unseen{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .ref{color:var(--muted);overflow-wrap:anywhere}
+.ref bdi{color:var(--text)}
+.links{display:flex;flex-wrap:wrap;gap:4px 16px}
+h1:not(.unseen)+.links{margin-left:auto}
+.links a,.latest>a:last-child{flex:none;color:var(--muted)}
+.latest{display:flex;align-items:center;gap:12px;padding:8px;border:1px solid var(--line);border-radius:6px 6px 0 0;background:var(--soft)}
+.latest>bdi{flex:0 1 auto;max-width:25%;font-weight:500}
+.latest>:is(bdi,a:not(:last-child)){min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.latest>a:not(:last-child){color:var(--text)}
+.latest>span{flex:none}
+.latest>a:last-child{margin-left:auto}
+.latest:has(+p){margin-bottom:12px}
 .menu{position:relative}
 .menu summary{display:flex;align-items:center;gap:8px;max-width:360px;padding:5px 12px;border:1px solid var(--control);border-radius:5px;list-style:none;cursor:pointer}
 .menu summary::-webkit-details-marker{display:none}
@@ -249,7 +261,8 @@ main>.summary{max-width:none}
   .tabs{padding-inline:6px}
   .files th:nth-child(2){width:96px}
   .files th:last-child{width:84px}
-  .files .last{display:none}
+  .files .last,.latest>bdi,.latest code,.latest code+i{display:none}
+  h1:not(.unseen)+.links{margin-left:0}
   .menu,.menu summary,.menu>div{width:100%;max-width:none}
   .files th.age{width:116px}
 }
