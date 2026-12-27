@@ -1177,7 +1177,7 @@ Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_s
 Version 10 adds `description`, `description_revision` and `description_edited_at` to `pull_requests` ([ADR 0105](adr/0105-pull-request-description.md)).
 Version 11 adds `pull_request_registrations`, and `registration_pull_request_id` and `registration_version_id` to `idempotency_keys`, for [registration in storage](adr/0090-browser-review-actions.md#registration-and-retries).
 Version 12 adds `merge_operations`, `merge_operation_id` to `idempotency_keys`, and the states `merging` and `merged` to `pull_requests`, for [merge reservations](adr/0092-browser-merge.md#reservation).
-No code uses them yet.
+`pulls.ReserveMerge` writes them, but no route calls it yet.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -1271,7 +1271,7 @@ No code uses them yet.
   Every read of a pull request or a version uses them, to tell whether the version is registered.
   The columns that it reads in `idempotency_keys` include the two registration columns, because a retry finds a registration only through them, also in a forge without the credential to register.
   Together they are enough to answer a retry with the published version, or with a 409 if the registration was refused or superseded.
-- The role needs no privilege on `merge_operations` yet.
+- The role needs no privilege on `merge_operations` yet, because no route reserves a merge.
   Its `UPDATE` of `state` on `pull_requests` also covers `merging` and `merged`.
 - Registering needs more privileges, which come with the flag for the forge's credential.
   `UPDATE` on `idempotency_keys` must not be one of them.
@@ -1429,7 +1429,7 @@ Closing has rules of its own:
 - One statement closes the pull request, records the closer's account ID and subject, and inserts the key, but only if the pull request is open and its current version is the one the caller named.
   Of two concurrent closes, the second waits for the first and then finds the pull request closed.
 - A close or a refresh of a pull request that is `merging` or `merged` changes nothing, leaves its key free and gets a conflict that names the state.
-  The change of the state to `merging` has to update the same row and require `open` too, so a merge and a close can't both win.
+  The [reservation of a merge](#forge-pull-requests) locks the same row and requires `open` too, so a merge and a close can't both win.
 - A cancelled merge opens the pull request again.
   If that commits after a close or a refresh was refused and before the transaction reads why, it finds an open pull request at the right version, and still reports the pending merge.
   It looks the key up once more after that, because the same request can have succeeded on another pod in the meantime, and then returns that result.
@@ -1460,6 +1460,23 @@ Refreshing adds a version, with these rules:
   In the other order, a retry could miss the key of an attempt that commits in between and report its version as a conflict.
 - The commits can be the same as before.
   Without the registration described below, the new version isn't registered in storage.
+
+`pulls.ReserveMerge` reserves a merge ([ADR 0092](adr/0092-browser-merge.md#reservation)), with these rules:
+
+- One transaction changes the pull request from `open` to `merging` and inserts the operation and its key, but only if the version that the caller named is current and has a published registration.
+- It locks the row of the pull request before it reads the key.
+  A cancelled merge opens the pull request again at the same version, so without the lock a retry could miss its key and reserve a second operation.
+  If there was no row to lock, it reserves nothing, even if the first publication commits right after.
+  It still returns the recorded operation or the conflict if the key was used.
+- The refs, the commits and the marker of the binding come from the version and its registration, the deadline is 15 minutes ahead by the database's clock, and the forge computes the request digest itself.
+- A binding of more than 3,584 encoded bytes is refused before anything is written, because storage would refuse its cancellation too.
+- The digest of the key covers the operation, the pull request ID and the version ID.
+  A retry returns the recorded operation as it is now, pending or settled, and never reserves again or changes the binding, even from another login of the account.
+- If the key was used for another request, or doesn't name the new operation after the insert, the transaction rolls back.
+- It doesn't check the intent value and sends nothing to storage.
+  Its caller has to check that value, and has to get the registration from storage again unless the key already has a reservation ([ADR 0099](adr/0099-forge-writes-after-restore.md#merge)).
+
+Nothing settles an operation yet.
 
 The routes to open and refresh register in storage only if the handler has the forge's own credential ([Spec 14](spec/14-forge-api.md#52-registering-in-storage)).
 `margit-forge` passes the one in `-forge-credential-file`, and none without that flag.

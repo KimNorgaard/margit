@@ -201,7 +201,7 @@ type keyResult struct {
 // result returns what the key was used for. It returns ErrNotFound if the
 // account hasn't used the key in the repository, ErrConflict if it used the key
 // for another request, and ErrUnpublished if the same request started a
-// registration that has no result.
+// registration that has no result, or reserved a merge.
 func (k keyUse) result(ctx context.Context, tx *sql.Tx) (keyResult, error) {
 	var (
 		res    keyResult
@@ -223,9 +223,9 @@ func (k keyUse) result(ctx context.Context, tx *sql.Tx) (keyResult, error) {
 		return res, nil
 	}
 
-	// Among the requests of this package, only a registration has a key without a
-	// pull request. The key never changes, so the registration tells whether it has
-	// a result.
+	// Among the requests of this package, only a registration and a merge have a key
+	// without a pull request. The key never changes, so the registration tells
+	// whether it has a result. A merge has no registration here.
 	err = tx.QueryRowContext(ctx, selectPublished, k.repositoryID, k.accountID, k.key).
 		Scan(&res.pullRequestID, &res.versionID)
 	if errors.Is(err, sql.ErrNoRows) {
