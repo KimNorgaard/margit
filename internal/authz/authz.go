@@ -23,8 +23,9 @@ const (
 	// HostAdmin acts on the host as a whole, on the zero Resource.
 	HostAdmin
 	// ReadSelf reads the caller's own identity, on the zero Resource. Only the
-	// caller route of the Storage API may ask for it. See
-	// docs/adr/0081-caller-identity.md.
+	// caller route of the Storage API and the access check of an approval in the
+	// browser may ask for it. See docs/adr/0081-caller-identity.md and
+	// docs/adr/0091-browser-approval.md.
 	ReadSelf
 	// WriteSelf changes what belongs to the caller's own account, on the zero
 	// Resource. See docs/adr/0104-ssh-commit-signatures.md.

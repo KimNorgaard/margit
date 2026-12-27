@@ -416,8 +416,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - The messages `LoginState` version 2 and `ReviewConfirmation`.
         - Sealing and opening the values of both cookies in `internal/authn/token`.
         - `StartApproval` in `internal/authn/oidc`, which starts the sign-in for one version.
+        - `BrowserAccess` in `internal/usecases/decide`, which checks access and looks up the latest withdrawal.
 
       `TestLoginKindsNotInterchangeable` in `internal/authn/token` and `TestBrowserApprovalState` in `internal/authn/oidc` check that the ordinary login refuses version 2.
+      `TestBrowserAccessRefused`, `TestBrowserAccessLostBeforeRetry`, `TestBrowserAccessExpiresDuringPreparation`, `TestBrowserAccessClockBehind`, `TestBrowserAccessCanceled`, `TestLatestWithdrawal`, `TestLatestWithdrawalCutoff` and `TestLatestWithdrawalUnknown` in `internal/usecases/decide` cover the access check.
     - Built so far: the `ReviewGrant` audit event of [ADR 0109](adr/0109-review-grant-event.md) and its body in the Storage API.
       `TestReviewGrantAudit` in `internal/transport/storageapi` covers it.
       Nothing writes the event yet, and B4 and B6 own the ADR's tests of their sign-ins.

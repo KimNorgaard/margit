@@ -769,6 +769,17 @@ The code that decides works as follows.
   A request makes at most 6 attempts, and starts none more than 10 seconds after the first.
 - An unknown outcome ends the request, and the caller sends the same one again.
 
+`decide.BrowserAccess` is the access check of an approval in the browser ([Spec 9](spec/09-auth.md#85-access-check-of-an-approval-in-the-browser), [ADR 0091](adr/0091-browser-approval.md#access-check)).
+No route calls it yet.
+
+- `LatestWithdrawal` is for the callback, which has a verified ID token and no token ID yet ([ADR 0109](adr/0109-review-grant-event.md#when-it-is-written)).
+  It checks access with the ID token's issue time, and refuses a subject whose revocation cutoff is still ahead of the pod's clock.
+  It then reads the withdrawal from the index of the manifest that access was checked against.
+- `Check` is for a confirmation, on every request and every authorization of a `decide.Caller`.
+  It also refuses a confirmation that has expired since the request began, and returns the actor for the `Caller`.
+  `main` has to pass it `token.ConfirmationLifetime`, because a use case can't import that package, and without a lifetime it refuses every confirmation.
+- Both use the pod's revocation cache, credential checker, name cache, guard and authorizer, and keep no answer of their own.
+
 `internal/usecases/decide` also merges a version and cancels a merge ([Spec 5](spec/05-wal.md#371-who-may-merge)).
 The Storage API has a route for each, `merge` and `cancelMerge` in `internal/transport/storageapi/merge.go`.
 The routes for a cancellation and for merge receipts are the only ones whose entries in the route table take no principal.
@@ -932,7 +943,8 @@ Storage calls policy at three points:
 The built-in authorizer allows reads of public repositories and decides everything else from token scopes.
 A scope grants `read`, `write` or `admin` on one repository or on all repositories of one organization.
 The separate scope `host:admin` covers host actions, such as creating an organization or issuing a token.
-Every signed-in caller may read its own identity, whatever its scopes, through an action that only the caller route uses.
+Every signed-in caller may read its own identity, whatever its scopes, through the action `ReadSelf`.
+Only the caller route uses it alone, and the access check of an approval in the browser asks for it together with `Read` and `Write`.
 
 - Admission has one step today, which checks write access again on the visibility of the snapshot the push commits on.
   The steps planned after it are in [planned-design.md](planned-design.md#policy).

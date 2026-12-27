@@ -169,3 +169,32 @@ func TestReportCheck(t *testing.T) {
 		after = m.GetSeq()
 	}
 }
+
+// The index stays valid and complete around a value that no writer would store.
+func TestAddReviewRecord(t *testing.T) {
+	const repoID, id = "01JF0000000000000000000000", "01ARYZ6S41TSV4RRFFQ69G5FA5"
+	s := fake.New(time.Now)
+	guard := wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now)))
+	if _, err := wal.NewWriter(s, guard, signingtest.Signer(), time.Now).Create(t.Context(), wal.Actor{}, repoID, "acme", "app", []byte("refs/heads/main")); err != nil {
+		t.Fatal(err)
+	}
+	waltest.EnableReview(t, s, signingtest.Signer(), repoID, "initial-01ARYZ6S41TSV4RRFFQ69G5FAV")
+	key, err := reviewindex.WithdrawalKey(id, id, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := waltest.AddReviewRecord(t, s, signingtest.Signer(), repoID, reviewindex.Record{Key: key, UncheckedValue: []byte("garbage")}).Manifest
+	got, err := guard.Read(t.Context(), repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := got.Manifest
+	r := m.GetReview()
+	if !proto.Equal(m, want) || r.GetThroughSeq() != m.GetSeq() {
+		t.Errorf("manifest = %v, want %v with a complete index", m, want)
+	}
+	rec, found, err := reviewindex.Lookup(t.Context(), s, repoID, r.GetRoot(), r.GetThroughSeq(), key)
+	if err != nil || !found || rec.Seq != m.GetSeq() || string(rec.UncheckedValue) != "garbage" {
+		t.Errorf("record = %v, %t, %v, want garbage at seq %d", rec, found, err, m.GetSeq())
+	}
+}

@@ -1093,7 +1093,8 @@ The active accounts route of the Storage API checks `Write` too, and needs a cli
 `HostAdmin` covers actions on the host as a whole, such as creating an organization.
 `ReadSelf` covers a caller reading its own identity ([Spec 13, Storage API](13-storage-api.md), section 4.1).
 No scope grants `ReadSelf`, because the built-in authorizer allows it for every named principal.
-A server MUST NOT check `ReadSelf` for any other route, because that would open the route to everyone who can sign in.
+A server MUST NOT let `ReadSelf` alone open any other route, because that would open the route to everyone who can sign in.
+The access check of an approval in the browser asks for it too, but only together with `Read` and `Write` (Section 8.5).
 
 `WriteSelf` covers a person changing what belongs to their own account, which today is their signer keys ([Spec 13, Storage API](13-storage-api.md), section 4.8).
 The built-in authorizer allows it for a human whose token can write to some repository.
@@ -1157,6 +1158,50 @@ flowchart TD
 The concrete behavior on missing or corrupt repositories follows directly from this order.
 For an unknown repository name, an anonymous caller receives 401, a named principal without a matching scope receives 403, and a named principal holding `<org>/*:read` receives 404 on `git-upload-pack` (403 on `git-receive-pack`).
 For a repository whose manifest has an unknown schema version, an anonymous caller receives 401, while a named principal with a matching scope receives 500.
+
+### 8.5. Access check of an approval in the browser
+
+A person will approve in the browser on a page that storage serves ([ADR 0091](../adr/0091-browser-approval.md#access-check)).
+The page shows them their identity and a version of a repository that can be private, so storage checks all of their access before it reads either.
+The check exists, but no route makes it yet (Section 12).
+
+The check runs at two points, and they start from different values.
+
+| | Callback of the sign-in | Every request and commit attempt after it |
+| --- | --- | --- |
+| Subject and scopes | From the verified ID token (Section 7.3) | From the confirmation cookie (Appendix A) |
+| Issue time | The ID token's `iat` without its fraction | The time in the cookie's `token_id` |
+| Token ID | None | The cookie's `token_id` |
+| Expiry | Checked with the ID token (Section 7.2) | 30 minutes after the issue time |
+
+The callback runs the check after admission (Section 7.7) and before it creates the token ID ([ADR 0109](../adr/0109-review-grant-event.md#when-it-is-written)).
+The log then records no grant for a person who is refused here.
+The ID token's `iat` stands in for the issue time, because no credential exists yet.
+
+A pod checks in this order.
+
+1. After the callback, the token ID is a ULID and the confirmation hasn't expired.
+1. The subject isn't revoked for the issue time, and neither is the token ID if there is one (Section 6.2).
+   At the callback, a `before` later than the current time also refuses the person, as in Section 7.2.
+   The `iat` can be up to 1 minute ahead of the pod's clock, so a `before` between the two would revoke the confirmation as soon as it is issued.
+1. The subject is a human with an active account that accepts the issue time (Section 6.3).
+1. The names lead to a repository with the repository ID of the version, and its manifest can be read.
+1. Authorization allows `Read` and `Write` on the repository, and `ReadSelf` on the host.
+
+- A pod MUST NOT read a registration, a diff or the latest withdrawal for the page before every check has passed.
+- A pod MUST make every check again for each request and for each compare-and-swap attempt of the approval, because access can end between two of them.
+  That includes the expiry, because a confirmation that was valid when the request arrived can expire while the pod prepares the commit.
+  The revocations and the account directory can be copies up to 10 seconds old, as for an access token.
+- A pod MUST NOT tell apart a missing repository, one with another ID and a denied action, because the answer would show someone without access that the repository exists.
+  As in Section 8.4, authorization decides first, and a failed read counts only for someone who has access.
+
+An error at any step means no decision, and the person gets no access.
+
+For the callback, the pod then looks up the latest withdrawal of the person's approval in the review index of the manifest that the check read.
+A missing record means that there is no withdrawal only if the index is complete ([Spec 4, Data formats](04-formats.md), section 3.5.9).
+
+- A pod MUST NOT treat an index that it can't use, or an invalid withdrawal record, as one without a withdrawal.
+  The approval would then name none, and storage would refuse it although the person did nothing wrong.
 
 ## 9. Admission
 
@@ -1361,7 +1406,7 @@ The items below are left for later specifications.
   Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
   A service account will report check results under a scope of its own.
 - Approval on a page that storage serves is not specified yet ([ADR 0091](../adr/0091-browser-approval.md)).
-  Section 7.4 specifies the login state of its sign-in, and Appendix A the value of its confirmation cookie.
+  Section 7.4 specifies the login state of its sign-in, Section 8.5 its access check, and Appendix A the value of its confirmation cookie.
   The routes, the cookie's attributes and the audit event of the sign-in will be specified when they are built.
 
 ## Appendix A. ReviewConfirmation
@@ -1473,6 +1518,7 @@ This document relies on the specifications and companion documents below.
 - [ADR 0093](../adr/0093-ref-policy.md).
 - [ADR 0101](../adr/0101-forge-cancellation-actor.md).
 - [ADR 0108](../adr/0108-merge-receipt-credentials.md).
+- [ADR 0109](../adr/0109-review-grant-event.md).
 - [ADR 0098](../adr/0098-required-status-checks.md).
 - [ADR 0082](../adr/0082-forge-profiles.md).
 - [ADR 0083](../adr/0083-account-suspension.md).
