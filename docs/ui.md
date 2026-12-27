@@ -47,6 +47,8 @@ Commit, pull request and Changes pages show diffs the same way.
 
 Signed-in users can list pull requests, read the changes in the current version and the comments on it ([how they work](deployment.md#pull-request-pages)).
 
+- The list and the page of a pull request show its state as Open, Merging, Merged or Closed.
+  Merging means that the forge is waiting for storage to confirm whether the merge was committed or cancelled.
 - The page of a pull request shows its title, state, branches and commits at the top.
   The diff of all commits follows, and selecting a commit shows only its changes.
 - The comments are beside the diff, and below it on narrow screens, with a link to them at the top.
@@ -80,6 +82,7 @@ Whoever opened it can edit the description there.
 - If the outcome of a close is unknown, the page has a button that sends the same close again.
   If the pull request was closed, merged or refreshed meanwhile, or the form's key was used for another request, the page says that this form closed nothing and links to the current version.
 - While a merge is pending, a close or a refresh is refused, and the page keeps the form for the case that the merge is cancelled.
+  The page of the pull request has neither form and no Approve link until then, but still takes comments.
   Nothing starts a merge yet.
 
 With the same flag on, a writer can list themselves as a reviewer in the browser ([ADR 0095](adr/0095-browser-reviewer-assignment.md)).

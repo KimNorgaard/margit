@@ -438,6 +438,9 @@ func TestHandlerMergeStates(t *testing.T) {
 	}
 	for state, message := range map[string]string{"merging": merging, "merged": merged} {
 		exec(t, db, `UPDATE margit_collaboration.pull_requests SET state = $1`, state)
+		if got := pod.want(pod.request("mgt_bob", pullsPath+"/"+id, ""), http.StatusOK); got["state"] != state {
+			t.Errorf("state %v, want %s", got["state"], state)
+		}
 		conflict(pod, pod.close("mgt_alice", "close", id, version), message)
 		conflict(pod, pod.refresh("mgt_alice", "refresh", id, version), message)
 		if state == "merging" {

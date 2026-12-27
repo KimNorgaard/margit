@@ -319,10 +319,10 @@ func (h *handler) offerForms(ctx context.Context, r *http.Request, v *view, pr *
 		for i := range v.Pull.Comments {
 			v.Pull.Comments[i].Reply = form(routeComments, commentAction(v.Pull.Comments[i].ID))
 		}
-		if !pr.Closed {
+		if pr.State == stateOpen {
 			v.CloseForm = form(routeClose, actionClose)
 		}
-		if h.auth.RefreshPull != nil && !pr.Closed && pr.Outdated {
+		if h.auth.RefreshPull != nil && pr.State == stateOpen && pr.Outdated {
 			v.RefreshForm = form(routeVersions, actionRefresh)
 		}
 		if pr.OpenedBy != nil && pr.OpenedBy(*caller.AccountId) {

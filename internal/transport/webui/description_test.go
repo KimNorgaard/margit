@@ -122,7 +122,7 @@ func TestDescription(t *testing.T) {
 	form.Set("description", "")
 	e.sendDescription(t, form, http.StatusSeeOther)
 	e.describe("")
-	e.pulls.details.Closed = true
+	e.pulls.details.State = "closed"
 	_, body = e.b.get(t, e.pod, secretPull)
 	contains(t, body, "Description removed 2026-12-24", "Add a description")
 	if descriptionForm(t, body) == nil {

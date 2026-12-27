@@ -68,7 +68,7 @@ func (e *authEnv) pullPod(s *pullStore) http.Handler {
 
 func newPullStore() *pullStore {
 	pr := webui.PullRequest{
-		ID: pullID, Title: "Add search", CreatedAt: time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC),
+		ID: pullID, Title: "Add search", State: "open", CreatedAt: time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC),
 		SourceRef: "refs/heads/topic", TargetRef: mainRef,
 	}
 	return &pullStore{
@@ -110,7 +110,7 @@ func TestPullPages(t *testing.T) {
 		t.Errorf("a current version is shown as outdated:\n%s", body)
 	}
 
-	s.details.Outdated, s.details.Closed, s.details.Comments = true, true, nil
+	s.details.Outdated, s.details.State, s.details.Comments = true, "closed", nil
 	_, body = b.get(t, pod, "/acme/secret/pulls/"+pullID)
 	contains(t, body, ">Outdated<", ">Closed<", "No comments found.")
 	s.list = nil
@@ -154,7 +154,10 @@ func TestApprovalLink(t *testing.T) {
 	eligible := *s.details
 	for name, change := range map[string]func(*webui.PullDetails){
 		"unregistered": func(p *webui.PullDetails) { p.Registered = false },
-		"closed":       func(p *webui.PullDetails) { p.Closed = true },
+		"merging":      func(p *webui.PullDetails) { p.State = "merging" },
+		"merged":       func(p *webui.PullDetails) { p.State = "merged" },
+		"closed":       func(p *webui.PullDetails) { p.State = "closed" },
+		"later state":  func(p *webui.PullDetails) { p.State = "later" },
 		"outdated":     func(p *webui.PullDetails) { p.Outdated = true },
 	} {
 		details := eligible
@@ -177,6 +180,25 @@ func TestApprovalLink(t *testing.T) {
 	e.auth.StorageOrigin = ""
 	if w, body := b.get(t, e.pullPod(s), path); w.Code != http.StatusOK || strings.Contains(body, label) {
 		t.Errorf("without the origin: status %d, want 200 and no link:\n%s", w.Code, body)
+	}
+}
+
+// A pending merge can still be canceled, so neither page may call it closed or
+// merged. A version is outdated in every state once a branch has moved.
+func TestPullStates(t *testing.T) {
+	e, s := newAuthEnv(t), newPullStore()
+	pod, b := e.pullPod(s), browser{}
+	e.signIn(t, b)
+	s.details.Outdated = true
+	for state, label := range map[string]string{
+		"open": "Open", "merging": "Merging", "merged": "Merged", "closed": "Closed", "later": "Unknown state",
+	} {
+		s.list[0].State, s.details.State = state, state
+		tag := `<span class="tag">` + label + `</span>`
+		_, list := b.get(t, pod, "/acme/secret/pulls")
+		contains(t, list, tag+` <a href="/acme/secret/pulls/`+pullID+`">`)
+		_, page := b.get(t, pod, "/acme/secret/pulls/"+pullID)
+		contains(t, page, `<p class="summary">`+tag, ">Outdated<", "A branch has moved or is gone")
 	}
 }
 

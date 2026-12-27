@@ -125,7 +125,7 @@ func registeringForge(t *testing.T, p *registerPod, db *sql.DB, csrfKey [32]byte
 		}
 		pr, v := got.PullRequest, got.PullRequest.Version
 		return &webui.PullDetails{
-			PullRequest:  webui.PullRequest{ID: pr.ID, Title: pr.Title, CreatedAt: pr.CreatedAt, SourceRef: v.SourceRef, TargetRef: v.TargetRef},
+			PullRequest:  webui.PullRequest{ID: pr.ID, Title: pr.Title, State: pr.State, CreatedAt: pr.CreatedAt, SourceRef: v.SourceRef, TargetRef: v.TargetRef},
 			RepositoryID: pr.RepositoryID, VersionID: v.ID, Registered: pr.Registered,
 			SourceOID: v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID, Outdated: got.Outdated,
 		}, got.Next, nil

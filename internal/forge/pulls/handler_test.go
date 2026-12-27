@@ -581,9 +581,11 @@ func TestHandlerList(t *testing.T) {
 	// IDs of one millisecond are in random order, so the test sorts them.
 	ids := slices.Sorted(maps.Keys(want))
 	slices.Reverse(ids)
-	exec(t, db, `UPDATE margit_collaboration.pull_requests SET state = 'closed' WHERE id = $1`, ids[1])
-	if body, ok := want[ids[1]].(map[string]any); ok {
-		body["state"] = "closed"
+	for i, state := range []string{"merging", "closed", "merged"} {
+		exec(t, db, `UPDATE margit_collaboration.pull_requests SET state = $2 WHERE id = $1`, ids[i], state)
+		if body, ok := want[ids[i]].(map[string]any); ok {
+			body["state"] = state
+		}
 	}
 
 	// The list has what was recorded, whatever happened to the branches since.

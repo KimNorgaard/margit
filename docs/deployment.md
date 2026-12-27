@@ -2736,7 +2736,7 @@ No release can enable review yet, so no version is registered and no pull reques
   The forge's sign-in and its registered callback URL stay as they are.
 - The flag doesn't need `-browser-pull-requests`.
 - An open pull request has the link if its current version was [registered in storage](#register-pull-requests-in-storage) and both branches now point at its commits.
-  Without a registration, or on a closed or outdated pull request, there is no link.
+  Without a registration, or on a pull request that is outdated or not open, there is no link.
 - Storage refuses a version if either branch has moved since the registration, even if it has moved back.
   The pull request has the link again in that case, but only a new version can be approved.
   The refresh form refuses a version with the same commits, so add it [through the API](#pull-request-api).

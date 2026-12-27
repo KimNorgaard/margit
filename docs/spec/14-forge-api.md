@@ -304,7 +304,33 @@ This is the response to a GET of one pull request.
 }
 ```
 
-IDs are ULIDs, and `state` is `open` or `closed`.
+IDs are ULIDs.
+
+`state` says whether the pull request can still change, and how it ended if it can't.
+
+| `state` | Meaning | Can become |
+| --- | --- | --- |
+| `open` | Nobody has closed or merged it, and no merge is pending | `merging`, `closed` |
+| `merging` | The forge has reserved a merge and has no receipt for it from storage yet | `merged`, `open` |
+| `merged` | A receipt from storage shows that the merge committed | Nothing |
+| `closed` | A person ended it without a merge (section 6.7) | Nothing |
+
+Storage commits a merge before the forge learns of it, so the target branch of a `merging` pull request can already have moved.
+A cancelled merge makes the pull request `open` again, and another merge of the same version can then be reserved.
+
+A client that reads the pull request again learns its state at that moment, and not what became of one merge.
+Two reads can both say `merging` for different merges, and `merged` can come from a later merge than the one the client asked about.
+The outcome of one merge is in the result that the forge records for that operation.
+How a client reads that result is not specified yet.
+
+A close, a refresh and a change of the reviewers need the state `open`, and only an open pull request can have the approval link (section 6.22).
+The refusal of a change of the reviewers (sections 6.14 and 6.17) doesn't tell the other states apart yet, and can call a pull request with a pending or finished merge closed.
+Comments and edits of the description work in every state.
+A merge moves the target branch, so a merged pull request is normally `outdated` (section 6.2), and that says nothing about whether the merge worked.
+No route starts a merge yet (section 9), so today every pull request is `open` or `closed`.
+
+The web UI shows the state on the list and on the page of a pull request as Open, Merging, Merged or Closed.
+The page marks an outdated version in every state, also after a merge, but only an open pull request can be refreshed.
 
 `description` is empty if there is none.
 It belongs to the pull request and not to a version.
@@ -324,6 +350,7 @@ Storage registers a version even if it can't tell which person introduced one of
 Review can also have ended since, a branch can have moved, and the reader may be the one who opened the pull request.
 Storage decides about each approval itself, and never asks the forge.
 
+- A forge MUST NOT give the `state` of a pull request with a pending merge as `closed` or `merged`, or show it as either on the list or the page of a pull request, because the merge can still commit or be cancelled.
 - A server MUST set `independent_review_eligible` to false for a pull request that was opened without registration in storage.
 - A server MUST set it to true only for a version that it published with its registration in storage, because storage refuses every approval of an unregistered version.
 - A server MUST NOT put an account ID or a subject in a response.
@@ -331,7 +358,7 @@ Storage decides about each approval itself, and never asks the forge.
 
 ### 6.4. Listing
 
-The list holds open and closed pull requests, each as in section 6.3 with its current version, but without `outdated` and `description`.
+The list holds pull requests in every state, each as in section 6.3 with its current version, but without `outdated` and `description`.
 The body has one field, `pull_requests`, which is an empty list when there are none.
 
 The commits in the list are the recorded ones, and the branches can have left them.
@@ -574,7 +601,7 @@ Any other 404 comes from a storage pod of an older version, which can't say anyt
 
 The web UI also has a form to close an open pull request, for the same reason and under the same flag as the comment form.
 It makes the same record as section 6.7, and closes the pull request only at the version that the page showed.
-A closed pull request has no close form, but still takes comments.
+A pull request in another state has no close form, but still takes comments.
 
 The form sends `POST /{org}/{repo}/pulls/{id}/close` as `application/x-www-form-urlencoded`.
 It has the fields `csrf`, `idempotency_key`, `version_id` and `context` of section 6.9 and no others.
@@ -708,7 +735,7 @@ A writer can see who is assigned to a pull request as a reviewer ([ADR 0095](../
 Readers can't, because an assignment is visible only to the writers of the repository, also when the repository is public.
 
 `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/reviewers` needs an account and write access, with the checks of section 4.
-It changes nothing, and it answers for an open and for a closed pull request.
+It changes nothing, and it answers for a pull request in every state.
 
 The query parameters `limit` and `cursor` are those of [Spec 13, Storage API](13-storage-api.md), section 3.4.
 A malformed query string is 400.
@@ -1135,6 +1162,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
 - Comments on a line, changing or removing a comment, and naming its author are not specified yet.
 - Merging, and approving through this API, are not specified yet.
+- How the refusal of a change of the reviewers names a pending or finished merge is not specified yet.
 
 ## References
 

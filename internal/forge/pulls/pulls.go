@@ -69,7 +69,7 @@ type PullRequest struct {
 	RepositoryID, ID string
 	Opener           Actor
 	Title            string
-	State            string // open or closed
+	State            string // open, merging, merged or closed
 	CreatedAt        time.Time
 
 	// Description is the current text, whichever version Version is. Its revision
