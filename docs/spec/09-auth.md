@@ -39,7 +39,9 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 ## 3. Principals
 
-Every authenticated or unauthenticated request resolves to a principal.
+Every authenticated or unauthenticated request resolves to a principal, except on three routes of the Storage API.
+The cancellation of a merge and the two reads of merge receipts take only the forge's own credential and refuse any `Authorization` header ([Spec 13, Storage API](13-storage-api.md), sections 4.7 and 4.7.1).
+A forge credential is not a principal and has no scopes.
 Separating principal resolution from authorization lets the authorizer and push admission inspect one uniform structure regardless of whether a credential came from an offline service-account token or an OIDC login.
 
 A principal has four fields, serialized inside push admission requests (Section 9) as the `Principal` protobuf message.
@@ -1350,6 +1352,8 @@ This document relies on the specifications and companion documents below.
 - [ADR 0075](../adr/0075-browser-sessions.md).
 - [ADR 0080](../adr/0080-account-provisioning.md).
 - [ADR 0093](../adr/0093-ref-policy.md).
+- [ADR 0101](../adr/0101-forge-cancellation-actor.md).
+- [ADR 0108](../adr/0108-merge-receipt-credentials.md).
 - [ADR 0098](../adr/0098-required-status-checks.md).
 - [ADR 0082](../adr/0082-forge-profiles.md).
 - [ADR 0083](../adr/0083-account-suspension.md).

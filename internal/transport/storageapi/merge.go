@@ -86,17 +86,22 @@ func (h *handler) cancelMerge(w http.ResponseWriter, r *http.Request, c *call) {
 // admitForge is admit for a route that takes only the forge credential. A name that
 // doesn't exist gets the same answer as a repository that the client may not act on.
 func (h *handler) admitForge(w http.ResponseWriter, r *http.Request, c *call) bool {
-	if _, ok := r.Header["Authorization"]; ok {
-		h.refusals.Unauthenticated(r.Context(), r.Pattern, errAuthorization)
-		h.unauthorized(w, r)
+	refuse := func(err error) bool {
+		h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
+		if c.route.caller == receiptReader {
+			h.challenge(w, r, `Margit-Forge-Client realm="margit"`)
+		} else {
+			h.unauthorized(w, r)
+		}
 		return false
+	}
+	if _, ok := r.Header["Authorization"]; ok {
+		return refuse(errAuthorization)
 	}
 
 	// No client may act on the empty ID, so a valid credential gives another error.
 	if _, err := h.forgeClient(r, ""); errors.Is(err, authn.ErrUnauthenticated) {
-		h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
-		h.unauthorized(w, r)
-		return false
+		return refuse(err)
 	}
 	repoID, err := h.Names.Resolve(r.Context(), c.org, c.repo)
 	if errors.Is(err, objectstore.ErrNotFound) {
@@ -112,7 +117,7 @@ func (h *handler) admitForge(w http.ResponseWriter, r *http.Request, c *call) bo
 		return false
 	}
 	c.forgeClient, c.repoID = client, repoID
-	return true
+	return c.route.caller != receiptReader || h.receiptManifest(w, r, c)
 }
 
 // forgeClient returns the client whose credential is in r, if it may act on the

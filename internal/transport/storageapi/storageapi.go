@@ -223,6 +223,10 @@ const (
 	// refuses any Authorization header. The route's action isn't used, because there
 	// is no principal to check it for.
 	forgeOnly
+	// receiptReader is forgeOnly for the reads of merge receipts. Its 401 asks for the
+	// forge credential, and a malformed query is refused only after the credentials. See
+	// docs/adr/0108-merge-receipt-credentials.md.
+	receiptReader
 )
 
 // call is what the wrapper learned about a request before the handler runs.
@@ -286,6 +290,8 @@ var routes = []route{
 	{"POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}/withdrawals", authz.Write, repositoryOrAdmin, (*handler).withdraw, signedIn},
 	{"POST /-/api/v1/repos/{org}/{repo}/review/merges", authz.Write, repository, (*handler).merge, signedIn},
 	{"POST /-/api/v1/repos/{org}/{repo}/review/merge-cancellations", 0, repository, (*handler).cancelMerge, forgeOnly},
+	{"GET /-/api/v1/repos/{org}/{repo}/review/merges", 0, repository, (*handler).listMerges, receiptReader},
+	{"GET /-/api/v1/repos/{org}/{repo}/review/merges/{operation_id}", 0, repository, (*handler).getMerge, receiptReader},
 	// WAL entries name the principals that acted.
 	{"GET /-/api/v1/repos/{org}/{repo}/wal", authz.Read, repository, (*handler).listWAL, signedIn},
 	{"GET /-/api/v1/repos/{org}/{repo}/wal/{seq}", authz.Read, repository, (*handler).getWAL, signedIn},
@@ -359,19 +365,28 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.error(w, r, http.StatusNotFound, "not found")
 		return
 	}
-	// URL.Query drops what it can't parse, which would turn a bad limit or
-	// cursor into the default.
+	h.mux.ServeHTTP(w, r)
+}
+
+// query refuses a query that doesn't parse. URL.Query drops what it can't parse, which
+// would turn a bad limit or cursor into the default. It answers the request and returns
+// false when the request may not go on.
+func (h *handler) query(w http.ResponseWriter, r *http.Request) bool {
 	if _, err := url.ParseQuery(r.URL.RawQuery); err != nil {
 		h.error(w, r, http.StatusBadRequest, "malformed query")
-		return
+		return false
 	}
-	h.mux.ServeHTTP(w, r)
+	return true
 }
 
 // wrap authenticates and authorizes a request in the order of ADR 0021, and
 // runs rt's handler only when both pass.
 func (h *handler) wrap(rt route) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// receiptRequest checks the query of the others, after the credentials.
+		if rt.caller != receiptReader && !h.query(w, r) {
+			return
+		}
 		c := &call{route: rt, org: r.PathValue("org"), repo: r.PathValue("repo")}
 		if !validPath(c) {
 			h.error(w, r, http.StatusNotFound, "not found")
@@ -387,7 +402,7 @@ func (h *handler) wrap(rt route) http.Handler {
 // learned. It answers the request and returns false when the request may not go
 // on. A route that writes in several attempts calls it again for each.
 func (h *handler) admit(w http.ResponseWriter, r *http.Request, c *call) bool {
-	if c.route.caller == forgeOnly {
+	if c.route.caller == forgeOnly || c.route.caller == receiptReader {
 		return h.admitForge(w, r, c)
 	}
 	p, accountID, err := h.Authn.Authenticate(r)
@@ -587,7 +602,12 @@ func (h *handler) error(w http.ResponseWriter, r *http.Request, status int, msg 
 }
 
 func (h *handler) unauthorized(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("WWW-Authenticate", `Bearer realm="margit"`)
+	h.challenge(w, r, `Bearer realm="margit"`)
+}
+
+// challenge answers 401 with the credential that the route takes.
+func (h *handler) challenge(w http.ResponseWriter, r *http.Request, challenge string) {
+	w.Header().Set("WWW-Authenticate", challenge)
 	h.error(w, r, http.StatusUnauthorized, "unauthorized")
 }
 

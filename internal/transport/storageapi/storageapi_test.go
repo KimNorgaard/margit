@@ -691,7 +691,7 @@ func TestListRepos(t *testing.T) {
 		})
 	}
 
-	for _, limit := range []string{"0", "101", "x", "-1"} {
+	for _, limit := range []string{"", "0", "101", "x", "-1"} {
 		if r := e.do("GET", "/-/api/v1/orgs/acme/repos?limit="+limit, "reader", ""); r.status != http.StatusUnprocessableEntity {
 			t.Errorf("limit %s: status %d, want 422", limit, r.status)
 		}

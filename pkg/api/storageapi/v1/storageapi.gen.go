@@ -528,6 +528,11 @@ type MergeReceipt struct {
 // MergeReceiptOutcome Whether the merge committed or was cancelled. Neither changes later.
 type MergeReceiptOutcome string
 
+// MergeReceiptList One page of the merge receipts of one forge client, by operation ID.
+type MergeReceiptList struct {
+	Receipts []MergeReceipt `json:"receipts"`
+}
+
 // Organization An organization.
 type Organization struct {
 	// Id The ULID set at create.
@@ -1097,6 +1102,24 @@ type ListRefsParams struct {
 
 	// Cursor Opaque. Take it from the Link header, never build it.
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ListMergesParams defines parameters for ListMerges.
+type ListMergesParams struct {
+	// RepositoryId The ULID of the repository that the forge means. It must be that of the repository in the path.
+	RepositoryId string `form:"repository_id" json:"repository_id"`
+
+	// Limit Items per page.
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor Opaque. Take it from the Link header, never build it.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// GetMergeParams defines parameters for GetMerge.
+type GetMergeParams struct {
+	// RepositoryId The ULID of the repository that the forge means. It must be that of the repository in the path.
+	RepositoryId string `form:"repository_id" json:"repository_id"`
 }
 
 // GetRegistrationParams defines parameters for GetRegistration.

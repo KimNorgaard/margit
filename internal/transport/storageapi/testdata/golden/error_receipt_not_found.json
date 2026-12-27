@@ -1,0 +1,5 @@
+{
+  "code": "receipt_not_found",
+  "message": "no receipt, which doesn't prove that the merge failed",
+  "request_id": "<ulid>"
+}

@@ -21,7 +21,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Pushes check the ref policy, and production code reads and writes manifests with a policy, also one with required checks.
   No route sets one before P3, so no repository can have a policy.
 - Storage can load forge clients and verify their credential.
-  Only the routes for registrations, merges and merge cancellations accept it.
+  Only the routes for registrations, merges, merge cancellations and merge receipts accept it.
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
   In the browser they can do the same.
 - The Forge API refuses to open, refresh, comment, close, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
@@ -279,7 +279,13 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
         - Requests and leaks: `TestMergeBody`, `TestCancelMergeLeaks` and `FuzzMergeBody`.
       `TestCancelMergeBelowMaintenanceLimits` in `internal/usecases/decide` checks cancellation at the manifest cap when maintenance skips compaction.
       `TestCrash` in `cmd/margit-store` checks both branch tips and the receipt after a pod dies during a merge or cancellation.
-    - Left: the routes for get and list.
+
+      Two more routes get and list a forge's receipts ([Spec 13](spec/13-storage-api.md#471-reading-receipts)).
+        - Client isolation, also under the same operation ID, pages and reads after a restore, with and without a gap: `TestMergeReceipts` in `internal/transport/storageapi`.
+        - Credentials and the challenge of [ADR 0108](adr/0108-merge-receipt-credentials.md): `TestMergeReceiptsPermissions` and `TestMergeReceiptsLookupFails` there, and `TestForgeClientRegistration` in `cmd/margit-store`.
+        - Malformed requests, unreadable indexes, the time limit and leaks: `TestMergeReceiptsRequest`, `TestMergeReceiptsUnavailable` and `FuzzReceiptRequest`.
+    - Left: the merge tests for changes to reviewer accounts and credentials, and the manifest cap after a lost CAS.
+      B5 covers the forge client's response to a 401 under [ADR 0108](adr/0108-merge-receipt-credentials.md).
     - Done when a merge passes `Admit` and the ref policy on every attempt, merge and cancel can't both win, and the merge tests of ADRs 0076, 0086, 0087 and 0093 pass in storage.
       Other items own the merge tests for required checks (C3), for the forge's reservation (B5), and for restores and policy changes through PUT (R3).
       Until C3, a merge into a branch with required checks is refused.

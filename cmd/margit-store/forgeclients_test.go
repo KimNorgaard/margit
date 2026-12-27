@@ -156,6 +156,10 @@ func TestForgeClientRegistration(t *testing.T) {
 	reader, _ := accountToken(t, alice, time.Now(), "acme/app:read")
 	other, _ := accountToken(t, alice, time.Now(), "acme/other:admin")
 	expired, _ := accountToken(t, alice, time.Now().Add(-time.Hour), "acme/app:read")
+	revoked, revokedID := accountToken(t, alice, time.Now(), "acme/app:read")
+	if err := token.RevokeID(t.Context(), st, revokedID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	forge := "forge:" + forgeSecret(7)
 	for name, tc := range map[string]struct {
 		token, forge string
@@ -168,6 +172,7 @@ func TestForgeClientRegistration(t *testing.T) {
 		"no token":               {"", forge, http.StatusUnauthorized, "unauthorized"},
 		"token without access":   {other, forge, http.StatusForbidden, "forbidden"},
 		"expired token":          {expired, forge, http.StatusUnauthorized, "unauthorized"},
+		"revoked token":          {revoked, forge, http.StatusUnauthorized, "unauthorized"},
 		"forge secret as bearer": {forgeSecret(7), forge, http.StatusUnauthorized, "unauthorized"},
 	} {
 		req := newRequest(t, http.MethodGet, srv.URL+"/-/api/v1/repos/acme/app/review/pull-requests/"+pullRequest+"/versions/"+version+"?repository_id="+repo+"&marker="+marker, nil)
@@ -242,6 +247,33 @@ func TestForgeClientRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set("Content-Type", "application/json")
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		if tc.forge != "" {
+			req.Header.Set(forgeclient.Header, tc.forge)
+		}
+		if r := send(t, bound, req); r.status != tc.want || !strings.Contains(r.body, tc.body) {
+			t.Errorf("%s: %d %s, want %d with %q", tc.name, r.status, r.body, tc.want, tc.body)
+		}
+	}
+
+	// The receipt of that cancellation needs the forge credential alone too.
+	for _, tc := range []struct {
+		name, id, token, forge string
+		want                   int
+		body                   string
+	}{
+		{"get", "/" + binding.GetOperationId(), "", forge, http.StatusOK, `"outcome":"cancelled"`}, //nolint:misspell // The API's spelling.
+		{"list", "", "", forge, http.StatusOK, `"operation_id":"` + binding.GetOperationId() + `"`},
+		{"get with both", "/" + binding.GetOperationId(), writer, forge, http.StatusUnauthorized, "unauthorized"},
+		{"get with both, expired", "/" + binding.GetOperationId(), expired, forge, http.StatusUnauthorized, "unauthorized"},
+		{"get with both, revoked", "/" + binding.GetOperationId(), revoked, forge, http.StatusUnauthorized, "unauthorized"},
+		{"list with both, revoked", "", revoked, forge, http.StatusUnauthorized, "unauthorized"},
+		{"list with a token", "", writer, "", http.StatusUnauthorized, "unauthorized"},
+		{"list with session secret", "", "", "forge:" + forgeSecret(1), http.StatusUnauthorized, "unauthorized"},
+	} {
+		req := newRequest(t, http.MethodGet, bound.URL+"/-/api/v1/repos/acme/app/review/merges"+tc.id+"?repository_id="+repo, nil)
 		if tc.token != "" {
 			req.Header.Set("Authorization", "Bearer "+tc.token)
 		}
