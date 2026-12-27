@@ -649,6 +649,18 @@ Only `internal/usecases/decide` calls them.
   The refusal doesn't show that no other request with the same operation ID committed.
 - A withdrawal has no cap, and a stale version or a missing approval doesn't stop it.
 
+`(*wal.Writer).CancelMergeWithReads` commits the cancellation of a merge and its receipt with one CAS ([Spec 5](spec/05-wal.md#36-merge-cancellations), [ADR 0101](adr/0101-forge-cancellation-actor.md)).
+Nothing calls it yet, and no code commits a merge.
+
+- It takes the authenticated forge client, the ID of the HTTP request and the binding, and makes one attempt on the snapshot it gets.
+- It refuses a binding of another client or repository, or with another digest than its values have.
+  Then it looks for a receipt under the client and operation ID, where a merge will put its own.
+- It doesn't check the registration, because the forge must be able to cancel a merge that storage refused or never received.
+- A cancellation that would grow the manifest past 2 MiB gives `ErrManifestTooLarge` ([ADR 0107](adr/0107-merge-manifest-cap.md)).
+  Unlike for an approval, this check comes before the uploads, because the forge repeats a refused cancellation without a limit.
+- Its caller checks the forge credential and calls again after a conflict, with the same request ID.
+  It passes the same `ReviewReads` to every call, so a retry reuses the nodes that earlier ones read.
+
 `internal/usecases/decide` approves a version and withdraws an approval for an authenticated person ([Spec 5](spec/05-wal.md#351-who-may-decide)).
 It has two routes, below `/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}` ([Spec 13](spec/13-storage-api.md#46-approvals-and-withdrawals)).
 
@@ -872,7 +884,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
   It commits with the change, so the record can't diverge from it.
 - The entry that cancels a merge names the forge client, as `forge:<client-id>`, and no token or account ([ADR 0101](adr/0101-forge-cancellation-actor.md)).
   WAL read shows only `forge`, because any signed-in reader of the repository can read the log.
-  Nothing writes such an entry yet.
+  `(*wal.Writer).CancelMerge` writes it, and nothing calls that yet.
 - A host action, such as issuing a token or creating an organization, is a signed event under `audit/`.
   The event is written before the action, and a failed write stops the action.
   Publishing a pod's new signing key is the exception, because its event is signed with that key.

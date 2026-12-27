@@ -66,11 +66,11 @@ const (
 	retryWindow     = 10 * time.Second
 )
 
-// MaxManifestSize is the largest encoded manifest that a push, a registration or an
-// approval may write if it makes the manifest larger, because every pod reads the
-// whole manifest on each request. See docs/adr/0050-read-and-request-limits.md,
-// docs/adr/0102-registration-manifest-cap.md and
-// docs/adr/0106-approval-manifest-cap.md.
+// MaxManifestSize is the largest encoded manifest that a push, a registration, an
+// approval or a merge cancellation may write if it makes the manifest larger, because
+// every pod reads the whole manifest on each request. See
+// docs/adr/0050-read-and-request-limits.md, docs/adr/0102-registration-manifest-cap.md,
+// docs/adr/0106-approval-manifest-cap.md and docs/adr/0107-merge-manifest-cap.md.
 const MaxManifestSize = 2 << 20
 
 var (
@@ -90,10 +90,11 @@ var (
 	// Alone, it means no CAS was sent.
 	ErrCommitDelay = errors.New("wal: commit point later than MaxCommitDelay")
 
-	// ErrManifestTooLarge means the push, registration or approval would grow the
-	// manifest past MaxManifestSize. It is returned unwrapped and before the
-	// attempt's first CAS, so this call didn't commit, and fetching won't help. It
-	// says nothing about another call for the same registration or approval.
+	// ErrManifestTooLarge means the push, registration, approval or merge
+	// cancellation would grow the manifest past MaxManifestSize. It is returned
+	// unwrapped and before the attempt's first CAS, so this call didn't commit, and
+	// fetching won't help. It says nothing about another call for the same
+	// registration, approval or merge.
 	ErrManifestTooLarge = errors.New("wal: manifest would grow past MaxManifestSize")
 )
 
@@ -253,6 +254,16 @@ func checkSize(cur, next *margitv1.Manifest) error {
 	return nil
 }
 
+// checkEntrySize is checkSize for a next that doesn't name its entry yet, which will
+// be eb at key. It leaves next as it was.
+func checkEntrySize(cur, next *margitv1.Manifest, key string, eb []byte) error {
+	sum := sha512.Sum384(eb)
+	n := len(next.GetEntries())
+	next.Entries = append(next.Entries, &margitv1.ObjectRef{Key: key, Size: uint64(len(eb)), Sha384: sum[:]})
+	defer func() { next.Entries = next.GetEntries()[:n] }()
+	return checkSize(cur, next)
+}
+
 // rebase checks the push in e again on newer. It returns the manifest to commit
 // on newer, with the pack that was already uploaded, and its new review nodes.
 func (w *Writer) rebase(ctx context.Context, a Actor, repoID string, older, newer *margitv1.Manifest, e *margitv1.Entry, recheck Recheck, review Review, reads *reviewReads) (*margitv1.Manifest, []reviewindex.NewNode, error) { //nolint:revive // argument-limit: as prepareAttempt, with the recheck.
@@ -362,14 +373,15 @@ func checkVersion(repoID string, snap manifest.Snapshot) error {
 // commitEntry validates next, fills in e's seq, repository, actor and time,
 // signs e, uploads it, names it in next and commits next on top of snap. start is the time of
 // the writer's first upload. It sets e's time and its key's ULID. e is no push. Only
-// a registration, an approval and a withdrawal have review records and pass reads.
-// Any other entry advances a complete review index without a request.
+// a registration, an approval, a withdrawal and a merge cancellation have review records
+// and pass reads. Any other entry advances a complete review index without a request.
 func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, reads *reviewReads) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor, ADR 0029 the start, ADR 0089 the reads.
 	return w.commitEntryAt(ctx, a, repoID, snap, next, start, e, newEntryKey(repoID, next.GetSeq(), start), reads)
 }
 
 // commitEntryAt is commitEntry for a caller that needs the entry's key, which is
-// from newEntryKey. Only a registration and an approval are held to MaxManifestSize.
+// from newEntryKey. Only a registration, an approval and a merge cancellation are held
+// to MaxManifestSize.
 func (w *Writer) commitEntryAt(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, key string, reads *reviewReads) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as commitEntry, with the key.
 	if err := manifest.Validate(repoID, next); err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
@@ -387,7 +399,8 @@ func (w *Writer) commitEntryAt(ctx context.Context, a Actor, repoID string, snap
 
 // attempt is commitEntry under the caller's deadline. On ErrConflict it also
 // returns the newer snapshot it read back. firstCAS is passed to commit.
-// capped applies MaxManifestSize, which only pushes, registrations and approvals do.
+// capped applies MaxManifestSize after the uploads, for pushes, registrations and
+// approvals. A merge cancellation is always measured, before them.
 //
 // nodes are the nodes that next's review state needs and that prepareAttempt
 // built. key is the entry's, from newEntryKey, and no other attempt may use it.
@@ -414,6 +427,14 @@ func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manif
 	eb, err := Encode(e, w.signer)
 	if err != nil {
 		return manifest.Snapshot{}, manifest.Snapshot{}, err
+	}
+
+	// Recovery repeats a refused cancellation without a limit, so a refusal must leave
+	// no objects behind. See docs/adr/0107-merge-manifest-cap.md.
+	if e.GetCancelMerge() != nil {
+		if err := checkEntrySize(snap.Manifest, next, key, eb); err != nil {
+			return manifest.Snapshot{}, manifest.Snapshot{}, err
+		}
 	}
 
 	got, err = w.publish(ctx, repoID, snap, next, key, eb, nodes, start, firstCAS, capped)

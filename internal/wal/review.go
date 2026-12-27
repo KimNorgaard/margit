@@ -47,9 +47,9 @@ const (
 	maxPushOverflow = (8*MaxIntroduced + 1) * maxReviewNode
 
 	// maxRegisterOverflow bounds the overflow of a registration, whose caller can
-	// look up any number of keys, and of an approval or a withdrawal. It has room for
-	// seven paths of 9 full nodes. A registration changes at most two, and the other
-	// two look up at most three.
+	// look up any number of keys, and of an approval, a withdrawal or a merge
+	// cancellation. It has room for seven paths of 9 full nodes. A registration changes
+	// at most two, and the others look up at most three.
 	maxRegisterOverflow = 1 << 20
 )
 
@@ -217,8 +217,8 @@ type reviewBatch struct {
 	// MaxIntroduced.
 	introduced []IntroducedCommit
 
-	// entryKey is the key that the attempt's entry will have. Only an approval or a
-	// withdrawal needs it, for its receipt.
+	// entryKey is the key that the attempt's entry will have. Only an approval, a
+	// withdrawal and a merge cancellation need it, for the receipt.
 	entryKey string
 
 	// reads keeps the nodes that earlier attempts of the same push read. Nil
@@ -345,9 +345,10 @@ func (r *reviewReads) drop() {
 	r.nodes, r.size = nil, 0
 }
 
-// ReviewReads reads review nodes for one registration, approval or withdrawal, from
-// its checks to its commit, and again if the caller retries. Every Get has its own
-// timeout, and nodes are kept as for a push. It must not outlive the request.
+// ReviewReads reads review nodes for one registration, approval, withdrawal or merge
+// cancellation, from its checks to its commit, and again if the caller retries. Every
+// Get has its own timeout, and nodes are kept as for a push. It must not outlive the
+// request.
 type ReviewReads struct{ reviewReads }
 
 // ReviewReads returns a ReviewReads that has read nothing yet.
@@ -490,7 +491,8 @@ func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest
 // seq. A push has one for each ref it updates or deletes, and one for each
 // introduced commit, under the account in e or Unattributed if e has none. A
 // registration has those of its pull request and version, an approval or a
-// withdrawal its own and its receipt, and a settings change none. A merge and any
+// withdrawal its own and its receipt, a merge cancellation only its receipt, and a
+// settings change none. A merge and any
 // other body are refused, because their records would be lost, and so are more than
 // MaxIntroduced commits.
 func reviewRecords(e *margitv1.Entry, b *reviewBatch) ([]reviewindex.Record, error) {
@@ -510,7 +512,7 @@ func reviewRecords(e *margitv1.Entry, b *reviewBatch) ([]reviewindex.Record, err
 			return nil, fmt.Errorf("%w: introduced commits without a push", errReviewBatch)
 		}
 		return registrationRecords(e)
-	case *margitv1.Entry_Approve, *margitv1.Entry_Withdraw:
+	case *margitv1.Entry_Approve, *margitv1.Entry_Withdraw, *margitv1.Entry_CancelMerge:
 		if len(introduced) > 0 {
 			return nil, fmt.Errorf("%w: introduced commits without a push", errReviewBatch)
 		}
