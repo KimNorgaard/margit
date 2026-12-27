@@ -20,7 +20,7 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, refs, trees, files, history, compare, registrations, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
+This version covers the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, refs, trees, files, history, compare, tags, registrations, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
 Section 17 defines the digest of a review request, which no route uses yet, and section 18 lists what later revisions add.
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md) and [ADR 0038](../adr/0038-storage-api-openapi.md).
 The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route under `/-/api/v1/` and the schema of every body, and the Go types are generated from it.
@@ -593,6 +593,7 @@ A name that isn't a ref of the current manifest is 404.
 | `GET /-/api/v1/repos/{org}/{repo}/commits/{oid}` | `Read` on the repository | 200 and a `Commit` |
 | `GET /-/api/v1/repos/{org}/{repo}/compare` | `Read` on the repository | 200 and a `Comparison`, or a patch |
 | `GET /-/api/v1/repos/{org}/{repo}/compare/file` | `Read` on the repository | 200 and the patch of one file |
+| `GET /-/api/v1/repos/{org}/{repo}/tags` | `Read` on the repository | 200 and a `TagList` |
 
 Browse reads git objects from a copy of the repository that matches the current manifest or a newer one ([Spec 8, Git over HTTP](08-git-http.md), section 4).
 
@@ -699,6 +700,8 @@ A page's `Link` names the commit the walk started at, so a ref that moves betwee
 `{oid}` MUST be a 40-character lowercase hex object ID, and is otherwise 422.
 An object that isn't a commit, an annotated tag included, is 404.
 
+Both routes take `signatures` (section 8.8).
+
 ### 8.6. Compare
 
 Compare takes `base` and `head`, each a revision as in section 8.1, and shows what `head` adds to `base` since their merge base.
@@ -763,6 +766,8 @@ A patch over 10 MiB is 422.
 A server MAY treat a large file as binary, in the file list and in the patch, so that comparing it doesn't hold both versions in memory.
 The patch can hold bytes that aren't UTF-8, because it holds the files' bytes.
 
+Compare takes `signatures` (section 8.8), which has no effect on a patch.
+
 #### 8.6.1. The patch of one file
 
 The patch of a large change is slow to load, and past 10 MiB there is none.
@@ -821,6 +826,47 @@ margit's bound is 256 MiB per pod.
 A response that would pass the bound is discarded, and the request is 429 with `Retry-After: 10` on a closed connection.
 It doesn't wait for room, because it would use the memory while it waited.
 Responses of 64 KiB or less always go out.
+
+### 8.8. Signatures and tags
+
+The history, commit and compare routes take `signatures=true`.
+Each `Commit` in the answer then has `signature`, a `SignatureResult`.
+Without the parameter nothing is checked, and `signature` is missing.
+
+- A server MUST answer 422 to any other value of `signatures`, and to more than one.
+- A link to the next page MUST keep `signatures=true`.
+
+A server older than the parameter ignores it.
+A client MUST take a missing `signature` to mean that nothing was checked.
+
+`SignatureResult` has `state`, one of the states of [Spec 7, Signatures](07-signatures.md#101-states).
+The other fields are missing where they don't apply.
+
+| Field | Present for | Content |
+| --- | --- | --- |
+| `fingerprint` | `verified` and `unknown_key` | The key's fingerprint, as in a `SignerKey` |
+| `algorithm` | `verified` and `unknown_key` | The SSH key type |
+| `account_id` | `verified` | The account that registered the key |
+
+- A server MUST NOT send `account_id` to an anonymous caller.
+  It links all the keys of one person, and a reader of a public repository doesn't need that.
+
+`GET /-/api/v1/repos/{org}/{repo}/tags` lists the refs under `refs/tags/`.
+It takes `prefix`, `limit` and `cursor` as the refs do (section 7), and the prefix is that of the full name.
+The refs come from the manifest that the server reads the objects at.
+
+`Tag` has `name`, `name_raw`, `oid` and `signature`, whose fields are those of a `Ref` and a `SignatureResult`.
+An annotated tag also has `target_oid`, the object that it names directly, and `tagger`, a `Signature` as in section 8.5.
+`tagger` is missing if the object has none or one that git couldn't have written.
+
+- A server MUST bound the bytes of the objects that it reads for one request, and report `unavailable` for the objects past the bound.
+  margit's bound is 8 MiB.
+  A tag object counts once for each ref that names it, because each of them needs a check of its own.
+  A tag past the bound has no `target_oid` and no `tagger`.
+
+margit uses a copy of the signer keys that it revalidates once it is 10 seconds old.
+A key can therefore count for up to 10 seconds after its removal, on a pod that didn't make the change.
+If the keys can't be read within 2 seconds, the answer has `unavailable` in the results and is otherwise the same.
 
 ## 9. Write-ahead log
 
@@ -1318,6 +1364,7 @@ This table covers the routes under `/-/api/v1/`.
 | The manifest changed between the read and the write | 409 |
 | The organization or repository doesn't exist, for a caller who may know | 404 |
 | A browse revision fails the check of section 8.1, or a history `path`, `cursor` or `{oid}` its check in section 8.5 | 422 |
+| `signatures` has another value than `true`, or more than one (section 8.8) | 422 |
 | A compare patch is over 10 MiB | 422 |
 | A query for the patch of one file fails its check, that patch is over 1 MiB, or the list that its rename is checked against is over the server's bound (section 8.6.1) | 422 |
 | A commit is over 8 MiB (section 8.5) | 422 |

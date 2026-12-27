@@ -17,7 +17,7 @@ The design of features that are not built yet, such as SSH, OpenFGA, setting a r
 - Signed commits and signed, attributable ref updates.
 - Every UI action is available through an API and the CLI.
 
-Pushes check ref rules, but no release can set one, ReBAC and commit signatures are not built yet, and the UI only browses repositories.
+Pushes check ref rules, but no release can set one, ReBAC is not built yet, commit signatures are checked but never required, and the UI only browses repositories.
 
 ## Non-goals
 
@@ -730,8 +730,8 @@ Nothing calls them yet.
 
 ### Signer keys
 
-`auth/signer-keys` says which SSH key belongs to which account, so that margit can later show who signed a commit or a tag ([ADR 0104](adr/0104-ssh-commit-signatures.md)).
-Nothing reads commit signatures yet.
+`auth/signer-keys` says which SSH key belongs to which account, so that the Storage API can say who signed a commit or a tag ([ADR 0104](adr/0104-ssh-commit-signatures.md)).
+The web UI doesn't show it yet.
 
 - `internal/sshsig` parses public keys and verifies the signatures that `ssh-keygen -Y sign` writes, for a fixed list of key types.
 - `internal/signerkeys` reads and changes the one signed object that holds every key.
@@ -745,6 +745,10 @@ Nothing reads commit signatures yet.
 - At most 4 of these requests run at once per pod, because each can read 16 MiB.
 - Only `margit-store signer-keys init` creates the object.
   `sign` signs it again after a key rotation, and `restore` replaces it by a copy from a backup.
+- `signatures=true` on the history, commit and compare routes, and the tags route, check signatures on request.
+  Storage reads the objects with `git cat-file --batch`, at most 8 MiB for each request, and checks them after it has given the read slot back.
+- Results use a copy of the keys that a pod revalidates after 10 seconds.
+  When the keys can't be read, signatures are `unavailable` and the rest of the answer is the same.
 
 ### Signing keys
 

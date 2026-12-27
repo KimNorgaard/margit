@@ -56,6 +56,8 @@ type Repository struct {
 
 	// highest is the highest generation this process has seen.
 	highest atomic.Uint64
+
+	owners ownersCache
 }
 
 // New returns a Repository.
@@ -63,7 +65,7 @@ func New(o Options) *Repository { return &Repository{o: o} }
 
 // ByAccount returns the keys of an account, removed ones included.
 func (r *Repository) ByAccount(ctx context.Context, accountID string) ([]*margitv1.SignerKey, error) {
-	keys, _, err := r.load(ctx)
+	keys, _, err := r.load(ctx, "")
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +185,7 @@ func (r *Repository) change(ctx context.Context, a wal.Actor, f sshsig.Fingerpri
 				return nil, false, errors.Join(pending, err)
 			}
 		}
-		keys, version, err := r.load(ctx)
+		keys, version, err := r.load(ctx, "")
 		if err != nil {
 			return nil, false, errors.Join(pending, err)
 		}
@@ -255,7 +257,7 @@ func (r *Repository) record(ctx context.Context, a wal.Actor, e *margitv1.AuditE
 func (r *Repository) Initialize(ctx context.Context, a wal.Actor) error {
 	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
 	defer cancel()
-	if _, _, err := r.get(ctx); !errors.Is(err, objectstore.ErrNotFound) {
+	if _, _, err := r.get(ctx, ""); !errors.Is(err, objectstore.ErrNotFound) {
 		if err == nil {
 			return ErrExists
 		}
@@ -295,7 +297,7 @@ func (r *Repository) Restore(ctx context.Context, a wal.Actor, backup []byte, su
 	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
 	defer cancel()
 	cond := objectstore.CreateOnly()
-	switch _, version, err := r.get(ctx); {
+	switch _, version, err := r.get(ctx, ""); {
 	case err == nil:
 		cond = objectstore.IfMatch(version)
 	case !errors.Is(err, objectstore.ErrNotFound):
@@ -342,7 +344,7 @@ func (r *Repository) replace(ctx context.Context, b []byte, cond objectstore.Con
 	if err == nil {
 		return nil
 	}
-	if stored, _, readErr := r.get(ctx); readErr == nil && bytes.Equal(stored, b) {
+	if stored, _, readErr := r.get(ctx, ""); readErr == nil && bytes.Equal(stored, b) {
 		return nil
 	}
 	return fmt.Errorf("%w: %w", ErrUnknownOutcome, err)

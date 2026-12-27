@@ -1290,7 +1290,8 @@ Both commands work in every provisioning mode, once every pod has accounts on.
 
 People can register the SSH keys that they sign commits and tags with ([ADR 0104](adr/0104-ssh-commit-signatures.md)).
 Accounts must be on.
-margit doesn't show who signed a commit yet, so nothing changes for readers.
+The Storage API then says who signed a commit or a tag ([Spec 13](spec/13-storage-api.md#88-signatures-and-tags)).
+The web UI doesn't show it yet.
 
 Set it up once for a deployment:
 

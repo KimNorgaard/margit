@@ -48,8 +48,19 @@ func (h *handler) compare(w http.ResponseWriter, r *http.Request, c *call) {
 		h.error(w, r, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
+	signed, err := optIn(q, "signatures")
+	if err != nil {
+		h.error(w, r, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
 	patch := acceptsText(r)
+	signed = signed && !patch
+	var s signers
+	if signed {
+		s = h.loadSigners(r, c)
+	}
 	var cmp *storageapiv1.Comparison
+	var objects map[string][]byte
 	var diff *capped
 	ok := h.browse(w, r, c, func(ctx context.Context, g *git) error {
 		b, err := g.commit(ctx, base)
@@ -73,10 +84,17 @@ func (h *handler) compare(w http.ResponseWriter, r *http.Request, c *call) {
 			}
 			return nil
 		}
-		if cmp, err = g.comparison(ctx, b, hd, mb); err != nil || !review || c.principal.Anonymous() {
+		if cmp, err = g.comparison(ctx, b, hd, mb); err != nil {
 			return err
 		}
-		cmp.Review, err = h.comparisonReview(c.repoID, g.snap)
+		if signed {
+			if objects, err = g.commitObjects(ctx, cmp.Commits); err != nil {
+				return err
+			}
+		}
+		if review && !c.principal.Anonymous() {
+			cmp.Review, err = h.comparisonReview(c.repoID, g.snap)
+		}
 		return err
 	})
 	if !ok {
@@ -85,6 +103,9 @@ func (h *handler) compare(w http.ResponseWriter, r *http.Request, c *call) {
 	if patch {
 		h.send(w, r, http.StatusOK, "text/plain; charset=utf-8", diff.buf)
 		return
+	}
+	if signed {
+		s.addSignatures(cmp.Commits, objects)
 	}
 	h.write(w, r, http.StatusOK, cmp)
 }
@@ -289,11 +310,16 @@ func acceptsText(r *http.Request) bool {
 // longer than it must, and the output is then marked over without an error.
 // With an error it returns the output before it.
 func (g *git) capture(ctx context.Context, limit int, args ...string) (*capped, error) {
+	return g.captureInput(ctx, limit, nil, args...)
+}
+
+// captureInput is capture for a git that reads stdin.
+func (g *git) captureInput(ctx context.Context, limit int, stdin []byte, args ...string) (*capped, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	out := &capped{max: limit, stop: cancel}
 	cmd := g.command(ctx, args...)
-	cmd.Stdout = out
+	cmd.Stdin, cmd.Stdout = bytes.NewReader(stdin), out
 	if err := gitexec.Run(cmd); err != nil && !out.over {
 		return out, err
 	}

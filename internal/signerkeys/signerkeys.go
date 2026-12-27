@@ -155,11 +155,12 @@ func (r *Repository) encode(ctx context.Context, keys *margitv1.SignerKeys) ([]b
 	return b, nil
 }
 
-// get reads the object without looking at what it holds.
-func (r *Repository) get(ctx context.Context) ([]byte, objectstore.Version, error) {
+// get reads the object without looking at what it holds. If it still has the
+// version known, get fails with objectstore.ErrNotModified.
+func (r *Repository) get(ctx context.Context, known objectstore.Version) ([]byte, objectstore.Version, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	o, err := r.o.Store.Get(ctx, Key, "")
+	o, err := r.o.Store.Get(ctx, Key, known)
 	if err != nil {
 		return nil, "", fmt.Errorf("read %s: %w", Key, err)
 	}
@@ -171,12 +172,12 @@ func (r *Repository) get(ctx context.Context) ([]byte, objectstore.Version, erro
 	return b, o.Version, nil
 }
 
-// load returns the keys, if this pod may use them.
-func (r *Repository) load(ctx context.Context) (*margitv1.SignerKeys, objectstore.Version, error) {
+// load returns the keys, if this pod may use them. known is as for get.
+func (r *Repository) load(ctx context.Context, known objectstore.Version) (*margitv1.SignerKeys, objectstore.Version, error) {
 	// A slow read may return what another one has replaced since, so only a
 	// generation from before the request counts.
 	highest := r.highest.Load()
-	b, version, err := r.get(ctx)
+	b, version, err := r.get(ctx, known)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}

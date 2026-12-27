@@ -104,7 +104,7 @@ Checking the canonical form after verification detects encodings that a recovery
 
 The signed message is the ASCII string `margit.v1.SignerKeys`, one zero byte and the exact bytes of `SignedSignerKeys.signer_keys` ([Spec 4, Data formats](04-formats.md#511-signer-keys)).
 These are margit's own signatures over the list of people's SSH keys.
-The signatures that people make with those keys are not specified yet.
+Section 10 has the signatures that people make with those keys.
 
 - A verifier of signer keys MUST verify both signatures over those bytes before it decodes them.
 - A verifier of signer keys MUST reject a revoked key even if an endorsement exists.
@@ -347,7 +347,63 @@ Revocation protects every message written after its endorsements exist.
 A message that the attacker wrote before then, and that the endorsements list, verifies.
 This is the window between the compromise and the revocation, and no rule inside the bucket can close it.
 
-## 10. Not specified yet
+## 10. Commits and tags
+
+People sign commits and tags with their own SSH keys, on their own machines.
+margit checks such a signature when a client asks and never stores the result ([ADR 0104](../adr/0104-ssh-commit-signatures.md)).
+A result therefore changes when somebody registers or removes a key.
+No result makes storage refuse a push.
+
+### 10.1. States
+
+| State | Meaning |
+| --- | --- |
+| `verified` | The signature is valid, and its key is registered to an account. |
+| `unknown_key` | The signature is valid, but its key isn't registered or was removed. |
+| `invalid` | The signature is malformed or doesn't match the object, or a signed tag names another tag than its ref. |
+| `unsupported` | It isn't an SSH signature, or it has a form or an algorithm that margit doesn't check. |
+| `unavailable` | The server couldn't read the registered keys or the whole object. |
+| `none` | The object has no signature. |
+
+`verified` says who holds the key.
+It says nothing about the author, committer and tagger in the object, which anyone can set to any name.
+
+- A server MUST NOT report `verified` on the ground of a name or an email address in the object.
+- A server MUST report `unavailable` for a signed object when it can't read or trust the signer keys.
+
+A suspended account keeps `verified`, because the answer would otherwise show who is suspended.
+
+### 10.2. The signature
+
+The signature is in OpenSSH's SSHSIG format, in the namespace `git`, with the hash `sha256` or `sha512`.
+The accepted key types are those of [Spec 13, Storage API](13-storage-api.md#46-signer-keys), section 4.6.
+An RSA key signs with `rsa-sha2-256` or `rsa-sha2-512`.
+A signature by a hardware key without the touch flag is `invalid`.
+
+- A verifier MUST refuse an envelope with another version than 1, another namespace, a `reserved` field that isn't empty, bytes after the last field, or more than 16 KiB.
+- A verifier MUST accept a composite key's signature only if both halves verify.
+
+### 10.3. What is signed
+
+A verifier works on the exact bytes of the object.
+git shows no error for some objects that somebody changed after they were signed, so margit is stricter than git.
+
+For a commit, the signature is the value of the `gpgsig` header, and the signed text is the object without that header.
+
+- A commit with more than one `gpgsig` header MUST be `invalid`.
+- A commit with another header whose name starts with `gpgsig` MUST be `unsupported`.
+  git leaves every such header out of the signed text, so anyone can add one to a signed commit.
+  If the commit also has more than one `gpgsig` header, it is `invalid`.
+
+For an annotated tag, the signature starts at the last line that begins an SSH, OpenPGP or X.509 signature, and the signed text is everything before it.
+A lightweight tag is `none`, even if the commit that it names is signed.
+
+- A tag object with a header whose name starts with `gpgsig` MUST be `unsupported`.
+- A signed tag MUST be `invalid` unless the name in the object is the name of the ref after `refs/tags/`.
+  git accepts a signed `v1` under the name `v2`.
+- An object with anything after the end line of its signature MUST be `invalid`.
+
+## 11. Not specified yet
 
 - Signatures on attestations are not specified yet.
   They will use the same hybrid algorithm pair with their own domain prefix.

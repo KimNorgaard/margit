@@ -192,6 +192,8 @@ func setNext(w http.ResponseWriter, r *http.Request, limit int, cursor string, q
 	w.Header().Set("Link", "<"+r.URL.EscapedPath()+"?"+q.Encode()+`>; rel="next"`)
 }
 
+const badLimit = "limit must be an integer from 1 to 100"
+
 func parseLimit(s string) (int, bool) {
 	if s == "" {
 		return defaultLimit, true

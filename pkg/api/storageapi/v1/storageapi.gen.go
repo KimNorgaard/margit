@@ -70,6 +70,36 @@ func (e RepositoryVisibility) Valid() bool {
 	}
 }
 
+// Defines values for SignatureResultState.
+const (
+	SignatureResultStateInvalid     SignatureResultState = "invalid"
+	SignatureResultStateNone        SignatureResultState = "none"
+	SignatureResultStateUnavailable SignatureResultState = "unavailable"
+	SignatureResultStateUnknownKey  SignatureResultState = "unknown_key"
+	SignatureResultStateUnsupported SignatureResultState = "unsupported"
+	SignatureResultStateVerified    SignatureResultState = "verified"
+)
+
+// Valid indicates whether the value is a known member of the SignatureResultState enum.
+func (e SignatureResultState) Valid() bool {
+	switch e {
+	case SignatureResultStateInvalid:
+		return true
+	case SignatureResultStateNone:
+		return true
+	case SignatureResultStateUnavailable:
+		return true
+	case SignatureResultStateUnknownKey:
+		return true
+	case SignatureResultStateUnsupported:
+		return true
+	case SignatureResultStateVerified:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TreeEntryType.
 const (
 	TreeEntryTypeBlob   TreeEntryType = "blob"
@@ -335,6 +365,9 @@ type Commit struct {
 
 	// Parents In the order git stores them.
 	Parents []string `json:"parents"`
+
+	// Signature What margit found out about the SSH signature in a commit or a tag. It says nothing about the names in the object.
+	Signature *SignatureResult `json:"signature,omitempty"`
 }
 
 // CommitList One page of history, newest first.
@@ -668,6 +701,24 @@ type Signature struct {
 	TzOffset string `json:"tz_offset"`
 }
 
+// SignatureResult What margit found out about the SSH signature in a commit or a tag. It says nothing about the names in the object.
+type SignatureResult struct {
+	// AccountId The account that registered the key. Only for verified, and only for a caller with a token.
+	AccountId *string `json:"account_id,omitempty"`
+
+	// Algorithm The SSH type of the key, such as ssh-ed25519. Only for verified and unknown_key.
+	Algorithm *string `json:"algorithm,omitempty"`
+
+	// Fingerprint SHA256: and the unpadded base64 digest of the key. Only for verified and unknown_key.
+	Fingerprint *string `json:"fingerprint,omitempty"`
+
+	// State verified: valid, and the key is registered to an account. unknown_key: valid, but the key isn't registered or was removed. invalid: malformed, doesn't match, or the tag names another tag than its ref. unsupported: not an SSH signature, or a form that margit doesn't check. unavailable: margit couldn't check it. none: not signed.
+	State SignatureResultState `json:"state"`
+}
+
+// SignatureResultState verified: valid, and the key is registered to an account. unknown_key: valid, but the key isn't registered or was removed. invalid: malformed, doesn't match, or the tag names another tag than its ref. unsupported: not an SSH signature, or a form that margit doesn't check. unavailable: margit couldn't check it. none: not signed.
+type SignatureResultState string
+
 // SignerKey A public SSH key that a person signs commits and tags with.
 type SignerKey struct {
 	// AddedAt When the key was added, or added again. RFC 3339 in UTC.
@@ -693,6 +744,32 @@ type SignerKeyList struct {
 type SuspendAccountRequest struct {
 	// Subject The exact subject of the human's access tokens, oidc-<issuer key>:<sub>.
 	Subject string `json:"subject"`
+}
+
+// Tag A tag, which is a ref under refs/tags/.
+type Tag struct {
+	// Name The full name, with each run of bytes that aren't UTF-8 replaced by one U+FFFD.
+	Name string `json:"name"`
+
+	// NameRaw The exact name. Standard base64.
+	NameRaw []byte `json:"name_raw"`
+
+	// Oid Object ID in lowercase hex.
+	Oid string `json:"oid"`
+
+	// Signature What margit found out about the SSH signature in a commit or a tag. It says nothing about the names in the object.
+	Signature SignatureResult `json:"signature"`
+
+	// Tagger A commit's author or committer.
+	Tagger *Signature `json:"tagger,omitempty"`
+
+	// TargetOid The object that an annotated tag names directly, in lowercase hex. Missing for a lightweight tag, and for one that margit didn't read.
+	TargetOid *string `json:"target_oid,omitempty"`
+}
+
+// TagList One page of tags, in name order.
+type TagList struct {
+	Tags []Tag `json:"tags"`
 }
 
 // Tree A tree's entries, in git's order.
@@ -891,6 +968,9 @@ type Repo = string
 // Revision defines model for revision.
 type Revision = string
 
+// Signatures defines model for signatures.
+type Signatures = string
+
 // BadRequest The body of every error response.
 type BadRequest = Error
 
@@ -973,6 +1053,15 @@ type ListCommitsParams struct {
 
 	// Cursor Opaque. Take it from the Link header, never build it.
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// Signatures Checks the signature of each commit. Any other value than true is refused, and without the parameter nothing is checked.
+	Signatures *Signatures `form:"signatures,omitempty" json:"signatures,omitempty"`
+}
+
+// GetCommitParams defines parameters for GetCommit.
+type GetCommitParams struct {
+	// Signatures Checks the signature of each commit. Any other value than true is refused, and without the parameter nothing is checked.
+	Signatures *Signatures `form:"signatures,omitempty" json:"signatures,omitempty"`
 }
 
 // CompareParams defines parameters for Compare.
@@ -985,6 +1074,9 @@ type CompareParams struct {
 
 	// Review Adds review to the comparison for a signed-in caller. Any value but true is 422.
 	Review *bool `form:"review,omitempty" json:"review,omitempty"`
+
+	// Signatures Checks the signature of each commit. Any other value than true is refused, and without the parameter nothing is checked.
+	Signatures *Signatures `form:"signatures,omitempty" json:"signatures,omitempty"`
 }
 
 // CompareFileParams defines parameters for CompareFile.
@@ -1033,6 +1125,18 @@ type GetRegistrationParams struct {
 
 	// Marker The review marker that the client expects the repository to have.
 	Marker string `form:"marker" json:"marker"`
+}
+
+// ListTagsParams defines parameters for ListTags.
+type ListTagsParams struct {
+	// Prefix Keep only the names that start with it.
+	Prefix *string `form:"prefix,omitempty" json:"prefix,omitempty"`
+
+	// Limit Items per page.
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor Opaque. Take it from the Link header, never build it.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
 // GetRootTreeParams defines parameters for GetRootTree.

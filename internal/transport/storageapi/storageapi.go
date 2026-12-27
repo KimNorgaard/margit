@@ -264,6 +264,7 @@ var routes = []route{
 	{"POST /-/api/v1/repos/{org}/{repo}/active-accounts", authz.Write, repository, (*handler).getActiveAccounts, signedIn},
 	{"GET /-/api/v1/repos/{org}/{repo}/refs", authz.Read, repository, (*handler).listRefs, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/refs/{ref...}", authz.Read, repository, (*handler).getRef, anyone},
+	{"GET /-/api/v1/repos/{org}/{repo}/tags", authz.Read, repository, (*handler).listTags, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/tree", authz.Read, repository, (*handler).getTree, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/tree/{path...}", authz.Read, repository, (*handler).getTree, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/last-commits", authz.Read, repository, (*handler).getLastCommits, anyone},
