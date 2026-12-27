@@ -58,7 +58,7 @@ These items can proceed at the same time.
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
 | Review storage | R1 | S9 | Policy, in `internal/manifest` and `internal/wal` |
-| Browser review and merge | B3, B4 and B5 | B6 after B4 and B5 | None |
+| Browser review and merge | B4 and B5 | B6 after B4 and B5 | None |
 | Ref policy | P3 after R1 | C2 and C5 after R8 | Review storage, in `internal/manifest` and `internal/wal` |
 | Reviewers | D1 | B9 | None |
 
@@ -400,20 +400,17 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
   [#51], [#53], ADR [0090].
     - Evidence: the pull request from branch `feat/browser-close`.
       `TestCloseRetry`, `TestCloseRetryStaleToken`, `TestCloseStale`, `TestPostClose` and `TestServeComment`.
-- [ ] **B3. Open and refresh forms.** They register through the session routes.
+- [x] **B3. Open and refresh forms.** They register through the session routes.
   [#51], [#53], ADR [0090].
     - Needs B1, B2 and S13.
-    - Done when the tests of ADR 0090 pass.
-    - Left: a test for each form that loses the reply to a stored open, refresh or close, and then sends the same handle as another account.
-      It expects 403 without the handle, and no further change.
-      `TestRegisterRefused` and `TestCloseRefused` in `internal/transport/webui` switch the account before the first submission, and the first attempt in `TestOpenOtherAccount` there stores nothing.
-      Only `TestCommentRetryOtherForm` there covers this case, for a comment.
-    - Evidence so far: PRs 1074, 1078, 1080, 1081, 1084 and 1087, and the pull request from branch `test/refresh373`.
+    - Evidence: PRs 1074, 1078, 1080, 1081, 1084, 1087, 1102 and 1110.
       The tests use fixtures for the review state, because nothing can enable review before S9.
       The tests of ADR 0090, which also cover the comment and close forms:
         - Lost replies, on another pod, after a new sign-in and after a rotation of the CSRF key: `TestBrowserRegistrationRetry` in `cmd/margit-store`, against storage's own session routes and WAL, also after a branch moved.
           `TestRegisterRetryStaleToken`, `TestCommentRetryStaleToken` and `TestCloseRetryStaleToken` in `internal/transport/webui` cover each form.
-        - Another account or repository, except for the tests that are left: `TestOpenOtherAccount`, `TestRegisterRefused`, `TestCommentRetryOtherForm` and `TestCloseRefused` there.
+        - A retry as another account after a lost reply gets 403 without the handle and changes nothing: `TestRegisterRetryOtherAccount` for open and refresh, `TestCloseRetryOtherAccount` and `TestCommentRetryOtherForm` there.
+          The first two then retry as the first account, which still gets its result.
+        - Another account or repository on other submissions: `TestOpenOtherAccount`, `TestRegisterRefused`, `TestCommentRetryOtherForm` and `TestCloseRefused` there.
         - A retry returns the first result after another user refreshed: `TestBrowserRefreshRetryAfterOther` in `cmd/margit-store` for a refresh, and `TestPostComment` in `internal/forge/pulls` for a comment.
           A closed pull request can't be refreshed, so `TestPostClose` there retries only the close.
         - Close or refresh before the publication: `TestPostRefreshSuperseded` and `TestPublishRacesChange` there.
@@ -457,6 +454,12 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Left:
         - The test of ADR 0091 with a forge that holds all its secrets, including the reviewer secret, and a visitor's session.
           It expects no approval without a POST from storage's page, for each credential alone and for their combinations.
+          It also covers the rest of the ADR's POST with every other credential, because `TestSubmitCookie` sends only an access token and a confirmation under another cookie name.
+        - The test of ADR 0091 that finishes a sign-in on an older pod and expects no token.
+          A one-off check with the callback handler from `c610b2b0`, before `LoginState` version 2, returned 400 without redeeming the code or issuing a token.
+          The same handler completed an ordinary sign-in.
+          The check ran in separate Go test processes with a local identity provider and did not exercise a deployed pod.
+          `TestReviewOff` and `TestBrowserApprovalState` run the current code with approvals off.
     - Built so far: the `ReviewGrant` audit event of [ADR 0109](adr/0109-review-grant-event.md) and its body in the Storage API.
       `TestReviewGrantAudit` in `internal/transport/storageapi` covers it.
       The callback writes it for an approval, and B4 and B6 own the ADR's tests of their sign-ins.
@@ -472,7 +475,22 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       Storage's page never reads the forge's values, so the link on the forge's page, which shows the diff through `ReadReview`, still leads to an approval of the registered version, as ADR 0091 decides.
       The test wires both forge handlers itself, because it can't import `cmd/margit-forge`.
       `TestDecisionBody` in `internal/transport/storageapi` and `TestApproveRefused` in `internal/usecases/decide` cover requests that omit a value.
-    - Left: the rest of the test list of ADR 0091 has not been checked against the tests above.
+    - The following tests cover the other checks in ADR 0091.
+        - `Read`, `Write` and `ReadSelf` denied in turn: `TestReviewSignInNoAccessSame` in `cmd/margit-store` at the callback (PR 1111), `TestConfirmRefused` for a GET, and `TestSubmitAccess` for a POST and a CAS retry.
+          Each expects the 404 for a missing repository without the account ID or subject.
+          Each also expects no approval, for a version that the person could approve with all three.
+          `TestReviewSignInNoAccessSame` reads the log and the manifest version after each refused sign-in, and then approves with access restored.
+          `TestConfirmRefused` and `TestSubmitAccess` compare the manifest version, which every committed entry changes.
+        - Another origin, an old tab, no form token and each value changed: `TestSubmitOrigin` and `TestSubmitForm`.
+        - Two versions with the same commits: `TestReviewApprovalSameCommits` in `cmd/margit-store` opens both pages and submits one form, for the older and the newer version in turn.
+          Only the submitted version gets the approval.
+        - Another account than the forge session: `TestBrowserOpenedPullApproval`.
+        - Suspension and revocation before a CAS attempt: `TestSubmitAccess`.
+          Moved refs and a withdrawal before a CAS retry: `TestLostCAS` in `internal/usecases/decide`, below the page.
+        - Lost replies: `TestApprovalCallbackAuditReplyLost`, `TestSubmitUnknownOutcome` and `TestReviewApproval`.
+        - Hostile text, a binary file and a patch on each side of 1 MiB: `TestWriteHostileText`, `TestApprovalPatch` and `TestApprovalPatchNotShown`.
+        - A sign-in that ends on a pod of the current build with approvals off: `TestReviewOff`, and `TestBrowserApprovalState` for the login state.
+        - An internal `-storage-url`: `TestServeRegistrationForms`.
     - Done when the tests of ADR 0091 pass, including a forge that holds all its secrets and still can't approve.
       The changed forge database test of ADR 0086 passes too.
 - [x] **B10. Intent value for Forge API writes.** GET `{repo}/write-intent`, and the `Margit-Write-Intent` header on the open, refresh, comment and close routes.

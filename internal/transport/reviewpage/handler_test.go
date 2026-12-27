@@ -395,6 +395,7 @@ func TestConfirmCookie(t *testing.T) {
 	}
 }
 
+// bob may approve the version otherwise, and a refused GET commits nothing.
 func TestConfirmRefused(t *testing.T) {
 	boom := errors.New("boom " + subject)
 	const noRepository = "no such repository"
@@ -445,8 +446,9 @@ func TestConfirmRefused(t *testing.T) {
 			if tc.change != nil {
 				tc.change(p)
 			}
-			w := p.send("/-/review/confirm", cookie+"="+p.confirmation(0, tc.edit))
-			refused(t, w, tc.status, tc.text)
+			p.unchanged(func() {
+				refused(t, p.send("/-/review/confirm", cookie+"="+p.confirmation(0, tc.edit)), tc.status, tc.text)
+			})
 			if len(p.cfg.ReadSlots) != 0 {
 				t.Error("a read slot is still taken")
 			}

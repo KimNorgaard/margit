@@ -348,32 +348,66 @@ func TestReviewSignInRefused(t *testing.T) {
 }
 
 // The callback asks for each action by itself, and a denied one gets the page of a
-// repository that has another ID.
+// repository that has another ID. alice may approve the version otherwise, and the
+// refused sign-ins leave no approval in the log.
 func TestReviewSignInNoAccessSame(t *testing.T) {
-	p := reviewPod(t, reviewForge, io.Discard)
-	other := strings.Replace(p.approveURL(), p.repo, "01ARYZ6S41TSV4RRFFQ69G5FA9", 1)
-	missing := p.followApproval(other, p.srv)
+	h := newReviewHost(t, "alice")
+	var lacks authz.Action
+	srv := h.pod(h.b, h.st, func(c *storageapi.Config) {
+		allowed := c.Authz
+		c.Authz = authz.Func(func(ctx context.Context, by authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
+			if lacks != 0 && act == lacks {
+				return false, nil
+			}
+			return allowed.Check(ctx, by, act, res)
+		})
+	})
+	registered := h.read().Version
+	unapproved := func(after string) {
+		t.Helper()
+		if got := h.approvals(); len(got) != 0 || h.read().Version != registered {
+			t.Errorf("%s: approvals %v, or another commit", after, got)
+		}
+	}
+
+	other := strings.Replace(h.approveURL(), h.repo, "01ARYZ6S41TSV4RRFFQ69G5FA9", 1)
+	missing := h.followApproval(other, srv)
 	if missing.status != http.StatusNotFound || setsCookie(missing, reviewCookie) {
 		t.Fatalf("other repository ID: %d with %v, want 404 and no confirmation\n%s", missing.status, missing.cookies, missing.body)
 	}
+	unapproved("other repository ID")
+	account := h.binding("alice").GetAccountId()
+	if account == "" {
+		t.Fatal("alice has no account after her first sign-in")
+	}
 	for name, act := range map[string]authz.Action{"Read": authz.Read, "Write": authz.Write, "ReadSelf": authz.ReadSelf} {
-		p.alice.lacks = act
-		got := p.signInToApprove(p.srv)
+		lacks = act
+		got := h.signInToApprove(srv)
 		if got.status != missing.status || got.body != missing.body || got.location != "" || setsCookie(got, reviewCookie) {
 			t.Errorf("no %s: %d to %q with %v\n%s, want the page of a missing repository", name, got.status, got.location, got.cookies, got.body)
 		}
-		if strings.Contains(got.body, p.alice.account) || strings.Contains(got.body, "alice") {
+		if strings.Contains(got.body, account) || strings.Contains(got.body, "alice") {
 			t.Errorf("no %s: the page names the person\n%s", name, got.body)
 		}
+		unapproved("no " + name)
 	}
-	if g := p.grants(); len(g) != 0 {
+	if g := h.grants(); len(g) != 0 {
 		t.Errorf("grants %v, want none", g)
 	}
 
-	// The same sign-in passes once she has all three again.
-	p.alice.lacks = 0
-	if got := p.signInToApprove(p.srv); got.status != http.StatusSeeOther || replyCookie(got, reviewCookie) == nil || len(p.grants()) != 1 {
-		t.Errorf("with access: %d with grants %v, want the page and one grant\n%s", got.status, p.grants(), got.body)
+	// The same sign-in passes once she has all three again, and its form approves.
+	lacks = 0
+	got := h.signInToApprove(srv)
+	c, _ := h.confirmed(got)
+	if g := h.grants(); len(g) != 1 {
+		t.Errorf("with access: grants %v, want one", g)
+	}
+	unapproved("with access")
+	if r := h.submit(srv, c, approvalFields(h.get(srv.URL+got.location, c))); r.status != http.StatusOK {
+		t.Fatalf("form: %d\n%s", r.status, r.body)
+	}
+	if a := h.approvals(); len(a) != 1 || a[0].GetActorAccountId() != account {
+		t.Errorf("approvals %v, want only alice's", a)
 	}
 }
 
