@@ -28,8 +28,8 @@ var ErrNoAccess = errors.New("decide: no such repository, or no access to it")
 // test for this one first.
 var ErrAccountRefused = fmt.Errorf("decide: refused by the account: %w", authn.ErrUnauthenticated)
 
-// BrowserVersion is the pull request version that a person signs in to approve. The
-// caller has checked the form of the names.
+// BrowserVersion is the pull request version that a person signs in to approve or merge.
+// The caller has checked the form of the names.
 type BrowserVersion struct {
 	Org, Repo                              string
 	RepositoryID, PullRequestID, VersionID string
@@ -37,8 +37,9 @@ type BrowserVersion struct {
 
 // BrowserAccess checks who may approve in the browser. LatestWithdrawal is for the
 // callback of the sign-in, before a credential exists, and Check for every use of the
-// confirmation after that. Every field is required. See docs/adr/0091-browser-approval.md
-// and docs/adr/0109-review-grant-event.md.
+// confirmation after that. CheckSignIn is for the callback of a sign-in for a merge.
+// Every field is required. See docs/adr/0091-browser-approval.md and
+// docs/adr/0109-review-grant-event.md.
 type BrowserAccess struct {
 	// Revoked is token.RevocationCache.Revoked. It gets only an ID and a subject.
 	Revoked func(ctx context.Context, t *margitv1.AccessToken) (bool, error)
@@ -107,17 +108,7 @@ func (b BrowserAccess) Check(ctx context.Context, p authn.Principal, v BrowserVe
 // wal.ErrReviewUnavailable. An index that can't be read or holds an invalid record is
 // an error too, never a missing withdrawal.
 func (b BrowserAccess) LatestWithdrawal(ctx context.Context, p authn.Principal, idTokenIssued time.Time, v BrowserVersion) (uint64, error) {
-	before, ok, err := b.RevokedBefore(ctx, p.Subject)
-	if err != nil {
-		return 0, fmt.Errorf("decide: check revocations: %w", err)
-	}
-
-	// The iat can be ahead of this pod's clock, which gives the token ID its time. A
-	// cutoff between the two would yield a confirmation revoked from the start.
-	if ok && (before.After(idTokenIssued) || before.After(b.Now())) {
-		return 0, refused(authn.ErrUnauthenticated, p, "is revoked")
-	}
-	accountID, snap, err := b.access(ctx, p, idTokenIssued, v)
+	accountID, snap, err := b.signIn(ctx, p, idTokenIssued, v)
 	if err != nil {
 		return 0, err
 	}
@@ -140,6 +131,29 @@ func (b BrowserAccess) LatestWithdrawal(ctx context.Context, p authn.Principal, 
 		return 0, err
 	}
 	return rec.Seq, nil
+}
+
+// CheckSignIn is LatestWithdrawal for a sign-in that ends in a merge. It makes the same
+// checks of the person and reads no review index. It checks neither the merge ticket's
+// deadline nor its forge client. See docs/adr/0092-browser-merge.md.
+func (b BrowserAccess) CheckSignIn(ctx context.Context, p authn.Principal, idTokenIssued time.Time, v BrowserVersion) error {
+	_, _, err := b.signIn(ctx, p, idTokenIssued, v)
+	return err
+}
+
+// signIn checks a person at a callback, who has no token ID yet.
+func (b BrowserAccess) signIn(ctx context.Context, p authn.Principal, idTokenIssued time.Time, v BrowserVersion) (string, manifest.Snapshot, error) {
+	before, ok, err := b.RevokedBefore(ctx, p.Subject)
+	if err != nil {
+		return "", manifest.Snapshot{}, fmt.Errorf("decide: check revocations: %w", err)
+	}
+
+	// The iat can be ahead of this pod's clock, which gives the token ID its time. A
+	// cutoff between the two would yield a confirmation revoked from the start.
+	if ok && (before.After(idTokenIssued) || before.After(b.Now())) {
+		return "", manifest.Snapshot{}, refused(authn.ErrUnauthenticated, p, "is revoked")
+	}
+	return b.access(ctx, p, idTokenIssued, v)
 }
 
 // access makes the checks that follow the revocations. It returns the active human

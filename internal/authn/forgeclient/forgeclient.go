@@ -175,6 +175,13 @@ func (c *Clients) Authenticate(h http.Header, repoID string) (string, error) {
 	return id, nil
 }
 
+// Covers reports whether the file still lists a client with ID id that may act on the
+// repository with ID repoID. It verifies no credential, so it is only for an ID that
+// storage has authenticated before, such as the one in a merge ticket.
+func (c *Clients) Covers(id, repoID string) bool {
+	return c != nil && c.byID[id].repos[repoID]
+}
+
 // accepts compares against every digest in constant time.
 func (c client) accepts(secret []byte) bool {
 	got := sha512.Sum384(secret)

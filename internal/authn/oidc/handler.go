@@ -71,15 +71,17 @@ type HandlerConfig struct {
 	// Approvals lets the callback complete a sign-in for an approval, which also
 	// needs Config.Accounts. If it is nil, the callback refuses every one.
 	Approvals *ApprovalConfig
-	Now       func() time.Time
-	Log       *slog.Logger
+	// Merges is Approvals for a sign-in for a merge. serve doesn't set it yet.
+	Merges *MergeConfig
+	Now    func() time.Time
+	Log    *slog.Logger
 }
 
 type handler struct {
 	HandlerConfig
-	// approval is set while the callback serves a sign-in for an approval. The
-	// error page then has no link to the login that shows an access token.
-	approval bool
+	// purpose is set while the callback serves a sign-in for an approval or a merge.
+	// The error page then has no link to the login that shows an access token.
+	purpose purpose
 }
 
 // NewHandler serves the OIDC endpoints under /-/auth/. They ignore the

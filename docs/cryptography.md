@@ -29,7 +29,7 @@ It relies on TLS in transit and on the object store and the cache volume at rest
 | Review observations, only for repositories with review enabled, which no release can do yet ([Spec 4](spec/04-formats.md#357-observations)) | HMAC-SHA-384 with the token key | `internal/authn/token/observation.go` |
 | Approval confirmation cookie, only with `-review-forge-url` ([Spec 9](spec/09-auth.md#appendix-a-reviewconfirmation)) | HMAC-SHA-384 with the token key | `internal/authn/token/confirmation.go` |
 | Merge tickets, which no release can turn on yet ([Spec 9](spec/09-auth.md#appendix-b-mergeticket)) | HMAC-SHA-384 with the token key | `internal/authn/token/mergeticket.go` |
-| Merge confirmation cookie, which no server sets yet ([Spec 9](spec/09-auth.md#appendix-c-mergeconfirmation)) | HMAC-SHA-384 with the token key | `internal/authn/token/mergeconfirmation.go` |
+| Merge confirmation cookie, which no release can turn on yet ([Spec 9](spec/09-auth.md#appendix-c-mergeconfirmation)) | HMAC-SHA-384 with the token key | `internal/authn/token/mergeconfirmation.go` |
 | Webhook deliveries | HMAC-SHA-256 ([Spec 10](spec/10-webhooks.md)) | `internal/eventbridge/event.go` |
 | ID tokens, verified only | RS256, RS384, RS512, PS256, PS384, PS512, ES384 and ES512. `-oidc-algorithms` can add ES256 and EdDSA. | `internal/authn/oidc`, with go-oidc and go-jose |
 | S3 requests | AWS Signature Version 4, which is HMAC-SHA-256 | AWS SDK |

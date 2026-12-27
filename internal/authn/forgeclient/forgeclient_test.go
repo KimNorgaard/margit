@@ -140,6 +140,29 @@ func TestUsesSecret(t *testing.T) {
 	}
 }
 
+func TestCovers(t *testing.T) {
+	c := parse(t, file(entry("one", quote(digest(1)), quote(repoA)), entry("two", quote(digest(2)), quote(repoB))))
+	for _, tc := range []struct {
+		id, repo string
+		want     bool
+	}{
+		{"one", repoA, true},
+		{"two", repoB, true},
+		{"one", repoB, false},
+		{"three", repoA, false},
+		{"", repoA, false},
+		{"one", "", false},
+	} {
+		if got := c.Covers(tc.id, tc.repo); got != tc.want {
+			t.Errorf("%q, %q: %t, want %t", tc.id, tc.repo, got, tc.want)
+		}
+	}
+	var none *forgeclient.Clients
+	if none.Covers("one", repoA) {
+		t.Error("no clients cover a repository")
+	}
+}
+
 // The credential gives no access to Git or to anything else that takes an
 // access token.
 func TestNotAnAccessToken(t *testing.T) {

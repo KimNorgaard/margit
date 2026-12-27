@@ -143,8 +143,12 @@ func (e *approvalEnv) grants(t *testing.T) []*margitv1.AuditEvent {
 }
 
 func confirmationCookie(w *httptest.ResponseRecorder) *http.Cookie {
+	return setCookie(w, "__Host-margit-review")
+}
+
+func setCookie(w *httptest.ResponseRecorder, name string) *http.Cookie {
 	for _, c := range w.Result().Cookies() {
-		if c.Name == "__Host-margit-review" {
+		if c.Name == name {
 			return c
 		}
 	}

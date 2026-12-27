@@ -413,15 +413,17 @@ func TestReviewSignInNoAccessSame(t *testing.T) {
 	}
 }
 
-// slowIndex delays each read of a review node by took, whatever its context says.
-type slowIndex struct {
+// slowReads delays each read of a key that contains part by took, whatever its context
+// says.
+type slowReads struct {
 	objectstore.Getter
+	part string
 	took time.Duration
 }
 
-func (s slowIndex) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+func (s slowReads) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
 	o, err := s.Getter.Get(ctx, key, v)
-	if err == nil && strings.Contains(key, "/review/") {
+	if err == nil && strings.Contains(key, s.part) {
 		time.Sleep(s.took)
 	}
 	return o, err
@@ -435,7 +437,7 @@ func TestReviewSignInDeadline(t *testing.T) {
 		writeAccessTimeout:                   context.DeadlineExceeded,
 	} {
 		synctest.Test(t, func(t *testing.T) {
-			guard := wal.NewGuard(slowIndex{p.st, took}, signingtest.Verifier(t, fake.New(nil)))
+			guard := wal.NewGuard(slowReads{p.st, "/review/", took}, signingtest.Verifier(t, fake.New(nil)))
 			f := *setup
 			f.useRepos(repoAccess{names.NewCache(p.st), guard, p.alice}, reviewForge, token.NewRevocationCache(p.st, time.Now),
 				wal.NewWriter(p.st, guard, signingtest.Signer(), time.Now).WithReviewMarkers(map[string]string{p.repo: sessionMarker}))

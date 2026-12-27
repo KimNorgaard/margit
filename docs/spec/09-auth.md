@@ -632,9 +632,8 @@ Both are off by default (Section 8.8.2).
 Field 11 holds the values of the merge ticket that a sign-in for a merge starts from (Appendix B), without the ticket's MAC, because the login state has its own ([ADR 0092](../adr/0092-browser-merge.md#confirmation)).
 It belongs to schema version 3, and the other versions leave it out.
 A pod that knows only versions 1 and 2 refuses such a sign-in, for the same reason as above.
-Section 8.9 specifies the route that starts such a sign-in, which is off.
-The callback that completes it is not specified yet.
-Until it is, the callback refuses a version 3 login state as a cookie that fails verification.
+Section 8.9 specifies the route that starts such a sign-in, and Section 7.4.2 the callback that completes it.
+Both are off, and no setting turns them on.
 
 The cookie value is the unpadded base64url encoding of `SignedToken` with no `mgt_` prefix, where `SignedToken.token` is the serialized `LoginState`, `mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.LoginState" || 0x00 || SignedToken.token`.
 Because the domain prefixes `"margit.v1.AccessToken"` and `"margit.v1.LoginState"` differ, an access token never verifies as login state and a login cookie never verifies as an access token.
@@ -697,7 +696,7 @@ These requirements keep the three kinds of sign-in apart.
   The person asked to approve or merge one version, and a token would give them every scope they have for 8 hours.
 
 On `GET /-/auth/callback`, the pod runs the following steps in order.
-For a version 2 login state, Section 7.4.1 replaces the last three.
+For a version 2 login state, Section 7.4.1 replaces the last three, and for a version 3 login state, Section 7.4.2 does.
 
 1. If the `__Host-margit-login` cookie is absent, reply with a 400 HTML error page.
 1. If the cookie fails verification, log the failure and reply with a 400 HTML error page.
@@ -725,7 +724,7 @@ For a version 2 login state, Section 7.4.1 replaces the last three.
 1. Reply with a 200 HTML page displaying the access token once.
 
 Every HTML page from `GET /-/auth/callback`, and the error page from `GET /-/auth/login`, MUST set all six headers below.
-The login redirect sets only `Cache-Control: no-store`, and the redirect of Section 7.4.1 adds `Referrer-Policy: no-referrer`.
+The login redirect sets only `Cache-Control: no-store`, and the redirects of Sections 7.4.1 and 7.4.2 add `Referrer-Policy: no-referrer`.
 
 - `Content-Type: text/html; charset=utf-8`
 - `Cache-Control: no-store`
@@ -735,10 +734,10 @@ The login redirect sets only `Cache-Control: no-store`, and the redirect of Sect
 - `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`
 
 No HTML page displays text returned by the IdP.
-An error page includes a link back to `/-/auth/login`, unless the callback has accepted the cookie as a version 2 login state.
-From then on, every error page asks the person to open the approval link again and has no link to that login, because it ends in an access token.
+An error page includes a link back to `/-/auth/login`, unless the callback has accepted the cookie as a version 2 or version 3 login state.
+From then on, every error page asks the person to open the link to the approval or the merge again and has no link to that login, because it ends in an access token.
 A callback without an accepted cookie can't tell which kind of sign-in it ends.
-An approval sign-in whose cookie is missing, expired or otherwise refused therefore gets the page with the link, and no credential.
+A sign-in for an approval or a merge whose cookie is missing, expired or otherwise refused therefore gets the page with the link, and no credential.
 
 #### 7.4.1. Callback of a sign-in for an approval
 
@@ -780,6 +779,48 @@ The confirmation cookie uses the attributes below.
   Audit events are never deleted, and one for a refused person would name a credential that nobody could have had.
 - A pod MUST write exactly one `ReviewGrant` audit event for a confirmation, before it sets the cookie and before it asks for confirmation of the account, because an operator finds the ID to revoke there.
   A refused account confirmation therefore leaves an event for a cookie that nobody got.
+
+#### 7.4.2. Callback of a sign-in for a merge
+
+A sign-in for a merge ends in a cookie that can confirm that one merge, and in no access token or session ([ADR 0092](../adr/0092-browser-merge.md#confirmation), [ADR 0109](../adr/0109-review-grant-event.md)).
+It is off, and no setting turns it on, because the page that reads the cookie is not specified yet.
+A pod that has it off refuses a version 3 login state as Section 7.4.1 describes for version 2.
+
+The forge starts to cancel the merge at the ticket's deadline, so the callback compares the deadline with the current time three times, each time with a new reading of the clock.
+The first is the check of the login state (Section 7.4), before the code is redeemed.
+A login state whose deadline has passed fails verification.
+
+The callback takes every step of Section 7.4 up to and including the verification of the ID token, and then admission (Section 7.7).
+It then continues in this order.
+
+1. Check the person's access to the repository in the ticket (Section 8.5).
+   The refusals have the statuses of the first step in Section 7.4.1.
+1. Check that the forge client in the ticket may still act on the repository ID.
+   If it may not, reply with the 404 HTML error page of a missing repository.
+   The operator can have removed the repository from the client after storage issued the ticket.
+1. Check the deadline again, create the token ID and the form token, and seal the `MergeConfirmation` (Appendix C).
+   If the deadline has passed or a value can't go into one, reply with a 400 HTML error page.
+1. Write a `ReviewGrant` audit event that expires at the deadline ([Spec 11, Audit log](11-audit-log.md)).
+   If the write fails, reply with a 500 HTML error page.
+1. Ask for confirmation of the account with the time in the token ID (Section 7.7).
+1. Check the deadline a third time, because the two steps before this one can take long.
+   If it has passed, reply with a 400 HTML error page.
+1. Set the confirmation cookie and reply with HTTP 303 to `/-/review/merge/confirm`.
+
+The cookie is `__Host-margit-review-merge`, with the attributes in Section 7.4.1 except `Max-Age`.
+`Max-Age` is the time left until the deadline, rounded up to a whole second.
+The browser can therefore keep the cookie for up to a second too long, but the deadline inside it is exact.
+The name differs from that of an approval, so neither sign-in replaces the confirmation of the other.
+
+- A pod MUST refuse every sign-in for a merge when it has no account directory, because nothing would then check the person's account.
+- A pod MUST NOT create a token ID or write a `ReviewGrant` for a merge that admission, the access check, the forge client check or the deadline refused, or for which one of them had no decision.
+- A pod MUST write exactly one `ReviewGrant` audit event for a merge confirmation, before it asks for confirmation of the account and before it sets the cookie.
+- A pod MUST NOT set the cookie of a merge confirmation once the deadline has passed.
+  An event from before that stays, as after a refused account confirmation.
+
+The callback doesn't look up the registration or compute the request digest.
+It can therefore give a cookie to a person other than the one whom the forge named.
+The cookie alone merges nothing.
 
 ### 7.5. CLI login and refresh
 
@@ -1036,11 +1077,11 @@ They are optional, and off unless the pod has an account directory (Section 7.8)
 Without them, a valid ID token is enough to sign in.
 
 Both checks get the configured issuer, the `sub` claim verbatim, the request ID and the ID token's `iat` without its fraction (Section 7.2).
-Confirmation also gets the issue time in the ULID of the new token, session or approval confirmation, because later checks of the credential use that time.
+Confirmation also gets the issue time in the ULID of the new token, session or confirmation, because later checks of the credential use that time.
 Admission alone is not enough, because an administrator can suspend the person while the pod creates the credential.
 Confirmation reads the account state again, without a cache, so it sees every suspension that was committed before that read.
 
-- A pod MUST run both checks with the same policy in the token exchange (Section 7.3), storage's browser login and sign-in for an approval (Section 7.4) and session creation (Section 7.6), because a person refused by one could otherwise sign in through another.
+- A pod MUST run both checks with the same policy in the token exchange (Section 7.3), storage's browser login and sign-in for an approval or a merge (Section 7.4) and session creation (Section 7.6), because a person refused by one could otherwise sign in through another.
 - A pod MUST ask for admission after the ID token passes every check in Section 7.2 and before it creates a token, a session or a confirmation.
 - A pod MUST ask for confirmation after it has created the credential and MUST NOT return the credential until it is confirmed.
 - A pod MUST NOT return a credential when either check can't reach a decision.
@@ -1280,6 +1321,9 @@ A missing record means that there is no withdrawal only if the index is complete
 
 - A pod MUST NOT treat an index that it can't use, or an invalid withdrawal record, as one without a withdrawal.
   The approval would then name none, and storage would refuse it although the person did nothing wrong.
+
+The callback of a sign-in for a merge (Section 7.4.2) runs the same check with the names and the repository ID of the ticket, and looks up no withdrawal.
+The checks after that callback are not specified yet.
 
 ### 8.6. Data of the approval page
 
@@ -1532,7 +1576,7 @@ If the account pin disagrees with the OIDC settings (Section 7.8), the pod start
 A merge in the browser begins with a ticket that the forge got from storage (Appendix B).
 The forge sends the person to storage with it, and storage has them sign in for that one merge ([ADR 0092](../adr/0092-browser-merge.md#confirmation)).
 This route only starts the sign-in.
-No callback completes it yet, and the page that confirms the merge is not specified yet.
+The callback of Section 7.4.2 completes it, and the page that confirms the merge is not specified yet.
 The route is therefore off, no setting turns it on, and a pod answers 404.
 
 `GET /-/review/merge` takes one parameter, `ticket`, which holds the ticket as Appendix B.2 encodes it.
@@ -1689,9 +1733,9 @@ The table below lists Smart HTTP outcomes in evaluation order.
 
 OIDC endpoints under `/-/auth/` ignore `Authorization` and return JSON or HTML depending on the endpoint.
 The session routes under `/-/sessions` take the forge's secret there and have their own statuses ([Spec 13, Storage API](13-storage-api.md), section 14).
-The callback rows that don't name a kind of sign-in apply to both kinds.
-Once the callback has accepted the cookie of a sign-in for an approval, its error page asks the person to open the approval link again, in place of the link to `/-/auth/login` in those rows (Section 7.4).
-With a missing or refused cookie, the page has the link for both kinds.
+The callback rows that don't name a kind of sign-in apply to every kind.
+Once the callback has accepted the cookie of a sign-in for an approval or a merge, its error page asks the person to open that link again, in place of the link to `/-/auth/login` in those rows (Section 7.4).
+With a missing or refused cookie, the page has the link for every kind.
 
 | Situation | Status | Headers and body |
 | --- | --- | --- |
@@ -1748,7 +1792,8 @@ Every error page there has the callback's security headers.
 | `POST /-/review/confirm` that approved the version, now or earlier | 200 | HTML page with the sequence of the approval and the link to the pull request |
 
 The route of Section 8.9 is off, so a pod answers 404.
-These are its replies once it is on.
+The callback of Section 7.4.2 is off too, so a pod answers 400 as for an invalid cookie.
+These are their replies once they are on.
 
 | Situation | Status | Headers and body |
 | --- | --- | --- |
@@ -1757,6 +1802,11 @@ These are its replies once it is on.
 | `GET /-/review/merge` with a ticket that is invalid or whose deadline has passed | 400 | HTML error page that asks the person to start the merge again, the same for every reason |
 | `GET /-/review/merge` with an account pin mismatch or cookie sealing failure | 500 | HTML error page |
 | `GET /-/review/merge` normal redirect | 302 | `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `Set-Cookie` for `__Host-margit-login`, `Location` at IdP `authorization_endpoint` |
+| `GET /-/auth/callback` of a sign-in for a merge, with a revoked subject, a value that can't go into the confirmation, or a deadline that passed after the cookie was accepted | 400 | HTML error page with callback security headers (login cookie cleared) |
+| `GET /-/auth/callback` of a sign-in for a merge, with no account at the access check, or one that doesn't accept the sign-in | 403 | HTML error page with callback security headers (login cookie cleared) |
+| `GET /-/auth/callback` of a sign-in for a merge, without access to the repository, with no such repository, or with a forge client that may not act on it | 404 | HTML error page with callback security headers, the same for all three (login cookie cleared) |
+| `GET /-/auth/callback` of a sign-in for a merge, with no account directory or no decision from the access check | 500 | HTML error page with callback security headers (login cookie cleared) |
+| `GET /-/auth/callback` valid sign-in for a merge | 303 | `Location: /-/review/merge/confirm`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `Set-Cookie` for `__Host-margit-review-merge` (login cookie cleared) |
 
 ## 11. Security considerations
 
@@ -1972,7 +2022,7 @@ It doesn't show either that the version is registered, that the digest matches t
 `MergeConfirmation` is what storage keeps in a cookie of its own between a sign-in for a merge and the merge ([ADR 0092](../adr/0092-browser-merge.md#confirmation)).
 It holds the values of the merge ticket together with the person who signed in, so any pod can serve the next request.
 
-No route writes or reads one yet.
+The callback of Section 7.4.2 writes one, which is off, and no route reads one yet.
 
 ### C.1. Message
 

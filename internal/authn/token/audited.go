@@ -52,31 +52,73 @@ func IssueAudited(ctx context.Context, aw *audit.Writer, a wal.Actor, k Key, c C
 func IssueConfirmation(ctx context.Context, aw *audit.Writer, k Key, rc *margitv1.ReviewConfirmation, now time.Time) (cookie, id string, err error) {
 	id = ulid.New(now)
 	issued := ulid.Time(id)
-	formToken := make([]byte, formTokenSize)
-	_, _ = rand.Read(formToken) // It never returns an error.
-
 	rc.SchemaVersion = ConfirmationSchemaVersion
 	rc.OperationId = ulid.New(now)
 	rc.TokenId = id
 	rc.IssuedAt = timestamppb.New(issued)
-	rc.FormToken = encoding.EncodeToString(formToken)
+	rc.FormToken = newFormToken()
 	rc.Scope = rc.GetOrg() + "/" + rc.GetRepo() + ":write"
 	cookie, err = SealConfirmation(k, rc)
 	if err != nil {
 		return "", "", err
 	}
-	err = aw.Write(ctx, &margitv1.AuditEvent{
-		Actor: rc.GetSubject(), RequestId: requestid.FromContext(ctx),
+	expires := timestamppb.New(issued.Add(ConfirmationLifetime))
+	if err := recordGrant(ctx, aw, rc, expires, margitv1.ReviewGrantPurpose_REVIEW_GRANT_PURPOSE_APPROVAL); err != nil {
+		return "", "", err
+	}
+	return cookie, id, nil
+}
+
+// IssueMergeConfirmation is IssueConfirmation for the merge that mt asks for, by the
+// person subject. The confirmation and the ReviewGrant end at the deadline of mt. It
+// fails with ErrInvalid and writes no event if the deadline has passed at now. The
+// caller has opened the login state that holds mt, and checked the person's access and
+// the forge client's repositories. See docs/adr/0092-browser-merge.md.
+func IssueMergeConfirmation(ctx context.Context, aw *audit.Writer, k Key, mt *margitv1.MergeTicket, subject string, now time.Time) (cookie, id string, err error) { //nolint:revive // argument-limit: the merge, the person and what signs and records it.
+	// The time in the token ID is rounded down, so it can be before a deadline that has
+	// just passed.
+	if !now.Before(mt.GetDeadline().AsTime()) {
+		return "", "", fmt.Errorf("%w: merge deadline passed", ErrInvalid)
+	}
+	id = ulid.New(now)
+	mc := &margitv1.MergeConfirmation{
+		SchemaVersion: MergeConfirmationSchemaVersion,
+		MergeTicket:   mt,
+		Subject:       subject,
+		TokenId:       id,
+		IssuedAt:      timestamppb.New(ulid.Time(id)),
+		FormToken:     newFormToken(),
+		Scope:         mt.GetOrg() + "/" + mt.GetRepo() + ":write",
+	}
+	cookie, err = SealMergeConfirmation(k, mc)
+	if err != nil {
+		return "", "", err
+	}
+	if err := recordGrant(ctx, aw, mc, mt.GetDeadline(), margitv1.ReviewGrantPurpose_REVIEW_GRANT_PURPOSE_MERGE); err != nil {
+		return "", "", err
+	}
+	return cookie, id, nil
+}
+
+func newFormToken() string {
+	b := make([]byte, formTokenSize)
+	_, _ = rand.Read(b) // It never returns an error.
+	return encoding.EncodeToString(b)
+}
+
+// recordGrant writes the ReviewGrant of the confirmation g.
+func recordGrant(ctx context.Context, aw *audit.Writer, g grant, expires *timestamppb.Timestamp, purpose margitv1.ReviewGrantPurpose) error {
+	err := aw.Write(ctx, &margitv1.AuditEvent{
+		Actor: g.GetSubject(), RequestId: requestid.FromContext(ctx),
 		Body: &margitv1.AuditEvent_ReviewGrant{ReviewGrant: &margitv1.ReviewGrant{
-			TokenId: id, Subject: rc.GetSubject(), Scopes: []string{rc.GetScope()},
-			Expires: timestamppb.New(issued.Add(ConfirmationLifetime)),
-			Purpose: margitv1.ReviewGrantPurpose_REVIEW_GRANT_PURPOSE_APPROVAL,
+			TokenId: g.GetTokenId(), Subject: g.GetSubject(), Scopes: []string{g.GetScope()},
+			Expires: expires, Purpose: purpose,
 		}},
 	})
 	if err != nil {
-		return "", "", fmt.Errorf("record review grant: %w", err)
+		return fmt.Errorf("record review grant: %w", err)
 	}
-	return cookie, id, nil
+	return nil
 }
 
 // RevokeAudited records the revocation of the token id, or of every token of

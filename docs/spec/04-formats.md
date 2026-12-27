@@ -52,7 +52,8 @@ The non-bucket wire messages `AccessToken`, `LoginState`, `ReviewConfirmation`, 
 In this specification, `schema_version` is `2`, `3` or `4` for `Manifest` (Sections 3.4 to 3.6), `1`, `2` or `3` for `LoginState`, and `1` for every other message.
 Version `2` of `LoginState` is for a sign-in that ends in an approval ([Spec 9, Authentication and authorization](09-auth.md), section 7.4).
 The routes that write and accept it are off by default.
-Version `3` is for a sign-in that ends in a merge, and no route writes or accepts it yet.
+Version `3` is for a sign-in that ends in a merge.
+The routes that write and accept it are off, and no setting turns them on.
 
 A writer MUST set `schema_version` to `4` when encoding a `Manifest` with `ref_policy`, to `3` when encoding one with only `review` or the `LoginState` of a sign-in that ends in a merge, to `2` when encoding any other `Manifest` or the `LoginState` of a sign-in that ends in an approval, and to `1` when encoding any other of these messages.
 A reader MUST refuse a message whose `schema_version` is `0` or any value it does not recognize.

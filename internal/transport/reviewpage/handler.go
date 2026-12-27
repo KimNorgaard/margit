@@ -70,7 +70,7 @@ type Config struct {
 }
 
 // MergeConfig starts the sign-in for a merge in the browser. Both fields are required.
-// serve doesn't set it, because no callback completes the sign-in yet. See
+// serve doesn't set it, because no page confirms the merge yet. See
 // docs/adr/0092-browser-merge.md.
 type MergeConfig struct {
 	// Open is token.OpenMergeTicket with the pod's token keys and clock.

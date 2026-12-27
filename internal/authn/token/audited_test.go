@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn"
@@ -349,6 +350,100 @@ func TestIssueConfirmationFails(t *testing.T) {
 			st.Add(fake.Rule{Op: fake.OpPut, Key: "audit/*", Fault: *tc.fault})
 		}
 		cookie, id, err := token.IssueConfirmation(t.Context(), audit.NewWriter(st, signingtest.Signer(), time.Now), k, unfinished(tc.subject), time.Now())
+		if !errors.Is(err, tc.want) || (cookie != "") != (tc.want == nil) || (id != "") != (tc.want == nil) {
+			t.Errorf("%s: cookie %q, ID %q, %v, want %v", name, cookie, id, err, tc.want)
+		}
+		if n := len(auditEvents(t, st)); n != tc.events {
+			t.Errorf("%s: %d events, want %d", name, n, tc.events)
+		}
+	}
+}
+
+func ticketFor(deadline time.Time) *margitv1.MergeTicket {
+	return &margitv1.MergeTicket{
+		SchemaVersion: token.MergeTicketSchemaVersion, Org: "acme", Repo: "app",
+		RepoId:        "01JF0000000000000000000001",
+		PullRequestId: "01JF0000000000000000000002",
+		VersionId:     "01JF0000000000000000000003",
+		OperationId:   "01JF0000000000000000000004",
+		ForgeClientId: "web-client-1",
+		Deadline:      timestamppb.New(deadline),
+		RequestDigest: bytes.Repeat([]byte{5}, 48),
+	}
+}
+
+// The confirmation and the event end at the ticket's deadline, to the nanosecond and
+// however late the person signs in. The event holds nothing else of the ticket.
+func TestIssueMergeConfirmation(t *testing.T) {
+	k, keys := newKey(t)
+	now := time.Date(2026, 12, 12, 12, 0, 0, 123456789, time.UTC)
+	subject := authn.HumanSubject("https://idp.example", "alice")
+	for _, left := range []time.Duration{15 * time.Minute, time.Minute + 7, 1} {
+		st, mt := fake.New(nil), ticketFor(now.Add(left))
+		cookie, id, err := token.IssueMergeConfirmation(t.Context(), audit.NewWriter(st, signingtest.Signer(), time.Now), k, mt, subject, now)
+		if err != nil {
+			t.Fatalf("%v left: %v", left, err)
+		}
+		mc, err := token.OpenMergeConfirmation(keys, cookie, now)
+		if err != nil {
+			t.Fatalf("%v left: %v", left, err)
+		}
+		if !proto.Equal(mc.GetMergeTicket(), mt) || mc.GetSubject() != subject || mc.GetTokenId() != id || mc.GetScope() != "acme/app:write" ||
+			!mc.GetIssuedAt().AsTime().Equal(now.Truncate(time.Millisecond)) {
+			t.Errorf("%v left: confirmation %v", left, mc)
+		}
+		if _, err := token.OpenConfirmation(keys, cookie, now); !errors.Is(err, token.ErrInvalid) {
+			t.Errorf("%v left: opened as an approval: %v", left, err)
+		}
+
+		es := auditEvents(t, st)
+		if len(es) != 1 {
+			t.Fatalf("%v left: %d events, want 1", left, len(es))
+		}
+		g := es[0].GetReviewGrant()
+		if es[0].GetActor() != subject || es[0].GetActorTokenId() != "" ||
+			g.GetTokenId() != id || g.GetSubject() != subject || !slices.Equal(g.GetScopes(), []string{"acme/app:write"}) ||
+			!proto.Equal(g.GetExpires(), mt.GetDeadline()) || g.GetPurpose() != margitv1.ReviewGrantPurpose_REVIEW_GRANT_PURPOSE_MERGE {
+			t.Errorf("%v left: event %v, want the grant of %v", left, es[0], mc)
+		}
+		b, err := proto.Marshal(es[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range []string{mt.GetRepoId(), mt.GetPullRequestId(), mt.GetVersionId(), mt.GetOperationId(), mt.GetForgeClientId(), string(mt.GetRequestDigest()), mc.GetFormToken(), cookie} {
+			if bytes.Contains(b, []byte(v)) {
+				t.Errorf("%v left: the event holds %q", left, v)
+			}
+		}
+	}
+}
+
+func TestIssueMergeConfirmationFails(t *testing.T) {
+	k, _ := newKey(t)
+	boom := errors.New("boom")
+
+	// The time in the token ID is that of now without the last 456789 ns.
+	now := time.Date(2026, 12, 12, 12, 0, 0, 123456789, time.UTC)
+	for name, tc := range map[string]struct {
+		sub    string
+		left   time.Duration
+		fault  *fake.Fault
+		want   error
+		events int
+	}{
+		"deadline":              {"alice", 0, nil, token.ErrInvalid, 0},
+		"deadline just passed":  {"alice", -1, nil, token.ErrInvalid, 0},
+		"deadline too far away": {"alice", time.Hour, nil, token.ErrInvalid, 0},
+		"subject too long":      {strings.Repeat("a", 256), time.Minute, nil, token.ErrInvalid, 0},
+		"audit fails":           {"alice", time.Minute, new(fake.Fail(boom)), boom, 0},
+		"reply lost":            {"alice", time.Minute, new(fake.DropResponse()), nil, 1},
+	} {
+		st := fake.New(nil)
+		if tc.fault != nil {
+			st.Add(fake.Rule{Op: fake.OpPut, Key: "audit/*", Fault: *tc.fault})
+		}
+		cookie, id, err := token.IssueMergeConfirmation(t.Context(), audit.NewWriter(st, signingtest.Signer(), time.Now), k,
+			ticketFor(now.Add(tc.left)), authn.HumanSubject("https://idp.example", tc.sub), now)
 		if !errors.Is(err, tc.want) || (cookie != "") != (tc.want == nil) || (id != "") != (tc.want == nil) {
 			t.Errorf("%s: cookie %q, ID %q, %v, want %v", name, cookie, id, err, tc.want)
 		}

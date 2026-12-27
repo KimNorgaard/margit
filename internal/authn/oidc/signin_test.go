@@ -87,6 +87,14 @@ var signInFlows = map[string]signInFlow{
 		w := e.signIn(t)
 		return signInResult{w, e.log.String(), e.is.URL, len(e.grants(t)), now}
 	}, http.StatusInternalServerError, http.StatusSeeOther},
+	"merge": {func(t *testing.T, p AccountPolicy, iat time.Time) signInResult {
+		t.Helper()
+		e := newMerges(t)
+		e.provider.cfg.Accounts = p
+		e.idClaims["iat"] = iat.Unix()
+		w := e.signIn(t, mergeTicket())
+		return signInResult{w, e.log.String(), e.is.URL, len(e.grants(t)), now}
+	}, http.StatusInternalServerError, http.StatusSeeOther},
 	"browser session": {func(t *testing.T, p AccountPolicy, iat time.Time) signInResult {
 		t.Helper()
 		e := newSessions(t, b64(1))
@@ -99,7 +107,7 @@ var signInFlows = map[string]signInFlow{
 
 func holdsCredential(w *httptest.ResponseRecorder) bool {
 	body := w.Body.String()
-	return strings.Contains(body, token.Prefix) || strings.Contains(body, sessionULID) || confirmationCookie(w) != nil
+	return strings.Contains(body, token.Prefix) || strings.Contains(body, sessionULID) || confirmationCookie(w) != nil || setCookie(w, mergeCookie) != nil
 }
 
 // Both checks see the verified login, and Confirm the credential's issue time.
