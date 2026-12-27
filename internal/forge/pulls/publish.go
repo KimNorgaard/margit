@@ -1,0 +1,223 @@
+package pulls
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"reflect"
+
+	"github.com/KimNorgaard/margit/internal/forge/collabdb"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
+)
+
+var (
+	// ErrMismatch means storage's registration has another value than the one that
+	// the forge recorded, so it proves nothing about this request.
+	ErrMismatch = errors.New("pulls: storage registered other values")
+
+	// ErrSuperseded means a close or another refresh came before the publication.
+	// The version is never shown, and every retry gets this error.
+	ErrSuperseded = errors.New("pulls: the pull request changed before the publication")
+)
+
+// PublishOpen makes the pull request that StartOpenRegistration recorded for r
+// visible, with its first version, and returns it. got is storage's own answer
+// for the registration. If the request was published before, PublishOpen returns
+// what Replay does.
+//
+// On every request the caller authenticates the opener and checks write access
+// and the repository ID again before it calls PublishOpen. Any login of the
+// account can publish, and the recorded login stays the opener.
+//
+// It returns ErrMismatch, and leaves the registration pending, if a value of got
+// differs from the recorded ones. It returns ErrNotFound if the account hasn't
+// used the key in the repository, ErrConflict if it used the key for another
+// request, and ErrNotPending if the registration was refused.
+//
+// After any other error the pull request may be published, because the reply to
+// the commit can be lost. Retrying is safe. If the schema doesn't match this
+// build, it returns the errors of collabdb.Check.
+func PublishOpen(ctx context.Context, db *sql.DB, r OpenRequest, got storageapiv1.Registration) (PullRequest, error) {
+	if err := r.check(); err != nil {
+		return PullRequest{}, err
+	}
+	return r.keyUse().publishIn(ctx, db, got, r, func(tx *sql.Tx) (PullRequest, error) {
+		return byKey(ctx, tx, r)
+	})
+}
+
+// PublishRefresh is PublishOpen for StartRefreshRegistration. It makes the
+// registered version the current one. If the pull request is closed or has
+// another current version than r names, it records that for good and returns
+// ErrSuperseded.
+func PublishRefresh(ctx context.Context, db *sql.DB, r RefreshRequest, got storageapiv1.Registration) (PullRequest, error) {
+	if err := checkKey(r.IdempotencyKey); err != nil {
+		return PullRequest{}, err
+	}
+	return r.keyUse().publishIn(ctx, db, got, OpenRequest{}, func(tx *sql.Tx) (PullRequest, error) {
+		return r.recorded(ctx, tx)
+	})
+}
+
+// publishIn publishes the registration of k and returns what result reads
+// afterwards in the same transaction. open has the title and description of a new
+// pull request, and is empty for a refresh.
+func (k keyUse) publishIn(ctx context.Context, db *sql.DB, got storageapiv1.Registration, open OpenRequest, result func(*sql.Tx) (PullRequest, error)) (PullRequest, error) {
+	var (
+		pr         PullRequest
+		superseded bool
+	)
+	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
+		var err error
+		superseded, err = k.publish(ctx, tx, got, open)
+		if err != nil || superseded {
+			return err
+		}
+		pr, err = result(tx)
+		return err
+	})
+	if err != nil {
+		return PullRequest{}, err
+	}
+
+	// An error inside the transaction would roll the state back.
+	if superseded {
+		return PullRequest{}, ErrSuperseded
+	}
+	return pr, nil
+}
+
+// publish reports whether the registration is superseded, and otherwise leaves
+// it published unless it returns an error.
+//
+// It locks the registration, then the pull request, and never the key, which has
+// its result once the registration is published.
+func (k keyUse) publish(ctx context.Context, tx *sql.Tx, got storageapiv1.Registration, open OpenRequest) (superseded bool, err error) {
+	if _, err := tx.ExecContext(ctx, selectRegistration+` FOR UPDATE OF r`, k.repositoryID, k.accountID, k.key); err != nil {
+		return false, fmt.Errorf("pulls: lock registration: %w", err)
+	}
+
+	// A new statement sees what another publication committed during the wait.
+	reg, err := k.registration(ctx, tx)
+	switch {
+	case errors.Is(err, ErrPublished):
+		return false, nil
+	case err != nil:
+		return false, err
+	case reg.State == stateSuperseded:
+		return true, nil
+	case reg.State != statePending:
+		return false, ErrNotPending
+	}
+	if err := reg.match(ctx, tx, got); err != nil {
+		return false, err
+	}
+
+	ids := []any{reg.RepositoryID, reg.PullRequestID, reg.Version.ID}
+	if reg.ExpectedVersionID == "" {
+		if err := changeOne(ctx, tx, publishPull, append(ids, open.Title, open.Description)...); err != nil {
+			return false, err
+		}
+	} else {
+		n, err := update(ctx, tx, publishCurrent, append(ids, reg.ExpectedVersionID)...)
+		if err != nil {
+			return false, err
+		}
+		if n == 0 {
+			return true, changeOne(ctx, tx, endRegistration, append(ids, stateSuperseded)...)
+		}
+	}
+	if err := changeOne(ctx, tx, publishVersion, ids...); err != nil {
+		return false, err
+	}
+	return false, changeOne(ctx, tx, endRegistration, append(ids, statePublished)...)
+}
+
+// match returns ErrMismatch unless every value of got is the recorded one. The
+// opener and the first version of a later version come from the published pull
+// request, so one that was opened without registration never matches.
+func (r Registration) match(ctx context.Context, tx *sql.Tx, got storageapiv1.Registration) error {
+	v := r.Version
+	opener, first := v.Author, v.ID
+	if r.ExpectedVersionID != "" {
+		err := tx.QueryRowContext(ctx, selectOpening, r.RepositoryID, r.PullRequestID).
+			Scan(&opener.AccountID, &opener.Subject, &first)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrMismatch
+		}
+		if err != nil {
+			return fmt.Errorf("pulls: read the opening of a pull request: %w", err)
+		}
+	}
+
+	// Comparing whole values refuses a field that a later API adds until this
+	// code knows it. Two refs can have the same text, so only the raw ones count.
+	want := storageapiv1.Registration{
+		RepositoryId: r.RepositoryID, Marker: r.Marker, PullRequestId: r.PullRequestID, VersionId: v.ID,
+		OpenerAccountId: opener.AccountID, OpenerSubject: opener.Subject, FirstVersionId: first,
+		AuthorAccountId: v.Author.AccountID, AuthorSubject: v.Author.Subject,
+		SourceRef: got.SourceRef, SourceRefRaw: []byte(v.SourceRef),
+		TargetRef: got.TargetRef, TargetRefRaw: []byte(v.TargetRef),
+		SourceOid: v.SourceOID, TargetOid: v.TargetOID, MergeBase: v.MergeBaseOID,
+	}
+	if !reflect.DeepEqual(got, want) {
+		return ErrMismatch
+	}
+	return nil
+}
+
+// changeOne runs a statement that has to change exactly one row.
+func changeOne(ctx context.Context, tx *sql.Tx, query string, args ...any) error {
+	n, err := update(ctx, tx, query, args...)
+	if err == nil && n != 1 {
+		return fmt.Errorf("pulls: a publication changed %d rows in place of 1", n)
+	}
+	return err
+}
+
+const selectOpening = `
+SELECT p.opener_account_id, p.opener_subject, r.version_id
+FROM margit_collaboration.pull_requests p
+JOIN margit_collaboration.pull_request_registrations r
+	ON r.repository_id = p.repository_id AND r.pull_request_id = p.id
+	AND r.expected_version_id IS NULL AND r.state = 'published'
+WHERE p.repository_id = $1 AND p.id = $2`
+
+// Both inserts copy created_at from the registration. The IDs were made at its
+// start, and List sorts by them, so the time of the publication would contradict
+// the order.
+const (
+	publishPull = `
+INSERT INTO margit_collaboration.pull_requests
+	(repository_id, id, opener_account_id, opener_subject, title, description, current_version_id, created_at)
+SELECT repository_id, pull_request_id, author_account_id, author_subject, $4::text, $5::text, version_id, created_at
+FROM margit_collaboration.pull_request_registrations
+WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3`
+
+	// A close or a refresh that holds the row makes this wait and then evaluate the
+	// row that it committed.
+	publishCurrent = `
+UPDATE margit_collaboration.pull_requests
+SET current_version_id = $3
+WHERE repository_id = $1 AND id = $2 AND current_version_id = $4 AND state = 'open'`
+
+	// No constraint compares the refs of a registration with those of the version
+	// that it replaces, so this inserts nothing if they differ.
+	publishVersion = `
+INSERT INTO margit_collaboration.pull_request_versions
+	(repository_id, pull_request_id, id, author_account_id, author_subject,
+	 source_ref, target_ref, source_oid, target_oid, merge_base_oid, created_at)
+SELECT r.repository_id, r.pull_request_id, r.version_id, r.author_account_id, r.author_subject,
+	r.source_ref, r.target_ref, r.source_oid, r.target_oid, r.merge_base_oid, r.created_at
+FROM margit_collaboration.pull_request_registrations r
+LEFT JOIN margit_collaboration.pull_request_versions e
+	ON e.repository_id = r.repository_id AND e.pull_request_id = r.pull_request_id AND e.id = r.expected_version_id
+WHERE r.repository_id = $1 AND r.pull_request_id = $2 AND r.version_id = $3
+	AND (r.expected_version_id IS NULL OR (e.source_ref = r.source_ref AND e.target_ref = r.target_ref))`
+
+	endRegistration = `
+UPDATE margit_collaboration.pull_request_registrations
+SET state = $4
+WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3 AND state = 'pending'`
+)

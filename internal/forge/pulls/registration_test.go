@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 const marker = "initial-01JM0000000000000000000000"
@@ -17,6 +18,7 @@ const marker = "initial-01JM0000000000000000000000"
 type attempt struct {
 	author      pulls.Actor
 	start, load func() (pulls.Registration, error)
+	publish     func(storageapiv1.Registration) (pulls.PullRequest, error)
 }
 
 func opens(t *testing.T, db *sql.DB, r pulls.OpenRequest) attempt {
@@ -25,6 +27,9 @@ func opens(t *testing.T, db *sql.DB, r pulls.OpenRequest) attempt {
 		author: r.Opener,
 		start:  func() (pulls.Registration, error) { return pulls.StartOpenRegistration(t.Context(), db, r, marker) },
 		load:   func() (pulls.Registration, error) { return pulls.LoadOpenRegistration(t.Context(), db, r) },
+		publish: func(got storageapiv1.Registration) (pulls.PullRequest, error) {
+			return pulls.PublishOpen(t.Context(), db, r, got)
+		},
 	}
 }
 
@@ -36,6 +41,9 @@ func refreshes(t *testing.T, db *sql.DB, r pulls.RefreshRequest) attempt {
 			return pulls.StartRefreshRegistration(t.Context(), db, r, marker)
 		},
 		load: func() (pulls.Registration, error) { return pulls.LoadRefreshRegistration(t.Context(), db, r) },
+		publish: func(got storageapiv1.Registration) (pulls.PullRequest, error) {
+			return pulls.PublishRefresh(t.Context(), db, r, got)
+		},
 	}
 }
 
@@ -48,7 +56,7 @@ func eachAttempt(t *testing.T, f func(t *testing.T, db *sql.DB, a attempt)) {
 	})
 	t.Run("later version", func(t *testing.T) {
 		db, _ := newDatabase(t)
-		f(t, db, refreshes(t, db, refreshing(mustOpen(t, db, request()))))
+		f(t, db, refreshes(t, db, refreshing(mustOpenRegistered(t, db))))
 	})
 }
 
@@ -103,14 +111,15 @@ WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3`,
 	}
 }
 
+// wantRegistrations checks the number of pending registrations.
 func wantRegistrations(t *testing.T, db *sql.DB, want int) {
 	t.Helper()
 	var got int
-	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM margit_collaboration.pull_request_registrations`).Scan(&got); err != nil {
+	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM margit_collaboration.pull_request_registrations WHERE state = 'pending'`).Scan(&got); err != nil {
 		t.Fatal(err)
 	}
 	if got != want {
-		t.Errorf("%d registrations, want %d", got, want)
+		t.Errorf("%d pending registrations, want %d", got, want)
 	}
 }
 
@@ -118,41 +127,67 @@ func wantRegistrations(t *testing.T, db *sql.DB, want int) {
 // returns their errors. PostgreSQL gives a row to its waiters in order.
 func inOrder(t *testing.T, db *sql.DB, reg pulls.Registration, first, second func() error) (firstErr, secondErr error) {
 	t.Helper()
-	tx, err := db.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(t.Context(), `
+	return inOrderAfter(t, db, holding(t, db, `
 SELECT FROM margit_collaboration.pull_request_registrations
 WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3 FOR UPDATE`,
-		reg.RepositoryID, reg.PullRequestID, reg.Version.ID); err != nil {
-		t.Fatal(err)
-	}
+		reg.RepositoryID, reg.PullRequestID, reg.Version.ID), first, second)
+}
 
+// inOrderAfter is inOrder for the row that holding locked before it returned
+// release.
+func inOrderAfter(t *testing.T, db *sql.DB, release func(), first, second func() error) (firstErr, secondErr error) {
+	t.Helper()
 	var results [2]chan error
 	for i, call := range []func() error{first, second} {
 		results[i] = make(chan error, 1)
 		go func() { results[i] <- call() }()
-		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-			var waiting int
-			if err := db.QueryRowContext(t.Context(), `
-SELECT count(*) FROM pg_stat_activity
-WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
-				t.Fatal(err)
-			}
-			if waiting == i+1 {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%d calls wait for the registration, want %d", waiting, i+1)
-			}
-		}
+		waitForLocks(t, db, i+1)
 	}
-	if err := tx.Rollback(); err != nil {
+	release()
+	return <-results[0], <-results[1]
+}
+
+// holding runs the query lock in a transaction that stays open until release or
+// the end of the test.
+func holding(t *testing.T, db *sql.DB, lock string, args ...any) (release func()) {
+	t.Helper()
+	tx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return <-results[0], <-results[1]
+	t.Cleanup(func() { _ = tx.Rollback() })
+	res, err := tx.ExecContext(t.Context(), lock, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("locked %d rows, %v, want 1", n, err)
+	}
+	return func() {
+		t.Helper()
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// waitForLocks returns when want calls wait for a lock.
+func waitForLocks(t *testing.T, db *sql.DB, want int) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		var waiting int
+		if err := db.QueryRowContext(t.Context(), `
+SELECT count(*) FROM pg_stat_activity
+WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d calls wait for a lock, want %d", waiting, want)
+		}
+	}
 }
 
 func TestStartOpenRegistration(t *testing.T) {
@@ -209,6 +244,12 @@ func TestStartOpenRegistration(t *testing.T) {
 	}
 	wantRows(t, db, 0)
 	wantKeys(t, db, 1)
+
+	mustPublish(t, a, answer(reg))
+	a.want(t, "published", pulls.Registration{}, pulls.ErrPublished)
+	if got, err := pulls.Replay(t.Context(), db, r); err != nil || got.ID != reg.PullRequestID || got.Version.ID != reg.Version.ID {
+		t.Errorf("Replay after publication: got %+v, %v, want the registered version", got, err)
+	}
 }
 
 func TestStartRefreshRegistration(t *testing.T) {
@@ -339,25 +380,6 @@ func TestSends(t *testing.T) {
 	})
 }
 
-// A refusal that arrives after the attempt ended in another way is still
-// subtracted, but doesn't change how it ended.
-func TestSendsAfterSuperseded(t *testing.T) {
-	db, _ := newDatabase(t)
-	a := refreshes(t, db, refreshing(mustOpen(t, db, request())))
-	reg := a.mustStart(t)
-	s := mustSend(t, db, a, reg)
-	exec(t, db, `UPDATE margit_collaboration.pull_request_registrations SET state = 'superseded' WHERE version_id = $1`, reg.Version.ID)
-
-	if _, err := pulls.StartSend(t.Context(), db, reg, a.author); !errors.Is(err, pulls.ErrNotPending) {
-		t.Errorf("send after the end: got %v, want ErrNotPending", err)
-	}
-	wantSends(t, db, "after the end", reg, "superseded 1")
-	mustRefuse(t, db, s, true)
-	wantSends(t, db, "late refusal", reg, "superseded 0")
-	reg.State = "superseded"
-	a.want(t, "ended", reg, nil)
-}
-
 // A copy made before the first result is the same send, so it can't subtract
 // another one.
 func TestCopiedSend(t *testing.T) {
@@ -403,6 +425,40 @@ func TestSendRacesRefusal(t *testing.T) {
 		}
 		wantSends(t, db, "refusal first", reg, "refused 0")
 	})
+}
+
+// Two pods send one registration. The second registers it, and the first is
+// refused.
+func TestRefusalRacesPublication(t *testing.T) {
+	for name, refusalFirst := range map[string]bool{"refusal first": true, "publication first": false} {
+		t.Run(name, func(t *testing.T) {
+			eachAttempt(t, func(t *testing.T, db *sql.DB, a attempt) {
+				t.Helper()
+				reg := a.mustStart(t)
+				refused := mustSend(t, db, a, reg)
+				mustSend(t, db, a, reg)
+				first := func() error { return refused.RecordRefusal(t.Context(), db, true) }
+				second := func() error {
+					_, err := a.publish(answer(reg))
+					return err
+				}
+				if !refusalFirst {
+					first, second = second, first
+				}
+				if firstErr, secondErr := inOrder(t, db, reg, first, second); firstErr != nil || secondErr != nil {
+					t.Fatalf("got %v and %v", firstErr, secondErr)
+				}
+				wantSends(t, db, "both", reg, "published 1")
+				a.want(t, "published", pulls.Registration{}, pulls.ErrPublished)
+				if _, err := pulls.StartSend(t.Context(), db, reg, a.author); !errors.Is(err, pulls.ErrNotPending) {
+					t.Errorf("send after publication: got %v, want ErrNotPending", err)
+				}
+				if got := mustGet(t, db, reg.PullRequestID); got.Version.ID != reg.Version.ID {
+					t.Errorf("current version %s, want %s", got.Version.ID, reg.Version.ID)
+				}
+			})
+		})
+	}
 }
 
 func TestConcurrentRegistrationStart(t *testing.T) {

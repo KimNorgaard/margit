@@ -3,6 +3,7 @@ package pulls
 import (
 	"bytes"
 	"crypto/sha512"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -110,5 +111,45 @@ func TestNewID(t *testing.T) {
 		if a == b {
 			t.Errorf("%d ms: got %q twice", ms, a)
 		}
+	}
+}
+
+// A caller who lost access during the publication doesn't learn that somebody
+// closed or refreshed the pull request.
+func TestRefreshedSuperseded(t *testing.T) {
+	const repositoryID, otherID = "01JR0000000000000000000001", "01JR0000000000000000000002"
+	for name, tt := range map[string]struct {
+		status int
+		id     string
+		want   int // 0 is an error without a refusal, which becomes a 503
+	}{
+		"access":             {http.StatusOK, repositoryID, http.StatusConflict},
+		"lost access":        {http.StatusForbidden, "", http.StatusForbidden},
+		"repository hidden":  {http.StatusNotFound, "", http.StatusNotFound},
+		"another repository": {http.StatusOK, otherID, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reads := 0
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				reads++
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(`{"id":"` + tt.id + `"}`))
+			}))
+			defer srv.Close()
+
+			c := call{client: client.New(srv.URL, nil, srv.Client()), org: "acme", repo: "app"}
+			_, v, err := c.refreshed(t.Context(), repositoryID, PullRequest{}, ErrSuperseded)
+			got := 0
+			if ref, ok := errors.AsType[*refusal](err); ok {
+				got = ref.status
+			}
+			if err == nil || v != nil || got != tt.want {
+				t.Errorf("got %v, %v, want no body and status %d", v, err, tt.want)
+			}
+			if reads != 1 {
+				t.Errorf("storage got %d requests, want 1", reads)
+			}
+		})
 	}
 }

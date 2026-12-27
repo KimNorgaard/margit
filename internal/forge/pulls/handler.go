@@ -388,10 +388,10 @@ func (h *handler) refreshPull(r *http.Request, c call) (int, any, error) {
 	return c.refreshed(ctx, req.Version.RepositoryID, pr, err)
 }
 
-// refreshed is created for a refresh. ErrClosed and ErrStale tell the caller
-// about the pull request, so they need the same check as a success.
+// refreshed is created for a refresh. ErrClosed, ErrStale and ErrSuperseded tell
+// the caller about the pull request, so they need the same check as a success.
 func (c call) refreshed(ctx context.Context, repositoryID string, pr PullRequest, err error) (int, any, error) {
-	if errors.Is(err, ErrClosed) || errors.Is(err, ErrStale) {
+	if errors.Is(err, ErrClosed) || errors.Is(err, ErrStale) || errors.Is(err, ErrSuperseded) {
 		if err := c.checkRead(ctx, repositoryID); err != nil {
 			return 0, nil, err
 		}
@@ -906,6 +906,8 @@ func databaseError(err error) error {
 		return &refusal{http.StatusConflict, "the pull request is already closed"}
 	case errors.Is(err, ErrStale):
 		return &refusal{http.StatusConflict, "version_id is not the current version of the pull request"}
+	case errors.Is(err, ErrSuperseded):
+		return &refusal{http.StatusConflict, "the pull request was closed or refreshed before the new version was published"}
 	case errors.Is(err, ErrNotOpener):
 		return &refusal{http.StatusForbidden, "only the person who opened the pull request can edit its description"}
 	case errors.Is(err, ErrDescriptionChanged):
