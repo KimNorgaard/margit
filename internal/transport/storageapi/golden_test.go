@@ -135,6 +135,12 @@ func TestGolden(t *testing.T) {
 		check("register_"+w.name, http.StatusOK, sendJSON(registering, w.path, "carol", w.body, forgeCredential))
 	}
 
+	decided := newDecisionEnv(t)
+	deciding := decided.registering(nil)
+	for _, q := range decided.decisions() {
+		check(q.name+"_version", http.StatusOK, sendJSON(deciding, q.path, "carol", q.body))
+	}
+
 	admin := &administrator{status: suspendedAlice}
 	accountEnv := newAdminEnv(t, admin)
 	check("suspend_account", http.StatusOK, accountEnv.do("POST", suspendPath, "human", suspendBody(alice)))

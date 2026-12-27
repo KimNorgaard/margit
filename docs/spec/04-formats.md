@@ -917,7 +917,7 @@ The rule of Section 3.5.8 for a key of another kind applies here too.
 A valid record shows only that its fields are well formed and agree with each other.
 It doesn't show that the digest is that of the request or that the entry exists.
 A refused record is not an absent one, because treating it as absent would run the operation again.
-[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies how a writer records an approval or a withdrawal and answers its retry, but no server takes a request for one yet.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies how a writer records an approval or a withdrawal and answers its retry, and [Spec 13, Storage API](13-storage-api.md), section 4.6, has the routes.
 How storage does this for a merge or a cancellation is not specified yet, and no commit writes their records yet.
 
 #### 3.5.12. Check result records

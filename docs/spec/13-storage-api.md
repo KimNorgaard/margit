@@ -20,8 +20,8 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers the caller's identity, active accounts, account suspension, organizations, repositories, refs, trees, files, history, compare, registrations, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
-Section 17 defines the digest of a review request, which no route uses yet, and section 18 lists what later revisions add.
+This version covers the caller's identity, active accounts, account suspension, organizations, repositories, refs, trees, files, history, compare, registrations, approvals and their withdrawals, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
+Section 17 defines the digest that storage computes for a review request, and section 18 lists what later revisions add.
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md) and [ADR 0038](../adr/0038-storage-api-openapi.md).
 The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route under `/-/api/v1/` and the schema of every body, and the Go types are generated from it.
 This spec gives the rules a schema can't express, such as the order of the checks and what a response may reveal.
@@ -69,7 +69,7 @@ Every error response has this body:
 `request_id` is the ULID the server assigned to the request and returned in `X-Request-Id` ([Spec 11, Audit log](11-audit-log.md)).
 A server MUST NOT copy a client's `X-Request-Id` into it.
 Where a client has to tell apart two errors with the same status, the body also has a `code`, a fixed string.
-The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2), `invalid_forge_client` and `not_registered` (section 4.5), `registration_refused`, `registration_mismatch`, `registration_conflict`, `manifest_too_large` and `outcome_unknown` (section 4.5.1), and `write_denied` (sections 14.1 and 14.2), and every other error leaves the field out.
+The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2), `invalid_forge_client` and `not_registered` (section 4.5), `registration_refused`, `registration_mismatch`, `registration_conflict`, `manifest_too_large` and `outcome_unknown` (section 4.5.1), `decision_refused`, `decision_conflict` and `operation_reused` (section 4.6), and `write_denied` (sections 14.1 and 14.2), and every other error leaves the field out.
 A 409 from the routes of section 4.3 also has `account`, the current state of the account.
 A failed check of a name or value in a body is 422.
 A 500 response carries no detail, and the server logs the cause with the request ID.
@@ -119,7 +119,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 | --- | --- |
 | The host | Caller identity, account suspension, organization create and get, audit log, tokens, verify, usage |
 | The organization in the path | Repository create |
-| The repository in the path | Repository get and update, active accounts, registrations, refs, browse, write-ahead log |
+| The repository in the path | Repository get and update, active accounts, registrations, approvals and withdrawals, refs, browse, write-ahead log |
 
 The repository list checks `Read` on each item instead (section 6.1).
 
@@ -453,6 +453,106 @@ It proves nothing about another request for the same IDs that is still running (
   Only the same login can send it again, because the account and the subject are among the values.
 
 Section 14.3 has the same two operations for a person who has a browser session and no token that can write.
+
+### 4.6. Approvals and withdrawals
+
+An approval is worth something only if storage knows who gave it and what that person saw ([ADR 0086](../adr/0086-approval-attestations.md)).
+So the reviewer sends it to storage with their own access token, and repeats the comparison they saw.
+Storage compares it with its own registration and never fills in a value that is missing.
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}/approvals` | Signed in, `Write` on the repository | 200 and a `ReviewReceipt` |
+| `POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}/withdrawals` | Signed in, `Write` on the repository for the caller's own approval, `Admin` for the approval of someone else | 200 and a `ReviewReceipt` |
+
+Whose approval a withdrawal names is in its body, which the server reads only after step 4 of section 4.
+
+- In step 4 of section 4, a server MUST let a withdrawal pass if the caller has `Write` or `Admin` on the repository, and MUST NOT take that for the permission to withdraw the approval that the body names.
+  An authorizer can grant `Admin` without `Write`, and a check of `Write` alone would stop that admin.
+
+Neither route takes the forge credential of section 4.4, and a request that carries it gains nothing from it.
+
+| Field | Request | Content |
+| --- | --- | --- |
+| `repository_id`, `marker` | Both | As in the query of section 4.5 |
+| `operation_id` | Both | A ULID that the client chose for this request |
+| `source_ref_raw`, `target_ref_raw` | Approval | The full names of both branches, as in section 4.5.1 |
+| `source_oid`, `target_oid`, `merge_base` | Approval | The commits of the comparison that the reviewer saw |
+| `latest_withdrawal_seq` | Approval | The `seq` in the receipt of the latest withdrawal of the caller's approval of this version, or `0` to state that there is none |
+| `reviewer_account_id` | Withdrawal | The account whose approval is withdrawn, which can be the caller's own |
+
+Every field is required.
+
+After the steps 1 to 4 of section 4, the server checks these in order.
+
+1. Authentication found a human account for the caller.
+   A server MUST answer 403 to an approval or a withdrawal by a service account or by a person without an account, and MUST NOT look the account up in another way.
+1. The body passes section 3.1, and every value has its form.
+   A malformed value is 422.
+1. The request passes the checks of [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5.
+
+- A server MUST refuse with 422 an approval whose `latest_withdrawal_seq` is missing or null, and MUST NOT take it for `0`.
+  The client would otherwise state that there is no withdrawal without having looked for one.
+
+An approval has no field for the reviewer, so one that names a person has an unknown field and is 400.
+An approval also records when the caller's token was issued, which its ID says.
+A token whose ID isn't a ULID can't approve, and the answer is 403.
+
+Git can run for most of a minute, and a commit can lose its compare-and-swap and be tried again, as for a registration.
+
+- In every attempt, and also when a receipt exists already, a server MUST repeat steps 2 to 4 of section 4 where [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5.2, requires a check of the caller, with `Admin` as the only action for a withdrawal of someone else's approval and `Write` for everything else.
+- A server MUST answer a check that fails during an approval or a withdrawal with the status that section 4 gives it, and with 403 if the credential now belongs to another account, subject or token.
+  It MUST NOT report that failure as a conflict or an unknown outcome, because sending the request again doesn't restore access.
+- A server MUST take a read slot for the Git commands of an approval, as for a browse request (section 8.7).
+  A request that gets no slot in time is 429 with `Retry-After: 10` on a closed connection.
+  A withdrawal and an approval that has a receipt need no Git and no slot.
+
+The server answers with the outcome.
+
+| Outcome | Status | Code |
+| --- | --- | --- |
+| This request or an earlier one with the same values from the same login committed | 200 | |
+| The version of a withdrawal isn't registered | 404 | `not_registered` |
+| The repository has another ID, or takes no review request with this marker | 409 | `decision_refused` |
+| A rule for approvals refuses it ([Spec 4, Data formats](04-formats.md), section 3.5.13), an unregistered version included | 409 | `decision_refused` |
+| The account used the operation ID for another request | 409 | `operation_reused` |
+| Other writes won every attempt | 409 | `decision_conflict` |
+| The manifest has no room for an approval ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.3) | 409 | `manifest_too_large` |
+| The compare-and-swap was sent and its outcome is unknown | 503 | `outcome_unknown` |
+| A time limit ended the request before a compare-and-swap was sent | 503 | |
+| The manifest or the index can't be read or verified | 500 | |
+
+`ReviewReceipt` has these fields.
+
+| Field | Content |
+| --- | --- |
+| `repository_id`, `marker`, `operation_id`, `pull_request_id`, `version_id` | The values of the request |
+| `reviewer_account_id` | The account whose approval was given or withdrawn |
+| `seq` | The sequence number of the commit that recorded it |
+
+A receipt says what happened at `seq`.
+It doesn't say that the approval still counts, because it can have been withdrawn or gone stale since.
+The `seq` of a withdrawal is what the reviewer's next approval of the version names.
+No route reads the latest withdrawal.
+A reviewer who doesn't know its `seq`, for example because an admin withdrew the approval, withdraws their own approval again under a new operation ID.
+That is accepted without an approval to withdraw, and its receipt has the `seq` that the next approval names.
+
+A 409 with one of the codes in the table, or a 404 with `not_registered`, proves that this request recorded nothing.
+It proves nothing about another request with the same operation ID that is still running or whose outcome is unknown ([ADR 0106](../adr/0106-approval-manifest-cap.md#refusal-and-retries)).
+
+- A server MUST answer `outcome_unknown` for an approval or a withdrawal whenever it has sent a compare-and-swap and can't tell whether it landed, whatever made the read-back fail.
+- A client MUST store the operation ID and the values of an approval or a withdrawal before it sends the request, because after a lost reply only the same request finds the receipt.
+- A client MUST NOT take any other answer, or none, as proof that its approval or withdrawal recorded nothing.
+- After such an answer, or none, a client MUST report the outcome as unknown unless the same request, sent again with the same login, gets a receipt.
+  A refusal of a later send doesn't settle the earlier one.
+  For example, the later send can find no receipt and no room in the manifest, and the earlier one commits after that, once compaction has made room.
+- A client MAY stop sending the request at any time, and the outcome can then stay unknown forever.
+  Sending it again doesn't always lead to a receipt.
+  For example, an approval is lost before it commits, and an admin then withdraws the reviewer's approval.
+  Every later send names an older withdrawal and is refused, so no receipt ever appears.
+
+Approving in the browser is not specified yet.
+Its page will be served by storage and not by the forge ([ADR 0091](../adr/0091-browser-approval.md)).
 
 ## 5. Organizations
 
@@ -1271,6 +1371,12 @@ This table covers the routes under `/-/api/v1/`.
 | A registration doesn't fit the repository, names an ID with other values, loses to other writes or finds no room in the manifest (section 4.5.1) | 409 |
 | A registration gets no read slot in time (section 4.5.1) | 429 |
 | A registration runs past a time limit before its compare-and-swap (section 4.5.1) | 503 |
+| A caller who approves or withdraws has no human account, or isn't an admin and withdraws someone else's approval, or an approval comes with a token whose ID isn't a ULID (section 4.6) | 403 |
+| An ID, the marker, a ref, a commit or `latest_withdrawal_seq` of an approval or a withdrawal is missing or fails its check (section 4.6) | 422 |
+| The version of a withdrawal isn't registered (section 4.6) | 404 |
+| An approval or a withdrawal is refused by a rule, reuses an operation ID, loses to other writes or, for an approval, finds no room in the manifest (section 4.6) | 409 |
+| An approval gets no read slot in time (section 4.6) | 429 |
+| An approval or a withdrawal runs past a time limit before its compare-and-swap (section 4.6) | 503 |
 | The `account_ids` of an active accounts request fail their check (section 4.2) | 422 |
 | The `subject` or `suspension_event_id` of a suspension or reactivation fails its check (section 4.3) | 422 |
 | The subject of a suspension or reactivation has no account (section 4.3) | 404 |
@@ -1301,6 +1407,8 @@ A compromised forge that holds such a token can check any ID it knows or guesses
 The route that reads a registration names the accounts and subjects of a registration that the forge may never have published, so it needs the forge's credential for that repository as well as the token of someone who may read it.
 The routes that register take the opener and the author from that person's token, so a forge can't choose either.
 A compromised forge can still register versions as anyone whose write token it holds.
+It can also approve as that person, because an approval needs only their token ([ADR 0086](../adr/0086-approval-attestations.md#consequences)).
+The forge credential on its own approves nothing.
 The suspension routes tell whether a subject has an account and whether it is suspended, so only a host admin reaches them.
 A browse request accepts only full ref names and object IDs, so git's revision syntax, which can search the whole history, and option syntax never reach git.
 The API accepts only bearer tokens and Basic credentials, never cookies, so a cross-site request carries no credential.
@@ -1317,13 +1425,14 @@ A compromised forge holds both secrets, so with the session of a visitor who may
 
 A client that loses the reply to an approval or a merge sends the request again.
 Storage must then tell the same request from another one that reuses its operation ID.
-It will therefore record a digest of each request that approves, withdraws, merges or cancels, and compare the digest of a later request with it ([ADR 0100](../adr/0100-review-request-digest.md)).
+It therefore records a digest of each approval and withdrawal, will do the same for merges and cancellations, and compares the digest of a later request with it ([ADR 0100](../adr/0100-review-request-digest.md)).
 The forge computes the digest of a merge too, and it can run another release than storage.
 The digest is therefore computed over the bytes below and not over the JSON body or a protobuf message, because two encoders can write the same values differently.
 
 [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, says how a writer records and compares the digest of an approval or a withdrawal, and what a refusal proves about other requests with the same operation ID.
 An approval that the manifest has no room for leaves no digest and no receipt, and a withdrawal is never refused for that ([ADR 0106](../adr/0106-approval-manifest-cap.md)).
-The routes that take these requests, and the digest's use for a merge, are not specified yet, so no server records a request digest yet.
+Section 4.6 has the routes that take these requests.
+The digest's use for a merge is not specified yet.
 Once a release can write a receipt, these bytes stay fixed, because a changed form would turn the retry of a recorded request into a conflict.
 
 ### 17.1. Bytes
@@ -1413,7 +1522,7 @@ The source ref ends in the byte `0xe9` and isn't valid UTF-8.
 
 ## 18. Not specified yet
 
-- Rename, transfer, deletion, membership, approvals, status checks and user-managed webhooks are not specified yet.
+- Rename, transfer, deletion, membership, merges, status checks and user-managed webhooks are not specified yet.
 
 ## References
 

@@ -645,7 +645,17 @@ Only `internal/usecases/decide` calls them.
 - A withdrawal has no cap, and a stale version or a missing approval doesn't stop it.
 
 `internal/usecases/decide` approves a version and withdraws an approval for an authenticated person ([Spec 5](spec/05-wal.md#351-who-may-decide)).
-No route calls it yet.
+It has two routes, below `/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}` ([Spec 13](spec/13-storage-api.md#46-approvals-and-withdrawals)).
+
+- `POST .../approvals` and `POST .../withdrawals` need the access token of a person with an account, and take no forge credential.
+- An approval needs `Write` before its body is read.
+  A withdrawal needs `Write` or `Admin` there, because only its body says whose approval it is, and each attempt then checks the one that the approval needs.
+- Authorizing an attempt again runs the same check as for a registration, and a failed one is never answered as an outcome of the commit.
+- A request without `latest_withdrawal_seq` is 422, because the code below reads `0` as a statement that there is no withdrawal.
+- A refusal, a reused operation ID, a lost race and a full manifest are 409 with a code each, and an unknown outcome is 503 with the code `outcome_unknown`.
+- Git takes a read slot, as for a registration.
+
+The code that decides works as follows.
 
 - The caller needs a human account.
   An approval also needs a token whose ID is a ULID, because that ID holds the issue time that the approval records.
@@ -877,7 +887,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
 | API | Covers |
 |---|---|
 | Smart HTTP | Clone, fetch, push |
-| Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, WAL read, audit log, tokens, verify, usage |
+| Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, approvals and withdrawals, WAL read, audit log, tokens, verify, usage |
 | Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions, checking their write access and finding active accounts for them, for the forge only and off by default |
 
 All run on the same listener.

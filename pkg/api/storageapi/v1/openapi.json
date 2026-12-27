@@ -3,7 +3,7 @@
   "info": {
     "title": "margit Storage API",
     "version": "v1",
-    "description": "The Storage API serves the caller's identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
+    "description": "The Storage API serves the caller's identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, approvals, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -1873,6 +1873,267 @@
         ]
       }
     },
+    "/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}/approvals": {
+      "post": {
+        "operationId": "approveVersion",
+        "summary": "Approve a registered version. Needs Write and a human caller with an account.",
+        "description": "The reviewer is the caller, and no field names one. The request repeats what the reviewer saw. The same request by the same login returns the first receipt, also after a branch has moved or the approval was withdrawn.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "pull_request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the pull request."
+          },
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the version."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The receipt of the approval, made by this request or an earlier one with the same values. It doesn't say that the approval still counts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The caller was denied or has no human account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "With one of these codes, this request approved nothing. The code is decision_refused if the repository, its marker or a rule for approvals doesn't allow it, operation_reused if the operation ID belongs to another request, decision_conflict if other writes kept changing the repository, and manifest_too_large if the repository's manifest has no room. A 409 without one of these codes proves nothing, because a proxy can have sent it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "With the code outcome_unknown, the approval can exist or still appear, and only the same request finds out. Without a code, a time limit ended the request before it could commit anything.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}/withdrawals": {
+      "post": {
+        "operationId": "withdrawApproval",
+        "summary": "Withdraw an approval of a registered version. Needs Write, or Admin for someone else's approval, and a human caller with an account.",
+        "description": "Accepted also for a stale version and when there is no approval. The same request by the same login returns the first receipt.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "pull_request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the pull request."
+          },
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the version."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The receipt of the withdrawal, made by this request or an earlier one with the same values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The caller was denied, has no human account, or isn't an admin and names another reviewer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such route or repository, for a caller who may know. With the code not_registered, the version isn't registered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "With one of these codes, this request withdrew nothing. The code is decision_refused if the repository or its marker doesn't allow it, operation_reused if the operation ID belongs to another request, and decision_conflict if other writes kept changing the repository. A 409 without one of these codes proves nothing, because a proxy can have sent it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "With the code outcome_unknown, the withdrawal can exist or still appear, and only the same request finds out. Without a code, a time limit ended the request before it could commit anything.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
     "/-/api/v1/repos/{org}/{repo}/tree": {
       "get": {
         "operationId": "getRootTree",
@@ -3173,6 +3434,139 @@
           "source_oid",
           "target_oid",
           "merge_base"
+        ]
+      },
+      "ApproveRequest": {
+        "type": "object",
+        "description": "The body of a request to approve a version. It holds the comparison that the reviewer saw.",
+        "additionalProperties": false,
+        "properties": {
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository that the client means. It must be that of the repository in the path."
+          },
+          "marker": {
+            "type": "string",
+            "description": "The review marker that the client expects the repository to have."
+          },
+          "operation_id": {
+            "type": "string",
+            "description": "A ULID that the client chose for this request and stored before it sent it."
+          },
+          "source_ref_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The full name of the source branch, at most 1000 bytes. Standard base64."
+          },
+          "target_ref_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The full name of the target branch, as source_ref_raw."
+          },
+          "source_oid": {
+            "type": "string",
+            "description": "The source commit. Lowercase hex."
+          },
+          "target_oid": {
+            "type": "string",
+            "description": "The target commit. Lowercase hex."
+          },
+          "merge_base": {
+            "type": "string",
+            "description": "The merge base of both commits. Lowercase hex."
+          },
+          "latest_withdrawal_seq": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "x-go-type": "*uint64",
+            "description": "The seq in the receipt of the latest withdrawal of the caller's approval of this version, or 0 to state that there is none."
+          }
+        },
+        "required": [
+          "repository_id",
+          "marker",
+          "operation_id",
+          "source_ref_raw",
+          "target_ref_raw",
+          "source_oid",
+          "target_oid",
+          "merge_base",
+          "latest_withdrawal_seq"
+        ]
+      },
+      "WithdrawRequest": {
+        "type": "object",
+        "description": "The body of a request to withdraw an approval.",
+        "additionalProperties": false,
+        "properties": {
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository that the client means. It must be that of the repository in the path."
+          },
+          "marker": {
+            "type": "string",
+            "description": "The review marker that the client expects the repository to have."
+          },
+          "operation_id": {
+            "type": "string",
+            "description": "A ULID that the client chose for this request and stored before it sent it."
+          },
+          "reviewer_account_id": {
+            "type": "string",
+            "description": "The account ID of the reviewer whose approval is withdrawn."
+          }
+        },
+        "required": [
+          "repository_id",
+          "marker",
+          "operation_id",
+          "reviewer_account_id"
+        ]
+      },
+      "ReviewReceipt": {
+        "type": "object",
+        "description": "What an approval or a withdrawal recorded.",
+        "properties": {
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository."
+          },
+          "marker": {
+            "type": "string",
+            "description": "The review marker of the request."
+          },
+          "operation_id": {
+            "type": "string",
+            "description": "The operation ID of the request."
+          },
+          "pull_request_id": {
+            "type": "string",
+            "description": "The ULID of the pull request."
+          },
+          "version_id": {
+            "type": "string",
+            "description": "The ULID of the version."
+          },
+          "reviewer_account_id": {
+            "type": "string",
+            "description": "The account ID of the reviewer whose approval was given or withdrawn."
+          },
+          "seq": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "The sequence number of the commit that recorded it."
+          }
+        },
+        "required": [
+          "repository_id",
+          "marker",
+          "operation_id",
+          "pull_request_id",
+          "version_id",
+          "reviewer_account_id",
+          "seq"
         ]
       },
       "WALEntry": {

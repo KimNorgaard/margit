@@ -338,12 +338,13 @@ The commit makes one attempt, because the winner of a lost compare-and-swap can 
 A conflict or a manifest too large proves that this attempt recorded nothing.
 It proves nothing about another request with the same operation ID, which can still commit, or about an approval under another ID ([ADR 0106](../adr/0106-approval-manifest-cap.md#refusal-and-retries)).
 While another request with the ID is running or has an unknown outcome, the client therefore treats the outcome as unknown.
-After an unknown outcome, the client sends the same request again.
+After an unknown outcome, the client can send the same request again.
 It gets the receipt if the first one landed.
 If it finds none, the request is new, and the first compare-and-swap can still land.
 Both replace the same manifest version then, so only one of them commits.
 After a withdrawal, a replay of a committed approval gets its receipt, and the approval stays withdrawn.
 A delayed approval that never committed is refused, because it doesn't name the withdrawal.
+No send of it ever gets a receipt, so the client may stop, and the outcome can stay unknown to it forever ([Spec 13, Storage API](13-storage-api.md), section 4.6).
 
 #### 3.5.1. Who may decide
 
@@ -378,7 +379,7 @@ It MUST stop an attempt whose authorization, manifest read and Git commands aren
 An authorization that arrives at the 60 seconds or later doesn't count, even if it allows the request.
 The rest of the attempt has its own limits (Section 4).
 
-The routes that take these requests are not specified yet.
+[Spec 13, Storage API](13-storage-api.md), section 4.6, specifies the routes that take these requests.
 
 ## 4. Time bounds
 
