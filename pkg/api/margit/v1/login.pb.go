@@ -301,6 +301,133 @@ func (x *ReviewConfirmation) GetScope() string {
 	return ""
 }
 
+// MergeTicket shows that a forge client asked for one merge in the browser. A
+// person still has to sign in to storage and confirm the merge. It has a MAC in
+// a domain of its own. No release writes or reads it yet. See
+// docs/adr/0092-browser-merge.md.
+type MergeTicket struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 1 in this release. A reader refuses versions it doesn't know.
+	SchemaVersion uint32 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
+	Org           string `protobuf:"bytes,2,opt,name=org,proto3" json:"org,omitempty"`
+	Repo          string `protobuf:"bytes,3,opt,name=repo,proto3" json:"repo,omitempty"`
+	// ULIDs.
+	RepoId        string `protobuf:"bytes,4,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	PullRequestId string `protobuf:"bytes,5,opt,name=pull_request_id,json=pullRequestId,proto3" json:"pull_request_id,omitempty"`
+	VersionId     string `protobuf:"bytes,6,opt,name=version_id,json=versionId,proto3" json:"version_id,omitempty"`
+	OperationId   string `protobuf:"bytes,7,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	// From the verified forge credential.
+	ForgeClientId string `protobuf:"bytes,8,opt,name=forge_client_id,json=forgeClientId,proto3" json:"forge_client_id,omitempty"`
+	// When the merge can no longer be confirmed. The forge sets it once for each
+	// operation, so a new ticket for the same operation doesn't extend it.
+	Deadline *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=deadline,proto3" json:"deadline,omitempty"`
+	// As in MergeBinding, 48 bytes. It covers the values of the binding that the
+	// ticket leaves out.
+	RequestDigest []byte `protobuf:"bytes,10,opt,name=request_digest,json=requestDigest,proto3" json:"request_digest,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MergeTicket) Reset() {
+	*x = MergeTicket{}
+	mi := &file_margit_v1_login_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MergeTicket) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MergeTicket) ProtoMessage() {}
+
+func (x *MergeTicket) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_login_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MergeTicket.ProtoReflect.Descriptor instead.
+func (*MergeTicket) Descriptor() ([]byte, []int) {
+	return file_margit_v1_login_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *MergeTicket) GetSchemaVersion() uint32 {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return 0
+}
+
+func (x *MergeTicket) GetOrg() string {
+	if x != nil {
+		return x.Org
+	}
+	return ""
+}
+
+func (x *MergeTicket) GetRepo() string {
+	if x != nil {
+		return x.Repo
+	}
+	return ""
+}
+
+func (x *MergeTicket) GetRepoId() string {
+	if x != nil {
+		return x.RepoId
+	}
+	return ""
+}
+
+func (x *MergeTicket) GetPullRequestId() string {
+	if x != nil {
+		return x.PullRequestId
+	}
+	return ""
+}
+
+func (x *MergeTicket) GetVersionId() string {
+	if x != nil {
+		return x.VersionId
+	}
+	return ""
+}
+
+func (x *MergeTicket) GetOperationId() string {
+	if x != nil {
+		return x.OperationId
+	}
+	return ""
+}
+
+func (x *MergeTicket) GetForgeClientId() string {
+	if x != nil {
+		return x.ForgeClientId
+	}
+	return ""
+}
+
+func (x *MergeTicket) GetDeadline() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Deadline
+	}
+	return nil
+}
+
+func (x *MergeTicket) GetRequestDigest() []byte {
+	if x != nil {
+		return x.RequestDigest
+	}
+	return nil
+}
+
 var File_margit_v1_login_proto protoreflect.FileDescriptor
 
 const file_margit_v1_login_proto_rawDesc = "" +
@@ -337,7 +464,20 @@ const file_margit_v1_login_proto_rawDesc = "" +
 	"\tissued_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\bissuedAt\x12\x1d\n" +
 	"\n" +
 	"form_token\x18\f \x01(\tR\tformToken\x12\x14\n" +
-	"\x05scope\x18\r \x01(\tR\x05scopeB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\x05scope\x18\r \x01(\tR\x05scope\"\xe4\x02\n" +
+	"\vMergeTicket\x12%\n" +
+	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x10\n" +
+	"\x03org\x18\x02 \x01(\tR\x03org\x12\x12\n" +
+	"\x04repo\x18\x03 \x01(\tR\x04repo\x12\x17\n" +
+	"\arepo_id\x18\x04 \x01(\tR\x06repoId\x12&\n" +
+	"\x0fpull_request_id\x18\x05 \x01(\tR\rpullRequestId\x12\x1d\n" +
+	"\n" +
+	"version_id\x18\x06 \x01(\tR\tversionId\x12!\n" +
+	"\foperation_id\x18\a \x01(\tR\voperationId\x12&\n" +
+	"\x0fforge_client_id\x18\b \x01(\tR\rforgeClientId\x126\n" +
+	"\bdeadline\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\x12%\n" +
+	"\x0erequest_digest\x18\n" +
+	" \x01(\fR\rrequestDigestB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_login_proto_rawDescOnce sync.Once
@@ -351,20 +491,22 @@ func file_margit_v1_login_proto_rawDescGZIP() []byte {
 	return file_margit_v1_login_proto_rawDescData
 }
 
-var file_margit_v1_login_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_margit_v1_login_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_margit_v1_login_proto_goTypes = []any{
 	(*LoginState)(nil),            // 0: margit.v1.LoginState
 	(*ReviewConfirmation)(nil),    // 1: margit.v1.ReviewConfirmation
-	(*timestamppb.Timestamp)(nil), // 2: google.protobuf.Timestamp
+	(*MergeTicket)(nil),           // 2: margit.v1.MergeTicket
+	(*timestamppb.Timestamp)(nil), // 3: google.protobuf.Timestamp
 }
 var file_margit_v1_login_proto_depIdxs = []int32{
-	2, // 0: margit.v1.LoginState.expires_at:type_name -> google.protobuf.Timestamp
-	2, // 1: margit.v1.ReviewConfirmation.issued_at:type_name -> google.protobuf.Timestamp
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	3, // 0: margit.v1.LoginState.expires_at:type_name -> google.protobuf.Timestamp
+	3, // 1: margit.v1.ReviewConfirmation.issued_at:type_name -> google.protobuf.Timestamp
+	3, // 2: margit.v1.MergeTicket.deadline:type_name -> google.protobuf.Timestamp
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_login_proto_init() }
@@ -378,7 +520,7 @@ func file_margit_v1_login_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_login_proto_rawDesc), len(file_margit_v1_login_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

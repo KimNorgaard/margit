@@ -57,3 +57,27 @@ message ReviewConfirmation {
   // The only scope, <org>/<repo>:write.
   string scope = 13;
 }
+
+// MergeTicket shows that a forge client asked for one merge in the browser. A
+// person still has to sign in to storage and confirm the merge. It has a MAC in
+// a domain of its own. No release writes or reads it yet. See
+// docs/adr/0092-browser-merge.md.
+message MergeTicket {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  string org = 2;
+  string repo = 3;
+  // ULIDs.
+  string repo_id = 4;
+  string pull_request_id = 5;
+  string version_id = 6;
+  string operation_id = 7;
+  // From the verified forge credential.
+  string forge_client_id = 8;
+  // When the merge can no longer be confirmed. The forge sets it once for each
+  // operation, so a new ticket for the same operation doesn't extend it.
+  google.protobuf.Timestamp deadline = 9;
+  // As in MergeBinding, 48 bytes. It covers the values of the binding that the
+  // ticket leaves out.
+  bytes request_digest = 10;
+}

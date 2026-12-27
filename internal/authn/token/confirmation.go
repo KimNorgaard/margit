@@ -150,8 +150,8 @@ func checkConfirmation(rc *margitv1.ReviewConfirmation) error {
 	return nil
 }
 
-// target is the version to approve, which a LoginState and the
-// ReviewConfirmation made from it both name.
+// target is the version to approve or merge. A LoginState, the
+// ReviewConfirmation made from it and a MergeTicket all name one.
 type target interface {
 	GetOrg() string
 	GetRepo() string
