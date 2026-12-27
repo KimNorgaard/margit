@@ -102,7 +102,7 @@ Items with tracking issues stay outside the delivery milestones until scheduled.
 
 | Feature | Notes |
 |---|---|
-| Server-created merge commits | Needs a margit merge key in the trust root and a rule for matching merged and approved trees |
+| Server-created merge, squash and rebase commits | Needs a margit merge key in the trust root and a rule for matching the merged result to the approved commits. Merge and squash first, rebase last |
 | Reviewer-signed approvals | Approvals signed with the reviewer's own key |
 | Forks | Copy-based forks are cheap. Forks that share packs need GC that counts references |
 | Delete, restore and archive | Soft delete with a retention window. Archive is a read-only manifest flag |
