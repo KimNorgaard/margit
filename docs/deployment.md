@@ -2678,6 +2678,8 @@ Turn recovery on in this order, before any forge pod can reserve a merge:
 - When a pod stops, it cancels its running attempts at once.
   The merges stay pending, and another pod or the next start continues with them.
 
+If the log names the code `manifest_too_large`, the merge stays pending until someone [makes room in the manifest](recovery.md#finish-a-merge-at-the-manifest-cap).
+
 Keep the flag on every pod while a merge is pending.
 [Take back the grants to merge](#take-back-the-grants-to-merge) says when to remove it.
 

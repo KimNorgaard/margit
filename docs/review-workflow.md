@@ -577,6 +577,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       It also checks that the documented query lists each missing grant and that the blocks named for it restore the grant.
       While the merge is pending, it gives the role all the grants to merge and follows the steps that leave only those to recover, and the documented queries then find none missing and none in excess.
       It runs without the forge's `-browser-merge`, which isn't built, and the code that turns on a merge route has to require it.
+    - Built so far: [recovery.md](recovery.md#finish-a-merge-at-the-manifest-cap) says how to make room at the manifest cap and confirm the receipt.
+      `TestMergeRecoveryAtManifestCap` in `cmd/margit-store` runs the forge's recovery on PostgreSQL against storage's real routes.
+      Storage refuses a merge and its cancellation at the cap, recovery restarts, and after one push makes room, the receipt of the cancellation or of a late merge ends the operation.
+      The test reserves the merge and sends it to storage itself, because the forge has no merge route yet.
     - Built so far: [deployment.md](deployment.md#grants-to-merge) has the additional grants for a role that merges, with the lines for the check query and the upgrade order.
       `TestMergeWithDocumentedGrants` in `internal/forge/pulls` reserves, retries, reads and settles merges with only the documented grants, still registers a version, and checks what the role can't do.
       `TestDocumentedGrants` there checks that a role without them can't use the table, and `TestServeRegisters` in `cmd/margit-forge` runs the check query.
