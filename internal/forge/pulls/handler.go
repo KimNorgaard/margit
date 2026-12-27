@@ -231,7 +231,7 @@ func (h *handler) listPulls(r *http.Request, c call) (int, any, error) {
 	for i, pr := range prs {
 		list.PullRequests[i] = body(pr)
 
-		// A hundred descriptions can be 1.6 MB.
+		// List doesn't read it, and an empty one would look like the real text.
 		list.PullRequests[i].Description = nil
 	}
 	if more {
@@ -305,29 +305,31 @@ func (h *handler) editDescription(r *http.Request, c call) (int, any, error) {
 		return 0, nil, err
 	}
 	req.PullRequestID = r.PathValue("id")
-	pr, err := c.editDescription(ctx, h.db, req)
+	pr, _, err := c.editDescription(ctx, h.db, req)
 	return http.StatusOK, body(pr), err
 }
 
 // editDescription is EditDescription with the checks that don't depend on how
-// the caller proved write access, as close is for Close.
-func (c call) editDescription(ctx context.Context, db *sql.DB, req EditRequest) (PullRequest, error) {
+// the caller proved write access, as close is for Close. With an error,
+// maybeStored reports whether this request can have stored the text.
+func (c call) editDescription(ctx context.Context, db *sql.DB, req EditRequest) (pr PullRequest, maybeStored bool, err error) {
 	if !ulid.MatchString(req.PullRequestID) {
-		return PullRequest{}, databaseError(ErrNotFound)
+		return PullRequest{}, false, databaseError(ErrNotFound)
 	}
 	pr, editErr := EditDescription(ctx, db, req)
+	maybeStored = editErr == nil || errors.Is(editErr, errUnconfirmed)
 
 	// Each of these tells the caller about the pull request or an earlier request.
 	if editErr == nil || errors.Is(editErr, ErrConflict) || errors.Is(editErr, ErrNotFound) ||
 		errors.Is(editErr, ErrNotOpener) || errors.Is(editErr, ErrDescriptionChanged) {
 		if err := c.checkRead(ctx, req.RepositoryID); err != nil {
-			return PullRequest{}, err
+			return PullRequest{}, maybeStored, err
 		}
 	}
 	if editErr != nil {
-		return PullRequest{}, databaseError(editErr)
+		return PullRequest{}, maybeStored, databaseError(editErr)
 	}
-	return pr, nil
+	return pr, true, nil
 }
 
 // refreshPull adds a version with the commits that the branches of the current
@@ -806,7 +808,7 @@ func readEdit(r *http.Request) (EditRequest, error) {
 	if err != nil {
 		return EditRequest{}, err
 	}
-	if k := in.Revision.Kind(); k == jsontext.KindNull || k == jsontext.KindInvalid { // A missing field has no kind.
+	if k := in.Revision.Kind(); k == jsontext.KindInvalid { // A missing field has no kind, but null has one.
 		return EditRequest{}, &refusal{http.StatusUnprocessableEntity, "description_revision is required"}
 	} else if k != jsontext.KindNumber {
 		return EditRequest{}, &refusal{http.StatusBadRequest, "invalid JSON: description_revision must be a number"}

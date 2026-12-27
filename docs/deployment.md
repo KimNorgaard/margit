@@ -2285,7 +2285,8 @@ A 409 with `the description has changed` means that somebody edited it since, fo
 
 - After a 429, a 503 or a lost reply, send the same request with the same key and intent value again.
   A 429 and a 503 can come after the change was stored, and both have a `Retry-After` header with the seconds to wait first.
-  The retry returns the first result if the first attempt succeeded, but the description as it is now.
+  The retry returns the first result if the first attempt succeeded, but the description, its revision and the time of its last edit as they are now.
+  After an edit, the retry also returns the state as it is now.
   A caller who loses access during a request can get a 401, 403 or 404 after the change was stored, and the same retry returns the result once they have access again.
 - A 409 with `intent value is stale` has one of three causes:
     - The CSRF key was replaced since the client got the value.
@@ -2531,6 +2532,8 @@ Either the pull request was closed by another request or refreshed after the pag
 
 After the same answers to an edit of the description, the text may be stored, and the page links to the pull request, which shows it.
 It has no form, because an empty one would erase the text.
+If the forge knows that the attempt ended before its commit was sent, for example because the visitor had signed out, storage refused write access or the time ran out, the page says that this attempt stored nothing.
+If the commit failed in any other way, the page says that the text may have been stored, even if the database rolled it back.
 A 409 means that the form stored nothing, usually because the description was edited in another tab.
 
 #### Reviewer listing page

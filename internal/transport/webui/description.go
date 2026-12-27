@@ -86,7 +86,7 @@ func readDescriptionForm(w http.ResponseWriter, r *http.Request) (csrf string, h
 // postDescription stores the description of a pull request and returns to it.
 func (h *handler) postDescription(w http.ResponseWriter, r *http.Request) {
 	if !h.auth.sameOrigin(r) {
-		h.failDescription(w, r, errFormOrigin)
+		h.failDescription(w, r, false, errFormOrigin)
 		return
 	}
 	if !validPullPath(r) {
@@ -96,17 +96,20 @@ func (h *handler) postDescription(w http.ResponseWriter, r *http.Request) {
 
 	// The body comes first, as in postComment.
 	csrf, handle, text, err := readDescriptionForm(w, r)
+	maybeStored := false
 	if err == nil {
 		err = h.submit(r, submission{csrf, handle, actionDescription, nil}, func(ctx context.Context, c *client.Client, a formAccess) error {
-			return h.auth.EditDescription(ctx, c, DescriptionPost{
+			var err error
+			maybeStored, err = h.auth.EditDescription(ctx, c, DescriptionPost{
 				Org: r.PathValue("org"), Repo: r.PathValue("repo"), PullRequestID: r.PathValue("id"),
 				Revision: handle.versionID, IdempotencyKey: handle.key, Description: text,
 				Confirm: a.confirm, WriteAccess: a.writeAccess,
 			})
+			return err
 		})
 	}
 	if err != nil {
-		h.failDescription(w, r, err)
+		h.failDescription(w, r, maybeStored, err)
 		return
 	}
 	redirect(w, requestPullURL(r))
@@ -114,15 +117,16 @@ func (h *handler) postDescription(w http.ResponseWriter, r *http.Request) {
 
 // failDescription answers a refused or failed edit. The page never has the form
 // or its handle. An empty form would erase the text, and after a restore of the
-// database the same revision can be another text.
-func (h *handler) failDescription(w http.ResponseWriter, r *http.Request, err error) {
-	status, v := descriptionFailure(err)
+// database the same revision can be another text. maybeStored is that of
+// Auth.EditDescription, or false if it wasn't called.
+func (h *handler) failDescription(w http.ResponseWriter, r *http.Request, maybeStored bool, err error) {
+	status, v := descriptionFailure(maybeStored, err)
 	v.Restart = requestPullURL(r)
 	h.failForm(w, r, formFailure{"description", status, v, v.Restart}, err)
 }
 
 // descriptionFailure is commentFailure for postDescription.
-func descriptionFailure(err error) (int, *view) {
+func descriptionFailure(maybeStored bool, err error) (int, *view) {
 	const (
 		nothing = " This attempt stored nothing."
 		maybe   = " Your text may have been stored. Open the pull request to see its description."
@@ -146,27 +150,32 @@ func descriptionFailure(err error) (int, *view) {
 		return page(http.StatusServiceUnavailable, "Edit refused", "The server is busy or can't check your sign-in."+nothing+back)
 	}
 
+	// Each status below but 409 and 422 can come before the edit or after its commit.
+	outcome, unavailable := nothing, "Edit refused"
+	if maybeStored {
+		outcome, unavailable = maybe, "Edit not confirmed"
+	}
 	code := statusCode(err)
 	if errors.Is(err, errSession) {
 		code = http.StatusUnauthorized
 	}
 	switch code {
 	case http.StatusUnauthorized:
-		status, v := page(code, "Session ended", "Sign in again."+maybe+back)
+		status, v := page(code, "Session ended", "Sign in again."+outcome+back)
 		v.OfferSignIn = true
 		return status, v
 	case http.StatusForbidden:
-		status, v := page(code, "Edit refused", "Only the person who opened the pull request can edit its description, and only with write access. If that is you, sign in again."+maybe+back)
+		status, v := page(code, "Edit refused", "Only the person who opened the pull request can edit its description, and only with write access. If that is you, sign in again."+outcome+back)
 		v.OfferSignIn = true
 		return status, v
 	case http.StatusNotFound:
-		return page(code, "Not found", "The pull request doesn't exist, or you don't have access to it."+maybe)
+		return page(code, "Not found", "The pull request doesn't exist, or you don't have access to it."+outcome)
 	case http.StatusConflict:
 		return page(code, "Description changed", "The description was changed after this form was made, or the form was already used for another text."+nothing+back)
 	case http.StatusUnprocessableEntity:
 		return page(code, "Edit refused", "A description can't hold a NUL character."+nothing+back)
 	case http.StatusTooManyRequests:
-		return page(code, "Storage busy", "The storage server is busy."+maybe+back)
+		return page(code, "Storage busy", "The storage server is busy."+outcome+back)
 	}
-	return page(http.StatusServiceUnavailable, "Edit not confirmed", "Storage or the database didn't answer as expected."+maybe+back)
+	return page(http.StatusServiceUnavailable, unavailable, "Storage or the database didn't answer as expected."+outcome+back)
 }

@@ -94,7 +94,7 @@ func allowForms(auth *webui.Auth, db *sql.DB, reviewerSecret string) {
 	auth.ClosePull = func(ctx context.Context, c *client.Client, p webui.ClosePost) error {
 		return pulls.PostClose(ctx, db, c, pulls.ClosePost(p))
 	}
-	auth.EditDescription = func(ctx context.Context, c *client.Client, p webui.DescriptionPost) error {
+	auth.EditDescription = func(ctx context.Context, c *client.Client, p webui.DescriptionPost) (bool, error) {
 		return pulls.PostDescription(ctx, db, c, pulls.DescriptionPost(p))
 	}
 	auth.ListReviewer = func(ctx context.Context, c *client.Client, p webui.ListingPost) error {

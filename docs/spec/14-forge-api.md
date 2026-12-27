@@ -208,7 +208,8 @@ When the page has the answer, the size of the comparison doesn't matter.
 
 Only the response to a GET of one pull request has `outdated`.
 A list leaves it out (section 6.4).
-A retry of a POST repeats the first body, which can't know what happened to the branches since.
+The response to a POST leaves it out too.
+A retry repeats the first body except for the fields that section 5 names, and says nothing about what happened to the branches since.
 
 ### 6.3. The pull request body
 
@@ -841,7 +842,8 @@ The body has two required fields.
 | `description` | The whole new text without NUL, which can be empty |
 | `description_revision` | The revision that the text was edited from, an integer from 1 to 2147483647 |
 
-A missing or `null` field and a value that breaks these rules are 422, and a value of another JSON type is 400.
+A missing field, a `null` description and a value that breaks these rules are 422.
+A value of another JSON type is 400, and so is a `null` revision.
 The client names the revision so that two edits at once don't replace each other unseen.
 
 The response is the pull request as in section 6.3, without `outdated`.
@@ -880,7 +882,10 @@ Saving it would otherwise change the text.
 An edit that was stored redirects with 303 to the page of the pull request, and so does its retry.
 Every other answer is a page that links to the pull request, with the statuses of section 6.9.
 A 409 means that this form stored nothing, because the description has another revision or the key was used for another request.
-A 401, 403, 404, 429 or 503 can follow the commit, and the page says that the text may have been stored.
+A 401, 403, 404, 429 or 503 can follow the commit, and the page then says that the text may have been stored.
+It says the same when the commit fails and the forge can't tell whether it was sent, or when the reply to it is lost.
+Every one of them can also come before the commit, for example when storage refuses write access or the database can't be reached.
+If the forge knows that the commit was never sent, the page says that this attempt stored nothing, because the visitor would otherwise look for an edit that can't exist.
 
 ## 7. Failures
 
