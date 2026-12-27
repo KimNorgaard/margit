@@ -670,6 +670,10 @@ The server takes that from the verified credential, so two clients can use the s
 A forge recovers a merge without a signed-in person, so these routes have no caller either ([ADR 0108](../adr/0108-merge-receipt-credentials.md)).
 The forge has to check a person's access itself before it shows them a value from a receipt.
 
+A receipt in a list settles a merge only under the rule of section 4.7, like any other receipt.
+The forge compares every value of its binding, with the request digest, to the binding it stored before it sent the merge.
+The operation ID alone doesn't identify the merge, and a digest from the same answer proves nothing about the values next to it.
+
 - A server MUST check the credentials of these routes as for a cancellation, with the same statuses, before it reads a body or looks at the query or the operation ID.
 - A server MUST answer from a manifest that it reads after that check and before it reads a body, under the rules of [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.8.
 - A server MUST send exactly one challenge with a 401 from these routes, `WWW-Authenticate: Margit-Forge-Client realm="margit"`, and no Bearer challenge.
@@ -679,6 +683,11 @@ The forge has to check a person's access itself before it shows them a value fro
 `Margit-Forge-Client` is an authentication scheme private to margit and not registered with IANA.
 Its challenge tells the client to send the `Margit-Forge-Client` header of section 4.4 and no `Authorization` header.
 `realm` is its only parameter, and a client ignores any other.
+
+- A client MUST NOT send an `Authorization` header to these routes, not even after a 401 with another challenge.
+  Recovery acts for no person, so a person's token here would be sent for nothing.
+- A client MUST NOT send the forge credential over plain HTTP or follow a redirect from these routes.
+
 A cache treats a request as authenticated only if it has an `Authorization` header, so these answers depend on the `Cache-Control: no-store` of section 3.3.
 
 | Outcome | Status | Code |

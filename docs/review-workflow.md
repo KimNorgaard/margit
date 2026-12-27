@@ -422,6 +422,9 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 - [ ] **B5. Merge reservation and recovery.** `merge_operations`, the state `merging`, the merge route of the Forge API and recovery on every pod.
   [#50], [#51], ADRs [0076], [0078], [0092], [0099], [0107](adr/0107-merge-manifest-cap.md) and [0108](adr/0108-merge-receipt-credentials.md).
     - Needs B1, B10 and S14.
+    - Built so far: `pkg/client` gets and lists merge receipts, and the forge doesn't use it yet.
+      `TestMergeReceiptRequests`, `TestMergeReceiptsNoCallerCredentials`, `TestMergeReceiptsCustomTransport`, `TestMergeReceiptsNotSent`, `TestMergeReceiptsMalformed`, `TestMergeReceiptsDecodeLimit`, `TestMergeReceiptsCancelled`, `TestMergeReceiptMismatch`, `TestListMergeReceiptsLink`, `TestMergeReceiptsErrors`, `TestMergeReceiptsRequestID`, `TestMergeReceiptsMalformedLocation` and `FuzzMergeReceipts` in `pkg/client`.
+      `TestClientMergeReceipts` in `internal/transport/storageapi` runs it against the real routes, over two pages and after a restore.
     - Gate: no production build serves the merge route of the Forge API without the [intent value and the registration check of ADR 0099](adr/0099-forge-writes-after-restore.md#merge).
     - Done when close, refresh and merge can't both win, and recovery finishes from the row alone after the forge stops at any step.
       An operation without a receipt stays pending after a restore.

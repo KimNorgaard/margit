@@ -705,6 +705,32 @@ The Storage API has a route for each, `getMerge` and `listMerges` in `internal/t
   A missing receipt is 404 with the code `receipt_not_found`, a repository without a review index is 409, and an index that can't be read is 500.
 - The forge compares the binding and its marker with its own operation.
 
+`pkg/client` has a method for each of the two routes, and the forge doesn't call them yet.
+
+- `GetMergeReceipt` takes the whole binding that the caller recorded before it sent the merge, and returns a receipt only if storage holds every value of it.
+  Another binding under the same operation ID is `ErrReceiptMismatch`.
+- `ListMergeReceipts` reads one page.
+  It takes only the cursor from the `Link` header, and only if the rest of the link repeats the request, so it never requests a URL that the server names.
+  It has no binding to compare a receipt with, so a list alone never settles a merge.
+  Before the caller uses an outcome, it must compare the whole binding, digest included, with the one it recorded.
+- The client checks the form of a request digest and doesn't compute it.
+  The forge computes it before it reserves the merge, and storage computes it again ([ADR 0100](adr/0100-review-request-digest.md#who-computes-it)).
+- Both refuse an answer with a malformed value, or with a receipt of another repository or forge client.
+  They also refuse a committed receipt that isn't a fast-forward, or whose source and target are the same commit, but accept a cancelled one.
+- Neither reads the client's token or sends an `Authorization` header or a cookie, also after a 401.
+  The forge credential goes only to an `https` origin and never to a redirect.
+- These rules hold only if the HTTP transport is trusted, because a custom `http.RoundTripper` sees the credentials and can change the request after `pkg/client` built it.
+  It must not add credentials or cookies, follow a redirect, bypass HTTPS or certificate checks, or log credentials, and `client.New` states this for every method.
+  The transport of an `oauth2` client breaks the first rule.
+  A custom transport must not log or export the operation ID in a receipt URL either ([Spec 13](spec/13-storage-api.md#471-reading-receipts)).
+  That ID is the last path segment of a lookup, and the cursor in the query and the `Link` header of a list.
+  Custom root CAs are supported, and so are wrappers for metrics or tracing that redact these values.
+  `cmd/margit-forge` passes no HTTP client to `client.New`, so it uses Go's default transport, which adds no credentials to these requests.
+- Neither retries, and what a missing receipt means is left to the caller.
+  Go's HTTP transport can still send the GET again if a reused connection closes before the answer, which is safe because the routes only read.
+- No error holds text from the response or the transport, or a value of the binding.
+  It has no request ID either, because a proxy can put such a value there.
+
 `internal/usecases/decide` approves a version and withdraws an approval for an authenticated person ([Spec 5](spec/05-wal.md#351-who-may-decide)).
 It has two routes, below `/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}` ([Spec 13](spec/13-storage-api.md#46-approvals-and-withdrawals)).
 

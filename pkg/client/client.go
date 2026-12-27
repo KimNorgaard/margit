@@ -28,7 +28,7 @@ import (
 var ErrName = errors.New("client: invalid name")
 
 // ErrLink reports a Link header whose next URI isn't path-absolute, or isn't
-// the next page of the commit or ref list it came with.
+// the next page of the commit, ref or merge receipt list it came with.
 var ErrLink = errors.New("client: invalid next link")
 
 // ErrTooLarge reports a response with commits that is over commitsLimit, a list
@@ -50,7 +50,8 @@ type Error struct {
 
 	// Code tells apart errors with the same status, such as
 	// CodeInvalidReviewerClient. It is empty for most errors. From the
-	// registration methods it is empty for a code that isn't one of theirs.
+	// registration and receipt methods it is empty for a code that isn't one of
+	// theirs.
 	Code string
 
 	// Account is the confirmed state of the account in a 409 from
@@ -69,6 +70,12 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s (request %s)", msg, e.RequestID)
 }
 
+// Query parameters that several routes take.
+const (
+	limitParam        = "limit"
+	repositoryIDParam = "repository_id"
+)
+
 // Client calls one margit server.
 type Client struct {
 	baseURL   string
@@ -81,8 +88,8 @@ type Client struct {
 	// the call.
 	reviewerClient string
 
-	// forgeClient is the forge's credential for one registration call. It is set
-	// only on the copy of the client that makes the call.
+	// forgeClient is the forge's credential for one registration or receipt call. It
+	// is set only on the copy of the client that makes the call.
 	forgeClient string
 }
 
@@ -91,6 +98,22 @@ type Client struct {
 // A nil token makes every request anonymous, and a nil hc means a zero
 // http.Client. The client copies hc and sets it to follow no redirect, so the
 // token never reaches another URL.
+//
+// The caller must trust hc.Transport and every RoundTripper it wraps, because they
+// see each request with its credentials and the client can't check what they do.
+// They must not
+//   - add or change credentials, such as an Authorization or a Cookie header. That
+//     rules out the transport of an oauth2 client. A token belongs in token.
+//   - follow a redirect, or send the request to another server.
+//   - send an https request without TLS or without verifying the certificate.
+//   - log or export the Authorization, Cookie, Margit-Forge-Client or
+//     Margit-Reviewer-Client header.
+//   - log or export the operation ID in the URL of a merge receipt request. It is the
+//     last path segment of GetMergeReceipt, and the cursor in the query of
+//     ListMergeReceipts and in the Link header of its answer.
+//
+// A transport with its own root CAs, proxy or timeouts is fine, and so is a wrapper
+// for metrics or tracing that redacts these values.
 func New(baseURL string, token func(context.Context) (string, error), hc *http.Client) *Client {
 	if token == nil {
 		token = func(context.Context) (string, error) { return "", nil }
@@ -816,7 +839,7 @@ func (c *Client) ListCommits(ctx context.Context, org, repo string, q CommitQuer
 	if err != nil {
 		return nil, err
 	}
-	params := url.Values{"limit": {strconv.Itoa(commitsPerPage)}}
+	params := url.Values{limitParam: {strconv.Itoa(commitsPerPage)}}
 	if q.Path != "" {
 		if err := checkPath(q.Path); err != nil {
 			return nil, err
@@ -896,7 +919,7 @@ func (c *Client) ListRefs(ctx context.Context, org, repo string, q RefQuery) (*R
 	if err != nil {
 		return nil, err
 	}
-	params := url.Values{"limit": {strconv.Itoa(refsPerPage)}}
+	params := url.Values{limitParam: {strconv.Itoa(refsPerPage)}}
 	if q.Prefix != "" {
 		params.Set("prefix", q.Prefix)
 	}
