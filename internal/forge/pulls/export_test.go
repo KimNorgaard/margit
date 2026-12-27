@@ -1,5 +1,8 @@
 package pulls
 
-var CommitNotSent = commitNotSent
+var (
+	CommitNotSent = commitNotSent
+	StoredReceipt = MergeOperation.receipt
+)
 
 const SelectPending = selectPending

@@ -681,7 +681,7 @@ Only `internal/usecases/decide` calls it.
   A manifest with fewer than 256 entries and fewer than 16 packs can stay full even when maintenance is healthy.
   Deleting unused refs can free space, or a withdrawal can bring the entry count to the compaction threshold.
   Storage only refuses and leaves no receipt.
-  Keeping the pull request reserved until a receipt exists is the forge's part, which isn't built yet.
+  The forge keeps the pull request reserved until it has a receipt ([Forge pull requests](#forge-pull-requests)).
 - Its caller checks the forge credential and calls again after a conflict, with the same request ID.
   It passes the same `ReviewReads` to every call, so a retry reuses the nodes that earlier ones read.
 
@@ -716,7 +716,8 @@ The Storage API has a route for each, `getMerge` and `listMerges` in `internal/t
   A missing receipt is 404 with the code `receipt_not_found`, a repository without a review index is 409, and an index that can't be read is 500.
 - The forge compares the binding and its marker with its own operation.
 
-`pkg/client` has a method for each of the two routes and one for the cancellation, and the forge doesn't call them yet.
+`pkg/client` has a method for each of the two routes and one for the cancellation.
+In the forge only `pulls.RecoverMerge` calls them, and only the get and the cancellation ([Forge pull requests](#forge-pull-requests)).
 
 - `GetMergeReceipt` takes the whole binding that the caller recorded before it sent the merge, and returns a receipt only if storage holds every value of it.
   Another binding under the same operation ID is `ErrReceiptMismatch`.
@@ -1521,7 +1522,22 @@ Refreshing adds a version, with these rules:
 On every request, retries included, the merge route has to check access and then the intent value before it calls this ([ADR 0099](adr/0099-forge-writes-after-restore.md#merge)).
 If there is an operation, the route skips only the registration check.
 
-No production code calls either read, and none gets receipts for pending operations or cancels them yet.
+`pulls.RecoverMerge` makes one attempt to end one pending operation ([ADR 0092](adr/0092-browser-merge.md#recovery)), with these rules:
+
+- It takes only the repository ID and the operation ID from its caller and reads the binding, the names and the deadline from the row.
+  An operation that is already settled succeeds without a request to storage.
+- It asks for the receipt first, before and after the deadline, and passes a matching one to `SettleMerge`.
+- It sends a cancellation only if storage answers 404 with the code `receipt_not_found`, and the deadline had passed before it asked.
+  The database's clock decides that, because it also set the deadline.
+  The answer to the cancellation can be the receipt of the merge, and `SettleMerge` takes the result from its outcome.
+- After every other answer the operation stays pending, also if the cancellation was refused or its reply was lost.
+  Storage refuses every cancellation after a restore, so an operation without a receipt then stays pending until an operator reconciles it.
+- `pkg/client` compares every value of the binding before it returns a receipt, and `SettleMerge` compares them again with the row that it locked.
+- It holds no transaction while it waits for storage.
+  Several pods can recover one operation, because storage records one outcome and the second settlement finds the first one's.
+- It uses only the forge credential, and sets no time limit and doesn't retry, so its caller has to do both.
+
+No production code calls `PendingMerges`, `ReplayMerge` or `RecoverMerge` yet, so nothing recovers an operation in the background.
 
 The routes to open and refresh register in storage only if the handler has the forge's own credential ([Spec 14](spec/14-forge-api.md#52-registering-in-storage)).
 `margit-forge` passes the one in `-forge-credential-file`, and none without that flag.
