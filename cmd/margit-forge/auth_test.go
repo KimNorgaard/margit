@@ -602,7 +602,7 @@ func TestServeSignIn(t *testing.T) {
 		return resp.StatusCode, resp.Header.Get("Location"), string(body)
 	}
 
-	if _, _, body := send(http.MethodGet, "/acme", ""); strings.Contains(body, "hidden") {
+	if _, _, body := send(http.MethodGet, "/acme", ""); strings.Contains(body, "/acme/hidden") {
 		t.Errorf("an anonymous visitor sees the private repository:\n%s", body)
 	}
 	_, authURL, _ := send(http.MethodGet, "/-/login", "")

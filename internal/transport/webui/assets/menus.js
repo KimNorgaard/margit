@@ -1,18 +1,48 @@
-// Closes the menus of a repository page, filters the branches and tags while the
-// visitor types, and copies the clone URL. The server rendered every name and link,
-// and the script only hides or shows them.
+// Closes the menus, filters the branches and tags while the visitor types, copies the
+// clone URL, and changes the theme without a new page, which would lose a comment that
+// isn't sent. The server rendered every name and link, and the script only hides or
+// shows them.
 "use strict";
 for (const menu of document.querySelectorAll(".menu")) {
   const input = menu.querySelector("input:not([type=hidden])");
-  menu.addEventListener("toggle", () => { if (menu.open) input.focus(); });
+  menu.addEventListener("toggle", () => { if (menu.open) (input ?? menu.querySelector("[aria-pressed=true]")).focus(); });
   menu.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
     menu.open = false;
     menu.querySelector("summary").focus();
   });
   document.addEventListener("click", (e) => { if (!menu.contains(e.target)) menu.open = false; });
-  if (input.type === "search") filter(menu, input);
+  if (!input) theme(menu);
+  else if (input.type === "search") filter(menu, input);
   else copy(menu, input);
+}
+
+function theme(menu) {
+  const form = menu.querySelector("form");
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const button = e.submitter;
+    const body = new URLSearchParams(new FormData(form, button));
+    try {
+      const answer = await fetch(form.action, { method: "POST", body, redirect: "manual" });
+      if (answer.type !== "opaqueredirect") return;
+    } catch {
+      return;
+    }
+    const root = document.documentElement;
+    const old = root.dataset.theme;
+    for (const source of document.querySelectorAll("picture source")) {
+      // The server wrote "all" or "not all" for a chosen theme.
+      const dark = old ? (source.media === "all") === (old === "dark") : source.media.includes("dark");
+      const scheme = dark ? "dark" : "light";
+      source.media = button.value === "system" ? `(prefers-color-scheme: ${scheme})` : button.value === scheme ? "all" : "not all";
+    }
+    if (button.value === "system") delete root.dataset.theme;
+    else root.dataset.theme = button.value;
+    for (const b of form.querySelectorAll("button")) b.setAttribute("aria-pressed", b === button);
+    menu.open = false;
+    menu.querySelector("summary").focus();
+  });
 }
 
 function filter(menu, input) {

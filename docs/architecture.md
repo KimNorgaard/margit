@@ -1948,9 +1948,12 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - Logout is a POST that needs a form token and a same-origin request.
   The forge clears the cookie only after storage confirms the logout, and leaves the identity provider's own session alone.
 - A private repository the visitor can't read and a missing one give the same page.
-- One small script filters the names in the menu of branches and tags, and no other page has a script.
-  It only hides and shows rows that the server rendered, and the menu works without it.
+- One small script filters the names in the menu of branches and tags, copies the clone URL and switches the theme without a new page.
+  It creates no HTML, and only copying and the filter need it.
   A content security policy on every response blocks inline scripts, inline styles and other origins.
+- `POST /-/theme` keeps the choice of light or dark in the cookie `__Host-margit-forge-theme`, and the page follows the browser without one.
+  It refuses requests that the browser marks as coming from another site, and leads back only to a path on the forge.
+  The server puts the theme on the page and rewrites the `media` conditions of its images, which would otherwise follow the browser's own setting.
 - Repository text is escaped by `html/template`, except the text that is formatted, and links are built from the raw bytes of names.
 - Markdown and code are formatted on the server ([ADR 0103](adr/0103-rendered-repository-text.md)).
   `internal/markup` starts the forge's own binary with the subcommand `render`, because neither goldmark nor chroma can be stopped inside a process.

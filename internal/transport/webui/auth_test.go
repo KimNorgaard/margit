@@ -881,8 +881,8 @@ func TestNoLeaks(t *testing.T) {
 	identity := []string{"idp-subject", "person@example.com", "email_verified"}
 	var pages strings.Builder
 	visit := func(r *http.Request) {
-		w, body := b.do(t, e.pods[0], r)
-		pages.WriteString(body)
+		w, _ := b.do(t, e.pods[0], r)
+		pages.WriteString(w.Body.String()) // With the form for the theme, which has the URL of the page.
 		for _, s := range identity {
 			if headers := fmt.Sprint(w.Header()); strings.Contains(headers, s) {
 				t.Errorf("%s: %q in the headers %s", r.URL.Path, s, headers)
