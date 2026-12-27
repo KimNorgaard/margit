@@ -1100,7 +1100,7 @@ Version 8 adds `listing_operation`, `listing_expires_at` and `listing_subject` t
 Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_subject` to `idempotency_keys`, for [reviewer assignments](#forge-reviewer-assignments).
 Version 10 adds `description`, `description_revision` and `description_edited_at` to `pull_requests` ([ADR 0105](adr/0105-pull-request-description.md)).
 Version 11 adds `pull_request_registrations`, and `registration_pull_request_id` and `registration_version_id` to `idempotency_keys`, for [registration in storage](adr/0090-browser-review-actions.md#registration-and-retries).
-No code uses them yet.
+[Forge pull requests](#forge-pull-requests) describes the code for them, which no route calls yet.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -1349,6 +1349,26 @@ Refreshing adds a version, with these rules:
   In the other order, a retry could miss the key of an attempt that commits in between and report its version as a conflict.
 - The commits can be the same as before.
   The new version isn't registered in storage.
+
+Registering in storage has database code, but no route calls it, and nothing publishes a registration yet ([ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome)):
+
+- One statement inserts the pending registration and its idempotency key, or nothing if the account already used the key in that repository.
+  The digest is that of the same request without registration.
+  A retry returns the recorded IDs, commits and marker, even if a branch has moved or the request came from another login of the account.
+- For a refresh, the refs come from the version the caller named, which has to be the current one of an open pull request.
+  That check holds no lock, because a pending refresh blocks neither a close nor another refresh, so publication has to check again.
+- Opening or refreshing without registration under a key whose registration isn't published fails, changes nothing and returns none of its IDs.
+  Under a key that already has a result, no registration starts.
+- The code counts a send in a transaction of its own that commits before the send, and only while the registration is pending.
+  If that commit fails or its reply is lost, the send must not be made, and it can stay counted.
+- Only the recorded login can send, because storage registers the subject too.
+  The statement that counts a send compares the account and subject with those in the registration's row.
+- One statement subtracts a send that provably registered nothing, and ends the attempt as `refused` if storage's answer is final, no other send is counted and the registration is still pending.
+  An unknown outcome and a success are never subtracted, so a refusal can't end an attempt whose version another send registered or can still register.
+- The count and the refusal change the same row, so they have an order.
+  Either the refusal sees the new send and leaves the registration pending, or the attempt has ended and the send isn't made.
+- A result is recorded once and never tried again, not even after a lost reply, because it could then subtract another send.
+  At worst a send stays counted, and the registration pending.
 
 Comments are on a version as a whole, and these rules apply to them:
 

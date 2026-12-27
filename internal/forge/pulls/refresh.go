@@ -28,7 +28,8 @@ type RefreshRequest struct {
 // returns the pull request with the expected version, whose refs the caller then
 // compares for Refresh. It writes nothing.
 //
-// It returns ErrConflict if the key was used for another request, and otherwise
+// It returns ErrConflict if the key was used for another request, ErrUnpublished
+// if the same request started a registration that isn't published, and otherwise
 // the ErrNotFound, ErrClosed and ErrStale of Refresh. A retry works after the
 // pull request was closed or refreshed again, or a branch was deleted. The
 // caller has authenticated the author and checked write access for this request.
@@ -68,8 +69,9 @@ func StartRefresh(ctx context.Context, db *sql.DB, r RefreshRequest) (pr PullReq
 // to the author's account and the repository, and Open, AddComment and Close use
 // the same keys. A concurrent request can use it after StartRefresh. If that was
 // for the same version, Refresh returns its result, even if the OIDs or the
-// login differ now. Any other use of the key returns ErrConflict, before the
-// errors above, and changes nothing.
+// login differ now. Any other use of the key returns ErrConflict, or
+// ErrUnpublished if the same request started a registration, before the errors
+// above, and changes nothing.
 //
 // After any other error the version may exist, because the reply to the commit
 // can be lost. Retrying with the same key is safe. If the schema doesn't match
