@@ -71,7 +71,7 @@ func (h *handler) listMerges(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
-	list := &storageapiv1.MergeReceiptList{Receipts: make([]storageapiv1.MergeReceipt, 0, limit)}
+	list := &storageapiv1.MergeReceiptList{}
 	var more bool
 	if !h.readReceipts(w, r, c, repoID, func(ctx context.Context, m *margitv1.Manifest) error {
 		var page []wal.ReviewReceipt
@@ -80,12 +80,13 @@ func (h *handler) listMerges(w http.ResponseWriter, r *http.Request, c *call) {
 		if err != nil {
 			return err
 		}
-		for _, got := range page {
+		list.Receipts = make([]storageapiv1.MergeReceipt, len(page))
+		for i, got := range page {
 			receipt, err := toMergeReceipt(got)
 			if err != nil {
 				return err
 			}
-			list.Receipts = append(list.Receipts, *receipt)
+			list.Receipts[i] = *receipt
 		}
 		return nil
 	}) {
