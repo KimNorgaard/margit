@@ -439,6 +439,13 @@ Once the count is over the limit, the reader stops and knows only that there are
 A refused node on the way to a count within the limit means no count, because a record in it would be missing from the number.
 A registration counts the records of its proposed commits in this way ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.1).
 
+A reader can also list the operation records of one forge client, a page at a time.
+Their keys start with `0x08`, the client ID and the zero byte that ends it, so no other client's records are among them, and they follow in the byte order of the operation IDs.
+The reader goes down to the first key behind the last operation ID of the page before, or to the client's first key, and reads on from leaf to leaf.
+It stops at the first record that the page has no room for, which shows that more follow, or at the first key of someone else.
+The number of nodes it reads therefore depends on the size of the page and not on the size of the index.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.8, says what the reader does with these records.
+
 #### 3.5.4. Splitting a node
 
 A node outgrows its size limit when a commit adds records or children to it.
@@ -934,7 +941,7 @@ A valid record shows only that its fields are well formed and agree with each ot
 It doesn't show that the digest is that of the request or that the entry exists.
 A refused record is not an absent one, because treating it as absent would run the operation again.
 [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies how a writer records an approval or a withdrawal and answers its retry, and [Spec 13, Storage API](13-storage-api.md), section 4.6, has the routes.
-Sections 3.6 and 3.7 of Spec 5 do the same for a merge cancellation and a merge.
+Sections 3.6 and 3.7 of Spec 5 do the same for a merge cancellation and a merge, and section 3.8 there says how a forge's receipts are read.
 No server writes a record with `merge` yet, because no route takes either request.
 
 #### 3.5.12. Check result records

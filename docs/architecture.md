@@ -682,6 +682,16 @@ Only `internal/usecases/decide` calls it.
 - Its caller checks everything else on the same snapshot before each call: the credentials, the person's access, admission, the ref policy, the approvals with `EvaluateMerge` and `CountApprovals`, and the required checks.
   It looks for a receipt before it refuses a merge for admission, the policy, approvals or checks, and calls again after a conflict.
 
+`(*wal.ReviewReads).MergeReceipt` and `(*wal.ReviewReads).MergeReceipts` get and list the receipts of one forge client, also those of cancellations ([Spec 5](spec/05-wal.md#38-reading-merge-receipts), [ADR 0087](adr/0087-review-storage.md#operations)).
+Nothing calls either of them yet.
+
+- They read the index of the manifest they get, which comes from the guard, and write nothing.
+- They compare no marker and accept an index with a gap, so they also work after a restore.
+  A repository without a review index gives `ErrReviewUnavailable`, because that isn't the same as having no receipt.
+- A list returns at most 100 receipts in the order of their operation IDs, and continues behind the last ID of the page before.
+  `reviewindex.ForgeOperations` reads only the path to the first of them and the leaves up to the end of the page.
+- Their caller checks the forge credential and the repository ID, and the forge compares the binding and its marker with its own operation.
+
 `internal/usecases/decide` approves a version and withdraws an approval for an authenticated person ([Spec 5](spec/05-wal.md#351-who-may-decide)).
 It has two routes, below `/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}` ([Spec 13](spec/13-storage-api.md#46-approvals-and-withdrawals)).
 

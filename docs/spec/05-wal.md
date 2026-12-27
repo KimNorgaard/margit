@@ -485,6 +485,41 @@ A merge into a branch without a rule runs no Git at all.
 All attempts share the review nodes they read ([Spec 4, Data formats](04-formats.md), section 3.5.6).
 An account can be suspended without a change to the manifest, so a merge can still commit if that happens after the count.
 
+### 3.8. Reading merge receipts
+
+A forge that lost the reply to a merge or a cancellation asks for the receipt under its client ID and the operation ID, or lists all of its receipts in the repository.
+The answer comes from the review index of one manifest that passed the checks of Section 2.1, and reading it commits nothing.
+A cancelled merge has a receipt too, with the outcome `REVIEW_OUTCOME_CANCELLED`.
+
+Every other review operation stops for good after a restore, but the forge still has merges whose outcome it doesn't know.
+These reads therefore go on ([ADR 0087](../adr/0087-review-storage.md#restore)).
+The index then holds the receipts up to the point where it stopped growing, each with the marker that its merge or cancellation committed under.
+
+- A reader MUST refuse to answer unless the manifest has a `review` that follows the rules of [Spec 4, Data formats](04-formats.md), section 3.5.
+  A repository without `review` has no index to ask, and an empty answer would hide that.
+- A reader MUST NOT refuse to answer because `marker` differs from the marker it holds, or because `through_seq` is below `seq`.
+  After a restore the marker differs.
+  If the restored index was complete, the first subsequent commit opens the sequence gap.
+  In either case the receipt can be the only evidence of the merge outcome.
+- A reader MUST return only records whose key has the client ID of the authenticated forge client.
+  A binding names a person, a pull request and its branches, and another forge has no right to them.
+- A reader MUST NOT report a receipt as missing, or return a page, if a node it needs is missing, cannot be read or is refused, or if a record it would return is invalid.
+  The forge would otherwise take a damaged index for one without the receipt.
+- A reader MUST NOT return more than 100 receipts in one page, and MUST say whether more follow.
+  The limit is the one for every list ([Spec 13, Storage API](13-storage-api.md), section 3.4).
+- A forge MUST NOT take a missing receipt as proof that the merge didn't commit.
+  The merge can still commit, and after a restore it can have committed in the part of the log that was lost.
+
+A forge compares every value of the binding with the merge it recorded, and the marker with that merge's own and never with the current one.
+
+A list has the byte order of the operation IDs, which need not be the order of the commits.
+Each page comes from the manifest that is current when the forge asks for it.
+A receipt that appears between two pages is therefore missing from the list if its operation ID sorts before the place where the next page starts.
+A forge that waits for one operation asks for it by its ID.
+
+No route returns these receipts yet.
+The form of the request and the answer, and what a server answers for a repository without `review`, are not specified yet.
+
 ## 4. Time bounds
 
 A commit separates pack uploads from metadata writes because their transfer sizes differ by orders of magnitude.
