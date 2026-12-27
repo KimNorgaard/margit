@@ -1177,7 +1177,7 @@ Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_s
 Version 10 adds `description`, `description_revision` and `description_edited_at` to `pull_requests` ([ADR 0105](adr/0105-pull-request-description.md)).
 Version 11 adds `pull_request_registrations`, and `registration_pull_request_id` and `registration_version_id` to `idempotency_keys`, for [registration in storage](adr/0090-browser-review-actions.md#registration-and-retries).
 Version 12 adds `merge_operations`, `merge_operation_id` to `idempotency_keys`, and the states `merging` and `merged` to `pull_requests`, for [merge reservations](adr/0092-browser-merge.md#reservation).
-`pulls.ReserveMerge` writes them, but no route calls it yet.
+`pulls.ReserveMerge` and `pulls.SettleMerge` write them, but no production code calls either yet.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -1271,7 +1271,7 @@ Version 12 adds `merge_operations`, `merge_operation_id` to `idempotency_keys`, 
   Every read of a pull request or a version uses them, to tell whether the version is registered.
   The columns that it reads in `idempotency_keys` include the two registration columns, because a retry finds a registration only through them, also in a forge without the credential to register.
   Together they are enough to answer a retry with the published version, or with a 409 if the registration was refused or superseded.
-- The role needs no privilege on `merge_operations` yet, because no route reserves a merge.
+- The role needs no privilege on `merge_operations` yet, because nothing that `serve` runs reserves or settles a merge.
   Its `UPDATE` of `state` on `pull_requests` also covers `merging` and `merged`.
 - Registering needs more privileges, which come with the flag for the forge's credential.
   `UPDATE` on `idempotency_keys` must not be one of them.
@@ -1476,7 +1476,22 @@ Refreshing adds a version, with these rules:
 - It doesn't check the intent value and sends nothing to storage.
   Its caller has to check that value, and has to get the registration from storage again unless the key already has a reservation ([ADR 0099](adr/0099-forge-writes-after-restore.md#merge)).
 
-Nothing settles an operation yet.
+`pulls.SettleMerge` ends an operation with the receipt that storage returned for it ([ADR 0092](adr/0092-browser-merge.md#recovery)), with these rules:
+
+- One transaction changes the operation from `pending` to the outcome in the receipt, and the pull request from `merging` to `merged`, or to `open` if storage cancelled the merge.
+  If the pull request isn't `merging` at the version of the operation, the transaction rolls back.
+- Every value of the receipt's binding, with the request digest and the marker, must equal the recorded one.
+  Any difference, or an outcome other than the two, changes nothing.
+- It locks the row of the pull request before it reads the operation, in the same order as a reservation.
+  Two pods can therefore settle one operation, and the second finds the outcome that the first recorded.
+- The same receipt again changes nothing and succeeds, also after another merge of the pull request was reserved.
+  A receipt with the other outcome is refused, because storage records only one.
+- Only a receipt settles an operation.
+  It never reads the deadline, and a missing receipt, a refusal or a timeout has no way in, so the operation stays pending.
+- It needs no person, idempotency key or intent value, and sends nothing to storage.
+  Its caller gets the receipt with `GetMergeReceipt`, which also checks its form.
+
+No code gets receipts for pending operations or cancels them yet.
 
 The routes to open and refresh register in storage only if the handler has the forge's own credential ([Spec 14](spec/14-forge-api.md#52-registering-in-storage)).
 `margit-forge` passes the one in `-forge-credential-file`, and none without that flag.

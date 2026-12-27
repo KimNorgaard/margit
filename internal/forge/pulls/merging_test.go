@@ -34,8 +34,8 @@ func mustReserve(t *testing.T, db *sql.DB, pr pulls.PullRequest) {
 	}
 }
 
-// settle ends the pending merge of a pull request, as recovery has to. state is
-// open for a canceled one.
+// settle ends the pending merge of a pull request without a receipt. state is open
+// for a canceled one.
 func settle(t *testing.T, db *sql.DB, id, state string) {
 	t.Helper()
 	outcome := "committed"

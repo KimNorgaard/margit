@@ -94,13 +94,9 @@ func ReserveMerge(ctx context.Context, db *sql.DB, r MergeRequest) (MergeOperati
 		// A canceled merge opens the pull request at the same version again. Without
 		// the lock, that could happen after the key was read, and a retry would then
 		// reserve a second operation that its key doesn't name.
-		res, err := tx.ExecContext(ctx, lockPull, v.RepositoryID, v.PullRequestID)
+		locked, err := v.lock(ctx, tx)
 		if err != nil {
-			return fmt.Errorf("pulls: lock pull request: %w", err)
-		}
-		locked, err := res.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("pulls: count locked pull requests: %w", err)
+			return err
 		}
 		if op, err = r.recorded(ctx, tx); !errors.Is(err, ErrNotFound) {
 			return err
@@ -108,7 +104,7 @@ func ReserveMerge(ctx context.Context, db *sql.DB, r MergeRequest) (MergeOperati
 
 		// The first publication can commit after the lock found no row. The pull
 		// request is visible then, but nothing keeps the key from being used.
-		if locked != 1 {
+		if !locked {
 			return ErrNotFound
 		}
 
@@ -184,12 +180,18 @@ func (r MergeRequest) recorded(ctx context.Context, tx *sql.Tx) (MergeOperation,
 	if _, err := k.result(ctx, tx); err != nil && !errors.Is(err, ErrUnpublished) {
 		return MergeOperation{}, err
 	}
+	return scanMerge(tx.QueryRowContext(ctx, selectMerge, k.repositoryID, k.accountID, k.key))
+}
+
+// scanMerge reads a row of mergeColumns. Its error wraps sql.ErrNoRows if there is
+// none.
+func scanMerge(row *sql.Row) (MergeOperation, error) {
 	var (
 		op     MergeOperation
 		digest []byte
 	)
 	b := &op.Binding
-	err := tx.QueryRowContext(ctx, selectMerge, k.repositoryID, k.accountID, k.key).Scan(
+	err := row.Scan(
 		&op.Org, &op.Repo, &op.Deadline, &op.State,
 		&b.RepositoryId, &b.OperationId, &digest, &b.Marker, &b.ForgeClientId, &b.PullRequestId, &b.VersionId,
 		&b.SourceRefRaw, &b.TargetRefRaw, &b.SourceOid, &b.TargetOid, &b.MergeBase, &b.ActorAccountId, &b.ActorSubject)
@@ -209,9 +211,23 @@ func (r MergeRequest) digest() []byte {
 	return digestOf("merge", r.Version.PullRequestID, r.Version.VersionID)
 }
 
-// lockPull makes a close, a refresh, a publication and another reservation wait.
-// A stronger lock would also block the foreign key checks of a comment, which can
-// hold the idempotency key that the reservation waits for.
+// lock locks the pull request of v and reports whether there is one. It ignores the
+// version.
+func (v VersionRef) lock(ctx context.Context, tx *sql.Tx) (bool, error) {
+	res, err := tx.ExecContext(ctx, lockPull, v.RepositoryID, v.PullRequestID)
+	if err != nil {
+		return false, fmt.Errorf("pulls: lock pull request: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("pulls: count locked pull requests: %w", err)
+	}
+	return n == 1, nil
+}
+
+// lockPull makes a close, a refresh, a publication, another reservation and a
+// settlement wait. A stronger lock would also block the foreign key checks of a
+// comment, which can hold the idempotency key that the reservation waits for.
 const lockPull = `
 SELECT FROM margit_collaboration.pull_requests
 WHERE repository_id = $1 AND id = $2
@@ -245,10 +261,12 @@ INSERT INTO margit_collaboration.idempotency_keys
 SELECT repository_id, operation_id, actor_account_id, $17::text, $18::bytea FROM inserted
 ON CONFLICT (repository_id, account_id, idempotency_key) DO NOTHING`
 
-const selectMerge = `
+const mergeColumns = `
 SELECT m.org, m.repo, m.deadline, m.state,
 	m.repository_id, m.operation_id, m.request_digest, m.marker, m.forge_client_id, m.pull_request_id, m.version_id,
-	m.source_ref, m.target_ref, m.source_oid, m.target_oid, m.merge_base_oid, m.actor_account_id, m.actor_subject
+	m.source_ref, m.target_ref, m.source_oid, m.target_oid, m.merge_base_oid, m.actor_account_id, m.actor_subject`
+
+const selectMerge = mergeColumns + `
 FROM margit_collaboration.idempotency_keys k
 JOIN margit_collaboration.merge_operations m
 	ON m.repository_id = k.repository_id AND m.operation_id = k.merge_operation_id
