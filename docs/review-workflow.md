@@ -604,7 +604,9 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `Merger.MergePage` in `internal/usecases/decide` decides whether the page may have a form ([Spec 9](spec/09-auth.md#810-data-of-the-merge-page)).
       It checks the forge client, the person, the deadline, the request digest, the receipt and every merge rule, and reads the patch.
       `TestMergePage`, `TestMergePageAnyone`, `TestMergePageRefused`, `TestMergePageOtherMerge`, `TestMergePageCanceled`, `TestMergePageOperationReused`, `TestMergePageAdmission`, `TestMergePagePatchNotShown`, `TestMergePageAccess`, `TestMergePageDeadline` and `TestMergePageUnknown` there cover it.
-      No route reads the confirmation or calls `MergePage` yet, and the page and its POST aren't built.
+      `WriteMerge` in `internal/transport/reviewpage` renders the page with its form, or with the reason for a refusal ([Spec 9](spec/09-auth.md#811-the-merge-page)).
+      `TestWriteMerge`, `TestWriteMergeRefused` and `TestWriteMergeFails` there cover it.
+      No route reads the confirmation or calls `MergePage` or `WriteMerge` yet, and the POST isn't built.
       Storage's route that issues a ticket to a forge client is built too, with the credential and the errors of ADR 0110 ([Spec 13](spec/13-storage-api.md#472-merge-tickets)).
       `TestMergeTicketRoute`, `TestMergeTicketDisabled`, `TestMergeTicketPermissions`, `TestMergeTicketDeadline`, `TestMergeTicketRefused`, `TestMergeTicketReviewUnavailable`, `TestMergeTicketLookupFails` and `FuzzMergeTicketBody` in `internal/transport/storageapi` cover it.
       `serve` turns on neither this route nor the one that accepts a ticket.
