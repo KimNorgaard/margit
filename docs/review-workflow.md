@@ -457,7 +457,6 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Left:
         - The test of ADR 0091 with a forge that holds all its secrets, including the reviewer secret, and a visitor's session.
           It expects no approval without a POST from storage's page, for each credential alone and for their combinations.
-        - The changed forge database test of ADR 0086.
     - Built so far: the `ReviewGrant` audit event of [ADR 0109](adr/0109-review-grant-event.md) and its body in the Storage API.
       `TestReviewGrantAudit` in `internal/transport/storageapi` covers it.
       The callback writes it for an approval, and B4 and B6 own the ADR's tests of their sign-ins.
@@ -465,6 +464,14 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestApprovalLink` in `internal/transport/webui`, and `TestParseOrigin`, `TestParseOriginRefused`, `FuzzParseOrigin`, `TestOriginSameHost`, `TestStoragePublicURLFlag`, `TestStoragePublicURLNeedsComparableHost`, `TestStoragePublicURL`, `TestServePullPages` and `TestServeRegistrationForms` in `cmd/margit-forge` cover the link, the flag and that it doesn't change where the forge sends requests.
     - Built so far: `TestBrowserOpenedPullApproval` in `cmd/margit-store` covers the whole flow on PostgreSQL, from the open form and the forge's link through storage's sign-in and page to the entry in the log.
       It uses one pod of each server, and storage has an object store in memory.
+    - Built so far: `TestChangedForgeDatabaseApproval` there is the changed forge database test of ADR 0086, also on PostgreSQL.
+      It changes each ref, each tip and the merge base of a registered version in the forge's database, and then gets all three diffs from the Forge API's handler, which are the comparison, the patch and the patch of one file.
+      The forge refuses the comparison if the target tip or the merge base was changed, and the patch of one file if the source tip or the merge base was.
+      Every other diff names the changed values in its headers, the plain patch in all five cases, and the Storage API refuses an approval that repeats them.
+      With the registered values back, an approval from the headers of each diff is accepted.
+      Storage's page never reads the forge's values, so the link on the forge's page, which shows the diff through `ReadReview`, still leads to an approval of the registered version, as ADR 0091 decides.
+      The test wires both forge handlers itself, because it can't import `cmd/margit-forge`.
+      `TestDecisionBody` in `internal/transport/storageapi` and `TestApproveRefused` in `internal/usecases/decide` cover requests that omit a value.
     - Left: the rest of the test list of ADR 0091 has not been checked against the tests above.
     - Done when the tests of ADR 0091 pass, including a forge that holds all its secrets and still can't approve.
       The changed forge database test of ADR 0086 passes too.

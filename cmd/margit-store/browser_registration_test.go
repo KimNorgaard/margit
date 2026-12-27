@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -17,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -129,6 +133,17 @@ func registeringForge(t *testing.T, p *registerPod, db *sql.DB, csrfKey [32]byte
 			RepositoryID: pr.RepositoryID, VersionID: v.ID, Registered: pr.Registered,
 			SourceOID: v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID, Outdated: got.Outdated,
 		}, got.Next, nil
+	}
+
+	auth.ReadChanges = func(ctx context.Context, c *client.Client, r webui.DiffRequest) (*webui.Comparison, error) {
+		return pulls.ReadChanges(ctx, db, c, pulls.DiffRequest(r))
+	}
+	auth.ReadFilePatch = func(ctx context.Context, c *client.Client, r webui.DiffRequest) ([]byte, error) {
+		return pulls.ReadFilePatch(ctx, db, c, pulls.DiffRequest(r))
+	}
+	auth.ReadReview = func(ctx context.Context, c *client.Client, r webui.DiffRequest) (webui.Review, error) {
+		got, err := pulls.ReadReview(ctx, db, c, pulls.DiffRequest(r))
+		return webui.Review(got), err
 	}
 
 	// Without it, there are no forms and a sign-in asks for no write access.
@@ -483,4 +498,250 @@ func TestBrowserOpenedPullApproval(t *testing.T) {
 	if !proto.Equal(e.GetApprove(), want) || e.GetActor() != subject || e.GetActorAccountId() != alice || alice == dave {
 		t.Errorf("entry %v, want alice's %v", e, want)
 	}
+}
+
+// diffKind is one of the diffs of the Forge API.
+type diffKind struct{ name, path, accept string }
+
+// Someone changes a ref, a commit or the merge base of a version in the forge's database
+// after storage has registered it. The forge then refuses a diff that doesn't match the
+// record, or shows it and names the changed values, which storage refuses to approve.
+// Storage's own page never reads those values, so whoever follows the forge's link sees
+// and approves the registered version.
+// See docs/adr/0086-approval-attestations.md and docs/adr/0091-browser-approval.md.
+func TestChangedForgeDatabaseApproval(t *testing.T) {
+	const operationID = "01ARYZ6S41TSV4RRFFQ69G5FA7"
+	db := newForgeDatabase(t)
+	h := newReviewHost(t, "alice")
+
+	// The copies are at the registered commits, so only the registration tells them apart.
+	for name, oid := range map[string]string{"refs/heads/dev-copy": h.dev, "refs/heads/main-copy": h.main} {
+		if _, err := h.moveTag(name, "", oid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pr := h.openRegistered(db)
+	registered := pr.Version
+	pull := "/acme/app/pulls/" + pr.ID
+
+	// alice's first sign-in gives her an account.
+	h.idp.subject = func(string) string { return "alice" }
+	forge, _ := registeringForge(t, h.registerPod, db, [32]byte{2})
+	session := signIn(t, forge, forge)
+	subject := authn.HumanSubject(h.idp.URL, "alice")
+	tok, _ := accountToken(t, subject, time.Now(), "acme/app:write")
+
+	// record overwrites the values in the database.
+	record := func(v pulls.Version) {
+		t.Helper()
+		res, err := db.ExecContext(t.Context(), `
+UPDATE margit_collaboration.pull_request_versions
+SET source_ref = $1, target_ref = $2, source_oid = $3, target_oid = $4, merge_base_oid = $5
+WHERE repository_id = $6 AND pull_request_id = $7 AND id = $8`,
+			[]byte(v.SourceRef), []byte(v.TargetRef), v.SourceOID, v.TargetOID, v.MergeBaseOID, h.repo, pr.ID, v.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("changed %d versions, %v, want 1", n, err)
+		}
+	}
+
+	// A diff needs neither credential of the forge.
+	api := pulls.NewHandler(db, client.New(h.srv.URL, nil, h.srv.Client()), "", "", [32]byte{2}, slog.New(slog.DiscardHandler))
+
+	// diff gets a diff of the version from the Forge API as alice, and checks that a
+	// success names the values of v and that an error names none. It returns the header as
+	// alice gets it, and the body.
+	diff := func(name string, d diffKind, v pulls.Version, status int) (http.Header, string) {
+		t.Helper()
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, pulls.PathPrefix+"repos/acme/app/pulls/"+pr.ID+"/versions/"+v.ID+d.path, nil)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		r.Header.Set("Accept", d.accept)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s: %s: status %d, want %d\n%s", name, d.name, w.Code, status, w.Body)
+		}
+
+		// w.Header() also has what the handler changed after it sent the status.
+		resp := w.Result()
+		_ = resp.Body.Close()
+		for header, want := range map[string]string{
+			"Margit-Source-Ref-Raw": base64.StdEncoding.EncodeToString([]byte(v.SourceRef)),
+			"Margit-Target-Ref-Raw": base64.StdEncoding.EncodeToString([]byte(v.TargetRef)),
+			"Margit-Source-Oid":     v.SourceOID, "Margit-Target-Oid": v.TargetOID, "Margit-Merge-Base": v.MergeBaseOID,
+		} {
+			var one []string
+			if status == http.StatusOK {
+				one = []string{want}
+			}
+			if got := resp.Header.Values(header); !slices.Equal(got, one) {
+				t.Errorf("%s: %s: %s %q, want %q", name, d.name, header, got, one)
+			}
+		}
+		return resp.Header, w.Body.String()
+	}
+
+	// approve sends the comparison that the header of a diff names to the Storage API,
+	// as alice.
+	approve := func(shown http.Header) reply {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{
+			"repository_id": h.repo, "marker": sessionMarker, "operation_id": operationID,
+			"source_ref_raw": shown.Get("Margit-Source-Ref-Raw"), "target_ref_raw": shown.Get("Margit-Target-Ref-Raw"),
+			"source_oid": shown.Get("Margit-Source-Oid"), "target_oid": shown.Get("Margit-Target-Oid"),
+			"merge_base": shown.Get("Margit-Merge-Base"), "latest_withdrawal_seq": 0,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+			h.srv.URL+"/-/api/v1/repos/acme/app/review/pull-requests/"+pr.ID+"/versions/"+registered.ID+"/approvals", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		return send(t, h.srv, req)
+	}
+
+	// link returns the path of the forge's link to approve, or "" if its page has none.
+	// The page has to show the diff, or say that it can't.
+	link := func(name string, shown bool) string {
+		t.Helper()
+		page := browse(t, forge, pull, nil, session)
+		if page.Code != http.StatusOK {
+			t.Fatalf("pull request: status %d, want 200\n%s", page.Code, page.Body)
+		}
+		if strings.Contains(page.Body.String(), "The diff can&#39;t be read right now.") == shown {
+			t.Errorf("%s: want a page with the diff: %t\n%s", name, shown, page.Body)
+		}
+		m := approveLink.FindStringSubmatch(page.Body.String())
+		if m == nil {
+			return ""
+		}
+		target, ok := strings.CutPrefix(html.UnescapeString(m[1]), storageOrigin)
+		if !ok {
+			t.Fatalf("link to %s, want %s", m[1], storageOrigin)
+		}
+		return target
+	}
+
+	// follow opens storage's page through the link and checks that its form has the
+	// registered values.
+	follow := func(name, target string) (*http.Cookie, url.Values) {
+		t.Helper()
+		callback := h.followApproval(h.srv.URL+target, h.srv)
+		c, _ := h.confirmed(callback)
+		page := h.get(h.srv.URL+callback.location, c)
+		form := approvalFields(page)
+		for field, want := range map[string]string{
+			"pull_request_id": pr.ID, "version_id": registered.ID,
+			"source_ref_raw": base64.StdEncoding.EncodeToString([]byte(registered.SourceRef)),
+			"target_ref_raw": base64.StdEncoding.EncodeToString([]byte(registered.TargetRef)),
+			"source_oid":     h.dev, "target_oid": h.main, "merge_base": h.main,
+		} {
+			if got := form.Get(field); page.status != http.StatusOK || got != want {
+				t.Errorf("%s: page %d with %s %q, want the registered %q", name, page.status, field, got, want)
+			}
+		}
+		return c, form
+	}
+
+	// wantApprovals checks that the log has n approvals, all of the registered version.
+	wantApprovals := func(name string, n int) {
+		t.Helper()
+		got := h.approvals()
+		if len(got) != n {
+			t.Fatalf("%s: approvals %v, want %d", name, got, n)
+		}
+		for _, e := range got {
+			a := e.GetApprove()
+			v := pulls.Version{
+				ID: a.GetVersionId(), Author: registered.Author, CreatedAt: registered.CreatedAt,
+				SourceRef: string(a.GetSourceRef()), TargetRef: string(a.GetTargetRef()),
+				SourceOID: a.GetSourceOid(), TargetOID: a.GetTargetOid(), MergeBaseOID: a.GetMergeBase(),
+			}
+			if a.GetPullRequestId() != pr.ID || v != registered || e.GetActor() != subject {
+				t.Errorf("%s: approval %v, want alice's of %+v", name, a, registered)
+			}
+		}
+	}
+
+	kinds := []diffKind{
+		{"comparison", "/diff", "application/json"},
+		{"patch", "/diff", "text/plain"},
+		{"file patch", "/diff/file?path=hello.txt", ""},
+	}
+	const ok, refused, unavailable = http.StatusOK, http.StatusUnprocessableEntity, http.StatusServiceUnavailable
+	before := h.read().Version
+	for _, tc := range []struct {
+		name   string
+		change func(*pulls.Version)
+
+		// statuses are those of the diffs, in the order of kinds. The comparison is
+		// refused if its merge base isn't the recorded one. The patch doesn't depend on
+		// the target commit, and one from a changed merge base matches the record.
+		statuses [3]int
+
+		// linked is false where the forge takes the version for outdated.
+		linked bool
+	}{
+		{"source ref", func(v *pulls.Version) { v.SourceRef = "refs/heads/dev-copy" }, [3]int{ok, ok, ok}, true},
+		{"target ref", func(v *pulls.Version) { v.TargetRef = "refs/heads/main-copy" }, [3]int{ok, ok, ok}, true},
+		{"source commit", func(v *pulls.Version) { v.SourceOID = h.main }, [3]int{ok, ok, refused}, false},
+		{"target commit", func(v *pulls.Version) { v.TargetOID = h.dev }, [3]int{unavailable, ok, ok}, false},
+		{"merge base", func(v *pulls.Version) { v.MergeBaseOID = h.dev }, [3]int{unavailable, ok, refused}, true},
+	} {
+		changed := registered
+		tc.change(&changed)
+		record(changed)
+		for i, d := range kinds {
+			header, _ := diff(tc.name, d, changed, tc.statuses[i])
+			if tc.statuses[i] != http.StatusOK {
+				continue
+			}
+			if r := approve(header); r.status != http.StatusConflict || !strings.Contains(r.body, `"decision_refused"`) {
+				t.Errorf("%s: approval from the %s: %d %s, want 409 decision_refused", tc.name, d.name, r.status, r.body)
+			}
+		}
+		target := link(tc.name, tc.statuses[0] == http.StatusOK)
+		if (target != "") != tc.linked {
+			t.Errorf("%s: link %q, want one: %t", tc.name, target, tc.linked)
+		}
+		if target != "" {
+			follow(tc.name, target)
+		}
+		wantApprovals(tc.name, 0)
+	}
+	if h.read().Version != before {
+		t.Error("the refused approvals or the pages changed the manifest")
+	}
+
+	// The form on storage's page approves the registered version, whatever the forge has.
+	changed := registered
+	changed.SourceRef, changed.TargetRef, changed.MergeBaseOID = "refs/heads/dev-copy", "refs/heads/main-copy", h.dev
+	record(changed)
+	c, form := follow("all three", link("all three", false))
+	if r := h.submit(h.srv, c, form); r.status != http.StatusOK {
+		t.Fatalf("form on storage's page: %d\n%s", r.status, r.body)
+	}
+	wantApprovals("form on storage's page", 1)
+
+	// With the registered values back, the same request is accepted from a diff, so
+	// nothing but the changed value refused it.
+	record(registered)
+	for _, d := range kinds {
+		header, body := diff("registered values", d, registered, http.StatusOK)
+		if !strings.Contains(body, "hello") {
+			t.Errorf("registered values: the %s lacks the change\n%s", d.name, body)
+		}
+		if r := approve(header); r.status != http.StatusOK {
+			t.Errorf("registered values: approval from the %s: %d %s, want 200", d.name, r.status, r.body)
+		}
+	}
+
+	// The requests are the same, so the second and third get the receipt of the first.
+	wantApprovals("registered values", 2)
 }
