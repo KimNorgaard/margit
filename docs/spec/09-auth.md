@@ -1417,6 +1417,10 @@ It then checks access (Section 8.5), collects the data (Section 8.6) and replies
   It ignores an `Authorization` header, a session and a login cookie, because none of them shows that the person signed in for this version.
 - A pod MUST take a read slot for the Git commands of the page ([Spec 8, Git over HTTP](08-git-http.md), section 8.3), and MUST wait no longer than 30 seconds for each slot.
   The slots are the ones that fetches use, so the page can't start more Git processes than the pod allows.
+- A pod MUST give the same 403 page on this route for every refusal by the account check, and MUST NOT say which one it was.
+  A person who signed in for the first time can get it by mistake, because the pod's copy of the account directory can be up to 10 seconds old and lack their new account (Section 6.4).
+  The page therefore suggests that a person who has signed in for the first time waits 10 seconds and reloads.
+  The refusal leaves the confirmation cookie in place, so the reload needs no new sign-in while the confirmation is valid.
 - An error page MUST NOT name the person, the repository or the version, or tell apart the cases for which Section 8.5 requires the same answer.
 
 An error page has the headers of the callback's pages (Section 7.4), and the redirect to the IdP adds `Referrer-Policy: no-referrer` to `Cache-Control: no-store`.
@@ -1668,7 +1672,7 @@ Every error page there has the callback's security headers.
 | `GET /-/review/approve` with an account pin mismatch or cookie sealing failure | 500 | HTML error page |
 | `GET /-/review/approve` normal redirect | 302 | `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `Set-Cookie` for `__Host-margit-login`, `Location` at IdP `authorization_endpoint` |
 | `GET /-/review/confirm` with a query string, or with a confirmation that is missing, repeated, invalid, expired or revoked | 400 | HTML error page that asks the person to open the link again |
-| `GET /-/review/confirm` with no account, one that doesn't accept the sign-in, or another account at the second access check | 403 | HTML error page |
+| `GET /-/review/confirm` with no account, one that doesn't accept the sign-in, or another account at the second access check | 403 | HTML error page, the same for all three, that suggests a reload after 10 seconds to a person who signed in for the first time |
 | `GET /-/review/confirm` without access to the repository, or with no such repository | 404 | HTML error page, the same for both |
 | `GET /-/review/confirm` for a version that isn't registered | 404 | HTML error page that says so, only after the access check has passed |
 | `GET /-/review/confirm` where review is off or has ended | 409 | HTML error page |

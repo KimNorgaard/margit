@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -465,6 +466,50 @@ func TestConfirmNoAccessSame(t *testing.T) {
 		return strings.Join(a, "\n") == strings.Join(b, "\n")
 	}) {
 		t.Errorf("%d %v %s\nand %d %v %s", missing.Code, missing.Header(), missing.Body, denied.Code, denied.Header(), denied.Body)
+	}
+}
+
+// Every refusal by the account gets the same answer, which suggests a reload. The cookie
+// stays valid, so the reload shows the page once the pod knows the new account.
+func TestConfirmAccountRefusedSame(t *testing.T) {
+	type account struct {
+		id     string
+		active bool
+	}
+	p := newPod(t)
+	v := p.confirmation(0, nil)
+
+	// current is what the directory says about bob, and a request that reads the manifest
+	// for the page changes it to next.
+	var current, next account
+	p.cfg.Access.Accepts = func(context.Context, string, time.Time) (string, bool, error) {
+		return current.id, current.active, nil
+	}
+	p.cfg.Decider.Guard = wal.NewGuard(&hookStore{Store: p.s, get: func() error {
+		current = next
+		return nil
+	}}, signingtest.Verifier(t, fake.New(time.Now)))
+	send := func(before, after account) *httptest.ResponseRecorder {
+		current, next = before, after
+		return p.send("/-/review/confirm", cookie+"="+v)
+	}
+
+	unknown, bob := account{"", true}, account{accountID, true}
+	suspended, other := account{"", false}, account{otherID, true}
+	first := send(unknown, unknown)
+	refused(t, first, http.StatusForbidden, "wait 10 seconds and reload this page")
+	for name, tc := range map[string]struct{ before, after account }{
+		"suspended":              {suspended, suspended},
+		"suspended after access": {bob, suspended},
+		"other account":          {bob, other},
+	} {
+		w := send(tc.before, tc.after)
+		if w.Code != first.Code || w.Body.String() != first.Body.String() || !maps.EqualFunc(w.Header(), first.Header(), slices.Equal) {
+			t.Errorf("%s: %d %v %s\nand %d %v %s", name, w.Code, w.Header(), w.Body, first.Code, first.Header(), first.Body)
+		}
+	}
+	if w := send(bob, bob); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<form") {
+		t.Errorf("status %d after the reload, want the page\n%s", w.Code, w.Body)
 	}
 }
 
