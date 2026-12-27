@@ -69,6 +69,7 @@ type fakeStorage struct {
 	writers  map[string]bool           // by token
 	repos    map[string]string         // IDs by name
 	branches map[string]string         // OIDs by full ref
+	base     string                    // the merge base in every comparison of branches
 
 	// answers replace the answer to a step: caller, repo, active, refs, compare or
 	// file.
@@ -107,6 +108,7 @@ func newStorage(t *testing.T) (*fakeStorage, *client.Client) {
 		writers:  map[string]bool{"mgt_alice": true, "mgt_alice-cli": true, "mgt_unbound": true, "mgt_ci": true, "mgt_robot": true},
 		repos:    map[string]string{"app": repo, "other": otherRepo},
 		branches: map[string]string{"refs/heads/topic": strings.Repeat("1", 40), "refs/heads/main": strings.Repeat("2", 40)},
+		base:     strings.Repeat("3", 40),
 		answers:  map[string]http.HandlerFunc{},
 		calls:    map[string]int{},
 	}
@@ -207,7 +209,7 @@ func (f *fakeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cmp := map[string]any{
-			"base_oid": base, "head_oid": head, "merge_base": strings.Repeat("3", 40),
+			"base_oid": base, "head_oid": head, "merge_base": f.base,
 			"ahead_by": 1, "behind_by": 1, "commits": []any{map[string]any{"oid": head}}, "files": []any{}, "truncated": false,
 		}
 		if q.Has("review") {
@@ -391,7 +393,8 @@ func TestHandlerOpenAndGet(t *testing.T) {
 
 	// The recorded version stays when a branch moves. Read access is enough.
 	a.branches["refs/heads/topic"] = strings.Repeat("4", 40)
-	version["outdated"] = true
+	version["outdated"], version["source_moved"], version["target_moved"], version["fast_forward"] = true, true, nil, "rebase_needed"
+	version["fast_forward_reason"] = nil
 	for _, tok := range []string{"mgt_bob", "mgt_ci"} {
 		if got := a.want(a.request(tok, pullsPath+"/"+id, ""), http.StatusOK); !reflect.DeepEqual(got, want) {
 			t.Errorf("GET as %s: got %v, want %v", tok, got, want)
@@ -454,8 +457,8 @@ func TestHandlerOutdated(t *testing.T) {
 		outdated bool
 	}{
 		"current":        {func() {}, 0, http.StatusOK, false},
-		"source moved":   {func() { a.branches[topic] = moved }, 0, http.StatusOK, true},
-		"target moved":   {func() { a.branches[main] = moved }, 0, http.StatusOK, true},
+		"source moved":   {func() { a.branches[topic] = moved }, 1, http.StatusOK, true},
+		"target moved":   {func() { a.branches[main] = moved }, 1, http.StatusOK, true},
 		"source deleted": {func() { delete(a.branches, topic) }, 0, http.StatusOK, true},
 		"target deleted": {func() { delete(a.branches, main) }, 0, http.StatusOK, true},
 		"both deleted":   {func() { clear(a.branches) }, 0, http.StatusOK, true},
@@ -468,7 +471,7 @@ func TestHandlerOutdated(t *testing.T) {
 
 		// The first page has main and not topic.
 		"many, current":        {func() { a.addBranches("n") }, 1, http.StatusOK, false},
-		"many, target moved":   {func() { a.addBranches("n"); a.branches[main] = moved }, 0, http.StatusOK, true},
+		"many, target moved":   {func() { a.addBranches("n"); a.branches[main] = moved }, 1, http.StatusOK, true},
 		"many, source moved":   {func() { a.addBranches("n"); a.branches[topic] = moved }, 1, http.StatusOK, true},
 		"many, source deleted": {func() { a.addBranches("n"); a.addBranches("o"); delete(a.branches, topic) }, 1, http.StatusOK, true},
 
@@ -489,6 +492,7 @@ func TestHandlerOutdated(t *testing.T) {
 		"far, busy":      {func() { a.addBranches("a"); a.answers["compare"] = refuse(http.StatusTooManyRequests, "") }, 1, http.StatusTooManyRequests, false},
 		"far, fails":     {func() { a.addBranches("a"); a.answers["compare"] = refuse(http.StatusInternalServerError, "") }, 1, http.StatusServiceUnavailable, false},
 		"far, no OIDs":   {func() { a.addBranches("a"); a.branches[main] = "x" }, 1, http.StatusServiceUnavailable, false},
+		"far, zero OID":  {func() { a.addBranches("a"); a.branches[main] = strings.Repeat("0", 40) }, 1, http.StatusServiceUnavailable, false},
 
 		// A failed or malformed list isn't retried as a comparison.
 		"list unauthorized":   {func() { a.answers["refs"] = refuse(http.StatusUnauthorized, "") }, 0, http.StatusUnauthorized, false},

@@ -266,15 +266,70 @@ Storage lets a branch point only at a commit ([Spec 8, Git over HTTP](08-git-htt
 
 In the last case the server compares the two branches as in section 6.1 and uses only the tips in that answer.
 A comparison that is too large for the server then means `outdated`, because the one of the recorded commits fit.
-When the page has the answer, the size of the comparison doesn't matter.
+When the page has the answer, the size of the comparison doesn't matter for `outdated`.
 
 - A server MUST set `outdated` to true when either branch points at another commit or is gone, or when the branches have no common ancestor anymore, because a reader would otherwise take an old comparison for the current one.
 - A server MUST NOT answer from tips that it read in two requests, because a branch can move between them and the two tips may never have existed together.
 - A server MUST answer 503 when the list of branches is malformed, because a branch that is missing from it by mistake would look deleted.
 
-Only the response to a GET of one pull request has `outdated`.
-A list leaves it out (section 6.4).
-The response to a POST leaves it out too.
+`outdated` doesn't say which branch has moved, or whether the target can still move to the source without a merge commit.
+Four more fields of the version do ([ADR 0112](../adr/0112-automatic-pull-request-versions.md)).
+
+`source_moved` and `target_moved` are true when the branch points at another commit than the recorded one or is gone, and null when the server doesn't know.
+They are never false.
+A branch can move away and back to the same commit, and storage then refuses the version although its tips are the recorded ones ([ADR 0086](../adr/0086-approval-attestations.md)).
+The tips can't show this, so a branch at its recorded commit has null.
+
+`fast_forward` compares the two current tips, and not the recorded ones.
+
+| Current tips | `fast_forward` |
+| --- | --- |
+| The source is ahead of the target, so the target is their merge base | `possible` |
+| Each branch has commits that the other lacks | `rebase_needed` |
+| The target contains the source, or both are the same commit | `integrated` |
+| A branch is gone, the branches have no common ancestor, or the comparison failed or was too large | null |
+
+`integrated` doesn't mean that the pull request was merged.
+A push can have put the same commits on the target, so `state` stays `open` until a receipt shows a merge (section 6.3).
+`possible` doesn't promise a merge either, because it says nothing about reviews, checks or the rules of the target branch.
+
+`fast_forward_reason` says why `fast_forward` is null, and is null itself when `fast_forward` has a value.
+
+| `fast_forward_reason` | Meaning |
+| --- | --- |
+| `branch_gone` | The page of branches shows that at least one branch is gone |
+| `not_comparable` | Storage answered the comparison with 404, because a branch is gone or the branches have no common ancestor |
+| `comparison_too_large` | The comparison is too large for the server |
+| `comparison_failed` | Storage gave no valid answer in time, or too little time was left to ask |
+
+Storage answers 404 in both cases of `not_comparable`, so the server can't tell them apart.
+Only `comparison_failed` can change while both branches stay as they are, so it is the only one for which the same request is worth sending again at once.
+The others can change after a push, or after another pull request is merged, because a merge moves its target branch without a push (section 6.23).
+If two branches have no common ancestor and such a merge gives the target a commit that contains both histories, `not_comparable` becomes `integrated`.
+A later version can add values, and a client that gets an unknown one knows only that `fast_forward` is null.
+
+The merge base follows from the two tips.
+When the page shows both branches at the recorded commits, the server therefore uses the recorded merge base and makes no comparison.
+When the page shows that a branch is gone, there is nothing to compare.
+In every other case the server compares the branches as in section 6.1.
+If the comparison succeeds, all the fields come from it, and `outdated` can then be false although the page said otherwise, because a branch moved back in between.
+If it gives no answer, `fast_forward` is null, `fast_forward_reason` says what became of the comparison, and the other three come from the page.
+If the page had no answer either, a 404 or a comparison that is too large means `outdated` with that reason and the other three null, and any other failure is an error (section 7).
+
+margit gives a comparison at most 20 seconds when the page already has an answer, and keeps the last 10 of the request's 90 seconds for the access check that follows (section 4).
+If less is left, it makes no comparison.
+
+- A server MUST NOT send false for `source_moved` or `target_moved`, because equal tips don't show that a branch never moved.
+- A server MUST send null for `source_moved`, `target_moved` or `fast_forward` when it doesn't know the value, and MUST NOT leave the field out, because a client could otherwise not tell an unknown value from a server that predates the field.
+- A server MUST take `outdated`, `source_moved`, `target_moved` and `fast_forward` in one response from the same answer of storage, because together they could otherwise describe branches that never existed at the same time.
+- A server MUST NOT refuse the request because the comparison fails when the page of branches has already shown that the version is outdated, because the rest of the answer doesn't depend on it.
+- A server MUST send one of the values above for `fast_forward_reason` when `fast_forward` is null, and null when it isn't, because a client could otherwise not tell a deleted branch from a comparison that failed.
+- A server MUST NOT put text or a status from storage in `fast_forward_reason`, because that text can name things that the answer doesn't show.
+- A server MUST treat a comparison in which a tip or the merge base is missing, malformed or all zeros as failed, because it would otherwise classify branches from a damaged answer.
+
+Only the response to a GET of one pull request has these five fields.
+A list leaves them out (section 6.4).
+The response to a POST leaves them out too.
 A retry repeats the first body except for the fields that section 5 names, and says nothing about what happened to the branches since.
 
 ### 6.3. The pull request body
@@ -300,7 +355,11 @@ This is the response to a GET of one pull request.
     "target_oid": "2222222222222222222222222222222222222222",
     "merge_base_oid": "3333333333333333333333333333333333333333",
     "created_at": "2026-12-23T12:00:00.123456Z",
-    "outdated": false
+    "outdated": true,
+    "source_moved": true,
+    "target_moved": null,
+    "fast_forward": "possible",
+    "fast_forward_reason": null
   }
 }
 ```
@@ -360,7 +419,7 @@ Storage decides about each approval itself, and never asks the forge.
 
 ### 6.4. Listing
 
-The list holds pull requests in every state, each as in section 6.3 with its current version, but without `outdated` and `description`.
+The list holds pull requests in every state, each as in section 6.3 with its current version, but without `description` and the five fields of section 6.2 about its branches.
 The body has one field, `pull_requests`, which is an empty list when there are none.
 
 The commits in the list are the recorded ones, and the branches can have left them.
@@ -509,7 +568,7 @@ A missing field and a string that isn't a ULID are 422.
 As in section 6.6, `null` counts as a missing field, and any other value that isn't a string is 400.
 The client names the version so that a close decided on an old page doesn't end a pull request that has changed since.
 
-The response is the pull request as in section 6.3, with `state` set to `closed` and without `outdated`.
+The response is the pull request as in section 6.3, with `state` set to `closed` and without the five fields of section 6.2 about its branches.
 A pull request that is already closed is 409 for every request but a retry of the one that closed it.
 So is one that is merged or has a pending merge, because a merge and a close can't both take effect.
 If the merge is cancelled, the pull request is open again, and the same request with the same key can succeed.
@@ -537,7 +596,7 @@ The server compares the two branches of that version as in section 6.1.
 A missing branch and branches without a common ancestor are 422, and the current version stays.
 The branches need not have moved, so a new version can record the same commits as the one before.
 
-The response is the pull request as in section 6.3 with the new version, and without `outdated`.
+The response is the pull request as in section 6.3 with the new version, and without the five fields of section 6.2 about its branches.
 A pull request that is closed or merged, or that has a pending merge or another current version, is 409, with the messages of section 6.7.
 The server answers so without a comparison if it is true before one.
 
@@ -576,7 +635,7 @@ It works in every state of the pull request.
 }
 ```
 
-Each version is as in section 6.3, without `outdated`, because the server compares no branches for a list.
+Each version is as in section 6.3, without the five fields of section 6.2 about its branches, because the server compares no branches for a list.
 The list has only published versions, so a registration that is pending or was refused isn't in it (section 5.2).
 It doesn't say who made a version, because section 6.3 keeps account IDs and subjects out of every response.
 
@@ -1062,7 +1121,7 @@ A missing field, a `null` description and a value that breaks these rules are 42
 A value of another JSON type is 400, and so is a `null` revision.
 The client names the revision so that two edits at once don't replace each other unseen.
 
-The response is the pull request as in section 6.3, without `outdated`.
+The response is the pull request as in section 6.3, without the five fields of section 6.2 about its branches.
 When several of these answers apply, the first one counts.
 
 | Case | Answer |
@@ -1256,7 +1315,7 @@ After a restore storage refuses to cancel, so a merge without a receipt stays pe
 
 | Outcome | Answer | The same request again |
 | --- | --- | --- |
-| The merge is committed | 200 and the pull request of section 6.3, with `state` set to `merged` and without `outdated` | Gets the same answer |
+| The merge is committed | 200 and the pull request of section 6.3, with `state` set to `merged` and without the five fields of section 6.2 about its branches | Gets the same answer |
 | Storage refused the merge or gave no receipt, or the forge couldn't record the outcome | 503 | Gets 503 until the merge has ended, and then 200 or 409 |
 | The merge was cancelled | 409 | Gets 409. Only a new key starts another merge |
 | The pull request is closed or merged, or has another current version | 409 | Gets 409 |
@@ -1402,4 +1461,5 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - [ADR 0102](../adr/0102-registration-manifest-cap.md).
 - [ADR 0105](../adr/0105-pull-request-description.md).
 - [ADR 0107](../adr/0107-merge-manifest-cap.md).
+- [ADR 0112](../adr/0112-automatic-pull-request-versions.md).
 - [ADR 0113](../adr/0113-browser-merge-handoff.md).
