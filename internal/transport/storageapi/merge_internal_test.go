@@ -85,6 +85,41 @@ func (noForge) Authenticate(http.Header, string) (string, error) {
 	return "", authn.ErrUnauthenticated
 }
 
+// bindingDigest is computed from the JSON values and not with fromBinding, so a value
+// that fromBinding puts in the wrong field fails the digest check.
+func bindingDigest(b *storageapiv1.MergeBinding) string {
+	return hex.EncodeToString(reviewdigest.Merge(&margitv1.MergeBinding{
+		OperationId: b.OperationId, Marker: b.Marker, ForgeClientId: b.ForgeClientId, RepoId: b.RepositoryId,
+		PullRequestId: b.PullRequestId, VersionId: b.VersionId, SourceRef: b.SourceRefRaw, TargetRef: b.TargetRefRaw,
+		SourceOid: b.SourceOid, TargetOid: b.TargetOid, MergeBase: b.MergeBase,
+		ActorAccountId: b.ActorAccountId, ActorSubject: b.ActorSubject,
+	}))
+}
+
+var (
+	ulidForm   = regexp.MustCompile(`\A[0-7][0-9A-HJKMNP-TV-Z]{25}\z`)
+	clientForm = regexp.MustCompile(`\A[a-z0-9-]{1,64}\z`)
+	digestForm = regexp.MustCompile(`\A[0-9a-f]{96}\z`)
+	oidForm    = regexp.MustCompile(`\A[0-9a-f]{40}\z`)
+)
+
+// bindingFormed reports whether every value of b has its form.
+func bindingFormed(b *storageapiv1.MergeBinding) bool {
+	isULID := ulidForm.MatchString
+	isCommit := func(s string) bool { return oidForm.MatchString(s) && s != strings.Repeat("0", 40) }
+
+	// A push can create refs/heads/-x, so CheckBranch is too strict here.
+	isBranch := func(ref []byte) bool {
+		return len(ref) <= 1000 && bytes.HasPrefix(ref, []byte("refs/heads/")) && refname.Valid(ref)
+	}
+	marker, initial := strings.CutPrefix(b.Marker, "initial-")
+	return isULID(b.OperationId) && digestForm.MatchString(b.RequestDigest) && initial && isULID(marker) &&
+		clientForm.MatchString(b.ForgeClientId) && isULID(b.RepositoryId) && isULID(b.PullRequestId) && isULID(b.VersionId) &&
+		isBranch(b.SourceRefRaw) && isBranch(b.TargetRefRaw) && !bytes.Equal(b.SourceRefRaw, b.TargetRefRaw) &&
+		isCommit(b.SourceOid) && isCommit(b.TargetOid) && isCommit(b.MergeBase) &&
+		isULID(b.ActorAccountId) && len(b.ActorSubject) <= 293 && authn.IsHuman(b.ActorSubject)
+}
+
 // FuzzMergeBody sends a body to both routes. The first check of an attempt refuses
 // the credentials, so a 401 means that the body was accepted, and only a binding whose
 // every value has its form and fits the request may get that far.
@@ -96,16 +131,6 @@ func FuzzMergeBody(f *testing.F) {
 	)
 	person := authn.HumanSubject("https://idp.example.com", "alice")
 
-	// The digest is computed from the JSON values and not with fromBinding, so a value
-	// that fromBinding puts in the wrong field fails the digest check.
-	digest := func(b *storageapiv1.MergeBinding) string {
-		return hex.EncodeToString(reviewdigest.Merge(&margitv1.MergeBinding{
-			OperationId: b.OperationId, Marker: b.Marker, ForgeClientId: b.ForgeClientId, RepoId: b.RepositoryId,
-			PullRequestId: b.PullRequestId, VersionId: b.VersionId, SourceRef: b.SourceRefRaw, TargetRef: b.TargetRefRaw,
-			SourceOid: b.SourceOid, TargetOid: b.TargetOid, MergeBase: b.MergeBase,
-			ActorAccountId: b.ActorAccountId, ActorSubject: b.ActorSubject,
-		}))
-	}
 	binding := storageapiv1.MergeBinding{
 		OperationId: repo, Marker: "initial-" + repo, ForgeClientId: "forge", RepositoryId: repo,
 		PullRequestId: repo, VersionId: "01ARYZ6S41TSV4RRFFQ69G5FAW",
@@ -113,7 +138,7 @@ func FuzzMergeBody(f *testing.F) {
 		SourceOid: strings.Repeat("2", 40), TargetOid: oid, MergeBase: strings.Repeat("3", 40),
 		ActorAccountId: repo, ActorSubject: person,
 	}
-	binding.RequestDigest = digest(&binding)
+	binding.RequestDigest = bindingDigest(&binding)
 	b, err := json.Marshal(&binding)
 	if err != nil {
 		f.Fatal(err)
@@ -168,16 +193,6 @@ func FuzzMergeBody(f *testing.F) {
 		refusals: authn.NewRefusalLog(log, time.Now),
 		decider:  decider,
 	}
-	isULID := regexp.MustCompile(`\A[0-7][0-9A-HJKMNP-TV-Z]{25}\z`).MatchString
-	isClient := regexp.MustCompile(`\A[a-z0-9-]{1,64}\z`).MatchString
-	isDigest := regexp.MustCompile(`\A[0-9a-f]{96}\z`).MatchString
-	hexOID := regexp.MustCompile(`\A[0-9a-f]{40}\z`)
-	isCommit := func(s string) bool { return hexOID.MatchString(s) && s != strings.Repeat("0", 40) }
-
-	// A push can create refs/heads/-x, so CheckBranch is too strict here.
-	isBranch := func(ref []byte) bool {
-		return len(ref) <= 1000 && bytes.HasPrefix(ref, []byte("refs/heads/")) && refname.Valid(ref)
-	}
 
 	// With signs set, the body gets the digest of its values. Without that, nearly every
 	// changed value would be refused for the digest alone.
@@ -189,7 +204,7 @@ func FuzzMergeBody(f *testing.F) {
 			if err != nil {
 				return
 			}
-			got.RequestDigest = digest(&got)
+			got.RequestDigest = bindingDigest(&got)
 			if body, err = json.Marshal(&got); err != nil {
 				t.Fatal(err)
 			}
@@ -205,13 +220,8 @@ func FuzzMergeBody(f *testing.F) {
 			canceling.cancelMerge(w, r, &call{route: route{caller: forgeOnly}, forgeClient: "forge", repoID: repo})
 		}
 
-		marker, initial := strings.CutPrefix(got.Marker, "initial-")
-		formed := err == nil && isULID(got.OperationId) && isDigest(got.RequestDigest) && initial && isULID(marker) &&
-			isClient(got.ForgeClientId) && isULID(got.RepositoryId) && isULID(got.PullRequestId) && isULID(got.VersionId) &&
-			isBranch(got.SourceRefRaw) && isBranch(got.TargetRefRaw) && !bytes.Equal(got.SourceRefRaw, got.TargetRefRaw) &&
-			isCommit(got.SourceOid) && isCommit(got.TargetOid) && isCommit(got.MergeBase) &&
-			isULID(got.ActorAccountId) && len(got.ActorSubject) <= 293 && authn.IsHuman(got.ActorSubject)
-		fits := formed && got.RepositoryId == repo && got.ForgeClientId == "forge" && got.RequestDigest == digest(&got) &&
+		formed := err == nil && bindingFormed(&got)
+		fits := formed && got.RepositoryId == repo && got.ForgeClientId == "forge" && got.RequestDigest == bindingDigest(&got) &&
 			(!merges || got.ActorAccountId == repo && got.ActorSubject == person)
 		switch w.Code {
 		case http.StatusUnauthorized:

@@ -88,10 +88,10 @@ func (h *handler) cancelMerge(w http.ResponseWriter, r *http.Request, c *call) {
 func (h *handler) admitForge(w http.ResponseWriter, r *http.Request, c *call) bool {
 	refuse := func(err error) bool {
 		h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
-		if c.route.caller == receiptReader {
-			h.challenge(w, r, `Margit-Forge-Client realm="margit"`)
-		} else {
+		if c.route.caller == forgeOnly {
 			h.unauthorized(w, r)
+		} else {
+			h.challenge(w, r, `Margit-Forge-Client realm="margit"`)
 		}
 		return false
 	}
@@ -117,7 +117,7 @@ func (h *handler) admitForge(w http.ResponseWriter, r *http.Request, c *call) bo
 		return false
 	}
 	c.forgeClient, c.repoID = client, repoID
-	return c.route.caller != receiptReader || h.receiptManifest(w, r, c)
+	return c.route.caller == forgeOnly || h.forgeManifest(w, r, c)
 }
 
 // forgeClient returns the client whose credential is in r, if it may act on the

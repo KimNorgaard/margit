@@ -2393,6 +2393,131 @@
         ]
       }
     },
+    "/-/api/v1/repos/{org}/{repo}/review/merge-tickets": {
+      "post": {
+        "operationId": "issueMergeTicket",
+        "summary": "Get a ticket for a merge that a person confirms in the browser. Needs only the forge's client credential.",
+        "description": "The request must have no Authorization header. The forge has reserved the merge before. The ticket moves no ref and records nothing. Storage doesn't look up the registration or check that the merge is allowed.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MergeTicketRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The ticket. The same request gives a new one until the deadline.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeTicket"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "The request has an Authorization header, or its Margit-Forge-Client header is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Margit-Forge-Client realm=\"margit\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The repository doesn't exist, or the client may not act on it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The path has an invalid name, or the server doesn't know the route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "With the code merge_refused, the repository in the path has another ID than the binding names, or review is unavailable or not under the marker in the binding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "A value has the wrong type or form, or the binding names another forge client, or has a request digest that isn't that of its values, or the deadline has passed or is more than 16 minutes ahead.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "security": [
+          {
+            "forgeClient": []
+          }
+        ]
+      }
+    },
     "/-/api/v1/repos/{org}/{repo}/review/merges": {
       "get": {
         "operationId": "listMerges",
@@ -3630,6 +3755,38 @@
           "merge_base",
           "actor_account_id",
           "actor_subject"
+        ]
+      },
+      "MergeTicketRequest": {
+        "type": "object",
+        "description": "The merge that the forge has reserved.",
+        "additionalProperties": false,
+        "properties": {
+          "binding": {
+            "$ref": "#/components/schemas/MergeBinding"
+          },
+          "deadline": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the merge can no longer be confirmed, at most 16 minutes ahead. RFC 3339. A new ticket for the same merge has the same deadline."
+          }
+        },
+        "required": [
+          "binding",
+          "deadline"
+        ]
+      },
+      "MergeTicket": {
+        "type": "object",
+        "description": "Proof that the forge asked for a merge. A person still has to sign in to storage and confirm it.",
+        "properties": {
+          "ticket": {
+            "type": "string",
+            "description": "Opaque, at most 1024 characters of unpadded base64url."
+          }
+        },
+        "required": [
+          "ticket"
         ]
       },
       "MergeReceipt": {
@@ -5718,7 +5875,7 @@
         }
       },
       "NotImplemented": {
-        "description": "The server has no token issue key, or accounts are not enabled on it.",
+        "description": "The server has no token issue key, or accounts or browser merges are not enabled on it.",
         "content": {
           "application/json": {
             "schema": {

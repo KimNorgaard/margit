@@ -149,6 +149,8 @@ func TestGolden(t *testing.T) {
 	check("error_merge_refused", http.StatusConflict, doMerge.send(settling, merged.binding(2)))
 	check("get_merge", http.StatusOK, getWithForge(settling, merged.receiptsPath(operation(1)), "", mergeCredential))
 	check("list_merges", http.StatusOK, getWithForge(settling, merged.receiptsPath(""), "", mergeCredential))
+	issuing, _ := merged.ticketing(nil)
+	check("merge_ticket", http.StatusOK, askTicket(issuing, ticketRequest(merged.binding(1))))
 	check("error_receipt_not_found", http.StatusNotFound, getWithForge(settling, merged.receiptsPath(operation(2)), "", mergeCredential))
 
 	admin := &administrator{status: suspendedAlice}
@@ -222,6 +224,11 @@ func normalize(v any) any {
 			// It holds the repository ID and a ULID.
 			if _, ok := x.(string); ok && k == "entry_key" {
 				v[k] = "<entry-key>"
+			}
+
+			// It holds the repository ID, under a MAC.
+			if _, ok := x.(string); ok && k == "ticket" {
+				v[k] = "<ticket>"
 			}
 		}
 	case []any:

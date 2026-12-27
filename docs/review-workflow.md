@@ -571,7 +571,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       The forge checks a person's access before it shows them a value from a receipt.
       If storage refuses a merge and its cancellation at the manifest cap, the pull request stays `merging`, also after a restart, until one matching receipt ends the operation (ADR 0107).
 - [ ] **B6. Browser merge.** Tickets, storage's confirmation page and the merge form.
-  [#51], [#53], ADR [0092].
+  [#51], [#53], ADRs [0092] and [0110](adr/0110-merge-ticket-credential.md).
     - Needs B4 and B5.
     - Built so far: the message `MergeTicket`, and the code that seals and opens a ticket under the token keys ([Spec 9](spec/09-auth.md#appendix-b-mergeticket)).
       `TestMergeTicket`, `TestMergeTicketDeadline`, `TestMergeTicketFormat`, `TestMergeTicketFields`, `TestOpenMergeTicketRefused` and `TestMergeTicketNotInterchangeable` in `internal/authn/token` cover them.
@@ -579,7 +579,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestMergeLogin`, `TestMergeLoginDeadline`, `TestMergeLoginLifetime`, `TestMergeLoginFields`, `TestLoginWithMergeTicket`, `TestLoginFormat` and `TestLoginKindsNotInterchangeable` there cover it, and `TestMergeCallbackRefused` in `internal/authn/oidc` checks that the callback refuses it.
       The message `MergeConfirmation`, and the code that seals and opens the value of its cookie, are built too ([Spec 9](spec/09-auth.md#appendix-c-mergeconfirmation)).
       `TestMergeConfirmation`, `TestMergeConfirmationTime`, `TestMergeConfirmationDeadline`, `TestMergeConfirmationFormat`, `TestMergeConfirmationFields`, `TestOpenMergeConfirmationRefused` and `TestMergeConfirmationNotInterchangeable` in `internal/authn/token` cover them.
-      No route uses them yet.
+      No route uses the sign-in or the confirmation yet.
+      Storage's route that issues a ticket to a forge client is built too, with the credential and the errors of ADR 0110 ([Spec 13](spec/13-storage-api.md#472-merge-tickets)).
+      `TestMergeTicketRoute`, `TestMergeTicketDisabled`, `TestMergeTicketPermissions`, `TestMergeTicketDeadline`, `TestMergeTicketRefused`, `TestMergeTicketReviewUnavailable`, `TestMergeTicketLookupFails` and `FuzzMergeTicketBody` in `internal/transport/storageapi` cover it.
+      `serve` doesn't turn it on, and no route accepts a ticket yet.
     - Done when the tests of ADR 0092 pass, and storage refuses to start with `-browser-merge` unless it enforces ref policy on every merge.
 - [ ] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.
   [#721], ADRs [0084], [0097] and [0099].
