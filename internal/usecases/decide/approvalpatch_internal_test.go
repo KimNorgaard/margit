@@ -12,11 +12,15 @@ func TestBinaryFiles(t *testing.T) {
 		"1\t2\ta\x00-\t-\tb\x00":       {{Path: "b"}},
 		"1\t0\t\x00a\x00b\x00":         nil,
 		"-\t-\t\x00a and b\x00c\x00":   {{Path: "c", OldPath: "a and b"}},
-		"-\t-\ttab\tæ\x00":             {{Path: `"tab\tæ"`}},
+		"-\t-\ttab\tæ\x00":             {{Path: `"tab\t\u00e6"`}},
 		"-\t-\ta\u202eb\x00":           {{Path: `"a\u202eb"`}},
-		"-\t-\t\xff\x00-\t-\t�\x00":    {{Path: `"\xff"`}, {Path: "�"}},
+		"-\t-\ta\ufe0f\x00":            {{Path: `"a\ufe0f"`}},
+		"-\t-\tא/1\x00-\t-\t1/א\x00":   {{Path: `"\u05d0/1"`}, {Path: `"1/\u05d0"`}},
+		"-\t-\t\xff\x00-\t-\t�\x00":    {{Path: `"\xff"`}, {Path: `"\ufffd"`}},
 		"-\t-\t\"a\"\x00-\t-\ta\x00":   {{Path: `"\"a\""`}, {Path: "a"}},
 		"-\t-\ta\x00-\t-\t-\t-\tb\x00": {{Path: "a"}, {Path: `"-\t-\tb"`}},
+		"-\t-\ta \x00-\t-\t a\x00":     {{Path: `"a "`}, {Path: `" a"`}},
+		"-\t-\t\x00 \x00a b\x00":       {{Path: "a b", OldPath: `" "`}},
 	} {
 		if got, err := binaryFiles([]byte(in)); err != nil || !slices.Equal(got, want) {
 			t.Errorf("%q: %+v, %v, want %+v", in, got, err, want)

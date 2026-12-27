@@ -795,9 +795,22 @@ No route calls it yet.
 - `gitexec.Capture` stops Git once the patch passes 1 MiB.
   `ErrPatchNotShown` in `Refusal` then means that the page has no patch, as it does for a patch that isn't UTF-8.
 - `ApprovalPatch.Text` has U+FFFD for bidirectional control characters, but keeps others such as CR and NUL.
-  The page has to make those visible, because a browser shows a CR as a line break.
+  `reviewpage` makes those visible, because a browser shows a CR as a line break.
 - Only the page refuses a second approval, or one whose patch it can't show.
   `Decider.Approve` still takes one under a new operation ID, as the API does.
+
+`reviewpage.Write` in `internal/transport/reviewpage` renders that data as the page of [Spec 9](spec/09-auth.md#87-the-approval-page).
+No route calls it yet.
+
+- It takes the opened `ReviewConfirmation` too, for the name of the repository, the operation ID and the form token, and gives an error if the confirmation and the data differ.
+- The page is rendered in memory before anything is sent, so an error leaves the response untouched and the caller answers it.
+- `html/template` escapes every value.
+  The template marks up the escapes of characters, so no repository text passes through a raw HTML type.
+- Refs and the subject are shown in ASCII, and `decide` quotes the paths of binary files in ASCII, also one with a space at either end.
+  The patch keeps letters of every script.
+  Tabs, spaces at the end of a line and characters that a browser hides are escaped on the page, and `ApprovalPatch.Text` keeps them.
+- Each line of the patch is an element that the style sheet numbers, so the rest of a wrapped line has no number.
+- The style sheet is part of the page, and the security policy names its hash.
 
 `internal/authn/oidc` completes the sign-in for an approval in the callback of the ordinary login, and shares its checks up to admission ([Spec 9](spec/09-auth.md#741-callback-of-a-sign-in-for-an-approval)).
 

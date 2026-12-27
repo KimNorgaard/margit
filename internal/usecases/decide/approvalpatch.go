@@ -39,8 +39,8 @@ type ApprovalPatch struct {
 }
 
 // BinaryFile names a file whose content the patch leaves out. A path with a quote, a
-// backslash, invalid UTF-8 or a character that isn't printable is a quoted Go string,
-// so it holds no control characters and two paths never look the same.
+// backslash, a space at either end or anything but printable ASCII is a quoted Go string
+// in ASCII, so no character is invisible or changes the order of the others.
 type BinaryFile struct {
 	Path string
 
@@ -153,7 +153,7 @@ func binaryFiles(b []byte) ([]BinaryFile, error) {
 // displayPath returns path as BinaryFile documents it.
 func displayPath(path []byte) string {
 	s := string(path)
-	if q := strconv.Quote(s); q != `"`+s+`"` {
+	if q := strconv.QuoteToASCII(s); q != `"`+s+`"` || strings.Trim(s, " ") != s {
 		return q
 	}
 	return s
