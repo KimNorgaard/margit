@@ -10,6 +10,8 @@ import (
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
+var errMergeCanceled = &refusal{http.StatusConflict, "the merge was canceled, so a new merge needs a new Idempotency-Key"}
+
 // mergePull is the merge route of the API. NewHandler doesn't serve it yet. Only
 // MergeRecovery ends a merge whose receipt this request doesn't get, so a build that
 // serves it must require -recover-merges.
@@ -76,7 +78,7 @@ func (c call) merged(ctx context.Context, db *sql.DB, op MergeOperation) (PullRe
 		if err := c.checkRead(ctx, b.RepositoryId); err != nil {
 			return PullRequest{}, err
 		}
-		return PullRequest{}, &refusal{http.StatusConflict, "the merge was canceled, so a new merge needs a new Idempotency-Key"}
+		return PullRequest{}, errMergeCanceled
 	}
 
 	// Not a 2xx, because a client keeps the request until it has the outcome

@@ -2588,6 +2588,7 @@ COMMIT;
 | Reserve a merge | `INSERT` and `SELECT` on `merge_operations`, and `SELECT` on `merge_operation_id` |
 | Answer a retry with the recorded merge | `SELECT` on both |
 | Read pending merges | `SELECT` on `merge_operations` |
+| Find the merge that a visitor can confirm in the browser | `SELECT` on both |
 | Settle a merge | `SELECT` on `merge_operations` and `UPDATE` on its `state` |
 
 - The role can't insert a merge that is already settled, change what a merge names or its deadline, or delete one.

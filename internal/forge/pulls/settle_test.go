@@ -371,6 +371,13 @@ WHERE state = 'pending' AND (repository_id, pull_request_id) < ('~', '')`).Scan(
 		t.Errorf("retry: got %+v, want %+v", got, op)
 	}
 	wantPending("reserved", op.Binding.OperationId)
+	exec(t, db, `UPDATE margit_collaboration.idempotency_keys SET request_digest = $1 WHERE merge_operation_id = $2`,
+		keyDigest("browser-merge", pr.ID, pr.Version.ID), op.Binding.OperationId)
+	if got, err := pulls.PendingBrowserMerge(t.Context(), serve, repo, pr.ID, merging(pr).Actor); err != nil || !reflect.DeepEqual(got, op) {
+		t.Errorf("PendingBrowserMerge: got %+v, %v, want %+v", got, err, op)
+	}
+	exec(t, db, `UPDATE margit_collaboration.idempotency_keys SET request_digest = $1 WHERE merge_operation_id = $2`,
+		keyDigest("merge", pr.ID, pr.Version.ID), op.Binding.OperationId)
 	mustSettle(t, serve, receipt(op, receiptCanceled))
 	op.State = string(receiptCanceled)
 	if got := mustReserveMerge(t, serve, merging(pr)); !reflect.DeepEqual(got, op) {

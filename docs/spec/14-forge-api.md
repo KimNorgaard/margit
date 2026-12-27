@@ -1283,6 +1283,29 @@ A 401, 403 or 429 from storage on the merge itself is a 503 too, because it can 
 - A server MUST keep the pull request reserved and answer 503 after a refusal, a timeout and an answer that isn't a receipt, because only a receipt ends a merge ([Spec 13, Storage API](13-storage-api.md), section 4.7).
 - A server MUST resolve the repository again (section 4) before it sends a pull request, a 409 or a 422 of this section, except for a used key, because each one tells the caller about the pull request.
 
+### 6.24. Reserving a merge in the browser
+
+A person can also merge from the browser, and then confirms the merge on a page of storage ([ADR 0092](../adr/0092-browser-merge.md), [ADR 0113](../adr/0113-browser-merge-handoff.md)).
+The forge only reserves it, so a compromised forge can't merge in the name of its visitors.
+margit has the reservation but doesn't serve the form yet.
+
+The form names the version that the page showed, and has a key of its own.
+The forge checks the form token in place of the intent value of section 5.1.
+It checks access with the visitor's session, as for the comment form of section 6.9.
+The reservation is the one of section 6.23, with the same check of the registration, the same atomic step, the same deadline and the same recovery.
+A pull request therefore has at most one pending merge, whoever reserved it.
+
+A retry of the form changes nothing.
+It succeeds while the merge is pending and after it is committed, and gets 409 after a cancellation, because only a new key starts another merge.
+Another login of the account can repeat the form, but can't confirm the merge.
+
+- A forge MUST make the checks of section 4 for every submission of this form, retries included, with a read token of the session, and MUST ask storage's session route for write access in place of the active accounts route, because the session's token can't show write access.
+- A forge MUST NOT send the merge to storage or ask storage for a ticket when it handles this form, because a person has to confirm the merge on storage's page first, and a ticket in the answer to a form would leave the forge's origin.
+- A forge MUST store the kind of request with the key of a merge, and MUST refuse with 409 a key that the form used when the API sends it, and the reverse, also after that merge has ended, because the API sends a merge at most once and a confirmation in the browser would be another try.
+- A forge MUST NOT let a visitor continue a pending merge in the browser unless the form reserved it, its account ID and subject are the visitor's and its deadline hasn't passed, because storage shows the confirmation to no other login and none after the deadline, and a merge that the API reserved can have been refused already.
+
+The fields and answers of the form, the link on the page of the pull request and the request that asks storage for a ticket are not specified yet.
+
 ## 7. Failures
 
 | Status | Meaning |
@@ -1343,3 +1366,4 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - [ADR 0102](../adr/0102-registration-manifest-cap.md).
 - [ADR 0105](../adr/0105-pull-request-description.md).
 - [ADR 0107](../adr/0107-merge-manifest-cap.md).
+- [ADR 0113](../adr/0113-browser-merge-handoff.md).

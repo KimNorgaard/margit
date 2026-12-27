@@ -96,6 +96,56 @@ func ReplayMerge(ctx context.Context, db *sql.DB, r MergeRequest) (MergeOperatio
 	return op, nil
 }
 
+// PendingBrowserMerge returns the pending merge of a pull request that actor can
+// still confirm on storage's page. PostMerge reserved it for the same account and
+// subject, and its deadline hasn't passed. Otherwise it returns ErrNotFound, also for
+// a merge that the API reserved, which the browser must never continue
+// (docs/adr/0113-browser-merge-handoff.md#the-link-and-the-get).
+//
+// It changes nothing. The caller has checked write access to the repository for this
+// request, and never shows the operation ID. If the schema doesn't match this build, it
+// returns the errors of collabdb.Check.
+func PendingBrowserMerge(ctx context.Context, db *sql.DB, repositoryID, pullRequestID string, actor Actor) (MergeOperation, error) {
+	var op MergeOperation
+	err := collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+		var err error
+		op, err = scanMerge(tx.QueryRowContext(ctx, selectConfirmable, repositoryID, pullRequestID, actor.AccountID, []byte(actor.Subject)))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		// Only the digest of the key tells who reserved the merge.
+		form := MergeRequest{Version: VersionRef{PullRequestID: op.Binding.PullRequestId, VersionID: op.Binding.VersionId}, browser: true}
+		var reserved bool
+		if err := tx.QueryRowContext(ctx, selectMergeKey, repositoryID, op.Binding.OperationId, form.digest()).Scan(&reserved); err != nil {
+			return fmt.Errorf("pulls: read the key of a merge: %w", err)
+		}
+		if !reserved {
+			return ErrNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		return MergeOperation{}, err
+	}
+	return op, nil
+}
+
+// selectConfirmable compares the deadline with the current time, because now() is from
+// before collabdb.Read waits for a migrator.
+const selectConfirmable = mergeColumns + `
+FROM margit_collaboration.merge_operations m
+WHERE m.repository_id = $1 AND m.pull_request_id = $2 AND m.state = 'pending'
+	AND m.actor_account_id = $3 AND m.actor_subject = $4 AND m.deadline > clock_timestamp()`
+
+const selectMergeKey = `
+SELECT EXISTS (
+	SELECT FROM margit_collaboration.idempotency_keys
+	WHERE repository_id = $1 AND merge_operation_id = $2 AND request_digest = $3)`
+
 // selectPending has the order of merge_operations_pending_key, so PostgreSQL can
 // read a page backward from the cursor without sorting every pending merge. The
 // planner can still choose another plan, such as a scan when few are pending.

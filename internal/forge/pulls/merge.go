@@ -41,6 +41,10 @@ type MergeRequest struct {
 	// Org and Repo name the repository in storage's paths.
 	Org, Repo     string
 	ForgeClientID string
+
+	// browser is true for a merge from the web UI. A person has to confirm it on
+	// storage's page, so the forge never sends it.
+	browser bool
 }
 
 // MergeOperation is a merge that the forge reserved. Storage alone decides
@@ -223,9 +227,15 @@ func (r MergeRequest) keyUse() keyUse {
 	return keyUse{r.Version.RepositoryID, r.Actor.AccountID, r.IdempotencyKey, r.digest()}
 }
 
-// digest is that of the idempotency key, not the request digest in the binding.
+// digest is that of the idempotency key, not the request digest in the binding. Its
+// kind keeps the API and the web UI from continuing each other's merges
+// (docs/adr/0113-browser-merge-handoff.md#merges-that-the-forge-api-reserved).
 func (r MergeRequest) digest() []byte {
-	return digestOf("merge", r.Version.PullRequestID, r.Version.VersionID)
+	kind := "merge"
+	if r.browser {
+		kind = "browser-merge"
+	}
+	return digestOf(kind, r.Version.PullRequestID, r.Version.VersionID)
 }
 
 // lock locks the pull request of v and reports whether there is one. It ignores the

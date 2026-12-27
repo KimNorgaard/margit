@@ -589,7 +589,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       The forge checks a person's access before it shows them a value from a receipt.
       If storage refuses a merge and its cancellation at the manifest cap, the pull request stays `merging`, also after a restart, until one matching receipt ends the operation (ADR 0107).
 - [ ] **B6. Browser merge.** Tickets, storage's confirmation page and the merge form.
-  [#51], [#53], ADRs [0092] and [0110](adr/0110-merge-ticket-credential.md).
+  [#51], [#53], ADRs [0092], [0110](adr/0110-merge-ticket-credential.md) and [0113](adr/0113-browser-merge-handoff.md).
     - Needs B4 and B5.
     - Built so far: the message `MergeTicket`, and the code that seals and opens a ticket under the token keys ([Spec 9](spec/09-auth.md#appendix-b-mergeticket)).
       `TestMergeTicket`, `TestMergeTicketDeadline`, `TestMergeTicketFormat`, `TestMergeTicketFields`, `TestOpenMergeTicketRefused` and `TestMergeTicketNotInterchangeable` in `internal/authn/token` cover them.
@@ -608,6 +608,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `IssueMergeTicket` in `pkg/client` asks for a ticket once with only the forge credential, and the forge doesn't call it yet.
       `TestIssueMergeTicket`, `TestIssueMergeTicketNotSent`, `TestIssueMergeTicketMalformed`, `TestIssueMergeTicketRefused` and `FuzzIssueMergeTicket` in `pkg/client` cover it, with the tests of the receipt methods for credentials, transports and errors.
       `TestClientIssueMergeTicket` in `internal/transport/storageapi` runs it against the real route, with a lost reply, after a restore and with browser merges off.
+    - Built so far: `PostMerge` in `internal/forge/pulls` reserves a merge for the web UI under the kind `browser-merge`, and sends no merge and asks for no ticket.
+      `PendingBrowserMerge` there finds the operation that a visitor can still confirm.
+      `TestPostMerge`, `TestPostMergeOtherKind`, `TestPostMergeRecovered`, `TestPostMergeNotReserved`, `TestPostMergeRefused`, `TestPendingBrowserMergeScope` and `TestPendingBrowserMergeWaitsPastDeadline` cover them, and `TestMergeWithDocumentedGrants` runs the lookup with only the documented grants.
+      No build calls either one, because the form, the link and the GET that asks for a ticket aren't built yet.
     - Done when the tests of ADR 0092 pass, and storage refuses to start with `-browser-merge` unless it enforces ref policy on every merge.
 - [ ] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.
   [#721], ADRs [0084], [0097] and [0099].

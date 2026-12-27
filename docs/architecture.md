@@ -1550,7 +1550,8 @@ Refreshing adds a version, with these rules:
   It still returns the recorded operation or the conflict if the key was used.
 - The refs, the commits and the marker of the binding come from the version and its registration, the deadline is 15 minutes ahead by the database's clock, and the forge computes the request digest itself.
 - A binding of more than 3,584 encoded bytes is refused before anything is written, because storage would refuse its cancellation too.
-- The digest of the key covers the operation, the pull request ID and the version ID.
+- The digest of the key covers the kind of request, the pull request ID and the version ID.
+  The kind is `merge` for the API and `browser-merge` for the web UI, so a key that one of them used is a conflict on the other ([ADR 0113](adr/0113-browser-merge-handoff.md#merges-that-the-forge-api-reserved)).
   A retry returns the recorded operation as it is now, pending or settled, and never reserves again or changes the binding, even from another login of the account.
 - If the key was used for another request, or doesn't name the new operation after the insert, the transaction rolls back.
 - It doesn't check the intent value and sends nothing to storage.
@@ -1602,7 +1603,7 @@ Refreshing adds a version, with these rules:
 
 - It holds no transaction while it waits for storage.
 - The client ID in the binding comes from the credential that asked for the registration.
-- `call.merge` leaves the first step to its caller, so the browser can later check its form token in place of the intent value.
+- `call.merge` leaves the first step to its caller, because `PostMerge` checks a form token in place of the intent value.
 - It tells its caller whether this request made the reservation, which is true for one request of each operation.
 
 `(*handler).mergePull` in `internal/forge/pulls/submit.go` is the merge route of the API ([Spec 14](spec/14-forge-api.md#623-merging)), with these rules:
@@ -1618,6 +1619,18 @@ Refreshing adds a version, with these rules:
 - A committed operation is 200 with the merged pull request, a pending one 503 and a cancelled one 409, for the first request and for every retry.
 - `NewHandler` doesn't register the route, and only tests add it.
   It can't be served before `serve` requires `-recover-merges` for it and every pod enforces [required checks](adr/0098-required-status-checks.md).
+
+`pulls.PostMerge` reserves a merge for the web UI ([Spec 14](spec/14-forge-api.md#624-reserving-a-merge-in-the-browser), [ADR 0113](adr/0113-browser-merge-handoff.md)), with these rules:
+
+- It confirms write access with the visitor's session and lets its caller check the form token, and then takes the steps of `call.merge`.
+- It sends no merge and asks for no ticket, whether or not this request made the reservation.
+- It succeeds for a pending and a committed operation, and gives 409 for a cancelled one.
+- Recovery ends its operations like those of the API, and reads nothing about who reserved them.
+
+`pulls.PendingBrowserMerge` returns the pending operation of a pull request that a visitor can still confirm, and changes nothing.
+It compares the account ID, the subject and the deadline, by the database's clock after any wait for the migrator, and then the digest of the operation's key with that of the form for the recorded pull request and version.
+A merge that the API reserved is therefore not found.
+Its caller has to check write access, and must not show the operation ID.
 
 `pulls.RecoverMerge` makes one attempt to end one pending operation ([ADR 0092](adr/0092-browser-merge.md#recovery)), with these rules:
 
@@ -1671,7 +1684,7 @@ Refreshing adds a version, with these rules:
 - SIGTERM ends the loop and its running attempts at once, while the server finishes its requests.
   `serve` waits for both before it closes the database, also when serving fails.
 
-No production route calls `ReserveMerge` or `ReplayMerge` yet, so there is nothing to recover until a route reserves merges.
+No production route calls `ReserveMerge`, `ReplayMerge` or `PostMerge` yet, so there is nothing to recover until a route reserves merges.
 
 The routes to open and refresh register in storage only if the handler has the forge's own credential ([Spec 14](spec/14-forge-api.md#52-registering-in-storage)).
 `margit-forge` passes the one in `-forge-credential-file`, and none without that flag.
