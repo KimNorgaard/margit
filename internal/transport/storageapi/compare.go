@@ -315,15 +315,12 @@ func (g *git) capture(ctx context.Context, limit int, args ...string) (*capped, 
 
 // captureInput is capture for a git that reads stdin.
 func (g *git) captureInput(ctx context.Context, limit int, stdin []byte, args ...string) (*capped, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	out := &capped{max: limit, stop: cancel}
-	cmd := g.command(ctx, args...)
-	cmd.Stdin, cmd.Stdout = bytes.NewReader(stdin), out
-	if err := gitexec.Run(cmd); err != nil && !out.over {
-		return out, err
-	}
-	return out, nil
+	out, over, err := gitexec.Capture(ctx, limit, func(ctx context.Context) *exec.Cmd {
+		cmd := g.command(ctx, args...)
+		cmd.Stdin = bytes.NewReader(stdin)
+		return cmd
+	})
+	return &capped{buf: out, over: over}, err
 }
 
 // mergeBase returns the best common ancestor of two commits. Histories with
@@ -477,25 +474,10 @@ func parseNumstat(t [][]byte) ([]lineCount, error) {
 	return counts, nil
 }
 
-// capped keeps the first max bytes written to it and discards the rest. stop,
-// if set, is called once the rest begins.
+// capped is git output that capture kept. over says that git printed more.
 type capped struct {
 	buf  []byte
-	max  int
 	over bool
-	stop func()
-}
-
-func (c *capped) Write(p []byte) (int, error) {
-	n := min(len(p), c.max-len(c.buf))
-	c.buf = append(c.buf, p[:n]...)
-	if n < len(p) && !c.over {
-		c.over = true
-		if c.stop != nil {
-			c.stop()
-		}
-	}
-	return len(p), nil
 }
 
 // tokens returns the NUL-terminated tokens kept, without one cut off by the

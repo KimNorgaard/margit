@@ -11,7 +11,7 @@ import (
 // TestFileListsRefused covers output git doesn't print, which fails the
 // request rather than producing a wrong file.
 func TestFileListsRefused(t *testing.T) {
-	split := func(s string) [][]byte { return (&capped{buf: []byte(s), max: len(s)}).tokens() }
+	split := func(s string) [][]byte { return (&capped{buf: []byte(s)}).tokens() }
 	for _, s := range []string{"\x00a\x00", "X\x00a\x00"} {
 		if _, err := parseNameStatus(split(s)); err == nil {
 			t.Errorf("status %q: no error", s)
@@ -41,13 +41,12 @@ func TestJoin(t *testing.T) {
 // TestFileListsCut parses lists that the cap cut in the middle of a rename.
 // Only whole entries are kept.
 func TestFileListsCut(t *testing.T) {
-	status := &capped{max: len("M\x00a\x00R100\x00old\x00ne")}
-	_, _ = status.Write([]byte("M\x00a\x00R100\x00old\x00new\x00"))
+	status := &capped{buf: []byte("M\x00a\x00R100\x00old\x00ne"), over: true}
 	files, err := parseNameStatus(status.tokens())
-	if err != nil || len(files) != 1 || files[0].Path != "a" || !status.over {
-		t.Errorf("got %v, %v, over %v", files, err, status.over)
+	if err != nil || len(files) != 1 || files[0].Path != "a" {
+		t.Errorf("got %v, %v", files, err)
 	}
-	counts, err := parseNumstat((&capped{buf: []byte("1\t0\ta\x000\t0\t\x00old\x00"), max: 99}).tokens())
+	counts, err := parseNumstat((&capped{buf: []byte("1\t0\ta\x000\t0\t\x00old\x00")}).tokens())
 	if err != nil || len(counts) != 1 || string(counts[0].path) != "a" {
 		t.Errorf("got %v, %v", counts, err)
 	}

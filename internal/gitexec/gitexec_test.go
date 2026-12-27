@@ -117,6 +117,76 @@ func TestBuffer(t *testing.T) {
 	}
 }
 
+func TestCapture(t *testing.T) {
+	const limit = 10
+	for name, tc := range map[string]struct {
+		script, stdin, out string
+		over               bool
+		exit               int
+	}{
+		"under the limit":        {script: "printf 012345678", out: "012345678"},
+		"at the limit":           {script: "printf 0123456789", out: "0123456789"},
+		"over the limit":         {script: "printf 0123456789x", out: "0123456789", over: true},
+		"over in a later write":  {script: "printf 01234; sleep 0.1; printf 56789x", out: "0123456789", over: true},
+		"over and then failing":  {script: "printf 0123456789x; exit 3", out: "0123456789", over: true},
+		"failing":                {script: "printf 01234; exit 3", out: "01234", exit: 3},
+		"failing at the limit":   {script: "printf 0123456789; exit 3", out: "0123456789", exit: 3},
+		"stdin":                  {script: "cat", stdin: "in", out: "in"},
+		"stdin and over a limit": {script: "cat", stdin: "0123456789x", out: "0123456789", over: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeGit(t, tc.script+"\n")
+			r := gitexectest.PassThrough(t)
+			out, over, err := gitexec.Capture(t.Context(), limit, func(ctx context.Context) *exec.Cmd {
+				cmd := r.Command(ctx, "", gitexec.NoAccess, nil, "version")
+				cmd.Stdin = strings.NewReader(tc.stdin)
+				return cmd
+			})
+			if string(out) != tc.out || over != tc.over {
+				t.Errorf("got %q, over %v, want %q, over %v", out, over, tc.out, tc.over)
+			}
+			exit := 0
+			if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
+				exit = ee.ExitCode()
+			}
+			if exit != tc.exit || (err != nil) != (tc.exit != 0) {
+				t.Errorf("got %v, want exit status %d", err, tc.exit)
+			}
+		})
+	}
+}
+
+// Each git prints and then hangs without another write, so no broken pipe ends it.
+func TestCaptureStops(t *testing.T) {
+	for name, tc := range map[string]struct {
+		script string
+		over   bool
+	}{
+		"over the limit": {"printf 0123456789x", true},
+		"canceled":       {"printf 0123", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeGit(t, tc.script+"\nexec sleep 60\n")
+			r := gitexectest.PassThrough(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if !tc.over {
+				time.AfterFunc(time.Second, cancel)
+			}
+			start := time.Now()
+			_, over, err := gitexec.Capture(ctx, 10, func(ctx context.Context) *exec.Cmd {
+				return r.Command(ctx, "", gitexec.NoAccess, nil, "version")
+			})
+			if over != tc.over || (err == nil) != tc.over {
+				t.Errorf("got over %v, %v, want over %v", over, err, tc.over)
+			}
+			if d := time.Since(start); d > 30*time.Second {
+				t.Errorf("git ran for %v", d)
+			}
+		})
+	}
+}
+
 func TestCancelKillsGroup(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 
