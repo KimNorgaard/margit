@@ -10,11 +10,15 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/failpoint"
 	"github.com/KimNorgaard/margit/internal/manifest"
@@ -33,8 +37,13 @@ var (
 	// packs/ prefix, or one whose data and index keys don't match.
 	ErrPackKey = errors.New("cache: invalid pack key")
 
-	// ErrPackSize means the packs in the manifest add up to more than maxPacks.
+	// ErrPackSize means the packs in the manifest add up to more than maxPacks,
+	// or those that AddPacks would download to more than maxAdded.
 	ErrPackSize = errors.New("cache: packs too large")
+
+	// ErrAddPacks means AddPacks would have to replace a pack or exceed the
+	// budget. The next reconcile can do both.
+	ErrAddPacks = errors.New("cache: can't add packs")
 
 	// ErrCorrupt means a downloaded pack file doesn't match the size or hash
 	// the manifest records.
@@ -57,6 +66,10 @@ const config = `[core]
 // maxPacks limits the bytes one manifest can name to 1 PiB, so that sums over
 // many repositories fit in an int64. A negative sum would turn eviction off.
 const maxPacks = 1 << 50
+
+// maxAdded limits what one AddPacks call downloads, because the push holds the
+// repository's lock meanwhile, and a cache without a budget has no other limit.
+const maxAdded = 64 << 20
 
 // The extensions of a pack's two files.
 const (
@@ -98,8 +111,10 @@ type repo struct {
 	// snap is the snapshot the files on disk match, or nil.
 	snap *manifest.Snapshot
 
-	// packs has the last reconcile's packs by local name. It outlives snap,
-	// because a pack file never changes under its name.
+	// packs has the packs of the last reconcile, and those that AddPacks added
+	// since, by local name. It outlives snap, because a pack file never changes
+	// under its name. Replace the map to change it, because Check reads it
+	// without the lock.
 	packs map[string]*margitv1.Pack
 
 	// bad names the packs that Check found changed. Reconcile doesn't trust
@@ -198,6 +213,74 @@ func (c *Cache) Write(ctx context.Context, repoID string, fn func(gitDir string,
 	return fn(c.gitDir(repoID), snap)
 }
 
+// AddPacks downloads the packs that m adds to those the repository holds, up to
+// maxAdded bytes. m must come from the guard. Only the fn of a Write of repoID may
+// call it, because it relies on that Write's lock and pin.
+//
+// It returns ErrAddPacks before any download if m lacks or changes a pack that the
+// repository holds, as after a compaction, or if the new ones don't fit the budget.
+// It never evicts, and it leaves the refs and the packs from before alone, because
+// receive-pack is still running. After an error it removes what it downloaded.
+func (c *Cache) AddPacks(ctx context.Context, repoID string, m *margitv1.Manifest) (err error) {
+	c.mu.Lock()
+	r := c.repos[repoID]
+	c.mu.Unlock()
+	if r == nil {
+		return fmt.Errorf("cache: no write of %q in progress", repoID)
+	}
+	packs, err := packNames(repoID, m.GetPacks())
+	if err != nil {
+		return err
+	}
+
+	// packs keeps only the last of two descriptors with the same key.
+	for _, p := range m.GetPacks() {
+		key := p.GetData().GetKey()
+		if !proto.Equal(p, packs["pack-"+strings.TrimSuffix(path.Base(key), packExt)]) {
+			return fmt.Errorf("%w: the manifest has two descriptors for %s", ErrAddPacks, key)
+		}
+	}
+	for name, p := range r.packs {
+		if !proto.Equal(p, packs[name]) {
+			return fmt.Errorf("%w: the manifest replaced %s", ErrAddPacks, name)
+		}
+	}
+	added := maps.Clone(packs)
+	maps.DeleteFunc(added, func(name string, _ *margitv1.Pack) bool { return r.packs[name] != nil })
+	if len(added) == 0 {
+		return nil
+	}
+	var need uint64
+	for _, p := range added {
+		need += p.GetData().GetSize() + p.GetIndex().GetSize()
+	}
+	if need > maxAdded {
+		return fmt.Errorf("%w: %d bytes are missing", ErrPackSize, need)
+	}
+
+	// The walk at the end of the Write replaces the reservation.
+	if !c.reserveWithin(r, int64(need)) { // #nosec G115 -- need is at most maxAdded.
+		return fmt.Errorf("%w: %d bytes don't fit the budget", ErrAddPacks, need)
+	}
+	packDir := filepath.Join(c.gitDir(repoID), "objects", "pack")
+	defer func() {
+		if err != nil {
+			for name := range added {
+				err = errors.Join(err, removePack(packDir, name))
+			}
+		}
+	}()
+	for name, p := range added {
+		if err := downloadPack(ctx, c.g, packDir, name, p); err != nil {
+			return err
+		}
+	}
+
+	// A new map, because Check reads the old one without the lock.
+	r.packs = packs
+	return nil
+}
+
 // acquire pins the repository, so eviction skips it until release, including
 // the gap in Read between its reconcile and its shared lock.
 func (c *Cache) acquire(id string) (*repo, error) {
@@ -254,6 +337,19 @@ func (c *Cache) reserve(r *repo, n int64) {
 	defer c.mu.Unlock()
 	r.size += n
 	c.total += n
+}
+
+// reserveWithin is reserve for a caller that must not evict. It reserves nothing
+// and returns false if the total would exceed the budget.
+func (c *Cache) reserveWithin(r *repo, n int64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.o.MaxBytes > 0 && c.total+n > c.o.MaxBytes {
+		return false
+	}
+	r.size += n
+	c.total += n
+	return true
 }
 
 // evict removes unpinned repositories until the total fits the budget, or no

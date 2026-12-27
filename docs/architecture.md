@@ -165,6 +165,10 @@ The cache is disposable, and a pod deletes it at startup because a crash can lea
 
 - Before git runs, the pod reconciles the repository with the manifest.
   It downloads missing packs, checks their size and hash, removes everything else and rewrites the refs.
+- A push that retries after a lost CAS and has to advance the review index first downloads the packs of the newer manifest that the cache lacks ([ADR 0087](adr/0087-review-storage.md#index)).
+  It makes the same checks and takes at most 64 MiB in one retry.
+  It leaves the refs and older packs alone, because `git receive-pack` is still running, and it evicts nothing.
+  If compaction replaced a pack that the cache holds, or the new packs don't fit the size budget, the push is a conflict.
 - A pod refuses to start when it can't execute a script from its hooks directory, as on a `noexec` mount.
   git skips a hook it can't execute and accepts the push, which would then never reach the bucket.
 - A per-repository lock keeps files stable while git reads them.

@@ -36,15 +36,17 @@ func pushLine(ctx context.Context, d decide.Decider, a wal.Actor, line, packs st
 			Principal: authn.Principal{Subject: a.Subject, TokenID: a.TokenID}, AccountID: a.AccountID,
 			Org: "acme", Repo: "app", RepoID: repoID,
 			Snapshot: snap, GitDir: gitDir, Quarantine: quarantine,
-			Lines: []byte(line),
+			Lines:    []byte(line),
+			AddPacks: func(ctx context.Context, m *margitv1.Manifest) error { return d.Cache.AddPacks(ctx, repoID, m) },
 		})
 	})
 }
 
 // Two people push one new commit to different branches from two pods, and both
 // reach the CAS before either is sent. Only the winner introduced the commit. The
-// loser's push goes through when it is sent again, and the loser may still approve
-// the commit, even on the branch that they pushed.
+// loser's pod downloads the winner's pack and finds that its retry introduces
+// nothing, so the loser may still approve the commit, even on the branch that they
+// pushed.
 func TestApproveAfterCompetingPushes(t *testing.T) {
 	for name, tc := range map[string]struct{ winner, loser wal.Actor }{
 		"bob wins":  {bob, dave},
@@ -55,7 +57,7 @@ func TestApproveAfterCompetingPushes(t *testing.T) {
 			e := newEnv(t)
 			commit := e.chain(e.base, 1)[0]
 			line := func(ref string) string { return strings.Repeat("0", len(commit)) + " " + commit + " " + ref + "\n" }
-			packs, noPacks := t.TempDir(), t.TempDir()
+			packs := t.TempDir()
 			git(t, e.src, commit+"\n^"+e.base+"\n", "pack-objects", "-q", "--revs", filepath.Join(packs, "pack"))
 
 			// Each push also signals when it returns, so one that fails early can't block
@@ -63,7 +65,8 @@ func TestApproveAfterCompetingPushes(t *testing.T) {
 			loserReady, winnerDone := make(chan struct{}), make(chan struct{})
 			ready := sync.OnceFunc(func() { close(loserReady) })
 			winnerPod := e.pod(func() { <-loserReady })
-			loserPod := e.pod(func() { ready(); <-winnerDone })
+			attempts := 0
+			loserPod := e.pod(func() { attempts++; ready(); <-winnerDone })
 
 			var won, lost error
 			var wg sync.WaitGroup
@@ -76,15 +79,8 @@ func TestApproveAfterCompetingPushes(t *testing.T) {
 				lost = pushLine(t.Context(), loserPod, tc.loser, line(loserRef), packs)
 			})
 			wg.Wait()
-
-			// The loser's pod lacks the winner's pack, so it can't attribute a retry.
-			if won != nil || !errors.Is(lost, wal.ErrConflict) {
-				t.Fatalf("the pushes = %v and %v, want nil and ErrConflict", won, lost)
-			}
-
-			// The client now finds the commit on the winner's branch and sends no objects.
-			if err := pushLine(t.Context(), loserPod, tc.loser, line(loserRef), noPacks); err != nil {
-				t.Fatalf("the loser's push again: %v", err)
+			if won != nil || lost != nil || attempts != 2 {
+				t.Fatalf("the pushes = %v and %v, the loser's after %d CASes, want nil, nil and 2", won, lost, attempts)
 			}
 
 			if _, err := e.w.RegisterPullRequest(t.Context(), alice, repoID, e.snapshot(), &margitv1.RegisterPullRequest{

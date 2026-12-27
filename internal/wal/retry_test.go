@@ -199,15 +199,16 @@ func TestPushRetry(t *testing.T) {
 }
 
 // TestPushRetryBounds checks that Push gives up after five retries, and
-// starts no retry once ten seconds have passed since its first CAS.
+// starts no retry once ten seconds have passed since its first entry upload.
+// The clock steps once each for the upload, the CAS and the two checks.
 func TestPushRetryBounds(t *testing.T) {
 	for name, tc := range map[string]struct {
 		clock func() time.Time
 		cas   int
 	}{
 		"retries":     {clock: clock, cas: 6},
-		"ten seconds": {clock: stepClock(10 * time.Second), cas: 1},
-		"just inside": {clock: stepClock(5*time.Second - time.Nanosecond), cas: 2},
+		"ten seconds": {clock: stepClock(5 * time.Second), cas: 1},
+		"just inside": {clock: stepClock(10 * time.Second / 3), cas: 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := fake.New(nil)
@@ -225,7 +226,7 @@ func TestPushRetryBounds(t *testing.T) {
 }
 
 // TestPushRetrySlowRecheck checks that a recheck which uses up the ten seconds
-// since the first CAS, or the caller's deadline, ends the push as a conflict
+// since the first entry upload, or the caller's deadline, ends the push as a conflict
 // before it signs another entry.
 func TestPushRetrySlowRecheck(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -262,6 +263,38 @@ func TestPushRetrySlowRecheck(t *testing.T) {
 				}
 				if r.cas != tc.cas || entries != tc.cas {
 					t.Errorf("%d CAS requests and %d entries, want %d of each", r.cas, entries, tc.cas)
+				}
+			})
+		})
+	}
+}
+
+// TestPushRetrySlowUpload checks that the ten seconds include the first entry
+// upload, and not only the time since the first CAS.
+func TestPushRetrySlowUpload(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cas  time.Duration
+		want int
+	}{
+		"just inside": {cas: 2*time.Second - time.Nanosecond, want: 2},
+		"ten seconds": {cas: 2 * time.Second, want: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := fake.New(nil)
+				snap := setup(t, s)
+				r := &rival{writerStore: s, s: s, t: t, times: 1, write: func(t *testing.T, s *fake.Store) {
+					t.Helper()
+					rewrite(t, s)
+					s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.Delay(tc.cas)})
+				}}
+				s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/wal/*", Times: 1, Fault: fake.Delay(8 * time.Second)})
+				_, err := wal.NewWriter(r, guard(t, r), signingtest.Signer(), time.Now).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, noRecheck)
+				if conflict := errors.Is(err, wal.ErrConflict); conflict != (tc.want == 1) || !conflict && err != nil {
+					t.Errorf("Push = %v after %d CASes", err, r.cas)
+				}
+				if r.cas != tc.want {
+					t.Errorf("%d CAS requests, want %d", r.cas, tc.want)
 				}
 			})
 		})

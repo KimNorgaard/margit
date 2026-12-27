@@ -64,6 +64,10 @@ type Request struct {
 	// Retried, if set, is called each time the push lost the manifest CAS to
 	// another write and is checked again on the newer manifest.
 	Retried func()
+	// AddPacks, if set, downloads the packs of m that GitDir lacks. Only a retry
+	// that advances a review index calls it. Without it, such a push can't retry
+	// on a manifest with another pod's pack.
+	AddPacks func(ctx context.Context, m *margitv1.Manifest) error
 }
 
 // Commit admits the push in req and commits it, with the pack in quarantine,
@@ -124,10 +128,17 @@ func Commit(ctx context.Context, req Request) error {
 	return err
 }
 
-// review finds the commits that each attempt of the push introduces.
+// review finds the commits that each attempt of the push introduces. The first
+// attempt replaces req.Snapshot, whose packs GitDir holds, so only a retry adds
+// packs.
 func review(req Request) wal.Review {
 	return wal.Review{
 		Introduced: func(ctx context.Context, m *margitv1.Manifest, updates []*margitv1.RefUpdate) ([]wal.IntroducedCommit, error) {
+			if m != req.Snapshot.Manifest && req.AddPacks != nil {
+				if err := req.AddPacks(ctx, m); err != nil {
+					return nil, err
+				}
+			}
 			return introducedCommits(ctx, req, m, updates, false)
 		},
 	}

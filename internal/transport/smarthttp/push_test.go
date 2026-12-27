@@ -412,6 +412,50 @@ func TestPushRetryCounted(t *testing.T) {
 	}
 }
 
+// With review state, a push that loses the manifest CAS to a push through another
+// pod commits on top of it, though its own pod has never seen the other pack.
+func TestPushRetryAddsPacks(t *testing.T) {
+	var armed atomic.Bool
+	var rival func() error
+	a := allow
+	a.admit = admitFunc(func(context.Context, *margitv1.AdmissionRequest) error {
+		if !armed.Swap(false) {
+			return nil
+		}
+		return rival()
+	})
+	a.retries = metrics.NewRegistry().Counter("retries_total", "Retries.")
+	e := newEnv(t, a)
+	w := work(t, e.url+"/acme/widgets")
+	git(t, w, "checkout", "-q", "-b", "main")
+	commitFile(t, w, "a", []byte("a"))
+	git(t, w, "push", "-q", "origin", "main")
+
+	const marker = "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"
+	waltest.EnableReview(t, e.s, signingtest.Signer(), e.id, marker)
+	e.w = e.w.WithReviewMarkers(map[string]string{e.id: marker})
+	one, two := e.serve(a)+"/acme/widgets", e.serve(a)+"/acme/widgets"
+	other := work(t, two)
+	theirs := commitFile(t, other, "b", []byte("b"))
+	mine := commitFile(t, w, "c", []byte("c"))
+	rival = func() error {
+		if out, err := gitErr(t, other, "push", "-q", "origin", "HEAD:refs/heads/theirs"); err != nil {
+			return fmt.Errorf("rival push: %w: %s", err, out)
+		}
+		return nil
+	}
+
+	armed.Store(true)
+	git(t, w, "push", "-q", one, "HEAD:refs/heads/mine")
+	if got := e.refs(); got["refs/heads/mine"] != mine || got["refs/heads/theirs"] != theirs {
+		t.Fatalf("refs = %v, want mine at %s and theirs at %s", got, mine, theirs)
+	}
+	if got := a.retries.Value(); got != 1 {
+		t.Errorf("retries = %v, want 1", got)
+	}
+	git(t, work(t, one), "fsck", "--full", "--strict")
+}
+
 func TestPushAdmission(t *testing.T) {
 	alice := authn.Principal{Subject: "alice", Groups: []string{"dev"}, Scopes: []string{"acme/widgets:write"}, TokenID: "t1"}
 	var mu sync.Mutex
