@@ -410,6 +410,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 - [ ] **B4. Approval page.** Storage serves `/-/review/approve` and `/-/review/confirm`, and the forge links to them.
   [#39], [#53], ADR [0091].
     - Needs S13 and B1.
+    - Built so far: the messages `LoginState` version 2 and `ReviewConfirmation`, which nothing writes or accepts yet.
+      `TestOpenLoginApproval` in `internal/authn/token` and `TestBrowserApprovalState` in `internal/authn/oidc` check that today's login refuses version 2.
+    - Open: ADR 0091 names the `ReviewGrant` audit event but not its fields.
+      Audit events are signed and never deleted, so decide the fields before anything writes one.
     - Done when the tests of ADR 0091 pass, including a forge that holds all its secrets and still can't approve.
       The changed forge database test of ADR 0086 passes too.
 - [x] **B10. Intent value for Forge API writes.** GET `{repo}/write-intent`, and the `Margit-Write-Intent` header on the open, refresh, comment and close routes.

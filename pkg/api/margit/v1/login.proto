@@ -10,7 +10,8 @@ option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
 // between /-/auth/login and /-/auth/callback. See
 // docs/adr/0023-oidc-login.md.
 message LoginState {
-  // 1 in this release. A reader refuses versions it doesn't know.
+  // 1 for an ordinary login, and 2 for a sign-in that ends in an approval. No
+  // release writes or accepts 2 yet. A reader refuses versions it doesn't know.
   uint32 schema_version = 1;
   // 32 random bytes each, unpadded base64url.
   string state = 2;
@@ -18,4 +19,41 @@ message LoginState {
   string code_verifier = 4;
   // 10 minutes after the login started.
   google.protobuf.Timestamp expires_at = 5;
+  // The version to approve, as the link named it. Set only in version 2. See
+  // docs/adr/0091-browser-approval.md.
+  string org = 6;
+  string repo = 7;
+  // ULIDs.
+  string repo_id = 8;
+  string pull_request_id = 9;
+  string version_id = 10;
+}
+
+// ReviewConfirmation lets one signed-in person approve one version on storage's
+// confirmation page, for 30 minutes after issued_at. It lives in a MACed cookie
+// of its own. No release writes or reads it yet. See
+// docs/adr/0091-browser-approval.md.
+message ReviewConfirmation {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // The version to approve, from the LoginState.
+  string org = 2;
+  string repo = 3;
+  // ULIDs.
+  string repo_id = 4;
+  string pull_request_id = 5;
+  string version_id = 6;
+  // Made by storage, so a repeated POST names the same approval. A ULID.
+  string operation_id = 7;
+  // As in Approve, 0 if there is no withdrawal.
+  uint64 latest_withdrawal_seq = 8;
+  // The person who signed in.
+  string subject = 9;
+  // A ULID. The approval records it as the ID of its credential.
+  string token_id = 10;
+  google.protobuf.Timestamp issued_at = 11;
+  // The page's form repeats it.
+  string form_token = 12;
+  // The only scope, <org>/<repo>:write.
+  string scope = 13;
 }

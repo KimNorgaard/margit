@@ -37,7 +37,7 @@ The table below maps every bucket object defined in [Spec 3, Bucket layout](03-b
 Every Git object ID in these formats is a 40-character lowercase hexadecimal SHA-1 string, not all zeros.
 SHA-256 Git repositories are not specified yet.
 Appendix A holds the normative `.proto` definitions for every message in this document except `Revocations`.
-`Revocations`, `SubjectRevocation`, and the non-bucket wire formats `AccessToken`, `SignedToken`, `LoginState`, `AdmissionRequest`, and `Principal` are defined in [Spec 9, Authentication and authorization](09-auth.md).
+`Revocations`, `SubjectRevocation`, and the non-bucket wire formats `AccessToken`, `SignedToken`, `LoginState`, `ReviewConfirmation`, `AdmissionRequest`, and `Principal` are defined in [Spec 9, Authentication and authorization](09-auth.md).
 
 ## 2. Common fields
 
@@ -47,8 +47,9 @@ Contended objects share `schema_version` and `writer_token`, and every pointer t
 ### 2.1. Schema version
 
 `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` each carry `uint32 schema_version` as field `1`.
-The non-bucket wire messages `AccessToken`, `LoginState`, and `AdmissionRequest` also carry `uint32 schema_version` as field `1` ([Spec 9, Authentication and authorization](09-auth.md)).
+The non-bucket wire messages `AccessToken`, `LoginState`, `ReviewConfirmation`, and `AdmissionRequest` also carry `uint32 schema_version` as field `1` ([Spec 9, Authentication and authorization](09-auth.md)).
 In this specification, `schema_version` is `2`, `3` or `4` for `Manifest` (Sections 3.4 to 3.6) and `1` for every other message.
+Version `2` of `LoginState` is reserved for a sign-in that ends in an approval, and nothing writes or accepts it yet.
 
 A writer MUST set `schema_version` to `4` when encoding a `Manifest` with `ref_policy`, to `3` when encoding one with only `review`, to `2` when encoding any other `Manifest`, and to `1` when encoding any other of these messages.
 A reader MUST refuse a message whose `schema_version` is `0` or any value it does not recognize.
@@ -2154,7 +2155,7 @@ Because pods on release N already read the new format or preserve unknown fields
 Post-push events and SSH keys are not specified yet.
 Audit events are specified in [Spec 11, Audit log](11-audit-log.md), and their protobuf definitions are in appendix A.8.
 When defined, they will be added as new `margit.v1` messages following the evolution rules in this section.
-Access tokens (`AccessToken`, `SignedToken`), OIDC login state (`LoginState`), admission requests (`AdmissionRequest`), and token revocations (`Revocations`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
+Access tokens (`AccessToken`, `SignedToken`), OIDC login state (`LoginState`), approval confirmations (`ReviewConfirmation`), admission requests (`AdmissionRequest`), and token revocations (`Revocations`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
 
 ## References
 
