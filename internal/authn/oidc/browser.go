@@ -32,7 +32,7 @@ var page = template.Must(template.New("page").Parse(`<!doctype html>
 {{if .Token}}<p>Your margit token, valid for 8 hours. It is shown once.</p>
 <pre>{{.Token}}</pre>
 <p>Use it as the password for git over HTTPS.</p>
-{{else if .Approval}}<p>The sign-in for the approval failed. Open the link to the approval again.</p>
+{{else if .Purpose}}<p>The sign-in for the {{.Purpose}} failed. Open the link to the {{.Purpose}} again.</p>
 {{else}}<p>The login failed. Start again at <a href="/-/auth/login">/-/auth/login</a>.</p>
 {{end}}</body></html>
 `))
@@ -89,8 +89,8 @@ func StartApproval(cfg HandlerConfig, w http.ResponseWriter, r *http.Request, a 
 // IdP. The caller has opened mt with token.OpenMergeTicket, so its MAC and deadline
 // are checked. The login state holds its values without that MAC, because it has its
 // own. Nothing is looked up, because nobody has signed in yet. On an error, which can
-// be that of cfg.SealMergeLogin, it has written nothing. No callback completes this
-// sign-in yet. See docs/adr/0092-browser-merge.md.
+// be that of cfg.SealMergeLogin, it has written nothing. The callback completes this
+// sign-in only with HandlerConfig.Merges. See docs/adr/0092-browser-merge.md.
 func StartMerge(cfg HandlerConfig, w http.ResponseWriter, r *http.Request, mt *margitv1.MergeTicket) error {
 	if err := cfg.Provider.closed; err != nil {
 		return err
@@ -125,21 +125,21 @@ func setLoginCookie(w http.ResponseWriter, value string, maxAge int) {
 }
 
 // callback ends the browser flow. An ordinary login shows the token once, and a
-// sign-in for an approval gets the cookie that can confirm it.
+// sign-in for an approval or a merge gets the cookie that can confirm it.
 func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 	c, err := r.Cookie(loginCookie)
 	if err != nil {
 		h.page(w, http.StatusBadRequest, "")
 		return
 	}
-	ls, approval, err := h.openLogin(c.Value)
+	ls, purpose, err := h.openLogin(c.Value)
 	if err != nil {
 		h.Log.InfoContext(r.Context(), "browser login refused", "reason", err)
 		h.page(w, http.StatusBadRequest, "")
 		return
 	}
 
-	h = &handler{HandlerConfig: h.HandlerConfig, approval: approval}
+	h = &handler{HandlerConfig: h.HandlerConfig, purpose: purpose}
 
 	// A mismatch leaves the cookie, so a stray request can't cancel a login.
 	// url.ParseQuery keeps the valid pairs of a malformed query.
@@ -159,8 +159,8 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Without a policy, confirm would pass every approval.
-	if approval && h.Provider.cfg.Accounts == nil {
-		h.refusePage(w, r, http.StatusInternalServerError, errors.New("oidc: a sign-in for an approval needs accounts"))
+	if purpose != "" && h.Provider.cfg.Accounts == nil {
+		h.refusePage(w, r, http.StatusInternalServerError, errors.New("oidc: a sign-in for an approval or a merge needs accounts"))
 		return
 	}
 
@@ -180,8 +180,12 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 		h.refusePage(w, r, loginStatus(err), err)
 		return
 	}
-	if approval {
+	switch purpose {
+	case purposeApproval:
 		h.approve(w, r, ls, id)
+		return
+	case purposeMerge:
+		h.merge(w, r, ls.GetMergeTicket(), id)
 		return
 	}
 	tok, tokenID, err := h.Issue(r.Context(), id.Claims)
@@ -225,7 +229,7 @@ func (h *handler) page(w http.ResponseWriter, status int, tok string) {
 	hd.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 	w.WriteHeader(status)
 	_ = page.Execute(w, struct {
-		Token    string
-		Approval bool
-	}{tok, h.approval})
+		Token   string
+		Purpose purpose
+	}{tok, h.purpose})
 }

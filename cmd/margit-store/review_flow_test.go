@@ -84,13 +84,19 @@ func newReviewHost(t *testing.T, alice string) *reviewHost {
 // pod starts another pod, which uses the account directory through b and writes to
 // repositories through st. change edits its configuration.
 func (h *reviewHost) pod(b accountBootstrap, st store, change ...func(*storageapi.Config)) *httptest.Server {
+	h.t.Helper()
+	return policyPod(h.t, h.idp, h.st, h.options(b, st, change...))
+}
+
+// options returns the options of pod.
+func (h *reviewHost) options(b accountBootstrap, st store, change ...func(*storageapi.Config)) podOptions {
 	t := h.t
 	t.Helper()
 	clients, err := loadForgeClients(h.clients)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return policyPod(t, h.idp, h.st, podOptions{
+	return podOptions{
 		log: slog.New(slog.DiscardHandler), forgeURL: reviewForge,
 		setup: func(f *authSetup) {
 			if err := f.useAccounts(t.Context(), b, accounts.ModeAutomatic); err != nil {
@@ -106,7 +112,7 @@ func (h *reviewHost) pod(b accountBootstrap, st store, change ...func(*storageap
 			c.Cache, c.Git = cache.New(t.TempDir(), st, c.Guard, cache.Options{}), gitexectest.Runner()
 			c.ForgeClients = clients
 		}}, change...),
-	})
+	}
 }
 
 // binding returns the account binding of subject, or nil.
@@ -417,6 +423,22 @@ func (s *overtakenStore) Put(ctx context.Context, key string, body io.ReadSeeker
 	return s.Store.Put(ctx, key, body, size, cond)
 }
 
+// overtaken returns h.b for a pod whose first binding loses its race to bob's.
+func (h *reviewHost) overtaken() accountBootstrap {
+	h.t.Helper()
+	other, err := accounts.NewResolver(served(h.t, h.b), accounts.ModeAutomatic)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	b := h.b
+	b.live = &overtakenStore{Store: h.st, before: func() {
+		if _, err := other.SignIn(h.t.Context(), h.idp.URL, "bob", ulid.New(time.Now())); err != nil {
+			h.t.Error(err)
+		}
+	}}
+	return b
+}
+
 // A first sign-in for an approval binds alice and writes one grant, also if somebody
 // else's first sign-in overtakes it. Neither kind of event says what she wanted to
 // approve or holds her email claim. An address that is also her sub stays in the subject.
@@ -433,15 +455,7 @@ func TestReviewFirstSignIn(t *testing.T) {
 			h := newReviewHost(t, tc.sub)
 			b := h.b
 			if tc.intents == 2 {
-				other, err := accounts.NewResolver(served(t, h.b), accounts.ModeAutomatic)
-				if err != nil {
-					t.Fatal(err)
-				}
-				b.live = &overtakenStore{Store: h.st, before: func() {
-					if _, err := other.SignIn(t.Context(), h.idp.URL, "bob", ulid.New(time.Now())); err != nil {
-						t.Error(err)
-					}
-				}}
+				b = h.overtaken()
 			}
 			if h.binding(tc.sub) != nil {
 				t.Fatal("alice has an account before she signs in")

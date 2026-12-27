@@ -22,8 +22,9 @@ const (
 	confirmPath = "/-/review/confirm"
 )
 
-// ErrNoAccess means that the repository of an approval is missing, has another ID
-// or isn't open to the person. The reply doesn't say which.
+// ErrNoAccess means that the repository of an approval or a merge is missing, has
+// another ID or isn't open to the person or, for a merge, to the forge client. The reply
+// doesn't say which.
 var ErrNoAccess = errors.New("oidc: no such repository, or no access to it")
 
 // ApprovalConfig completes a sign-in for an approval. Every field is required. The
@@ -51,18 +52,37 @@ type ApprovalConfig struct {
 	Issue func(ctx context.Context, rc *margitv1.ReviewConfirmation) (cookie, id string, err error)
 }
 
-// openLogin opens the login cookie, and reports whether it is of a sign-in for an
-// approval. That needs Approvals.
-func (h *handler) openLogin(v string) (ls *margitv1.LoginState, approval bool, err error) {
-	ls, err = h.OpenLogin(v)
-	if err == nil || h.Approvals == nil {
-		return ls, false, err
+// purpose is what a sign-in ends in, as the error page names it. It is empty for an
+// ordinary login.
+type purpose string
+
+const (
+	purposeApproval purpose = "approval"
+	purposeMerge    purpose = "merge"
+)
+
+// openLogin opens the login cookie, and returns the purpose of its sign-in. An approval
+// needs Approvals, and a merge needs Merges.
+func (h *handler) openLogin(v string) (*margitv1.LoginState, purpose, error) {
+	ls, err := h.OpenLogin(v)
+	if err == nil {
+		return ls, "", nil
 	}
-	ls, approvalErr := h.Approvals.OpenLogin(v)
-	if approvalErr != nil {
-		return nil, false, fmt.Errorf("%w, and as a sign-in for an approval: %w", err, approvalErr)
+	if h.Approvals != nil {
+		ls, approvalErr := h.Approvals.OpenLogin(v)
+		if approvalErr == nil {
+			return ls, purposeApproval, nil
+		}
+		err = fmt.Errorf("%w, and as a sign-in for an approval: %w", err, approvalErr)
 	}
-	return ls, true, nil
+	if h.Merges != nil {
+		ls, mergeErr := h.Merges.OpenLogin(v)
+		if mergeErr == nil {
+			return ls, purposeMerge, nil
+		}
+		err = fmt.Errorf("%w, and as a sign-in for a merge: %w", err, mergeErr)
+	}
+	return nil, "", err
 }
 
 // approve ends a sign-in for the approval in ls by id, whom the account policy has
@@ -99,13 +119,20 @@ func (h *handler) approve(w http.ResponseWriter, r *http.Request, ls *margitv1.L
 	}
 	h.Log.InfoContext(r.Context(), "signed in for an approval", "subject", id.Claims.Subject, "token_id", tokenID)
 
+	redirectWithConfirmation(w, r, reviewCookie, cookie, reviewLifetime, confirmPath)
+}
+
+// redirectWithConfirmation sets the confirmation cookie name for lifetime, which is
+// positive, and redirects to the page that reads it.
+func redirectWithConfirmation(w http.ResponseWriter, r *http.Request, name, value string, lifetime time.Duration, path string) { //nolint:revive // argument-limit: the cookie and the page of one confirmation.
 	// The redirect comes from the IdP, and a browser may leave out a Strict cookie
-	// after a cross-site one.
+	// after a cross-site one. A Max-Age of 0 would be left out, so the seconds are
+	// rounded up. The confirmation holds its exact end.
 	http.SetCookie(w, &http.Cookie{
-		Name: reviewCookie, Value: cookie, Path: "/", MaxAge: int(reviewLifetime.Seconds()),
+		Name: name, Value: value, Path: "/", MaxAge: int((lifetime + time.Second - 1) / time.Second),
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 	})
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	http.Redirect(w, r, confirmPath, http.StatusSeeOther)
+	http.Redirect(w, r, path, http.StatusSeeOther)
 }

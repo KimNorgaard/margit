@@ -879,7 +879,7 @@ The flag enables review nowhere, so the page and its form refuse a repository wi
 `GET /-/review/merge` starts the sign-in for a merge in the browser ([Spec 9](spec/09-auth.md#89-starting-a-sign-in-for-a-merge), [ADR 0092](adr/0092-browser-merge.md#confirmation)).
 
 - `NewHandler` serves it only with `Config.Merge`.
-  `serve` leaves that nil, because no callback completes the sign-in yet.
+  `serve` leaves that nil, because no page confirms the merge yet.
 - `MergeConfig.Open` is `token.OpenMergeTicket` and `MergeConfig.Start` is `oidc.StartMerge`, which needs `HandlerConfig.SealMergeLogin`.
   The code that sets them has to pass the pod's token keys and clock.
 - The handler checks the method itself, because a `GET` pattern of `ServeMux` also matches HEAD.
@@ -900,6 +900,20 @@ The flag enables review nowhere, so the page and its form refuse a repository wi
     1. Any other `authn.ErrUnauthenticated`, which here means a revoked subject, to `oidc.ErrInvalid` (400).
        `decide.ErrAccountRefused` wraps it too, so it has to come first.
     1. Every other error stays as it is, because there is no decision (500).
+
+The same callback completes the sign-in for a merge ([Spec 9](spec/09-auth.md#742-callback-of-a-sign-in-for-a-merge)).
+
+- `HandlerConfig.Merges` turns this on.
+  `serve` leaves it nil, and only tests set it.
+- The callback calls `CheckAccess`, `Covers` and `Issue`, and then the account policy.
+  `CheckAccess` is `BrowserAccess.CheckSignIn`, which makes the checks of `LatestWithdrawal` and reads no review index.
+  `Covers` is `forgeclient.Clients.Covers`, and `Issue` is `token.IssueMergeConfirmation`.
+- The code that sets `Merges` has to run `CheckAccess` in `checkBrowserAccess`, as `main` does for an approval.
+  It limits the check to 30 seconds, refuses a later answer and translates the errors with `approvalError`.
+- The deadline is checked when the login state is opened, before the `ReviewGrant` event and before the cookie is set.
+  The log line comes before the last check, because a log write can block.
+- The callback doesn't compare the person with the request digest.
+  The page has to do that, because the digest needs the registration.
 
 `internal/usecases/decide` also merges a version and cancels a merge ([Spec 5](spec/05-wal.md#371-who-may-merge)).
 The Storage API has a route for each, `merge` and `cancelMerge` in `internal/transport/storageapi/merge.go`.
@@ -1154,6 +1168,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
 - A `ReviewGrant` event names the token ID, subject, scope, expiry and purpose of a sign-in to confirm one approval or merge ([ADR 0109](adr/0109-review-grant-event.md)).
   The Storage API can return it.
   `token.IssueConfirmation` writes it for an approval, only on a pod with `-review-forge-url`.
+  `token.IssueMergeConfirmation` writes it for a merge, which `serve` doesn't turn on yet.
 - A bucket attacker can't forge an event, but can delete one undetected.
   A deployment that needs more stores `audit/` with versioning or S3 Object Lock.
   Object Lock needs a retention on each object, not a default one on the bucket ([recovery.md](recovery.md#versioning)).

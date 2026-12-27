@@ -199,6 +199,18 @@ func TestLatestWithdrawal(t *testing.T) {
 	b.must(pod.Approve(t.Context(), b.caller(), repoID, here, r))
 }
 
+// The callback of a sign-in for a merge makes the checks of LatestWithdrawal and reads
+// no index.
+func TestCheckSignIn(t *testing.T) {
+	b := newBrowser(t)
+	if err := b.CheckSignIn(t.Context(), signedIn(b.bob), b.iat, b.version); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"revocations", "account", "name", "manifest", "Read", "Write", "ReadSelf"}; !slices.Equal(b.steps, want) {
+		t.Errorf("steps %v, want %v", b.steps, want)
+	}
+}
+
 func TestBrowserAccessRefused(t *testing.T) {
 	errBoom := errors.New("boom")
 	deny := func(act authz.Action) func(*browser, *authn.Principal) {
@@ -228,7 +240,7 @@ func TestBrowserAccessRefused(t *testing.T) {
 		// last is the last step that may run.
 		last string
 
-		// only is the one operation that the case applies to, or empty for both.
+		// only is the one operation that the case applies to, or empty for all.
 		only string
 	}{
 		"revoked token": {revoke(func(ctx context.Context, b *browser) error {
@@ -311,6 +323,11 @@ func TestBrowserAccessRefused(t *testing.T) {
 					p.TokenID = ""
 					seq, err := b.LatestWithdrawal(t.Context(), p, b.iat, b.version)
 					return seq == 0, err
+				},
+				"CheckSignIn": func() (bool, error) {
+					p := p
+					p.TokenID = ""
+					return true, b.CheckSignIn(t.Context(), p, b.iat, b.version)
 				},
 			} {
 				if tc.only != "" && tc.only != op {
