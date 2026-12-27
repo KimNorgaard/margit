@@ -21,12 +21,12 @@ import (
 )
 
 var (
-	// ErrAccountRequest reports a subject or an event ID that SuspendAccount or
-	// ReactivateAccount refuses before it sends anything.
+	// ErrAccountRequest reports a subject, an event ID or an access token that
+	// SuspendAccount or ReactivateAccount refuses before it sends anything.
 	ErrAccountRequest = errors.New("client: invalid account request")
 
-	// ErrOutcomeUnknown reports a suspension or a reactivation that may have
-	// taken effect or may still do so.
+	// ErrOutcomeUnknown reports a suspension, a reactivation or a registration
+	// that may have taken effect or may still do so.
 	ErrOutcomeUnknown = errors.New("client: the outcome is unknown, the change may have taken effect or may still do so")
 )
 
@@ -103,9 +103,9 @@ func (c *Client) changeAccount(ctx context.Context, action, subject string, in a
 
 	// The token is read here, because a failure of its source sends nothing and
 	// so has a known outcome.
-	tok, err := c.token(ctx)
+	tok, err := c.readToken(ctx, ErrAccountRequest)
 	if err != nil {
-		return nil, fmt.Errorf("client: token: %w", err)
+		return nil, err
 	}
 	one := *c
 	one.token = func(context.Context) (string, error) { return tok, nil }

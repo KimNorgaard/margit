@@ -1,0 +1,179 @@
+package storageapi_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/KimNorgaard/margit/internal/reviewindex"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
+	"github.com/KimNorgaard/margit/pkg/client"
+)
+
+// clientOf returns a client of e with carol's token, through an HTTPS proxy that
+// answers a POST with status and body once e has answered it. A zero status passes
+// the answer on.
+func clientOf(t *testing.T, e *env, status int, body string) *client.Client {
+	t.Helper()
+	proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, e.srv.URL+r.URL.RequestURI(), r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		req.Header = r.Header
+		res, err := noRedirect.Do(req)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = res.Body.Close() }()
+		if r.Method == http.MethodPost && status != 0 {
+			if res.StatusCode != http.StatusOK {
+				t.Errorf("storage answered %d, want 200", res.StatusCode)
+			}
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
+			return
+		}
+		w.WriteHeader(res.StatusCode)
+		_, _ = io.Copy(w, res.Body)
+	}))
+	t.Cleanup(proxy.Close)
+	return client.New(proxy.URL, func(context.Context) (string, error) { return carolToken, nil }, proxy.Client())
+}
+
+// A proxy answers a registration that committed with a 409 that has no code. The
+// client must not take that for a refusal, and finds the registration by its IDs
+// or by sending the same request again.
+func TestClientRegistrationReplacedAnswer(t *testing.T) {
+	r := newRegistrationEnv(t)
+	e := r.registering(nil)
+	const codeless = `{"message":"conflict","request_id":"01JF0000000000000000000001"}`
+	proxied, direct := clientOf(t, e, http.StatusConflict, codeless), clientOf(t, e, 0, "")
+	for _, w := range r.writes() {
+		register := (*client.Client).RegisterVersion
+		if w.name == "first" {
+			register = (*client.Client).RegisterPullRequest
+		}
+		absent, ok := errors.AsType[*client.Error](direct.GetRegistration(t.Context(), "acme", "app", forgeCredential, w.want))
+		if !ok || absent.Code != client.CodeNotRegistered {
+			t.Errorf("%s: before, got %+v, want not_registered", w.name, absent)
+		}
+
+		err := register(proxied, t.Context(), "acme", "app", forgeCredential, w.want)
+		if e, ok := errors.AsType[*client.Error](err); !errors.Is(err, client.ErrOutcomeUnknown) || !ok || e.StatusCode != http.StatusConflict || e.Code != "" {
+			t.Errorf("%s: err %v, want an unknown outcome with the 409", w.name, err)
+		}
+		r.unchanged(w.name, func() {
+			if err := direct.GetRegistration(t.Context(), "acme", "app", forgeCredential, w.want); err != nil {
+				t.Errorf("%s: get: %v", w.name, err)
+			}
+			if err := register(direct, t.Context(), "acme", "app", forgeCredential, w.want); err != nil {
+				t.Errorf("%s: again: %v", w.name, err)
+			}
+			other := w.want
+			other.SourceOid = other.TargetOid
+			if err := direct.GetRegistration(t.Context(), "acme", "app", forgeCredential, other); !errors.Is(err, client.ErrRegistrationMismatch) {
+				t.Errorf("%s: get with another commit: %v, want ErrRegistrationMismatch", w.name, err)
+			}
+			checkClientRefusal(t, w.name, register(direct, t.Context(), "acme", "app", forgeCredential, other), client.CodeRegistrationMismatch)
+		})
+	}
+}
+
+// The client takes storage's own refusals as proof that nothing was registered.
+func TestClientRegistrationRefused(t *testing.T) {
+	r := newRegistrationEnv(t)
+	c := clientOf(t, r.registering(nil), 0, "")
+	r.unchanged("refused", func() {
+		for _, w := range r.writes() {
+			stale := w.want
+			stale.SourceOid = stale.MergeBase
+			register := (*client.Client).RegisterVersion
+			if w.name == "first" {
+				register = (*client.Client).RegisterPullRequest
+			}
+			checkClientRefusal(t, w.name, register(c, t.Context(), "acme", "app", forgeCredential, stale), client.CodeRegistrationRefused)
+		}
+		unknown := r.writes()[1].want
+		unknown.PullRequestId = latePull
+		checkClientRefusal(t, "unknown pull request", c.RegisterVersion(t.Context(), "acme", "app", forgeCredential, unknown), client.CodeNotRegistered)
+	})
+}
+
+// pkg/client can't import storage's checks and has its own. If it sent a value that
+// storage refuses with 422, the registration would stay pending for good.
+func TestClientRegistrationForms(t *testing.T) {
+	type registration = storageapiv1.Registration
+	changes := map[string]func(*registration){"unchanged": func(*registration) {}}
+	for _, name := range []string{
+		"main", "a/b", "@", "x@", "a/HEAD", "HEAD", "-x", "\xe9", "\u0085", "a.b", "a.lockx", "refs/heads/a", strings.Repeat("a", 989),
+		"", ".", ".a", "a/.b", "a..b", "a.", "a./b", "a.lock", ".lock", "a.lock/b", "a/b.lock", "a/", "/a", "a//b", "@{", "a@{b", "a b", "a~", "a^", "a:",
+		"a?", "a*", "a[", "a]", "a\\b", "a\x00", "a\x1f", "a\x7f", "a\n", "a.lock\n", strings.Repeat("a", 990),
+	} {
+		changes["branch "+name] = func(r *registration) { r.SourceRefRaw = []byte("refs/heads/" + name) }
+	}
+	for _, ref := range []string{"", "main", "refs/tags/v1", "refs/heads", "refs/headsx/a"} {
+		changes["ref "+ref] = func(r *registration) { r.TargetRefRaw = []byte(ref) }
+	}
+	key := strings.TrimSuffix(carol, "carol")
+	for _, subject := range []string{
+		key + "a", key + "a\nb", key + "\n", key + "é", key + strings.Repeat("a", 255), key + strings.Repeat("a", 256), key + strings.Repeat("é", 128),
+		key, key + "\xe9", "carol", "", "x" + carol, strings.ToUpper(carol), "serviceaccount:ci", "forge:x",
+	} {
+		changes["subject "+subject] = func(r *registration) { r.OpenerSubject, r.AuthorSubject = subject, subject }
+	}
+	for _, oid := range []string{strings.Repeat("0", 39) + "1", strings.Repeat("0", 40), strings.Repeat("A", 40), strings.Repeat("a", 39), strings.Repeat("a", 64), strings.Repeat("a", 40) + "\n", ""} {
+		changes["source "+oid] = func(r *registration) { r.SourceOid = oid }
+		changes["target "+oid] = func(r *registration) { r.TargetOid = oid }
+		changes["merge base "+oid] = func(r *registration) { r.MergeBase = oid }
+	}
+	for _, id := range []string{"7ZZZZZZZZZZZZZZZZZZZZZZZZZ", "8ZZZZZZZZZZZZZZZZZZZZZZZZZ", strings.ToLower(latePull), latePull + "\n", "unattributed", ""} {
+		changes["pull request "+id] = func(r *registration) { r.PullRequestId = id }
+		changes["version "+id] = func(r *registration) { r.VersionId, r.FirstVersionId = id, id }
+		changes["account "+id] = func(r *registration) { r.OpenerAccountId, r.AuthorAccountId = id, id }
+	}
+
+	for name, change := range changes {
+		r := registration{
+			RepositoryId: latePull, Marker: reviewMarker, PullRequestId: latePull, VersionId: firstVersionID, FirstVersionId: firstVersionID,
+			OpenerAccountId: carolID, OpenerSubject: carol, AuthorAccountId: carolID, AuthorSubject: carol,
+			SourceRefRaw: []byte("refs/heads/feature"), TargetRefRaw: []byte("refs/heads/target"),
+			SourceOid: strings.Repeat("a", 40), TargetOid: strings.Repeat("b", 40), MergeBase: strings.Repeat("c", 40),
+		}
+		change(&r)
+		_, pullErr := reviewindex.PullRequestRecord(r.PullRequestId, &margitv1.ReviewPullRequest{
+			OpenerAccountId: r.OpenerAccountId, OpenerSubject: r.OpenerSubject, SourceRef: r.SourceRefRaw, TargetRef: r.TargetRefRaw, FirstVersionId: r.FirstVersionId,
+		})
+		_, versionErr := reviewindex.VersionRecord(r.PullRequestId, r.VersionId, 1, &margitv1.ReviewVersion{
+			AuthorAccountId: r.AuthorAccountId, AuthorSubject: r.AuthorSubject, SourceOid: r.SourceOid, TargetOid: r.TargetOid, MergeBase: r.MergeBase,
+		})
+
+		sent := false
+		c := client.New("https://git.example", func(context.Context) (string, error) { return carolToken, nil }, &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+			sent = true
+			return nil, errors.New("sent")
+		})})
+		err := c.RegisterPullRequest(t.Context(), "acme", "app", forgeCredential, r)
+		if accepted := pullErr == nil && versionErr == nil; sent != accepted || errors.Is(err, client.ErrRegistrationRequest) == accepted {
+			t.Errorf("%q: sent %t with err %v, but storage's errors are %v and %v", name, sent, err, pullErr, versionErr)
+		}
+	}
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func checkClientRefusal(t *testing.T, name string, err error, code string) {
+	t.Helper()
+	if e, ok := errors.AsType[*client.Error](err); !ok || e.Code != code || errors.Is(err, client.ErrOutcomeUnknown) {
+		t.Errorf("%s: err %v, want a refusal with the code %s", name, err, code)
+	}
+}

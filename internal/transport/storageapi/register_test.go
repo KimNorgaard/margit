@@ -3,6 +3,7 @@ package storageapi_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -39,10 +40,14 @@ const (
 
 var carol = authn.HumanSubject("https://idp.example.com", "carol")
 
+// carolToken is a fake token for carol in the form that pkg/client sends.
+var carolToken = "mgt_" + base64.RawURLEncoding.EncodeToString([]byte("carol"))
+
 // registrants authenticate with an account, except those that have none.
 var registrants = accountTokens{
 	tokens{
 		"carol":    {Subject: carol, TokenID: "01JF0000000000000000000007", Scopes: []string{"acme/*:write"}},
+		carolToken: {Subject: carol, TokenID: "01JF0000000000000000000007", Scopes: []string{"acme/*:write"}},
 		"alice":    {Subject: alice, TokenID: "01JF0000000000000000000006", Scopes: []string{"acme/*:admin"}},
 		"unbound":  {Subject: bob, Scopes: []string{"acme/*:admin"}},
 		"robot":    {Subject: "serviceaccount:ci", Scopes: []string{"acme/*:admin"}},
@@ -50,7 +55,7 @@ var registrants = accountTokens{
 		"unscoped": {Subject: carol},
 		"hostonly": {Subject: carol, Scopes: []string{"host:admin"}},
 	},
-	map[string]string{"carol": carolID, "alice": aliceID, "reads": carolID, "unscoped": carolID, "hostonly": carolID},
+	map[string]string{"carol": carolID, carolToken: carolID, "alice": aliceID, "reads": carolID, "unscoped": carolID, "hostonly": carolID},
 }
 
 type fields map[string]any

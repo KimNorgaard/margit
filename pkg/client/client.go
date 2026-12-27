@@ -39,7 +39,7 @@ var ErrTooLarge = errors.New("client: response too large")
 // VerifiedCaller, ComparePatch and CompareFilePatch it can also be a 2xx
 // response other than 200. From SuspendAccount and ReactivateAccount it can be
 // any response, together with ErrOutcomeUnknown when the response doesn't settle
-// the outcome.
+// the outcome, and so it can from RegisterPullRequest and RegisterVersion.
 type Error struct {
 	StatusCode int
 
@@ -49,7 +49,8 @@ type Error struct {
 	RequestID string
 
 	// Code tells apart errors with the same status, such as
-	// CodeInvalidReviewerClient. It is empty for most errors.
+	// CodeInvalidReviewerClient. It is empty for most errors. From the
+	// registration methods it is empty for a code that isn't one of theirs.
 	Code string
 
 	// Account is the confirmed state of the account in a 409 from
@@ -79,6 +80,10 @@ type Client struct {
 	// a token or a session. It is set only on the copy of the client that makes
 	// the call.
 	reviewerClient string
+
+	// forgeClient is the forge's credential for one registration call. It is set
+	// only on the copy of the client that makes the call.
+	forgeClient string
 }
 
 // New returns a client for baseURL, such as https://git.example.com.
@@ -193,6 +198,9 @@ func (c *Client) roundTrip(ctx context.Context, method, path, accept string, in 
 	}
 	if c.reviewerClient != "" {
 		req.Header.Set("Margit-Reviewer-Client", c.reviewerClient)
+	}
+	if c.forgeClient != "" {
+		req.Header.Set("Margit-Forge-Client", c.forgeClient)
 	}
 
 	resp, err := c.hc.Do(req)

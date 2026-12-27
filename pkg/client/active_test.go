@@ -40,7 +40,7 @@ func serveActive(t *testing.T, status int, body string) (*Client, *[]*http.Reque
 		_, _ = io.WriteString(w, body)
 	}))
 	t.Cleanup(srv.Close)
-	return New(srv.URL, static("mgt_x"), srv.Client()), &got
+	return New(srv.URL, static("mgt_xQ"), srv.Client()), &got
 }
 
 func TestActiveAccounts(t *testing.T) {
@@ -66,7 +66,7 @@ func TestActiveAccounts(t *testing.T) {
 			if r.Method != "POST" || r.URL.RequestURI() != "/-/api/v1/repos/acme/app/active-accounts" || string(body) != tt.body {
 				t.Errorf("request %s %s %s", r.Method, r.URL.RequestURI(), body)
 			}
-			if r.Header.Get("Authorization") != "Bearer mgt_x" || !slices.Equal(r.Header.Values("Margit-Reviewer-Client"), []string{activeSecret}) {
+			if r.Header.Get("Authorization") != "Bearer mgt_xQ" || !slices.Equal(r.Header.Values("Margit-Reviewer-Client"), []string{activeSecret}) {
 				t.Errorf("headers %v", r.Header)
 			}
 
@@ -105,8 +105,7 @@ func TestActiveAccountsBaseURL(t *testing.T) {
 // Nothing is sent without both credentials, to a server that isn't https, or
 // for a base URL or a name that would change the path.
 func TestActiveAccountsNotSent(t *testing.T) {
-	boom := errors.New("boom")
-	fail := func(context.Context) (string, error) { return "", boom }
+	fail := func(context.Context) (string, error) { return "", errors.New("boom") }
 	for name, tt := range map[string]struct {
 		base, repo, secret string
 		token              func(context.Context) (string, error)
@@ -134,7 +133,7 @@ func TestActiveAccountsNotSent(t *testing.T) {
 		"line break":        {"https://git.example", "app", activeSecret[:42] + "\n", static("mgt_x"), errActiveRequest},
 		"trailing bits":     {"https://git.example", "app", activeSecret[:42] + "B", static("mgt_x"), errActiveRequest},
 		"no token":          {"https://git.example", "app", activeSecret, static(""), errActiveRequest},
-		"token error":       {"https://git.example", "app", activeSecret, fail, boom},
+		"token error":       {"https://git.example", "app", activeSecret, fail, errTokenSource},
 		"name":              {"https://git.example", "..", activeSecret, static("mgt_x"), ErrName},
 	} {
 		c := New(tt.base, tt.token, &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) {
