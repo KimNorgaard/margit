@@ -36,6 +36,7 @@ const (
 	carolID        = "01JF000000000000000000000C"
 	registerPath   = "/-/api/v1/repos/acme/app/review/pull-requests"
 	versionsPath   = registerPath + "/" + pullRequestID + "/versions"
+	fillerPrefix   = "refs/heads/fill-"
 )
 
 var carol = authn.HumanSubject("https://idp.example.com", "carol")
@@ -554,6 +555,40 @@ func TestRegisterCommitDelay(t *testing.T) {
 	}
 }
 
+// fill adds long branches until the manifest has no room for a registration. room
+// deletes the first of them, which makes room for many.
+func (r *registrationEnv) fill() {
+	r.t.Helper()
+	for i := 0; ; i++ {
+		free := wal.MaxManifestSize - manifest.Size(read(r.t, r.env, r.repoID).Manifest)
+		if free < 100 {
+			return
+		}
+		name := fmt.Sprintf("%s%03d", fillerPrefix, i)
+		if pad := min(free-300, 500_000); pad > 0 {
+			name += strings.Repeat("f", pad)
+		}
+		if err := r.push(&margitv1.RefUpdate{Ref: []byte(name), NewOid: r.second.MergeBase}); errors.Is(err, wal.ErrManifestTooLarge) {
+			return
+		} else if err != nil {
+			r.t.Fatal(err)
+		}
+	}
+}
+
+func (r *registrationEnv) room() {
+	r.t.Helper()
+	for _, ref := range read(r.t, r.env, r.repoID).Manifest.GetRefs() {
+		if bytes.HasPrefix(ref.GetName(), []byte(fillerPrefix)) {
+			if err := r.push(&margitv1.RefUpdate{Ref: ref.GetName(), OldOid: ref.GetOid()}); err != nil {
+				r.t.Fatal(err)
+			}
+			return
+		}
+	}
+	r.t.Fatal("the manifest isn't filled")
+}
+
 // A manifest without room refuses a new registration with its own code and still
 // answers for one that exists.
 func TestRegisterManifestTooLarge(t *testing.T) {
@@ -562,22 +597,7 @@ func TestRegisterManifestTooLarge(t *testing.T) {
 	e := r.registering(nil)
 	checkRegistration(t, "with room", sendJSON(e, first.path, "carol", first.body, forgeCredential), first.want)
 
-	// Each push adds one long branch, until the next registration doesn't fit.
-	for i := 0; ; i++ {
-		free := wal.MaxManifestSize - manifest.Size(read(t, r.env, r.repoID).Manifest)
-		if free < 100 {
-			break
-		}
-		name := fmt.Sprintf("refs/heads/%03d", i)
-		if pad := min(free-300, 500_000); pad > 0 {
-			name += strings.Repeat("f", pad)
-		}
-		if err := r.push(&margitv1.RefUpdate{Ref: []byte(name), NewOid: r.second.MergeBase}); errors.Is(err, wal.ErrManifestTooLarge) {
-			break
-		} else if err != nil {
-			t.Fatal(err)
-		}
-	}
+	r.fill()
 	r.unchanged("at the cap", func() {
 		checkCode(t, "later", sendJSON(e, later.path, "carol", later.body, forgeCredential), http.StatusConflict, "manifest_too_large")
 		checkRegistration(t, "again", sendJSON(e, first.path, "carol", first.body, forgeCredential), first.want)
