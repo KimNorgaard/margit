@@ -330,6 +330,97 @@ ALTER TABLE margit_collaboration.pull_requests
 	ADD CONSTRAINT pull_requests_description_check
 		CHECK (description_revision >= 1 AND (description_revision = 1) = (description_edited_at IS NULL));
 `},
+
+	// See docs/adr/0090-browser-review-actions.md and
+	// docs/adr/0102-registration-manifest-cap.md. A registration has a table of its
+	// own, so no query of pull requests or versions can show a pending one. It holds
+	// what every send to storage repeats. The title and description aren't sent, and
+	// the key's digest covers them. expected_version_id is null when opening.
+	//
+	// unresolved_sends counts the sends not proven to have registered nothing. The
+	// refused check therefore stops a refusal while one is left, and a send after a
+	// refusal. A superseded registration is in storage, but a close or another
+	// refresh came before its publication.
+	//
+	// The key names the registration from the start and never changes. Its result is
+	// the registered version once the registration is published, so the check
+	// refuses a second copy in pull_request_id and version_id. Its foreign key
+	// includes the account, so only the author's key can name a registration.
+	// Versions without a published registration, such as all from before this step,
+	// are unregistered.
+	{name: "create pull request registrations", sql: `
+CREATE TABLE margit_collaboration.pull_request_registrations (
+	repository_id       text        COLLATE "C" NOT NULL
+		CHECK (repository_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	pull_request_id     text        COLLATE "C" NOT NULL
+		CHECK (pull_request_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	version_id          text        COLLATE "C" NOT NULL
+		CHECK (version_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	expected_version_id text        COLLATE "C",
+	marker              text        COLLATE "C" NOT NULL
+		CHECK (marker ~ '^initial-[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	author_account_id   text        COLLATE "C" NOT NULL
+		CHECK (author_account_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	author_subject      bytea       NOT NULL
+		CHECK (octet_length(author_subject) BETWEEN 39 AND 293
+			AND encode(substring(author_subject FROM 1 FOR 38), 'escape') ~ '^oidc-[0-9a-f]{32}:$'),
+	source_ref          bytea       NOT NULL
+		CHECK (octet_length(source_ref) > 11 AND substring(source_ref FROM 1 FOR 11) = 'refs/heads/'::bytea),
+	target_ref          bytea       NOT NULL
+		CHECK (octet_length(target_ref) > 11 AND substring(target_ref FROM 1 FOR 11) = 'refs/heads/'::bytea),
+	source_oid          text        COLLATE "C" NOT NULL
+		CHECK (source_oid ~ '^[0-9a-f]{40}$' AND source_oid <> repeat('0', 40)),
+	target_oid          text        COLLATE "C" NOT NULL
+		CHECK (target_oid ~ '^[0-9a-f]{40}$' AND target_oid <> repeat('0', 40)),
+	merge_base_oid      text        COLLATE "C" NOT NULL
+		CHECK (merge_base_oid ~ '^[0-9a-f]{40}$' AND merge_base_oid <> repeat('0', 40)),
+	state               text        COLLATE "C" NOT NULL DEFAULT 'pending'
+		CHECK (state IN ('pending', 'published', 'superseded', 'refused')),
+	unresolved_sends    integer     NOT NULL DEFAULT 0 CHECK (unresolved_sends >= 0),
+	created_at          timestamptz NOT NULL DEFAULT now(),
+	PRIMARY KEY (repository_id, pull_request_id, version_id),
+	CONSTRAINT pull_request_registrations_author_key
+		UNIQUE (repository_id, pull_request_id, version_id, author_account_id),
+	CONSTRAINT pull_request_registrations_expected_version_fkey
+		FOREIGN KEY (repository_id, pull_request_id, expected_version_id)
+		REFERENCES margit_collaboration.pull_request_versions (repository_id, pull_request_id, id),
+	CONSTRAINT pull_request_registrations_distinct_versions_check CHECK (expected_version_id <> version_id),
+	CONSTRAINT pull_request_registrations_distinct_refs_check CHECK (source_ref <> target_ref),
+	CONSTRAINT pull_request_registrations_refused_check
+		CHECK (state <> 'refused' OR unresolved_sends = 0),
+	CONSTRAINT pull_request_registrations_superseded_check
+		CHECK (state <> 'superseded' OR expected_version_id IS NOT NULL)
+);
+ALTER TABLE margit_collaboration.idempotency_keys
+	ADD COLUMN registration_pull_request_id text COLLATE "C",
+	ADD COLUMN registration_version_id text COLLATE "C",
+	ADD CONSTRAINT idempotency_keys_registration_key
+		UNIQUE (repository_id, registration_pull_request_id, registration_version_id),
+	ADD CONSTRAINT idempotency_keys_registration_fkey
+		FOREIGN KEY (repository_id, registration_pull_request_id, registration_version_id, account_id)
+		REFERENCES margit_collaboration.pull_request_registrations
+			(repository_id, pull_request_id, version_id, author_account_id),
+	DROP CONSTRAINT idempotency_keys_result_check,
+	ADD CONSTRAINT idempotency_keys_result_check CHECK (
+		CASE
+			WHEN num_nonnulls(registration_pull_request_id, registration_version_id) > 0
+				THEN num_nulls(registration_pull_request_id, registration_version_id) = 0
+					AND num_nonnulls(pull_request_id, version_id, comment_id,
+						listing_operation, listing_expires_at, listing_subject,
+						assignment_operation, assignment_account_id, assignment_subject) = 0
+			WHEN assignment_operation IS NOT NULL
+				THEN num_nulls(pull_request_id, assignment_account_id, assignment_subject) = 0
+					AND num_nonnulls(version_id, comment_id, listing_operation, listing_expires_at, listing_subject) = 0
+			WHEN num_nonnulls(assignment_account_id, assignment_subject) > 0
+				THEN false
+			WHEN listing_operation IS NOT NULL
+				THEN num_nonnulls(pull_request_id, version_id, comment_id) = 0
+					AND listing_subject IS NOT NULL
+					AND (listing_operation = 'list') = (listing_expires_at IS NOT NULL)
+			ELSE num_nulls(pull_request_id, version_id) = 0
+				AND num_nonnulls(listing_expires_at, listing_subject) = 0
+		END);
+`},
 }
 
 // Bootstrap creates the current schema in a database that has none, in one

@@ -270,7 +270,29 @@ ALTER TABLE margit_collaboration.pull_requests
 	DROP COLUMN description,
 	DROP COLUMN description_revision,
 	DROP COLUMN description_edited_at`)
-	exec(t, db, `DELETE FROM margit_collaboration.schema_migrations WHERE version = 10`)
+	exec(t, db, `
+ALTER TABLE margit_collaboration.idempotency_keys
+	DROP CONSTRAINT idempotency_keys_result_check,
+	DROP CONSTRAINT idempotency_keys_registration_fkey,
+	DROP CONSTRAINT idempotency_keys_registration_key,
+	DROP COLUMN registration_pull_request_id,
+	DROP COLUMN registration_version_id,
+	ADD CONSTRAINT idempotency_keys_result_check CHECK (
+		CASE
+			WHEN assignment_operation IS NOT NULL
+				THEN num_nulls(pull_request_id, assignment_account_id, assignment_subject) = 0
+					AND num_nonnulls(version_id, comment_id, listing_operation, listing_expires_at, listing_subject) = 0
+			WHEN num_nonnulls(assignment_account_id, assignment_subject) > 0
+				THEN false
+			WHEN listing_operation IS NOT NULL
+				THEN num_nonnulls(pull_request_id, version_id, comment_id) = 0
+					AND listing_subject IS NOT NULL
+					AND (listing_operation = 'list') = (listing_expires_at IS NOT NULL)
+			ELSE num_nulls(pull_request_id, version_id) = 0
+				AND num_nonnulls(listing_expires_at, listing_subject) = 0
+		END)`)
+	exec(t, db, `DROP TABLE margit_collaboration.pull_request_registrations`)
+	exec(t, db, `DELETE FROM margit_collaboration.schema_migrations WHERE version > 9`)
 	digest := sha512.Sum384([]byte("open\x00refs/heads/caf\xe9\x00refs/heads/main\x00Add caf\u00e9"))
 	exec(t, db, `UPDATE margit_collaboration.idempotency_keys SET request_digest = $1`, digest[:])
 	if err := collabdb.Check(t.Context(), db); !errors.Is(err, collabdb.ErrOutdated) {
