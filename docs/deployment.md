@@ -401,11 +401,12 @@ volumes:
 | `-listen` | `:8080` | Git, the Storage API, OIDC login and the web UI's session endpoints |
 | `-admin-listen` | `:8081` | Probes and metrics |
 | `-public-url` | empty | margit's external URL, `https://host[:port]`, required with `-oidc-issuer` or `-webhooks` and refused otherwise |
+| `-review-forge-url` | empty | The forge's external URL, which turns on the [approval page](#approval-page) |
 
 - Pods serve plain HTTP.
   Terminate TLS at the ingress or gateway.
 - Clients address a repository at `/<org>/<repo>`, with or without `.git`.
-  The Storage API is under `/-/api/v1/`, OIDC login under `/-/auth/`, and the web UI's session endpoints under `/-/sessions`.
+  The Storage API is under `/-/api/v1/`, OIDC login under `/-/auth/`, the web UI's session endpoints under `/-/sessions`, and the [approval page](#approval-page) under `/-/review/`.
 - Route only `-listen` through the ingress.
   The admin listener has no authentication, so restrict it to the scraper and the kubelet with a NetworkPolicy.
 - Allow request bodies of up to 2 GiB and request times long enough for the largest clone and push.
@@ -475,7 +476,7 @@ A pod listens on two TCP ports, and neither uses TLS.
 
 | Port | Flag | Opened by | Authentication |
 |---|---|---|---|
-| 8080 | `-listen` | Ingress, in-cluster clients | Access token, or anonymous for public repositories. The login endpoints take none, and `/-/sessions` takes the web UI's session secret. The [active accounts routes](#active-accounts-route) take the reviewer secret besides an access token or the session secret. The routes for registrations take a [forge client](#forge-clients) credential besides an access token or the session secret. |
+| 8080 | `-listen` | Ingress, in-cluster clients | Access token, or anonymous for public repositories. The login endpoints take none, the [approval page](#approval-page) takes only its own cookie, and `/-/sessions` takes the web UI's session secret. The [active accounts routes](#active-accounts-route) take the reviewer secret besides an access token or the session secret. The routes for registrations take a [forge client](#forge-clients) credential besides an access token or the session secret. |
 | 8081 | `-admin-listen` | Kubelet, scraper | None |
 
 The `pre-receive` hook reaches the server over a Unix socket in the cache directory.
@@ -2711,7 +2712,7 @@ Signed-in users with an account and write access can comment on the current vers
 Whoever opened the pull request can also edit its description ([ADR 0105](adr/0105-pull-request-description.md)).
 Nothing opens a closed pull request again.
 They can also [list themselves as reviewers](#reviewer-listing-page) and [find, assign and remove reviewers](#reviewers-page).
-Opening, refreshing and approving in the browser are not built yet.
+Opening and refreshing in the browser are not built yet, and the forge doesn't link to the [approval page](#approval-page) of storage yet.
 
 | Flag of `margit-forge serve` | Default | Meaning |
 |---|---|---|
@@ -2913,6 +2914,46 @@ Follow the [restore steps in ADR 0087](adr/0087-review-storage.md#restore), whic
 - Working pushes therefore don't show that the marker is right or that review works.
   Review stays refused while the pods hold the `restored-` marker, and after the gap it stays refused with any marker.
   Never put the old marker back, because before that first commit it could still match the restored manifest.
+
+## Approval page
+
+`-review-forge-url` turns on the page of storage where a person approves a pull request version in the browser ([ADR 0091](adr/0091-browser-approval.md), [Spec 9](spec/09-auth.md#88-routes-of-the-approval-page)).
+The person signs in to storage for each approval, so the forge can't approve for them.
+The flag is off by default, and it doesn't enable review.
+No release can enable review yet, and the forge doesn't link to the page yet, so no deployment needs the flag.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-review-forge-url` | empty | The forge's external URL, `https://host[:port]`, the same as `-public-url` of `margit-forge`. The page links back only there |
+
+The pod refuses to start if the flag is empty or malformed, or if one of these is missing:
+
+- [OIDC login](#human-login), with `-public-url`.
+- [Accounts](#enable-accounts), with `-account-pin-file`.
+- Different hosts in `-review-forge-url` and `-public-url`.
+  Another port isn't enough, because cookies ignore ports, and the forge would get the cookie that confirms an approval.
+  Write a host with other characters than ASCII in its `xn--` form, and an IPv4 address as four decimal numbers without leading zeros, in both flags.
+- A port from 1 to 65535 in both flags, if they have one.
+
+To turn the page on:
+
+1. Upgrade every storage pod, because an older pod exits on the flag.
+1. Route `/-/review/` and `/-/auth/callback` on the host of `-public-url` to `-listen`.
+   Pass the `Cookie`, `Origin` and `Sec-Fetch-Site` headers through unchanged, because the form is refused without them.
+   The IdP already has the callback as a redirect URI.
+1. Leave the query strings of `/-/review/approve` and `/-/auth/callback` out of the ingress's access log.
+   The first holds the pull request and version IDs, also of a sign-in that the person abandons, and the second the login code.
+1. Set the flag on every pod.
+   During the rollout, a sign-in that reaches a pod without the flag fails and gives no credential, and the person opens the link again.
+
+The page's Git commands count toward `-max-reads`, and a request that gets no slot within 30 seconds is 429.
+Each sign-in writes a `review_grant` event to the audit log.
+Its token ID is what [`margit-store token revoke`](#commands-in-a-pod) takes to end one confirmation, which otherwise lasts 30 minutes.
+Suspending the account ends it too.
+
+To turn the page off, remove the flag from every pod.
+A confirmation from before then works only on a pod that still has the flag.
+Recorded approvals stay.
 
 ## Forge clients
 

@@ -554,8 +554,8 @@ It proves nothing about another request with the same operation ID that is still
   For example, an approval is lost before it commits, and an admin then withdraws the reviewer's approval.
   Every later send names an older withdrawal and is refused, so no receipt ever appears.
 
-Approving in the browser is not specified yet.
-Its page will be served by storage and not by the forge ([ADR 0091](../adr/0091-browser-approval.md)).
+A person can also approve in the browser, on a page that storage serves and not the forge.
+[Spec 9, Authentication and authorization](09-auth.md), section 8.8, specifies its routes, which aren't part of this API.
 
 ### 4.7. Merges and cancellations
 

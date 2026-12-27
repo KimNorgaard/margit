@@ -771,14 +771,15 @@ The code that decides works as follows.
 - An unknown outcome ends the request, and the caller sends the same one again.
 
 `decide.BrowserAccess` is the access check of an approval in the browser ([Spec 9](spec/09-auth.md#85-access-check-of-an-approval-in-the-browser), [ADR 0091](adr/0091-browser-approval.md#access-check)).
-The routes below call `Check`, but `main` wires neither of them yet.
+The routes below call `Check`.
+`authSetup.useRepos` in `cmd/margit-store` builds it if `-review-forge-url` is set.
 
 - `LatestWithdrawal` is for the callback, which has a verified ID token and no token ID yet ([ADR 0109](adr/0109-review-grant-event.md#when-it-is-written)).
   It checks access with the ID token's issue time, and refuses a subject whose revocation cutoff is still ahead of the pod's clock.
   It then reads the withdrawal from the index of the manifest that access was checked against.
 - `Check` is for a confirmation, on every request and every authorization of a `decide.Caller`.
   It also refuses a confirmation that has expired since the request began, and returns the actor for the `Caller`.
-  `main` has to pass it `token.ConfirmationLifetime`, because a use case can't import that package, and without a lifetime it refuses every confirmation.
+  `main` passes it `token.ConfirmationLifetime`, because a use case can't import that package, and without a lifetime it refuses every confirmation.
 - Both use the pod's revocation cache, credential checker, name cache, guard and authorizer, and keep no answer of their own.
 
 `Decider.ApprovalPage` collects what the page shows ([Spec 9](spec/09-auth.md#86-data-of-the-approval-page)).
@@ -815,13 +816,18 @@ The routes below call `Check`, but `main` wires neither of them yet.
 - The style sheet is part of the page, and the security policy names its hash.
 
 `reviewpage.NewHandler` serves the routes under `/-/review/` ([Spec 9](spec/09-auth.md#88-routes-of-the-approval-page)).
-`main` doesn't wire it yet.
+`-review-forge-url` turns them on, together with the callback below.
+`checkReviewForgeURL` in `cmd/margit-store/review.go` refuses it without OIDC and accounts, or with the host of `-public-url`.
+  `internal/origin` parses both URLs and writes them as a browser does.
+  It refuses a host that a browser could read as another one, such as an IPv4 address with leading zeros.
+The flag enables review nowhere, so the page and its form refuse a repository without review storage.
 
 - `GET /-/review/approve` checks the five parameters and calls `Config.Start`.
   `GET /-/review/confirm` opens the cookie with `Config.Open`, and calls `Decider.ApprovalPage` and `Write`.
-- A transport can't import the packages that implement `authn`, so `main` will pass `oidc.StartApproval` as `Start` and `token.OpenConfirmation` as `Open`.
+- A transport can't import the packages that implement `authn`, so `main` passes `oidc.StartApproval` as `Start` and `token.OpenConfirmation` as `Open`.
 - The version, the person and the scope come from the opened confirmation, and nothing else in the request reaches `ApprovalPage`.
 - `Config.ReadSlots` is the pod's channel of read slots, and the handler sets `Decider.Slot` to it.
+  `main` takes the channel, the guard, the writer, the cache and Git from the configuration of the Storage API.
 - The security headers are set before the request is routed, so error pages have them too.
 - `POST /-/review/confirm` checks the origin, the cookie and the form, in that order, and then calls `Decider.Approve` ([Spec 9](spec/09-auth.md#881-submitting-the-form)).
     - `parseForm` accepts only what `Write` writes.
@@ -830,17 +836,18 @@ The routes below call `Check`, but `main` wires neither of them yet.
       `submit` calls it once before that, to compare the account in the form.
       That call and the form share 60 seconds, because the limits of `Approve` start later.
     - `NewHandler` sets `Decider.RequirePatch`.
-    - `Config.Origin` is the origin of `-public-url`, which `main` will have to pass.
+    - `Config.Origin` is the origin of `-public-url` as `internal/origin` writes it, because a browser sends that spelling whatever the flag has.
     - A request that is sent again gets the first receipt from `Approve`, because its operation ID is in the cookie.
       The page therefore says only that the approval was recorded.
 
 `internal/authn/oidc` completes the sign-in for an approval in the callback of the ordinary login, and shares its checks up to admission ([Spec 9](spec/09-auth.md#741-callback-of-a-sign-in-for-an-approval)).
 
 - `HandlerConfig.Approvals` turns this on.
-  `main` leaves it nil, so the callback refuses every such sign-in.
+  Without `-review-forge-url`, `main` leaves it nil, so the callback refuses every such sign-in.
 - The callback asks `LatestWithdrawal`, then `token.IssueConfirmation`, which seals the confirmation and writes the `ReviewGrant` event, and then the account policy.
   Only after all three does it set the `__Host-margit-review` cookie.
-- The package can't import `decide`, so `main` will have to translate the errors of the access check, in this order:
+- `main` gives the access check and the lookup 30 seconds together, and refuses an answer that comes later.
+- The package can't import `decide`, so `approvalError` in `cmd/margit-store` translates the errors of the access check, in this order:
     1. `decide.ErrNoAccess` to `oidc.ErrNoAccess` (404).
     1. `decide.ErrAccountRefused` and `decide.ErrNoAccount` to `oidc.ErrRefused` (403).
     1. Any other `authn.ErrUnauthenticated`, which here means a revoked subject, to `oidc.ErrInvalid` (400).
@@ -1099,7 +1106,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
   The event alone cannot establish that the binding took effect.
 - A `ReviewGrant` event names the token ID, subject, scope, expiry and purpose of a sign-in to confirm one approval or merge ([ADR 0109](adr/0109-review-grant-event.md)).
   The Storage API can return it.
-  `token.IssueConfirmation` writes it for an approval, but no pod does until `main` turns those sign-ins on.
+  `token.IssueConfirmation` writes it for an approval, only on a pod with `-review-forge-url`.
 - A bucket attacker can't forge an event, but can delete one undetected.
   A deployment that needs more stores `audit/` with versioning or S3 Object Lock.
   Object Lock needs a retention on each object, not a default one on the bucket ([recovery.md](recovery.md#versioning)).
@@ -1113,6 +1120,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
 | Smart HTTP | Clone, fetch, push |
 | Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, approvals and withdrawals, merges, their cancellations and receipts, WAL read, audit log, tokens, verify, usage |
 | Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions, checking their write access and finding active accounts for them, for the forge only and off by default |
+| Approval page, `/-/review/` | Signing in to approve one version, showing it and taking the approval, for people in a browser and off by default |
 
 All run on the same listener.
 The optional forge serves an API of its own for [pull requests](#forge-pull-requests).

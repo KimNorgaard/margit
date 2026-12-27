@@ -1,0 +1,168 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authn/oidc"
+	"github.com/KimNorgaard/margit/internal/authn/token"
+	"github.com/KimNorgaard/margit/internal/origin"
+	"github.com/KimNorgaard/margit/internal/transport/reviewpage"
+	"github.com/KimNorgaard/margit/internal/transport/storageapi"
+	"github.com/KimNorgaard/margit/internal/usecases/decide"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+// checkReviewForgeURL returns what is wrong with -review-forge-url, or "". It writes the
+// URL as a browser does. The flag turns on the approval page, see
+// docs/adr/0091-browser-approval.md. checkOIDCFlags, checkPublicURL and
+// accountServeConfig.check report what is wrong with the flags it needs.
+func checkReviewForgeURL(fs *flag.FlagSet, c *config) string {
+	const name = "review-forge-url"
+	if c.reviewForgeURL == "" {
+		return checkFileFlag(fs, name, c.reviewForgeURL)
+	}
+	switch {
+	case c.oidc.issuer == "":
+		return "-" + name + " needs -oidc-issuer"
+	case c.accounts.pinFile == "":
+		return "-" + name + " needs -account-pin-file"
+	}
+	forge, err := origin.Parse(c.reviewForgeURL)
+	if err != nil {
+		return "-" + name + " " + err.Error()
+	}
+	public, err := origin.Parse(c.oidc.publicURL)
+	if err != nil {
+		return "-public-url " + err.Error() + ", because -" + name + " is set"
+	}
+
+	// Cookies ignore ports, so the forge would get the confirmation cookie of a shared
+	// host.
+	if forge.SameHost(public) {
+		return "the host of -" + name + " must differ from that of -public-url"
+	}
+	c.reviewForgeURL = forge.String()
+	return ""
+}
+
+// useRepos gives the session routes and the approval page the repositories of a.
+// forgeURL, the checked -review-forge-url, turns the page and its sign-in on, which need
+// accounts. An empty one leaves them off.
+func (f *authSetup) useRepos(a repoAccess, forgeURL string, revs *token.RevocationCache, w *wal.Writer) {
+	f.repos = a
+	if forgeURL == "" {
+		return
+	}
+	f.reviewForgeURL = forgeURL
+	f.approvals = &decide.BrowserAccess{
+		Revoked: revs.Revoked, RevokedBefore: revs.SubjectBefore, Accepts: f.checker.Accepts,
+		Names: a.names, Guard: a.guard, WAL: w, Authz: a.authz,
+		Lifetime: token.ConfirmationLifetime, Now: time.Now,
+	}
+}
+
+// addApprovals adds the sign-in for an approval to hc, if useRepos turned it on.
+func (f authSetup) addApprovals(hc *oidc.HandlerConfig, aw *audit.Writer) {
+	if f.approvals == nil {
+		return
+	}
+	access, keys := *f.approvals, f.keys
+	hc.SealApprovalLogin = func(ls *margitv1.LoginState) (string, error) { return token.SealApprovalLogin(f.key, ls) }
+	hc.Approvals = &oidc.ApprovalConfig{
+		OpenLogin: func(s string) (*margitv1.LoginState, error) { return token.OpenApprovalLogin(keys, s, time.Now()) },
+		LatestWithdrawal: func(ctx context.Context, cl oidc.Claims, issued time.Time, a oidc.Approval) (uint64, error) {
+			ctx, cancel := context.WithTimeout(ctx, writeAccessTimeout)
+			defer cancel()
+			seq, err := access.LatestWithdrawal(ctx, authn.Principal{Subject: cl.Subject, Groups: cl.Groups, Scopes: cl.Scopes}, issued, decide.BrowserVersion{
+				Org: a.Org, Repo: a.Repo, RepositoryID: a.RepoID, PullRequestID: a.PullRequestID, VersionID: a.VersionID,
+			})
+			if err == nil {
+				err = ctx.Err()
+			}
+
+			// A timer ends ctx, and it can run late.
+			if deadline, _ := ctx.Deadline(); err == nil && !time.Now().Before(deadline) {
+				err = context.DeadlineExceeded
+			}
+			if err != nil {
+				return 0, approvalError(err)
+			}
+			return seq, nil
+		},
+		Issue: func(ctx context.Context, rc *margitv1.ReviewConfirmation) (string, string, error) {
+			cookie, id, err := token.IssueConfirmation(ctx, aw, f.key, rc, time.Now())
+			if errors.Is(err, token.ErrInvalid) {
+				err = fmt.Errorf("%w: %w", oidc.ErrInvalid, err)
+			}
+			return cookie, id, err
+		},
+	}
+}
+
+// approvalError marks a refusal by package decide as one by package oidc, which can't
+// import it. Any other error stays as it is, because it decided nothing.
+func approvalError(err error) error {
+	switch {
+	case errors.Is(err, decide.ErrNoAccess):
+		return fmt.Errorf("%w: %w", oidc.ErrNoAccess, err)
+
+	// decide.ErrAccountRefused wraps authn.ErrUnauthenticated, so it comes first.
+	case errors.Is(err, decide.ErrAccountRefused), errors.Is(err, decide.ErrNoAccount):
+		return fmt.Errorf("%w: %w", oidc.ErrRefused, err)
+	case errors.Is(err, authn.ErrUnauthenticated):
+		return fmt.Errorf("%w: %w", oidc.ErrInvalid, err)
+	}
+	return err
+}
+
+// reviewHandler returns the /-/review/ endpoints, or nil when they are off. They share
+// the guard, the cache and the read slots of c with the Storage API.
+func (f authSetup) reviewHandler(p *oidc.Provider, c storageapi.Config) http.Handler {
+	if f.approvals == nil {
+		return nil
+	}
+	hc := f.handlerConfig(p, c.Audit, c.Log)
+
+	// checkReviewForgeURL has parsed it. The zero Origin of an error matches no request.
+	self, _ := origin.Parse(f.publicURL)
+	return reviewpage.NewHandler(reviewpage.Config{
+		Start: func(w http.ResponseWriter, r *http.Request, v decide.BrowserVersion) error {
+			return oidc.StartApproval(hc, w, r, oidc.Approval{
+				Org: v.Org, Repo: v.Repo, RepoID: v.RepositoryID, PullRequestID: v.PullRequestID, VersionID: v.VersionID,
+			})
+		},
+		Open: func(s string) (*margitv1.ReviewConfirmation, error) {
+			return token.OpenConfirmation(f.keys, s, time.Now())
+		},
+		Access:    *f.approvals,
+		Decider:   decide.Decider{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git},
+		ReadSlots: c.ReadSlots,
+		Origin:    self.String(),
+		ForgeURL:  f.reviewForgeURL,
+		Log:       c.Log,
+	})
+}
+
+// withReview sends /-/review/ to review, when the approval page is on, and the rest to
+// next. No organization name starts with "-", so /-/review/ shadows no repository.
+func withReview(next, review http.Handler) http.Handler {
+	if review == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/-/review/") {
+			review.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
