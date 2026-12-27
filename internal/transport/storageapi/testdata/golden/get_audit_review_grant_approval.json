@@ -1,0 +1,21 @@
+{
+  "actor": "alice",
+  "actor_token_id": "",
+  "corrupt": false,
+  "id": "<ulid>",
+  "key_ids": [
+    "<key-id>",
+    "<key-id>"
+  ],
+  "request_id": "<ulid>",
+  "review_grant": {
+    "expires": "2026-01-01T00:30:00Z",
+    "purpose": "REVIEW_GRANT_PURPOSE_APPROVAL",
+    "scopes": [
+      "acme/app:write"
+    ],
+    "subject": "alice",
+    "token_id": "<ulid>"
+  },
+  "time": "2026-01-01T00:00:00Z"
+}

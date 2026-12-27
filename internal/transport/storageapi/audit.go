@@ -134,6 +134,11 @@ func toAuditEvent(se *margitv1.SignedAuditEvent, e *margitv1.AuditEvent) *storag
 	case *margitv1.AuditEvent_SessionEndRequested:
 		end := b.SessionEndRequested
 		out.SessionEndRequested = &storageapiv1.AuditSessionEndRequested{SessionId: end.GetSessionId(), Subject: end.GetSubject()}
+	case *margitv1.AuditEvent_ReviewGrant:
+		g := b.ReviewGrant
+		out.ReviewGrant = &storageapiv1.AuditReviewGrant{
+			TokenId: g.GetTokenId(), Subject: g.GetSubject(), Scopes: g.GetScopes(), Expires: timestamp(g.GetExpires()), Purpose: g.GetPurpose().String(),
+		}
 	case *margitv1.AuditEvent_TokenIssued:
 		out.TokenIssued = &storageapiv1.AuditTokenIssued{
 			TokenId: b.TokenIssued.GetTokenId(), Subject: b.TokenIssued.GetSubject(),

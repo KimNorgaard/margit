@@ -1150,6 +1150,7 @@ A corrupt object at a key that isn't a ULID shows only in the list.
 | `signing_key_revoked` | `key_ids` and `before` |
 | `session_grant` | `session_id`, `subject`, `scopes`, `writable` and `expires` |
 | `session_end_requested` | `session_id` and `subject` |
+| `review_grant` | `token_id`, `subject`, `scopes`, `expires` and `purpose` as the protobuf enum name, or as a string holding its decimal number, such as `"3"`, if this server doesn't know the value |
 | `account_directory_intent` | `directory_id`, `epoch`, `generation`, `writer_token` in lowercase hexadecimal and `mutation` as the protobuf enum name. Only a bind includes `issuer` and `subject`. Only a bind, a suspension or a reactivation includes `account_id`. |
 
 At most one of the bodies is set, and none is set for a corrupt object or a body this server doesn't know.
