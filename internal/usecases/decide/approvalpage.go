@@ -48,8 +48,8 @@ type ApprovalPage struct {
 // A page with a Refusal is still an answer. An error means that there is no page. It is
 // one of access.Check, register.ErrNotRegistered, wal.ErrReviewUnavailable, or a failure
 // that decided nothing. The page promises nothing, because Approve makes the checks
-// again, except those for ErrAlreadyApproved and ErrPatchNotShown. It accepts another
-// approval under a new operation ID, and one of a patch that the page can't show.
+// again, except the one for ErrAlreadyApproved, and the one for ErrPatchNotShown unless
+// d.RequirePatch is set. It accepts another approval under a new operation ID.
 func (d Decider) ApprovalPage(ctx context.Context, access BrowserAccess, p authn.Principal, v BrowserVersion, latestWithdrawal uint64) (ApprovalPage, error) {
 	var page ApprovalPage
 	authorize := func(ctx context.Context) error {

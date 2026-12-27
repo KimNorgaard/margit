@@ -22,6 +22,13 @@ import (
 // confirmationCookie is the cookie that the callback in internal/authn/oidc sets.
 const confirmationCookie = "__Host-margit-review"
 
+// The names of the IDs in the link and in the form.
+const (
+	repositoryIDName  = "repository_id"
+	pullRequestIDName = "pull_request_id"
+	versionIDName     = "version_id"
+)
+
 // readWait bounds each wait for a read slot. A variable, so tests can lower it.
 var readWait = 30 * time.Second
 
@@ -38,13 +45,17 @@ type Config struct {
 	// Open is token.OpenConfirmation with the pod's token keys and clock.
 	Open func(cookie string) (*margitv1.ReviewConfirmation, error)
 
-	// Access and Decider share one Guard and one WAL. NewHandler replaces Decider.Slot.
+	// Access and Decider share one Guard and one WAL. NewHandler replaces Decider.Slot
+	// and sets Decider.RequirePatch.
 	Access  decide.BrowserAccess
 	Decider decide.Decider
 
 	// ReadSlots bounds the git processes of the page. It is the channel that fetches
 	// and the Storage API use.
 	ReadSlots chan struct{}
+
+	// Origin is the origin of storage's -public-url, as a browser sends it.
+	Origin string
 
 	// ForgeURL is the forge's origin without a trailing slash.
 	ForgeURL string
@@ -57,19 +68,22 @@ type handler struct {
 }
 
 // NewHandler serves the routes under /-/review/. They read no credential but the
-// confirmation cookie, and ignore the Authorization header. POST answers 405 and
-// approves nothing, because no code checks the submitted form yet. NewHandler panics if
-// c.ReadSlots has no capacity, because no page could be shown.
+// confirmation cookie, and ignore the Authorization header. NewHandler panics if
+// c.ReadSlots has no capacity, because no page could be shown, and if c.Origin is empty,
+// because an empty Origin header would then pass for it.
 func NewHandler(c Config) http.Handler {
 	if cap(c.ReadSlots) < 1 {
 		panic("reviewpage: ReadSlots without capacity")
 	}
+	if c.Origin == "" {
+		panic("reviewpage: no Origin")
+	}
 	h := &handler{Config: c, refusals: authn.NewRefusalLog(c.Log, time.Now)}
-	h.Decider.Slot = h.slot
+	h.Decider.Slot, h.Decider.RequirePatch = h.slot, true
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /-/review/approve", h.approve)
 	mux.HandleFunc("GET /-/review/confirm", h.confirm)
-	mux.HandleFunc("POST /-/review/confirm", h.disabled)
+	mux.HandleFunc("POST /-/review/confirm", h.submit)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hd := w.Header()
 		hd.Set("Cache-Control", "no-store")
@@ -78,15 +92,24 @@ func NewHandler(c Config) http.Handler {
 		hd.Set("X-Frame-Options", "DENY")
 		hd.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 
-		// No route reads a body. Without this, net/http would wait for the rest of one
-		// with no deadline.
-		if r.ContentLength != 0 {
-			if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil {
-				h.Log.ErrorContext(r.Context(), "review page: set read deadline", "error", err)
-			}
+		// Only submit reads a body, and it calls skipBody itself. ServeMux matches the
+		// escaped path, so the decoded one can name a route that it doesn't pick.
+		if r.Method != http.MethodPost || r.URL.EscapedPath() != "/-/review/confirm" {
+			h.skipBody(w, r)
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// skipBody keeps net/http from waiting for the rest of r's body, which it would do with
+// no deadline. It must come before the answer.
+func (h *handler) skipBody(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength == 0 {
+		return
+	}
+	if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil {
+		h.Log.ErrorContext(r.Context(), "review page: set read deadline", "error", err)
+	}
 }
 
 // approve starts the sign-in for the version in the query. Nobody has signed in yet, so
@@ -110,7 +133,7 @@ func parseVersion(query string) (decide.BrowserVersion, bool) {
 	q, err := url.ParseQuery(query)
 	fields := map[string]*string{
 		"org": &v.Org, "repo": &v.Repo,
-		"repository_id": &v.RepositoryID, "pull_request_id": &v.PullRequestID, "version_id": &v.VersionID,
+		repositoryIDName: &v.RepositoryID, pullRequestIDName: &v.PullRequestID, versionIDName: &v.VersionID,
 	}
 	if err != nil || len(q) != len(fields) {
 		return decide.BrowserVersion{}, false
@@ -131,22 +154,13 @@ func parseVersion(query string) (decide.BrowserVersion, bool) {
 // confirm shows the version that the confirmation cookie names, and nothing in the
 // request can select another one.
 func (h *handler) confirm(w http.ResponseWriter, r *http.Request) {
-	cookies := r.CookiesNamed(confirmationCookie)
-	if r.URL.RawQuery != "" || r.URL.ForceQuery || len(cookies) != 1 {
+	rc, ok := h.confirmation(r)
+	if !ok {
 		h.signInAgain(w)
 		return
 	}
-	rc, err := h.Open(cookies[0].Value)
-	if err != nil {
-		h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
-		h.signInAgain(w)
-		return
-	}
-	p := authn.Principal{Subject: rc.GetSubject(), TokenID: rc.GetTokenId(), Scopes: []string{rc.GetScope()}}
-	data, err := h.Decider.ApprovalPage(r.Context(), h.Access, p, decide.BrowserVersion{
-		Org: rc.GetOrg(), Repo: rc.GetRepo(),
-		RepositoryID: rc.GetRepoId(), PullRequestID: rc.GetPullRequestId(), VersionID: rc.GetVersionId(),
-	}, rc.GetLatestWithdrawalSeq())
+	p, v := signedInFor(rc)
+	data, err := h.Decider.ApprovalPage(r.Context(), h.Access, p, v, rc.GetLatestWithdrawalSeq())
 	if err == nil {
 		err = Write(w, h.ForgeURL, rc, data)
 	}
@@ -155,10 +169,28 @@ func (h *handler) confirm(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// disabled answers a submitted form without looking at it.
-func (h *handler) disabled(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Allow", "GET, HEAD")
-	h.page(w, http.StatusMethodNotAllowed, "This page can't record approvals yet, and nothing was approved. Approve the version through the Storage API.")
+// confirmation opens the one confirmation cookie of r. It returns false if r has none
+// that verifies, more than one, or a query.
+func (h *handler) confirmation(r *http.Request) (*margitv1.ReviewConfirmation, bool) {
+	cookies := r.CookiesNamed(confirmationCookie)
+	if r.URL.RawQuery != "" || r.URL.ForceQuery || len(cookies) != 1 {
+		return nil, false
+	}
+	rc, err := h.Open(cookies[0].Value)
+	if err != nil {
+		h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
+		return nil, false
+	}
+	return rc, true
+}
+
+// signedInFor returns the person and the version of rc.
+func signedInFor(rc *margitv1.ReviewConfirmation) (authn.Principal, decide.BrowserVersion) {
+	return authn.Principal{Subject: rc.GetSubject(), TokenID: rc.GetTokenId(), Scopes: []string{rc.GetScope()}},
+		decide.BrowserVersion{
+			Org: rc.GetOrg(), Repo: rc.GetRepo(),
+			RepositoryID: rc.GetRepoId(), PullRequestID: rc.GetPullRequestId(), VersionID: rc.GetVersionId(),
+		}
 }
 
 // refuse answers a confirmation that verified but gives no page. The statuses are those
@@ -193,10 +225,10 @@ func (h *handler) refuse(w http.ResponseWriter, r *http.Request, p authn.Princip
 		h.page(w, http.StatusTooManyRequests, "The server is busy. Reload this page in a moment.")
 	case errors.Is(err, context.DeadlineExceeded), ctx.Err() != nil:
 		h.Log.WarnContext(ctx, "review page: timed out or interrupted", "route", r.Pattern, "repo", repoID, "error", err)
-		h.page(w, http.StatusServiceUnavailable, "The version took too long to read. Reload this page.")
+		h.page(w, http.StatusServiceUnavailable, "The request took too long. Reload this page.")
 	default:
 		h.Log.ErrorContext(ctx, "review page failed", "route", r.Pattern, "repo", repoID, "error", err)
-		h.page(w, http.StatusInternalServerError, "The page can't be shown. Try again later.")
+		h.page(w, http.StatusInternalServerError, "The server couldn't complete the request. Try again later.")
 	}
 }
 

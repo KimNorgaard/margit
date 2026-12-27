@@ -467,17 +467,18 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - `Decider.ApprovalPage` there, which loads the registered values and the patch, and decides whether the person may approve.
         - The callback in `internal/authn/oidc`, behind `HandlerConfig.Approvals`, and `IssueConfirmation` in `internal/authn/token`, which writes the `ReviewGrant` event.
         - `Write` in `internal/transport/reviewpage`, which renders the page with its form.
-        - `NewHandler` there, which serves both GET routes and answers the POST with 405.
+        - `NewHandler` there, which serves both GET routes and the POST route, with `Decider.RequirePatch` for its approvals.
 
       `TestLoginKindsNotInterchangeable` in `internal/authn/token` and `TestBrowserApprovalState` in `internal/authn/oidc` check that the ordinary login refuses version 2.
       `TestBrowserAccessRefused`, `TestBrowserAccessLostBeforeRetry`, `TestBrowserAccessExpiresDuringPreparation`, `TestBrowserAccessClockBehind`, `TestBrowserAccessCanceled`, `TestLatestWithdrawal`, `TestLatestWithdrawalCutoff` and `TestLatestWithdrawalUnknown` in `internal/usecases/decide` cover the access check.
       `TestApprovalPage`, `TestApprovalPageRefused`, `TestApprovalPageAfterReactivation`, `TestApprovalPageAccess`, `TestApprovalPageOtherAccount` and `TestApprovalPageUnknown` there cover the data of the page.
       `TestApprovalPatch`, `TestApprovalPatchNoContent`, `TestApprovalPatchNotShown`, `TestApprovalPatchEndless`, `TestApprovalPatchFails`, `TestBinaryFiles` and `FuzzBinaryFiles` there cover its patch.
       `TestWrite`, `TestWriteHostileText`, `TestWriteNames`, `TestWritePatchLines`, `TestWritePatchSpace`, `TestWriteRefused`, `TestWriteEmptyPatch` and `TestWriteFails` in `internal/transport/reviewpage` cover the HTML.
-      `TestApprove`, `TestApproveRefused`, `TestConfirm`, `TestConfirmCookie`, `TestConfirmRefused`, `TestConfirmNoAccessSame`, `TestConfirmBusy`, `TestConfirmClientLeft`, `TestPostDisabled` and `FuzzParseVersion` there cover the routes.
+      `TestApprove`, `TestApproveRefused`, `TestConfirm`, `TestConfirmCookie`, `TestConfirmRefused`, `TestConfirmNoAccessSame`, `TestConfirmBusy`, `TestConfirmClientLeft` and `FuzzParseVersion` there cover the GET routes.
+      `TestSubmit`, `TestSubmitUnknownOutcome`, `TestSubmitOrigin`, `TestSubmitForm`, `TestSubmitCookie`, `TestSubmitAccess`, `TestSubmitPatchNotShown`, `TestSubmitStalledBody`, `TestSubmitSlowAccess`, `TestSubmitAccessDeadline` and `FuzzParseForm` there, and `TestApproveRequirePatch` and `TestApproveRequirePatchReadsOnce` in `internal/usecases/decide`, cover the POST route.
       `TestApprovalCallback`, `TestApprovalCallbackRefused`, `TestApprovalCallbackAuditReplyLost`, `TestOrdinaryLoginBesideApprovals` and `TestSignInAccountsFail` in `internal/authn/oidc` cover the callback.
       `TestBrowserNoRedeem`, `TestBrowserMalformedQuery`, `TestBrowserExchangeNoLeaks` and `TestBrowserExchangeTimeout` there run for both kinds of sign-in.
-    - Left: the POST route with its check of the submitted form, `-review-forge-url`, the forge's links, and the wiring in `cmd/margit-store`.
+    - Left: `-review-forge-url`, the forge's links, and the wiring in `cmd/margit-store`.
     - Built so far: the `ReviewGrant` audit event of [ADR 0109](adr/0109-review-grant-event.md) and its body in the Storage API.
       `TestReviewGrantAudit` in `internal/transport/storageapi` covers it.
       No pod writes the event yet, and B4 and B6 own the ADR's tests of their sign-ins.

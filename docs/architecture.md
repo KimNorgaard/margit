@@ -765,7 +765,7 @@ The code that decides works as follows.
   Only then does it list the proposed commits with git, in a slot if the pod limits them.
   A request with a receipt, a request at other tips and a withdrawal run no git.
 - An attempt has 60 seconds until it calls the writer, whose limits come on top.
-- One `ReviewReads` serves the receipt lookup, the writer and every retry, so a request doesn't read a node again that was kept.
+- One `ReviewReads` serves the receipt lookup, the check of the patch, the writer and every retry, so a request doesn't read a node again that was kept.
 - After a lost CAS, the next attempt repeats all of this on the newer manifest.
   A request makes at most 6 attempts, and starts none more than 10 seconds after the first.
 - An unknown outcome ends the request, and the caller sends the same one again.
@@ -795,8 +795,12 @@ The routes below call `Check`, but `main` wires neither of them yet.
   `ErrPatchNotShown` in `Refusal` then means that the page has no patch, as it does for a patch that isn't UTF-8.
 - `ApprovalPatch.Text` has U+FFFD for bidirectional control characters, but keeps others such as CR and NUL.
   `reviewpage` makes those visible, because a browser shows a CR as a line break.
-- Only the page refuses a second approval, or one whose patch it can't show.
+- Only the page refuses a second approval.
   `Decider.Approve` still takes one under a new operation ID, as the API does.
+- `Decider.RequirePatch` makes each attempt of `Approve` refuse a patch that the page can't show, after the lookup of the receipt.
+  It applies `CheckEligible` first, so Git doesn't compare with a merge base that isn't the registered one.
+  Before that it looks up the approval, as the writer does, so the commit finds that path kept even if `CheckEligible` fills the 16 MiB.
+  The approval page sets it, and the Storage API doesn't.
 
 `reviewpage.Write` in `internal/transport/reviewpage` renders that data as the page of [Spec 9](spec/09-auth.md#87-the-approval-page).
 
@@ -819,7 +823,16 @@ The routes below call `Check`, but `main` wires neither of them yet.
 - The version, the person and the scope come from the opened confirmation, and nothing else in the request reaches `ApprovalPage`.
 - `Config.ReadSlots` is the pod's channel of read slots, and the handler sets `Decider.Slot` to it.
 - The security headers are set before the request is routed, so error pages have them too.
-- `POST /-/review/confirm` answers 405 without opening the cookie or reading the body, because no code checks the form yet.
+- `POST /-/review/confirm` checks the origin, the cookie and the form, in that order, and then calls `Decider.Approve` ([Spec 9](spec/09-auth.md#881-submitting-the-form)).
+    - `parseForm` accepts only what `Write` writes.
+      The confirmation decides the operation ID, the IDs and the withdrawal, `BrowserAccess.Check` the account, and `Approve` compares the marker, the refs and the commits.
+    - `Caller.Authorize` is `BrowserAccess.Check`, so each attempt checks the expiry, the revocations, the account and all three actions twice.
+      `submit` calls it once before that, to compare the account in the form.
+      That call and the form share 60 seconds, because the limits of `Approve` start later.
+    - `NewHandler` sets `Decider.RequirePatch`.
+    - `Config.Origin` is the origin of `-public-url`, which `main` will have to pass.
+    - A request that is sent again gets the first receipt from `Approve`, because its operation ID is in the cookie.
+      The page therefore says only that the approval was recorded.
 
 `internal/authn/oidc` completes the sign-in for an approval in the callback of the ordinary login, and shares its checks up to admission ([Spec 9](spec/09-auth.md#741-callback-of-a-sign-in-for-an-approval)).
 

@@ -102,6 +102,10 @@ type Decider struct {
 	// run, or returns an error without running it. The repository's cache lock is
 	// held meanwhile. Nil means no limit.
 	Slot func(ctx context.Context, fn func() error) error
+
+	// RequirePatch makes Approve refuse a new approval with ErrPatchNotShown if
+	// ApprovalPage can't show the patch. The approval page sets it, and the API doesn't.
+	RequirePatch bool
 }
 
 // Approve commits r, the approval of a registered version by a caller with Write.
@@ -112,7 +116,8 @@ type Decider struct {
 //
 // The same request by the same login returns its receipt, even if a branch has
 // moved or the approval is withdrawn since. An approval that a rule doesn't allow
-// gives reviewindex.ErrApprovalRefused. The other outcomes are those of
+// gives reviewindex.ErrApprovalRefused, and RequirePatch adds ErrPatchNotShown, but
+// neither replaces a receipt. The other outcomes are those of
 // wal.Writer.Approve, but wal.ErrConflict comes only after the last retry.
 func (d Decider) Approve(ctx context.Context, by Caller, repoID string, on Target, r *margitv1.Approve) (wal.ReviewReceipt, error) {
 	if err := by.check(); err != nil {
@@ -252,7 +257,14 @@ func (d Decider) proposed(ctx context.Context, accountID, repoID, marker string,
 		return nil, err
 	}
 
-	return d.listApproved(ctx, repoID, snap, r)
+	commits, err := d.listApproved(ctx, repoID, snap, r)
+	if err == nil && d.RequirePatch {
+		err = d.checkPatchShown(ctx, accountID, repoID, snap, r, commits, reads)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return commits, nil
 }
 
 // listApproved returns the proposed commits of the version that r names, or

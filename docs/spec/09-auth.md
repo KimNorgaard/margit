@@ -1305,8 +1305,9 @@ They may not in these cases, and the data then holds the reason.
   An error isn't a refusal, and the person could take it for one.
 
 The answer is only advice.
-The approval itself makes these checks again on the manifest that it replaces, except whether the patch can be shown and whether an approval counts already.
-Only the page refuses for those two reasons.
+The approval itself makes these checks again on the manifest that it replaces, except whether an approval counts already.
+Only the page refuses for that reason.
+The Storage API doesn't check whether the patch can be shown, because its client reads the patch in another way.
 A new approval of the same version replaces the old one ([Spec 4, Data formats](04-formats.md), section 3.5.13).
 
 ### 8.7. The approval page
@@ -1388,8 +1389,8 @@ The status is 200, also for a page without a form.
 
 ### 8.8. Routes of the approval page
 
-One route starts the sign-in for a version, and another shows the page after it.
-Both are on storage's own origin, which holds the login cookie and the confirmation cookie.
+One route starts the sign-in for a version, another shows the page after it, and a third takes the form of the page.
+All of them are on storage's own origin, which holds the login cookie and the confirmation cookie.
 No setting turns them on yet (Section 12).
 
 `GET /-/review/approve` is where a link from the forge leads.
@@ -1412,7 +1413,7 @@ The confirmation cookie names the person, the version and the withdrawal, and th
 It then checks access (Section 8.5), collects the data (Section 8.6) and replies with the page (Section 8.7).
 
 - A pod MUST take the version and the person from the confirmation cookie alone, and MUST refuse a request that has a query string or more than one such cookie.
-- A pod MUST NOT accept another credential on either route.
+- A pod MUST NOT accept another credential on any of these routes.
   It ignores an `Authorization` header, a session and a login cookie, because none of them shows that the person signed in for this version.
 - A pod MUST take a read slot for the Git commands of the page ([Spec 8, Git over HTTP](08-git-http.md), section 8.3), and MUST wait no longer than 30 seconds for each slot.
   The slots are the ones that fetches use, so the page can't start more Git processes than the pod allows.
@@ -1421,10 +1422,51 @@ It then checks access (Section 8.5), collects the data (Section 8.6) and replies
 An error page has the headers of the callback's pages (Section 7.4), and the redirect to the IdP adds `Referrer-Policy: no-referrer` to `Cache-Control: no-store`.
 Section 10 lists the statuses.
 
-The route that takes the form isn't specified yet.
-Until it is built, a pod replies to `POST /-/review/confirm` with HTTP 405.
+#### 8.8.1. Submitting the form
 
-- A pod MUST NOT approve anything on that request, and MUST NOT wait for its body.
+`POST /-/review/confirm` approves the version.
+A valid cookie isn't enough for that, because another site could make the browser send the request, and a second sign-in could have replaced the cookie since the page was shown.
+The form shows what the person saw, and the cookie shows who they are.
+
+The pod checks the request in this order.
+
+1. It comes from a page of storage's own origin.
+1. The confirmation cookie is in order, as for the page.
+1. The body is the form of Section 8.7.
+1. The form repeats the values of the confirmation.
+1. The access check of Section 8.5 passes, and the account ID in the form is the one that it finds.
+
+The first check follows the rules for signing out of the web UI ([ADR 0075](../adr/0075-browser-sessions.md#logout-and-failure)).
+The page sends `Referrer-Policy: no-referrer`, so a browser sends `Origin: null` with the form.
+
+- A pod MUST refuse the form if an `Origin` header is neither `null` nor storage's own origin.
+  With `Sec-Fetch-Site`, there has to be one such header with the value `same-origin`, and without it, one `Origin` header with storage's own origin.
+- A pod MUST refuse a body that isn't `application/x-www-form-urlencoded`, is over 16 KiB (16,384 bytes) or isn't complete 30 seconds after the pod starts to read it.
+- A pod MUST refuse the form unless it holds each field of Section 8.7 exactly once with a value, and nothing else.
+  The refs have to be in canonical base64 and the sequence in canonical decimal, as the page writes them.
+- A pod MUST refuse the form unless its form token, operation ID, repository ID, pull request ID, version ID and withdrawal are those of the confirmation, and MUST compare the form token in constant time.
+  The form of an old tab then approves nothing after a new sign-in.
+- A pod MUST refuse the form if the access check finds another account than the one in the form.
+- A pod MUST NOT wait for the body of a request that it refuses before it reads the form.
+- A pod MUST end the request if the form and the first access check together take longer than 60 seconds.
+  The time limits of the approval start only after that check, so a slow object store could otherwise hold the request with no limit.
+
+The pod then approves the version as [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies, with the subject and the token ID of the confirmation.
+That compares the marker, the refs and the commits in the form with the repository and the registration.
+Every attempt makes the access check of Section 8.5 where Spec 5 requires a check of the caller.
+
+- A pod MUST refuse a new approval from the form in each attempt if the page couldn't show the whole patch (Section 8.6).
+  The page has no form then, but a person could write one by hand.
+
+The operation ID comes from the confirmation, so sending the form again with the same cookie is the same operation.
+The person then gets the first receipt, even if the approval counts already, is withdrawn, or a branch has moved.
+They need the access of Section 8.5 for that too, and a confirmation that hasn't expired.
+The reply says that the approval was recorded and gives the sequence of its entry.
+
+- A pod MUST NOT say in that reply that the approval still counts.
+  The receipt is of a past commit, and the approval can have stopped counting since.
+- After an unknown outcome, a pod MUST NOT say that nothing was approved.
+  The page tells the person to send the same form again.
 
 ## 9. Admission
 
@@ -1602,7 +1644,20 @@ Every error page there has the callback's security headers.
 | `GET /-/review/confirm` that takes longer than 60 seconds to prepare, or whose client has left | 503 | HTML error page |
 | `GET /-/review/confirm` with no decision, or a page that can't be shown whole | 500 | HTML error page |
 | `GET /-/review/confirm` | 200 | The page with the headers of Section 8.7 |
-| `POST /-/review/confirm` | 405 | HTML error page, `Allow: GET, HEAD` |
+| `POST /-/review/confirm` that doesn't come from storage's own origin | 403 | HTML error page |
+| `POST /-/review/confirm` with a query string, or with a confirmation that is missing, repeated, invalid, expired or revoked | 400 | HTML error page that asks the person to open the link again |
+| `POST /-/review/confirm` with a body that isn't the form or isn't complete within its 30 seconds, or a form of another confirmation or account | 400 | HTML error page that asks the person to open the link again |
+| `POST /-/review/confirm` with no account, one that doesn't accept the sign-in, or another account at a later access check | 403 | HTML error page |
+| `POST /-/review/confirm` without access to the repository, or with no such repository | 404 | HTML error page, the same for both |
+| `POST /-/review/confirm` that a rule for approvals refuses, also because the version isn't registered with these values | 409 | HTML error page with the reason |
+| `POST /-/review/confirm` for a patch that the page can't show | 409 | HTML error page with the reason |
+| `POST /-/review/confirm` where review is off or has ended, or with another marker | 409 | HTML error page |
+| `POST /-/review/confirm` with an operation ID that the account used for another request, with no room in the manifest, or after other writes won every attempt | 409 | HTML error page |
+| `POST /-/review/confirm` without a read slot in time | 429 | HTML error page, `Retry-After: 10`, `Connection: close` |
+| `POST /-/review/confirm` with an unknown outcome | 503 | HTML error page that asks the person to send the form again |
+| `POST /-/review/confirm` that a time limit ended after the body was complete and before a compare-and-swap was sent, or whose client left in that time | 503 | HTML error page |
+| `POST /-/review/confirm` with no decision | 500 | HTML error page |
+| `POST /-/review/confirm` that approved the version, now or earlier | 200 | HTML page with the sequence of the approval and the link to the pull request |
 
 ## 11. Security considerations
 
@@ -1655,9 +1710,8 @@ The items below are left for later specifications.
 - Additional admission steps and reporting the result of a check are not specified yet.
   Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
   A service account will report check results under a scope of its own.
-- Approval on a page that storage serves is not specified yet ([ADR 0091](../adr/0091-browser-approval.md)).
-  Section 7.4 specifies the login state and the callback of its sign-in, Section 8.5 its access check, Section 8.6 the data of the page, Section 8.7 the page, Section 8.8 the routes that start the sign-in and show the page, and Appendix A the value of its confirmation cookie.
-  The route that takes the form, the check of the form and the setting that turns the routes on will be specified when they are built.
+- The setting that turns on approval on a page that storage serves, and its rollout, are not specified yet ([ADR 0091](../adr/0091-browser-approval.md)).
+  Section 7.4 specifies the login state and the callback of its sign-in, Section 8.5 its access check, Section 8.6 the data of the page, Section 8.7 the page, Section 8.8 the routes that start the sign-in, show the page and take its form, and Appendix A the value of its confirmation cookie.
 
 ## Appendix A. ReviewConfirmation
 

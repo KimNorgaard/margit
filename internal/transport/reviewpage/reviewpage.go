@@ -75,9 +75,9 @@ func Write(w http.ResponseWriter, forgeURL string, rc *margitv1.ReviewConfirmati
 		{"operation_id", rc.GetOperationId()},
 		{"account_id", p.Reviewer.AccountID},
 		{"marker", p.Marker},
-		{"repository_id", rc.GetRepoId()},
-		{"pull_request_id", a.GetPullRequestId()},
-		{"version_id", a.GetVersionId()},
+		{repositoryIDName, rc.GetRepoId()},
+		{pullRequestIDName, a.GetPullRequestId()},
+		{versionIDName, a.GetVersionId()},
 		{"source_ref_raw", base64.StdEncoding.EncodeToString(a.GetSourceRef())},
 		{"target_ref_raw", base64.StdEncoding.EncodeToString(a.GetTargetRef())},
 		{"source_oid", a.GetSourceOid()},
@@ -106,8 +106,7 @@ func Write(w http.ResponseWriter, forgeURL string, rc *margitv1.ReviewConfirmati
 		TargetRef:    string(a.GetTargetRef()),
 		Fields:       fields,
 		UseAPI:       errors.Is(p.Refusal, decide.ErrPatchNotShown),
-		PullURL: forgeURL + "/" + url.PathEscape(rc.GetOrg()) + "/" + url.PathEscape(rc.GetRepo()) +
-			"/pulls/" + url.PathEscape(rc.GetPullRequestId()),
+		PullURL:      pullURL(forgeURL, rc),
 	})
 	if err != nil {
 		return fmt.Errorf("reviewpage: render: %w", err)
@@ -123,6 +122,12 @@ func Write(w http.ResponseWriter, forgeURL string, rc *margitv1.ReviewConfirmati
 	w.WriteHeader(http.StatusOK)
 	_, _ = b.WriteTo(w)
 	return nil
+}
+
+// pullURL returns the forge's page of the pull request that rc names.
+func pullURL(forgeURL string, rc *margitv1.ReviewConfirmation) string {
+	return forgeURL + "/" + url.PathEscape(rc.GetOrg()) + "/" + url.PathEscape(rc.GetRepo()) +
+		"/pulls/" + url.PathEscape(rc.GetPullRequestId())
 }
 
 // plainInName reports whether r is shown as it is in a ref or another name. Only ASCII

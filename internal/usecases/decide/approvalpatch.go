@@ -14,6 +14,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -46,6 +47,29 @@ type BinaryFile struct {
 
 	// OldPath is empty unless the file was renamed.
 	OldPath string
+}
+
+// checkPatchShown returns ErrPatchNotShown if the page can't show the patch of the
+// version that r names. commits are its proposed commits, and reads is the request's.
+func (d Decider) checkPatchShown(ctx context.Context, accountID, repoID string, snap manifest.Snapshot, r *margitv1.Approve, commits []string, reads *wal.ReviewReads) error { //nolint:revive // argument-limit: as proposed, with the commits it listed.
+	// As in wal.Writer.ApproveWithReads, this keeps the path that the commit changes
+	// before CheckEligible can fill reads. The receipt's is kept already.
+	key, err := reviewindex.ApprovalKey(r.GetPullRequestId(), r.GetVersionId(), accountID)
+	if err != nil {
+		return err
+	}
+	if _, _, err := reads.Lookup(ctx, repoID, snap.Manifest, key); err != nil {
+		return fmt.Errorf("decide: look up the approval: %w", err)
+	}
+
+	// The writer checks this again. Here it keeps git from a merge base that isn't the
+	// registered one.
+	review := snap.Manifest.GetReview()
+	if err := reviewindex.CheckEligible(ctx, reads, repoID, review.GetRoot(), review.GetThroughSeq(), accountID, r, commits); err != nil {
+		return err
+	}
+	_, err = d.approvalPatch(ctx, repoID, snap, r)
+	return err
 }
 
 // approvalPatch reads the patch of the version that r names. It returns
