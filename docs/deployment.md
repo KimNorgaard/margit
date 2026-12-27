@@ -1835,6 +1835,7 @@ Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after the migration, before you start the new `serve` pods.
 Also run it if the schema already has version 9 or later but an earlier build served the API, because older blocks have no grants on the reviewer tables.
 Run it again if the schema already has version 11 too, because older blocks have no grants for registrations.
+Skip that last case for a role that already has the [grants to register](#register-pull-requests-in-storage), because the block would take one of them back.
 
 - Earlier instructions granted `SELECT` and `INSERT` on the whole `pull_requests` table, and such a grant also covers columns added later.
   Until you revoke it, the role can insert a pull request that is already closed and name anyone as its closer.
@@ -1887,7 +1888,7 @@ Releases don't include it, so build it with `just build`.
   An organization page makes one for every 30 repositories.
   Each of these pages makes one more call when the visitor is signed in, which reads two objects from the bucket.
   The [profile page](#profile-page) makes two and reads the forge database.
-  A list of pull requests makes four, the session's included, and reads the forge database.
+  A list of pull requests makes four, the session's included, or six with the [form to open one](#forms-to-open-and-refresh), and reads the forge database.
   The [pull request pages](#pull-request-pages) of one pull request make five to eleven, or up to thirteen with the [forms](#pull-request-forms) on, and read it too.
   A history, commit or tag page with [signed](#signer-keys) commits or tags reads the forge database too, if the visitor is signed in.
   It waits at most a second and works without an answer.
@@ -2410,7 +2411,7 @@ Registration also needs review to be enabled in the repository, and no release c
 Until then storage names no review marker, and the forge opens and refreshes as before, with one exception.
 The forge reads at most 16 MiB of a comparison, and with the flag the comparison for opening a pull request also has a field for the marker, even when there is none.
 A comparison just below the limit can then exceed it, and the request is 422 instead of opening the pull request.
-The flag doesn't change the [pull request forms](#pull-request-forms), which can't open or refresh a pull request.
+With `-browser-pull-requests` too, the flag also turns on the [forms to open and refresh](#forms-to-open-and-refresh), which never work without registration.
 
 The file holds one line, `<client ID>:<secret>`, with the ID and the secret of a [forge client](#forge-clients) on storage.
 This writes it for the client ID `forge` from the file `forge-client-secret` made there:
@@ -2689,7 +2690,7 @@ It also shows the diff of that version, of all its commits or of a selected one.
 If the diff can't be read, the page has a notice in its place, and unless the diff is only too large the log has a `pull request page without a diff` line.
 If the page can't show the diff but knows the files, it links to a list of the changed files, and each text file there links to its diff.
 A link to that list keeps showing the same version after a refresh.
-Opening and refreshing need the API, and so do commenting, closing and editing a description unless the [pull request forms](#pull-request-forms) are on.
+Every change to a pull request needs the API, unless the [pull request forms](#pull-request-forms) for it are on.
 The pages need no flag, grant or secret besides those for the API.
 
 | Status | Meaning |
@@ -2716,11 +2717,12 @@ Signed-in users with an account and write access can comment on the current vers
 Whoever opened the pull request can also edit its description ([ADR 0105](adr/0105-pull-request-description.md)).
 Nothing opens a closed pull request again.
 They can also [list themselves as reviewers](#reviewer-listing-page) and [find, assign and remove reviewers](#reviewers-page).
-No flag turns on opening and refreshing in the browser yet, and the forge doesn't link to the [approval page](#approval-page) of storage yet.
+With `-forge-credential-file` set as well as `-browser-pull-requests`, they can [open and refresh](#forms-to-open-and-refresh) pull requests too.
+The forge doesn't link to the [approval page](#approval-page) of storage yet.
 
 | Flag of `margit-forge serve` | Default | Meaning |
 |---|---|---|
-| `-browser-pull-requests` | `false` | Turns on the forms to comment, reply, close and edit the description, the reviewer listing page and the reviewers page. Needs [sign-in](#sign-in) and `-reviewer-secret-file` |
+| `-browser-pull-requests` | `false` | Turns on the forms to comment, reply, close and edit the description, the reviewer listing page and the reviewers page, and with `-forge-credential-file` the forms to open and refresh. Needs [sign-in](#sign-in) and `-reviewer-secret-file` |
 
 Before you turn the flag on, upgrade every storage pod to a build with `/-/sessions/write-access` and `/-/sessions/active-accounts`, and wait until no older pod runs.
 With the flag on, a sign-in, the reviewer listing page, the reviewers page or a form that reaches an older pod is 503.
@@ -2755,6 +2757,107 @@ It has no form, because an empty one would erase the text.
 If the forge knows that the attempt ended before its commit was sent, for example because the visitor had signed out, storage refused write access or the time ran out, the page says that this attempt stored nothing.
 If the commit failed in any other way, the page says that the text may have been stored, even if the database rolled it back.
 A 409 means that the form stored nothing, usually because the description was edited in another tab.
+
+#### Forms to open and refresh
+
+With both `-browser-pull-requests` and `-forge-credential-file`, a writer can open a pull request from the list of a repository, and refresh an open one from its page once a branch has moved ([Spec 14](spec/14-forge-api.md#620-the-form-to-open-a-pull-request)).
+With only one of the flags, neither the forms nor their routes exist.
+
+The forms register in storage with the visitor's session, and never open or refresh without that.
+No release can enable review yet, so for now every such form is 422 and its page names the API route.
+The same goes for refreshing a pull request that was opened without registration.
+
+To turn the forms on, or to upgrade from a build without them with both flags set:
+
+1. Upgrade every storage pod to a build with `/-/sessions/register-pull-request` and `/-/sessions/register-version`.
+   An older pod answers 404, which the forge reports as 503, and the registration stays pending.
+1. Set the timeout of the ingress for a response from the forge to at least 120 seconds.
+   If the ingress gives up earlier, the visitor gets its error page and not the one with the form to retry.
+1. Set `terminationGracePeriodSeconds` of the forge pods to at least 120.
+   The forge finishes running requests before it exits, and a form that is cut off leaves the visitor without an answer and can leave its registration pending.
+1. Roll out the forge, depending on whether the API already registers pull requests:
+    - If `-forge-credential-file` isn't set yet, follow the steps to [register pull requests in storage](#register-pull-requests-in-storage), which include the grants of the database role.
+      Then set `-browser-pull-requests` if it isn't set yet.
+    - If it is set and the role has the grants from those steps, upgrade every forge pod to a build with the forms, and set `-browser-pull-requests` if it isn't set yet.
+      Don't repeat those steps, because the forms need no other grants.
+      The [block of grants of the API](#pull-request-api) takes back `INSERT` on `created_at`, and until the block for registration runs again, opening a pull request where review is enabled is 503 after storage has registered it.
+
+A form has these time limits:
+
+| Step | Limit |
+|---|---|
+| Read the request | 10 seconds |
+| Exchange the session, register and publish | 95 seconds, of which registering and publishing get at most 90 |
+| Record that a send registered nothing | 10 seconds, also after the limit above has passed |
+| Send the answer | 2 minutes from the start of the request, as for every page |
+
+- Each pod runs at most 4 of these forms at once, and answers 503 to more.
+  They count toward the web UI's limit of 16 pages at once.
+- A form makes up to ten Storage API calls, the session's included, and one of them is a comparison, which takes one of storage's read slots.
+  It makes the tenth only if the same form is sent twice at once, because the later request can first look up the registration of the other.
+- If storage can't say whether the visitor may write, the list of pull requests has a note in place of the form, and the log has a `pull request list without a form` line.
+- The log has an `open failed` or `refresh failed` line for each 503, and a `refused` line for every other refusal.
+  None has the title, the description, a branch, the account or the repository.
+  The [causes of a 503](#register-pull-requests-in-storage) are those of the API.
+
+After a 401, 403, 404, 429, 503 or a lost reply, the pull request or the version may exist, or its registration may be pending.
+No page shows a pending registration.
+The page has a form that repeats the same request, which opens or adds at most one.
+
+| Page | What the visitor does |
+|---|---|
+| The outcome is unknown | Sends the form of that page again. To open a pull request, they enter the same values as before |
+| 403, the form belongs to another account, repository or pull request | Gets no form to repeat. An earlier attempt can still open a pull request that the list doesn't show, so a new form could open a second one |
+| 409, the form was sent with other values | Enters the values of the first request, which can still be pending. A new form could open a second pull request |
+| 409, another login of the account sent the form first | Signs in with that login in a new tab, and then sends the form again |
+| 409, storage refused the registration | Starts again with a new form, because this one can't succeed anymore |
+| 409, the pull request was closed or refreshed | Opens the pull request to see its current state |
+| 422, storage can't register the pull request | Uses the API, whose pull request or version then can't get independent review |
+| 422, neither branch has moved from the version | Has nothing to refresh, for example because a branch moved back. Only the API adds a version with the same commits |
+
+A retry can go to any forge pod with both flags.
+A pod without them answers 405 and changes nothing, which can happen during a rollout.
+
+To turn the forms off, remove `-browser-pull-requests` and keep `-forge-credential-file`.
+This also turns off the other [pull request forms](#pull-request-forms), the reviewer listing page and the reviewers page.
+Don't remove `-forge-credential-file` for this, because the API then stops registering too.
+Where review is enabled, it would open pull requests that can never get independent review.
+
+A form whose registration is still pending can finish in the browser only once both flags are back.
+Without `-forge-credential-file`, nothing can finish it until that flag is back.
+
+If only `-browser-pull-requests` is gone, the API can finish it too.
+Prefer to set the flag again and send the same form, because the API doesn't refuse everything that the form refuses.
+If the first request failed before the forge recorded its key, the API handles the retry as a new request:
+
+- If storage can't register the pull request or the version, the API opens or refreshes without registration.
+  A pull request opened that way can never get independent review.
+- If neither branch has moved, the API still adds a version with the same commits, and the page of the pull request no longer shows the comments on the earlier one.
+
+The page with the form can't tell whether the key was recorded.
+
+The API finishes the request only with the form's own key and, for a refresh, its `version_id`, and only for the same account ID and repository ID as the form ([Spec 14](spec/14-forge-api.md#51-the-intent-value)).
+After a restore, the same login and repository name can lead to other IDs.
+The key is unknown under those, so the request would open a second pull request.
+The user does this with an access token of the login that sent the form:
+
+1. Copy the hidden fields `idempotency_key` and `context` from the page with the form, and for a refresh `version_id` too.
+1. Get a new [intent value](#pull-request-api).
+1. Get the current `account_id` from `GET /-/api/v1/caller` and the repository's `id` from `GET /-/api/v1/repos/<org>/<repo>`, both on storage.
+1. Compute the checksum of the form with these IDs.
+   To open a pull request, `action` is `open`, and `pull_id` and `version_id` are empty.
+   For a refresh, `action` is `refresh`, `pull_id` is the ID in the path of the form and `version_id` is the form's.
+
+   ```sh
+   printf '%s\0%s\0%s\0%s\0%s\0%s' "$idempotency_key" "$account_id" "$repository_id" "$action" "$pull_id" "$version_id" |
+     openssl dgst -sha384 -binary | openssl base64 -A | tr '+/' '-_'
+   ```
+
+1. If the result isn't exactly the form's `context`, or a hidden field is missing, don't send the request.
+   Check the pull requests of the repository, and make a new change with a new key only if a duplicate is acceptable.
+1. If the two are the same, decide again whether to make the change, because the forge handles the request as new if it never recorded the key or a restore lost it.
+   Don't send it if a pull request or version without registration, or a version with the same commits, isn't acceptable.
+   Then send the [API request](#pull-request-api) with the new intent value, the form's `idempotency_key` as the `Idempotency-Key` header and the values of the first request, which for a refresh is the form's `version_id`.
 
 #### Reviewer listing page
 

@@ -957,7 +957,6 @@ If the forge knows that the commit was never sent, the page says that this attem
 
 The web UI has a form to open a pull request, on the page that lists them ([ADR 0090](../adr/0090-browser-review-actions.md#registration-and-retries)).
 It exists only in a forge that has the comment form and the credential of section 5.2.
-margit's forge doesn't turn it on yet.
 A visitor who can't write gets a note in its place.
 
 The form sends `POST /{org}/{repo}/pulls` as `application/x-www-form-urlencoded`.
@@ -971,7 +970,13 @@ Section 6.9's requirements for a form apply to this one too.
 The form registers as section 5.2 says, but with the session of the request in place of the caller's token ([Spec 13, Storage API](13-storage-api.md), section 14.3).
 A retry sends the recorded values with its own session.
 Registering can take storage a minute, so the forge waits longer for these forms than for a page.
-It runs fewer of them at once than pages, and answers 503 to the others, so that slow registrations don't stop visitors from reading repositories.
+margit's forge gives one 95 seconds, of which the work after the session's exchange gets at most 90, and up to 10 more to record that a send registered nothing.
+When the time runs out, the answer is 503 with the handle, and it doesn't say what became of the request.
+A registration that has started can still be pending.
+The pull request or version can also be published already, because the forge checks read access once more after it commits, and the time can run out during that check.
+The visitor sends the same form again to learn the outcome.
+The forge runs fewer of these forms at once than pages, and answers 503 to the others, so that slow registrations don't stop visitors from reading repositories.
+margit's forge runs 4 per pod.
 
 - A forge MUST NOT open or refresh a pull request from a form of the web UI without registering it in storage, because the visitor would get one that can never have independent review.
 - A forge MUST offer the handle again after a 409 that only another login of the account can resolve, because storage can still get the registration and a form with a new key could open a second pull request.

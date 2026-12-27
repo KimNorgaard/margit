@@ -20,12 +20,15 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   Version 11 adds `pull_request_registrations` and two columns for it to `idempotency_keys`, which only a forge with the optional `-forge-credential-file` writes.
   Version 12 adds `merge_operations`, one column for it to `idempotency_keys`, and two states for pull requests, which nothing writes yet, and needs no new grant.
   If the pull request API is on, run the [updated SQL block for the role of `margit-forge serve`](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#pull-request-api) after the migration.
-  It replaces the grant on the whole `pull_requests` table with grants on single columns.
+  Skip the block, here and wherever this entry says to run it again, if the role already has the [grants to register pull requests](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#register-pull-requests-in-storage).
+  Such a role has every grant of the block, and the block would take back `INSERT` on `created_at`.
+  Opening a pull request where review is enabled would then be 503 after storage has registered it.
+  The block replaces the grant on the whole `pull_requests` table with grants on single columns.
   The old grant lets the role insert pull requests that are already closed, with a forged closer.
   The block also grants `UPDATE` on `state` and the two closer columns, and without it closing a pull request is 503.
   It grants `UPDATE` on `current_version_id` too, and without it refreshing a pull request is 503.
   It grants the three description columns, and without them every route that returns a pull request or a diff is 503.
-  It also grants `SELECT` on four columns of `pull_request_registrations`, and without it the same routes are 503, so run the block again even if the schema already had version 11.
+  It also grants `SELECT` on four columns of `pull_request_registrations`, and without it the same routes are 503, so run the block again even if the schema already had version 11, unless the role has the grants to register.
   It grants `SELECT` on the two new columns of `idempotency_keys` too, which a retry of a request that started a registration needs.
   Run it again if you ran it with an earlier build that already had version 5.
   It grants `SELECT` and `INSERT` on `idempotency_keys` and `pull_request_comments`, which are new in version 4.
@@ -91,8 +94,11 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 - If the pull request API is on, `margit-forge` now also serves [reviewer routes](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#reviewers), without a new flag.
   Writers can list themselves in a repository, search the people who did, and assign them to pull requests through the API.
     - After upgrading every `margit-store` pod and before upgrading `margit-forge`, run the [whole SQL block for the role of `margit-forge serve`](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#pull-request-api) again, even if the schema already has version 9.
-      It has new grants on `reviewer_listings` and `reviewer_assignments`.
-      The query below the block must then return no rows, which also requires that the role is a member of no other role.
+      Skip the block if the role already has the [grants to register pull requests](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#register-pull-requests-in-storage).
+      Such a role has every grant of the block, which would take back one that registration needs.
+      Run only the query below the block for that role, with the lines for registration added.
+      The block has new grants on `reviewer_listings` and `reviewer_assignments`.
+      The query must then return no rows, which also requires that the role is a member of no other role.
       It lists every privilege on the tables that the block and the one for profiles don't grant, and every right to grant one to others.
       Without them these routes are 503, except `GET {repo}/reviewers/self`, which doesn't use the database.
       A 200 from that route therefore doesn't show that the grants are there.
@@ -100,6 +106,13 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
     - The block also replaces `SELECT` on the whole `idempotency_keys` table with `SELECT` on single columns, so that the role can't read which login assigned or removed a reviewer.
     - Every [restore](https://github.com/KimNorgaard/margit/blob/main/docs/recovery.md#restore-with-the-pull-request-api) of the forge database, the bucket or one manifest now has listings to delete, and needs a new CSRF key before the API is on again.
       Otherwise a delayed request can list a person who has withdrawn, or assign a reviewer who was removed.
+- If `margit-forge` already runs with both `-browser-pull-requests` and `-forge-credential-file`, the upgrade turns on the [forms to open and refresh pull requests](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#forms-to-open-and-refresh), without a new flag.
+  Before you upgrade `margit-forge`:
+    - Upgrade every `margit-store` pod to a build with `/-/sessions/register-pull-request` and `/-/sessions/register-version`.
+      With an older pod, a form can be 503 and leave its registration pending.
+    - Set the timeout of the ingress for a response from the forge to at least 120 seconds.
+      If the ingress gives up earlier, the visitor doesn't get the page with the form to retry.
+    - Set `terminationGracePeriodSeconds` of the forge pods to at least 120, so that a rollout doesn't cut off a running form.
 
 ## v0.1.0-rc.1 (2026-12-19)
 

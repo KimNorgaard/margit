@@ -132,7 +132,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		if reviewerSecret != "" {
 			showPulls(auth, store.db)
 			if prc.forms {
-				allowForms(auth, store.db, reviewerSecret)
+				allowForms(auth, store.db, reviewerSecret, forgeCredential)
 			}
 		}
 	}
@@ -192,8 +192,9 @@ func checkURL(name, v string) string {
 }
 
 // serveHTTP serves h on ln until ctx ends, then waits for running requests.
-// The write timeout covers the 40 seconds a page may wait for storage and
-// leaves a slow client time to read it.
+// The write timeout covers the longest request, a form that registers in storage. It
+// has 10 seconds to be read, 95 to do its work and 10 more to record a refusal. The
+// API allows 90 for the work, and a page 40, so a slow client has time to read it.
 func serveHTTP(ctx context.Context, ln net.Listener, h http.Handler) error {
 	srv := &http.Server{
 		Handler:        h,

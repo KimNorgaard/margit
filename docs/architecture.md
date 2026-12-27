@@ -612,7 +612,7 @@ The code that registers works as follows.
 
 `pkg/client` has a method of `Client` for each of the three routes that take a token, and `RegisterPullRequest` and `RegisterVersion` of `Sessions` for the two that take a browser session.
 `internal/forge/pulls` calls them when it has the forge's own credential, which `margit-forge` reads from `-forge-credential-file` ([Forge pull requests](#forge-pull-requests)).
-It calls the two of `Sessions` only from `PostOpen` and `PostRefresh`, which no page uses yet.
+It calls the two of `Sessions` only from `PostOpen` and `PostRefresh`, which the [web UI](#web-ui)'s forms to open and refresh use.
 
 - The caller passes the whole registration it expects, and a method succeeds only if storage answers with every value of it.
   Ref names are compared by their raw bytes.
@@ -1406,7 +1406,7 @@ To open a pull request, the handler makes these calls to storage with the caller
   `pulls.PostDescription` also reports whether a failed edit can have been stored.
   It says no only if the edit failed before the commit or the error proves that the commit was never sent.
 - `pulls.PostOpen` and `pulls.PostRefresh` are the routes to open and to refresh, in the same way.
-  The [web UI](#web-ui) has forms for them, but `margit-forge` doesn't connect the two yet.
+  The forms of the [web UI](#web-ui) call them.
   They share the steps after the first write check with the API, and differ from it in [how they register](#forge-pull-requests) and in refusing a refresh that would record the same commits.
 - Responses hold no account ID or subject, so a comment doesn't say who wrote it.
 - Every response with a pull request says in `independent_review_eligible` whether its version has a `published` registration.
@@ -1837,10 +1837,12 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   The page names the version from the handle and the API path that lists its comments, because the parent leaves the pull request page after a refresh.
   A page for a request from another site has no form.
 - The list of pull requests has a [form to open one](spec/14-forge-api.md#620-the-form-to-open-a-pull-request), and the page of an outdated open one has a [form to refresh it](spec/14-forge-api.md#621-the-refresh-form), if `Auth.OpenPull` and `Auth.RefreshPull` are set.
-  `margit-forge` doesn't set them yet, so neither the forms nor their routes exist there.
-  They need the forge's own credential, and never fall back to a pull request without registration.
+  `margit-forge` sets them only with both `-browser-pull-requests` and `-forge-credential-file`, and otherwise neither the forms nor their routes exist.
+  They never fall back to a pull request without registration.
+  `margit-forge` also translates the four refusals that the pages have to explain into errors of the web UI, because the two packages don't import each other.
 - These two forms have a deadline of 95 seconds in place of a page's 40, because storage can take a minute to register.
-  That leaves the 90 seconds of `pulls.PostOpen` 5 more for the session's exchange, and the answer still fits the server's write timeout of 2 minutes.
+  `pulls.PostOpen` limits its own work to 90 seconds within that, which leaves 5 for the session's exchange.
+  With 10 seconds to read the request and 10 to record a refusal, a form takes at most about 115 seconds, and the answer still fits the server's write timeout of 2 minutes.
   A form holds one of the 16 page slots all that time, so at most 4 of them run at once and any other gets 503 with its handle.
 - A page after a 409 keeps the handle if another login of the account sent the form first, or if the key of a form to open was used with other values.
   The registration can still be pending then, and a form with a new key could open a second pull request.

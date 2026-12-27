@@ -12,7 +12,7 @@ The storage pods gain SSH, OpenFGA and the rest of policy.
 The optional forge adds review and merging to the repository browser and the pull requests it has today.
 The diagram shows the proposed full deployment.
 The forge UI that runs today browses public repositories, and private ones after sign-in ([ADR 0075](adr/0075-browser-sessions.md)).
-It also shows pull requests, their changes and their comments to signed-in users, who can comment on, close and describe them if the operator turns the [pull request forms](deployment.md#pull-request-forms) on.
+It also shows pull requests, their changes and their comments to signed-in users, who can comment on, close and describe them if the operator turns the [pull request forms](deployment.md#pull-request-forms) on, and open and refresh them if the forge can also [register them](deployment.md#forms-to-open-and-refresh).
 It calls the Storage API directly from the server ([architecture.md](architecture.md#web-ui)).
 The diagram shows the complete Forge API, of which only [pull requests with their versions and descriptions, closing them, their diffs and comments on a version](architecture.md#forge-pull-requests) exist.
 
