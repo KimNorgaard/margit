@@ -670,6 +670,15 @@ The server takes that from the verified credential, so two clients can use the s
 A forge recovers a merge without a signed-in person, so these routes have no caller either ([ADR 0108](../adr/0108-merge-receipt-credentials.md)).
 The forge has to check a person's access itself before it shows them a value from a receipt.
 
+A missing receipt leaves the merge open, because a request sent earlier can still commit.
+The forge therefore gives each merge a deadline, and after it ends the merge with the cancellation of section 4.7.
+A cancellation can't be undone, so the forge first gives the merge its time and then asks once more.
+
+- A forge that recovers a merge MUST NOT cancel it unless a lookup that it sent after the deadline got 404 with the code `receipt_not_found`.
+  A 404 without the code, a refusal or a timeout says nothing about the receipt.
+- A forge MUST keep a merge pending after the deadline until it has a receipt, also when storage refuses the cancellation.
+  After a restore storage refuses every one, and only an operator can then settle a merge without a receipt.
+
 A receipt in a list settles a merge only under the rule of section 4.7, like any other receipt.
 The forge compares every value of its binding, with the request digest, to the binding it stored before it sent the merge.
 The operation ID alone doesn't identify the merge, and a digest from the same answer proves nothing about the values next to it.
