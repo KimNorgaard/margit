@@ -6,6 +6,7 @@ import (
 	"errors"
 	"html/template"
 	"net/http"
+	"net/url"
 	"time"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
@@ -122,13 +123,14 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// A mismatch leaves the cookie, so a stray request can't cancel a login.
-	q := r.URL.Query()
+	// url.ParseQuery keeps the valid pairs of a malformed query.
+	q, queryErr := url.ParseQuery(r.URL.RawQuery)
 	if subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(ls.GetState())) != 1 {
 		h.page(w, http.StatusBadRequest, "")
 		return
 	}
 	setLoginCookie(w, "", -1)
-	if q.Get("error") != "" || q.Get("code") == "" {
+	if queryErr != nil || q.Has("error") || q.Get("code") == "" {
 		h.page(w, http.StatusBadRequest, "")
 		return
 	}
@@ -141,7 +143,7 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithValue(r.Context(), oauth2.HTTPClient, h.Provider.cfg.HTTPClient)
 	t, err := h.oauth2().Exchange(ctx, q.Get("code"), oauth2.VerifierOption(ls.GetCodeVerifier()))
 	if err != nil {
-		h.refusePage(w, r, http.StatusBadRequest, err)
+		h.refusePage(w, r, http.StatusBadRequest, exchangeError(err))
 		return
 	}
 	raw, ok := t.Extra("id_token").(string)
@@ -165,6 +167,16 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	h.Log.InfoContext(r.Context(), "issued token", "subject", id.Claims.Subject, "email", id.Email, "token_id", tokenID)
 	h.page(w, http.StatusOK, tok)
+}
+
+// exchangeError returns a fixed reason for a failed code exchange. An oauth2
+// error can hold the token endpoint's response, so err is not wrapped.
+func exchangeError(err error) error {
+	// http.Client drops ErrUnavailable when its Timeout ends the wait for headers.
+	if errors.Is(err, ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) {
+		return ErrUnavailable
+	}
+	return errors.New("oidc: code exchange failed")
 }
 
 // refusePage logs why a login failed and shows the error page. Only a
