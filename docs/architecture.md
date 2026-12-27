@@ -876,6 +876,17 @@ The flag enables review nowhere, so the page and its form refuse a repository wi
     - A request that is sent again gets the first receipt from `Approve`, because its operation ID is in the cookie.
       The page therefore says only that the approval was recorded.
 
+`GET /-/review/merge` starts the sign-in for a merge in the browser ([Spec 9](spec/09-auth.md#89-starting-a-sign-in-for-a-merge), [ADR 0092](adr/0092-browser-merge.md#confirmation)).
+
+- `NewHandler` serves it only with `Config.Merge`.
+  `serve` leaves that nil, because no callback completes the sign-in yet.
+- `MergeConfig.Open` is `token.OpenMergeTicket` and `MergeConfig.Start` is `oidc.StartMerge`, which needs `HandlerConfig.SealMergeLogin`.
+  The code that sets them has to pass the pod's token keys and clock.
+- The handler checks the method itself, because a `GET` pattern of `ServeMux` also matches HEAD.
+- An error of `Open` can quote the ticket, so the handler logs a fixed reason in its place.
+- Nothing is looked up.
+  The checks of the person, the version and the forge client belong to the callback and the confirmation.
+
 `internal/authn/oidc` completes the sign-in for an approval in the callback of the ordinary login, and shares its checks up to admission ([Spec 9](spec/09-auth.md#741-callback-of-a-sign-in-for-an-approval)).
 
 - `HandlerConfig.Approvals` turns this on.

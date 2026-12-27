@@ -32,10 +32,14 @@ const (
 // readWait bounds each wait for a read slot. A variable, so tests can lower it.
 var readWait = 30 * time.Second
 
+// errTicket is what the log says about every refused merge ticket. The error of
+// MergeConfig.Open can quote the ticket.
+var errTicket = errors.New("reviewpage: invalid or expired merge ticket")
+
 // errBusy means that no read slot came free in time.
 var errBusy = errors.New("reviewpage: no free read slot")
 
-// Config configures the routes. Every field is required.
+// Config configures the routes. Every field except Merge is required.
 type Config struct {
 	// Start is oidc.StartApproval with the pod's OIDC configuration. It redirects to
 	// the IdP, or returns an error and has written nothing. The names and IDs in v are
@@ -60,6 +64,22 @@ type Config struct {
 	// ForgeURL is the forge's origin without a trailing slash.
 	ForgeURL string
 	Log      *slog.Logger
+
+	// Merge turns on GET /-/review/merge. While it is nil, the route doesn't exist.
+	Merge *MergeConfig
+}
+
+// MergeConfig starts the sign-in for a merge in the browser. Both fields are required.
+// serve doesn't set it, because no callback completes the sign-in yet. See
+// docs/adr/0092-browser-merge.md.
+type MergeConfig struct {
+	// Open is token.OpenMergeTicket with the pod's token keys and clock.
+	Open func(ticket string) (*margitv1.MergeTicket, error)
+
+	// Start is oidc.StartMerge with the pod's OIDC configuration. It redirects to the
+	// IdP, or returns an error and has written nothing. The error is logged, so it must
+	// not hold a value of the ticket.
+	Start func(w http.ResponseWriter, r *http.Request, mt *margitv1.MergeTicket) error
 }
 
 type handler struct {
@@ -84,6 +104,10 @@ func NewHandler(c Config) http.Handler {
 	mux.HandleFunc("GET /-/review/approve", h.approve)
 	mux.HandleFunc("GET /-/review/confirm", h.confirm)
 	mux.HandleFunc("POST /-/review/confirm", h.submit)
+	if c.Merge != nil {
+		// A pattern with GET would also match HEAD, so merge checks the method itself.
+		mux.HandleFunc("/-/review/merge", h.merge)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hd := w.Header()
 		hd.Set("Cache-Control", "no-store")
@@ -149,6 +173,42 @@ func parseVersion(query string) (decide.BrowserVersion, bool) {
 		return decide.BrowserVersion{}, false
 	}
 	return v, true
+}
+
+// merge starts the sign-in for the merge that the ticket in the query asks for. Nobody
+// has signed in yet, so the answer depends only on the ticket and the clock. No log line
+// or page holds the ticket or a value of it.
+func (h *handler) merge(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		h.mergePage(w, http.StatusMethodNotAllowed, "This request can't start a sign-in. Open the link to the merge again.")
+		return
+	}
+	ticket, ok := parseTicket(r.URL.RawQuery)
+	if !ok {
+		h.mergePage(w, http.StatusBadRequest, "This link doesn't hold one merge ticket. Start the merge on the pull request again.")
+		return
+	}
+	mt, err := h.Merge.Open(ticket)
+	if err != nil {
+		h.refusals.Unauthenticated(r.Context(), r.Pattern, errTicket)
+		h.mergePage(w, http.StatusBadRequest, "This link to a merge isn't valid or has expired. Start the merge on the pull request again.")
+		return
+	}
+	if err := h.Merge.Start(w, r, mt); err != nil {
+		h.Log.ErrorContext(r.Context(), "review page: start the sign-in", "route", r.Pattern, "error", err)
+		h.mergePage(w, http.StatusInternalServerError, "The sign-in can't start. Try again later.")
+	}
+}
+
+// parseTicket returns the ticket in query. It refuses a missing, repeated, empty or
+// unknown parameter, and doesn't check the ticket.
+func parseTicket(query string) (string, bool) {
+	q, err := url.ParseQuery(query)
+	if err != nil || len(q) != 1 || len(q["ticket"]) != 1 || q["ticket"][0] == "" {
+		return "", false
+	}
+	return q["ticket"][0], true
 }
 
 // confirm shows the version that the confirmation cookie names, and nothing in the
@@ -248,16 +308,27 @@ func (h *handler) signInAgain(w http.ResponseWriter) {
 }
 
 var messagePage = template.Must(template.New("message").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Approve a pull request version - margit</title></head><body>
-<p>{{.}}</p>
+<html lang="en"><head><meta charset="utf-8"><title>{{.Title}} - margit</title></head><body>
+<p>{{.Text}}</p>
 </body></html>
 `))
 
-// page answers with msg. NewHandler has set the security headers.
+// page answers a request about an approval with msg.
 func (h *handler) page(w http.ResponseWriter, status int, msg string) {
+	writeMessage(w, status, "Approve a pull request version", msg)
+}
+
+// mergePage answers a request about a merge with msg.
+func (h *handler) mergePage(w http.ResponseWriter, status int, msg string) {
+	writeMessage(w, status, "Merge a pull request version", msg)
+}
+
+// writeMessage answers with a page that holds text. NewHandler has set the security
+// headers.
+func writeMessage(w http.ResponseWriter, status int, title, text string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_ = messagePage.Execute(w, msg)
+	_ = messagePage.Execute(w, struct{ Title, Text string }{title, text})
 }
 
 // slot runs fn while it holds a read slot, and returns errBusy if none came free within

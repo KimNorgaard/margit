@@ -632,8 +632,9 @@ Both are off by default (Section 8.8.2).
 Field 11 holds the values of the merge ticket that a sign-in for a merge starts from (Appendix B), without the ticket's MAC, because the login state has its own ([ADR 0092](../adr/0092-browser-merge.md#confirmation)).
 It belongs to schema version 3, and the other versions leave it out.
 A pod that knows only versions 1 and 2 refuses such a sign-in, for the same reason as above.
-The routes that start and complete it are not specified yet.
-Until they are, the callback refuses a version 3 login state as a cookie that fails verification.
+Section 8.9 specifies the route that starts such a sign-in, which is off.
+The callback that completes it is not specified yet.
+Until it is, the callback refuses a version 3 login state as a cookie that fails verification.
 
 The cookie value is the unpadded base64url encoding of `SignedToken` with no `mgt_` prefix, where `SignedToken.token` is the serialized `LoginState`, `mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.LoginState" || 0x00 || SignedToken.token`.
 Because the domain prefixes `"margit.v1.AccessToken"` and `"margit.v1.LoginState"` differ, an access token never verifies as login state and a login cookie never verifies as an access token.
@@ -1526,6 +1527,35 @@ Storage's own origin (Section 8.8.1) and the links to the forge have the written
 
 If the account pin disagrees with the OIDC settings (Section 7.8), the pod starts, but the routes start no sign-in and accept no confirmation.
 
+### 8.9. Starting a sign-in for a merge
+
+A merge in the browser begins with a ticket that the forge got from storage (Appendix B).
+The forge sends the person to storage with it, and storage has them sign in for that one merge ([ADR 0092](../adr/0092-browser-merge.md#confirmation)).
+This route only starts the sign-in.
+No callback completes it yet, and the page that confirms the merge is not specified yet.
+The route is therefore off, no setting turns it on, and a pod answers 404.
+
+`GET /-/review/merge` takes one parameter, `ticket`, which holds the ticket as Appendix B.2 encodes it.
+The pod checks the ticket and starts a sign-in with a version 3 login state (Section 7.4), which holds the ticket's values.
+It then replies with HTTP 302 to the IdP, with the redirect URI of an ordinary login.
+Opening the link again before the deadline starts another sign-in, because a ticket merges nothing and storage keeps no record of it.
+
+- A pod MUST NOT start a sign-in for any method but `GET`, including `HEAD`, because each start replaces the login cookie and so ends a sign-in in progress.
+- A pod MUST refuse the query unless it holds `ticket` exactly once, with a value, and nothing else.
+- A pod MUST NOT start a sign-in for a ticket that fails a check of Appendix B.2.
+  The person would sign in for a merge that nobody asked for or that can no longer be confirmed.
+- A pod MUST take the values of the merge from the ticket alone, and MUST ignore every other credential in the request.
+  An `Authorization` header, a session or a confirmation cookie doesn't show that the forge asked for this merge.
+- A pod MUST NOT look up the repository, the version or the forge client on this route, because nobody has signed in yet who may learn whether they exist.
+- A log line, an error page or the URL of the IdP MUST NOT hold the ticket or a value of it.
+  The reason for a refusal can quote the ticket, so the log has one fixed reason for all of them.
+
+The browser keeps the login cookie, whose value anybody with access to that browser can decode.
+It holds the IDs and the digest of the ticket, but not the ticket's MAC, so nobody can turn it back into a ticket.
+
+The error pages and the redirect have the headers of the routes in Section 8.8.
+Section 10 lists the statuses.
+
 ## 9. Admission
 
 HTTP authorization checks whether a principal may invoke `git-receive-pack` on a repository, while push admission inspects the push itself before any object is uploaded to the bucket.
@@ -1717,6 +1747,17 @@ Every error page there has the callback's security headers.
 | `POST /-/review/confirm` with no decision | 500 | HTML error page |
 | `POST /-/review/confirm` that approved the version, now or earlier | 200 | HTML page with the sequence of the approval and the link to the pull request |
 
+The route of Section 8.9 is off, so a pod answers 404.
+These are its replies once it is on.
+
+| Situation | Status | Headers and body |
+| --- | --- | --- |
+| `/-/review/merge` with another method than `GET`, including `HEAD` | 405 | `Allow: GET`, HTML error page |
+| `GET /-/review/merge` with a missing, empty or repeated `ticket`, or with another parameter | 400 | HTML error page that asks the person to start the merge again |
+| `GET /-/review/merge` with a ticket that is invalid or whose deadline has passed | 400 | HTML error page that asks the person to start the merge again, the same for every reason |
+| `GET /-/review/merge` with an account pin mismatch or cookie sealing failure | 500 | HTML error page |
+| `GET /-/review/merge` normal redirect | 302 | `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `Set-Cookie` for `__Host-margit-login`, `Location` at IdP `authorization_endpoint` |
+
 ## 11. Security considerations
 
 Every access token is a bearer credential.
@@ -1855,7 +1896,8 @@ A ticket merges nothing.
 A person has to sign in to storage and confirm the merge there.
 
 [Spec 13, Storage API](13-storage-api.md), section 4.7.2, specifies the route that issues tickets.
-It is off, no release can turn it on, and no route accepts a ticket yet.
+It is off, and so is the route that accepts a ticket (Section 8.9).
+No release can turn either on yet.
 
 ### B.1. Message
 

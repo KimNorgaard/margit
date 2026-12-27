@@ -16,6 +16,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/authn/token"
@@ -467,6 +469,34 @@ func TestReviewOff(t *testing.T) {
 	r := off.get(off.srv.URL+"/-/auth/callback?"+url.Values{"state": {q.Get("state")}, "code": {q.Get("nonce")}}.Encode(), replyCookie(start, loginCookie))
 	if r.status != http.StatusBadRequest || len(r.cookies) != 0 || len(off.grants()) != 0 {
 		t.Errorf("callback: %d with %v, want 400 and no cookie", r.status, r.cookies)
+	}
+}
+
+// No flag turns on the sign-in for a merge yet, so a valid ticket starts none, with the
+// approval page on or off.
+func TestReviewMergeOff(t *testing.T) {
+	for _, forgeURL := range []string{reviewForge, ""} {
+		var f *authSetup
+		p := newRegisterPod(t, func(o *podOptions) {
+			o.accounts, o.forgeURL = admitAll{}, forgeURL
+			setup := o.setup
+			o.setup = func(s *authSetup) {
+				setup(s)
+				f = s
+			}
+		})
+		now := time.Now()
+		ticket, err := token.SealMergeTicket(f.key, &margitv1.MergeTicket{
+			SchemaVersion: token.MergeTicketSchemaVersion, Org: "acme", Repo: "app", RepoId: p.repo,
+			PullRequestId: "01ARYZ6S41TSV4RRFFQ69G5FA1", VersionId: "01ARYZ6S41TSV4RRFFQ69G5FA2", OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA3",
+			ForgeClientId: "web-1", Deadline: timestamppb.New(now.Add(15 * time.Minute)), RequestDigest: make([]byte, 48),
+		}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := p.get(p.srv.URL + "/-/review/merge?ticket=" + ticket); r.status != http.StatusNotFound || r.location != "" || len(r.cookies) != 0 {
+			t.Errorf("forge URL %q: %d to %q with %v, want 404", forgeURL, r.status, r.location, r.cookies)
+		}
 	}
 }
 
