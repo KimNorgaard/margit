@@ -664,6 +664,15 @@ func TestServeComment(t *testing.T) {
 		!strings.Contains(body, first.Get("idempotency_key")) {
 		t.Errorf("pending merge: status %d, want 409 and the same form:\n%s", status, body)
 	}
+	for state, label := range map[string]string{"merging": "Merging", "merged": "Merged"} {
+		setState(state)
+		for _, page := range []string{path, "/acme/app/pulls"} {
+			if _, body := getPage(t, base, page, session); !strings.Contains(body, `<span class="tag">`+label+`</span>`) ||
+				strings.Contains(body, `<form class="close"`) {
+				t.Errorf("%s: want the state %s and no close form:\n%s", page, label, body)
+			}
+		}
+	}
 	setState("open")
 	post("/close", first)
 	post("/close", first)

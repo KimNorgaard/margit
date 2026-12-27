@@ -18,6 +18,10 @@ import (
 // cursorParam is the query parameter that selects a page of a list.
 const cursorParam = "cursor"
 
+// stateOpen is the only state in which a pull request can be closed or refreshed, or
+// has a link to approve it.
+const stateOpen = "open"
+
 var (
 	errPulls = errors.New("webui: pull requests unavailable")
 
@@ -34,7 +38,7 @@ var (
 // subject (Spec 14 section 6.3).
 type PullRequest struct {
 	ID, Title string
-	Closed    bool
+	State     string // open, merging, merged or closed, as in Spec 14 section 6.3
 	CreatedAt time.Time
 
 	// SourceRef and TargetRef are the full names in the current version, and
@@ -110,7 +114,7 @@ type pullDetails struct {
 
 	// Approve is the URL of storage's approval page for the current version, and
 	// empty for no link. Storage can refuse a version that has one, and doesn't know
-	// that a pull request is closed.
+	// the forge's state of the pull request.
 	Approve string
 
 	// Commits are those of the current version, newest first, and MoreCommits
@@ -207,7 +211,7 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 
 	// Everyone who can read the page gets the link, because the sign-in at storage can
 	// select another account than this session. Storage decides who may approve.
-	if h.auth.StorageOrigin != "" && pr.Registered && !pr.Closed && !pr.Outdated {
+	if h.auth.StorageOrigin != "" && pr.Registered && pr.State == stateOpen && !pr.Outdated {
 		v.Pull.Approve = approvalURL(h.auth.StorageOrigin, org, name, pr)
 	}
 	if !pr.DescriptionEditedAt.IsZero() {
@@ -332,7 +336,7 @@ func (v *view) pullRow(repo *storageapiv1.Repository, pr PullRequest) pullRow {
 	row := pullRow{
 		Title:  v.plain(pr.Title),
 		URL:    pullURL(repo, pr.ID),
-		State:  "Open",
+		State:  stateLabel(pr.State),
 		Date:   date(pr.CreatedAt.Unix(), ""),
 		Source: v.branch(pr.SourceRef),
 		Target: v.branch(pr.TargetRef),
@@ -340,10 +344,23 @@ func (v *view) pullRow(repo *storageapiv1.Repository, pr PullRequest) pullRow {
 	if !visible(row.Title) {
 		row.Title = "(no visible title)"
 	}
-	if pr.Closed {
-		row.State = "Closed"
-	}
 	return row
+}
+
+// stateLabel never guesses, because a page that calls a pending merge closed or
+// merged can be wrong once the merge has ended.
+func stateLabel(state string) string {
+	switch state {
+	case stateOpen:
+		return "Open"
+	case "merging":
+		return "Merging"
+	case "merged":
+		return "Merged"
+	case "closed":
+		return "Closed"
+	}
+	return "Unknown state"
 }
 
 func (v *view) branch(ref string) branch {

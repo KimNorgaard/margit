@@ -141,11 +141,13 @@ func TestClose(t *testing.T) {
 	contains(t, body, "closed, merged or refreshed", "already used for another request", "This form closed nothing")
 	wantNoHandle(t, body, second)
 
-	// A closed pull request still takes comments.
-	e.pulls.details.Closed = true
-	_, body = e.b.get(t, e.pod, secretPull)
-	if closeForm(t, body) != nil || commentForm(t, body) == nil {
-		t.Errorf("want only a comment form on a closed pull request:\n%s", body)
+	// A pull request that isn't open still takes comments.
+	for _, state := range []string{"merging", "merged", "closed"} {
+		e.pulls.details.State = state
+		_, body = e.b.get(t, e.pod, secretPull)
+		if closeForm(t, body) != nil || commentForm(t, body) == nil {
+			t.Errorf("%s: want a comment form and no close form:\n%s", state, body)
+		}
 	}
 }
 

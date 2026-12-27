@@ -258,7 +258,7 @@ func formError(err error) error {
 
 func pullRequest(pr pulls.PullRequest) webui.PullRequest {
 	return webui.PullRequest{
-		ID: pr.ID, Title: pr.Title, Closed: pr.State != "open", CreatedAt: pr.CreatedAt,
+		ID: pr.ID, Title: pr.Title, State: pr.State, CreatedAt: pr.CreatedAt,
 		SourceRef: pr.Version.SourceRef, TargetRef: pr.Version.TargetRef,
 	}
 }

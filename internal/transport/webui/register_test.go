@@ -693,7 +693,9 @@ func TestRegisterFormsHidden(t *testing.T) {
 	}{
 		"outdated":     {func(*registerEnv) {}, true, true, ""},
 		"current":      {func(e *registerEnv) { e.pulls.details.Outdated = false }, true, false, ""},
-		"closed":       {func(e *registerEnv) { e.pulls.details.Closed = true }, true, false, ""},
+		"closed":       {func(e *registerEnv) { e.pulls.details.State = "closed" }, true, false, ""},
+		"merging":      {func(e *registerEnv) { e.pulls.details.State = "merging" }, true, false, ""},
+		"merged":       {func(e *registerEnv) { e.pulls.details.State = "merged" }, true, false, ""},
 		"write denied": {func(e *registerEnv) { e.store.writeAccess = writeDenied }, false, false, "You can&#39;t open pull requests here."},
 		"no account":   {func(e *registerEnv) { e.store.caller = callerAnswer("human", profileSubject, nil) }, false, false, "You can&#39;t open pull requests here."},
 		"outage":       {func(e *registerEnv) { e.store.writeAccess = callerStatus(503) }, false, false, "You can&#39;t open a pull request right now."},
