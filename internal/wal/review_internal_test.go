@@ -204,7 +204,7 @@ func TestUploadReviewNodesCanceled(t *testing.T) {
 // publishNodes commits an entry with 100 nodes on a new manifest. The entry
 // takes one second and the manifest none, so either would land among the nodes
 // if it didn't wait for them.
-func publishNodes(t *testing.T, faults ...fake.Rule) (s *slowStore, nodes []reviewindex.NewNode, entryKey string, firstCAS time.Time, err error) {
+func publishNodes(t *testing.T, faults ...fake.Rule) (s *slowStore, nodes []reviewindex.NewNode, entryKey string, firstEntry time.Time, err error) {
 	t.Helper()
 	s, w, nodes := newReviewUpload()
 	m := &margitv1.Manifest{SchemaVersion: manifest.SchemaVersion, WriterToken: writerToken(), Seq: 1, DefaultBranch: []byte("refs/heads/main")}
@@ -227,7 +227,7 @@ func publishNodes(t *testing.T, faults ...fake.Rule) (s *slowStore, nodes []revi
 	}
 
 	snap := manifest.Snapshot{Manifest: m, Version: v}
-	got, err := w.publish(t.Context(), reviewRepo, snap, next, entryKey, []byte("entry"), nodes, time.Now(), &firstCAS, true)
+	got, err := w.publish(t.Context(), reviewRepo, snap, next, entryKey, []byte("entry"), nodes, time.Now(), &firstEntry, true)
 	stored, rerr := manifest.Read(t.Context(), s, reviewRepo)
 	if rerr != nil {
 		t.Fatal(rerr)
@@ -242,7 +242,7 @@ func publishNodes(t *testing.T, faults ...fake.Rule) (s *slowStore, nodes []revi
 	if stored.Version != want.Version {
 		t.Errorf("manifest has version %s, want %s", stored.Version, want.Version)
 	}
-	return s, nodes, entryKey, firstCAS, err
+	return s, nodes, entryKey, firstEntry, err
 }
 
 func TestPublishNodesOrder(t *testing.T) {
@@ -283,15 +283,18 @@ func TestPublishNodesUploadFails(t *testing.T) {
 		} {
 			t.Run(name+" "+fault, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					s, _, entryKey, firstCAS, err := publishNodes(t, fake.Rule{Op: fake.OpPut, Key: tc.key, Times: 1, Fault: f})
+					s, _, entryKey, firstEntry, err := publishNodes(t, fake.Rule{Op: fake.OpPut, Key: tc.key, Times: 1, Fault: f})
 					if err == nil || errors.Is(err, ErrUnknownOutcome) || errors.Is(err, ErrConflict) {
 						t.Errorf("got %v, want a definite error", err)
 					}
 					if len(s.puts) != tc.sent || s.puts[entryKey] != tc.entries {
 						t.Errorf("%d objects sent and the entry %d times, want %d and %d", len(s.puts), s.puts[entryKey], tc.sent, tc.entries)
 					}
-					if n := s.puts[manifest.Key(reviewRepo)]; n != 0 || !firstCAS.IsZero() {
-						t.Errorf("%d manifest CASes sent, the first at %v, want none", n, firstCAS)
+					if n := s.puts[manifest.Key(reviewRepo)]; n != 0 {
+						t.Errorf("%d manifest CASes sent, want none", n)
+					}
+					if firstEntry.IsZero() != (tc.entries == 0) {
+						t.Errorf("first entry upload at %v after %d uploads", firstEntry, tc.entries)
 					}
 				})
 			})
@@ -1452,6 +1455,53 @@ func TestPushPrepareOverrun(t *testing.T) {
 
 func noRecheck(_, _ *margitv1.Manifest) error { return nil }
 
+// The search for a retry's commits, which can download packs, ends ten seconds
+// after the first entry upload. The push is then a conflict and signs no second entry.
+func TestPushRetryPrepareDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, w, snap := indexedSnapshot(t)
+		none := Review{Introduced: func(context.Context, *margitv1.Manifest, []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
+			return nil, nil
+		}}
+		newer, err := w.PushReview(t.Context(), Actor{AccountID: bob}, reviewRepo, snap, []*margitv1.RefUpdate{{Ref: []byte("refs/heads/other"), NewOid: oldOID}}, nil, nil, none)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.puts = map[string]int{}
+
+		calls := 0
+		var waited time.Duration
+		stuck := Review{Introduced: func(ctx context.Context, _ *margitv1.Manifest, _ []*margitv1.RefUpdate) ([]IntroducedCommit, error) {
+			if calls++; calls == 1 {
+				return nil, nil
+			}
+			start := time.Now()
+			<-ctx.Done()
+			waited = time.Since(start)
+			return nil, ctx.Err()
+		}}
+		_, err = w.PushReview(t.Context(), Actor{AccountID: alice}, reviewRepo, snap, []*margitv1.RefUpdate{moveRef(1)}, nil, noRecheck, stuck)
+		if !errors.Is(err, ErrConflict) || calls != 2 {
+			t.Errorf("PushReview = %v after %d searches, want ErrConflict after 2", err, calls)
+		}
+
+		// The entry upload and the CAS took two of the ten seconds each.
+		if waited != 6*time.Second {
+			t.Errorf("the search ended after %v, want 6s", waited)
+		}
+		entries := 0
+		for key := range s.puts {
+			if strings.Contains(key, "/wal/") {
+				entries++
+			}
+		}
+		if entries != 1 {
+			t.Errorf("the push sent %d entries, want 1", entries)
+		}
+		checkStoredManifest(t, s, newer)
+	})
+}
+
 // A retry looks for its commits on the manifest it read back, from which
 // another push deleted the only branch that reached the commit. If that fails,
 // the push is a conflict. It sends no second entry, and the pack only once.
@@ -2058,35 +2108,39 @@ func TestReviewReadsUpdateOverflow(t *testing.T) {
 	}
 	reads := &reviewReads{g: s, size: maxReviewReads}
 	reads.setLookingUp(true)
-	readObject(t, reads, "lookup")
+	reads.Keep("lookup", readObject(t, reads, "lookup"))
 	reads.setLookingUp(false)
-	readObject(t, reads, "update")
+	reads.Keep("update", readObject(t, reads, "update"))
 	if len(reads.nodes) != 0 || len(reads.overflow) != 1 || reads.overflow["lookup"] == nil {
 		t.Errorf("kept %d nodes and %d over the limit, want only the one of the lookup", len(reads.nodes), len(reads.overflow))
 	}
 }
 
-// Past the limit, and for an object too large for a node, every Get goes to the
-// store.
+// Past the limit, and for bytes that nothing has checked, every Get goes to the store.
 func TestReviewReadsLimit(t *testing.T) {
 	for name, tc := range map[string]struct {
-		size, used, gets int
+		used, gets int
+		unchecked  bool
 	}{
-		"last that fits": {maxReviewNode, maxReviewReads - maxReviewNode, 1},
-		"no room":        {maxReviewNode, maxReviewReads - maxReviewNode + 1, 2},
-		"too large":      {maxReviewNode + 1, 0, 2},
+		"last that fits": {maxReviewReads - maxReviewNode, 1, false},
+		"no room":        {maxReviewReads - maxReviewNode + 1, 2, false},
+		"unchecked":      {0, 2, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := fake.New(time.Now)
-			body := bytes.Repeat([]byte{1}, tc.size)
+			body := bytes.Repeat([]byte{1}, maxReviewNode)
 			if _, err := s.Put(t.Context(), "node", bytes.NewReader(body), int64(len(body)), objectstore.CreateOnly()); err != nil {
 				t.Fatal(err)
 			}
 			gets := &countedGets{Getter: s, gets: map[string]int{}}
 			reads := &reviewReads{g: gets, size: tc.used}
 			for range 2 {
-				if got := readObject(t, reads, "node"); !bytes.Equal(got, body) {
+				got := readObject(t, reads, "node")
+				if !bytes.Equal(got, body) {
 					t.Errorf("got %d other bytes, want %d", len(got), len(body))
+				}
+				if !tc.unchecked {
+					reads.Keep("node", got)
 				}
 			}
 			if n := gets.take()["node"]; n != tc.gets {

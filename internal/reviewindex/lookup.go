@@ -110,6 +110,10 @@ func (n *Node) checkSeqs(throughSeq uint64) error {
 
 // readNode returns the bytes that ref names, after checking their size and
 // digest. The caller has checked ref with CheckRef, which bounds the size.
+//
+// If g has a Keep method, it gets the bytes once they have passed. Every read of a
+// node comes through here, so a g that keeps nodes in Keep never has damaged ones. It
+// may not change the bytes.
 func readNode(ctx context.Context, g objectstore.Getter, ref *margitv1.ObjectRef) ([]byte, error) {
 	o, err := g.Get(ctx, ref.GetKey(), "")
 	if err != nil {
@@ -127,6 +131,9 @@ func readNode(ctx context.Context, g objectstore.Getter, ref *margitv1.ObjectRef
 	}
 	if sum := sha512.Sum384(b); !bytes.Equal(sum[:], ref.GetSha384()) {
 		return nil, fmt.Errorf("%w: digest isn't the one in its reference", ErrNode)
+	}
+	if k, ok := g.(interface{ Keep(key string, b []byte) }); ok {
+		k.Keep(ref.GetKey(), b)
 	}
 	return b, nil
 }

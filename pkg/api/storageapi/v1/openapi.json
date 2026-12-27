@@ -3,7 +3,7 @@
   "info": {
     "title": "margit Storage API",
     "version": "v1",
-    "description": "The Storage API serves the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, refs, browse, compare, registrations, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
+    "description": "The Storage API serves the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, refs, browse, compare, registrations, approvals, merges, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -1882,10 +1882,11 @@
         ]
       }
     },
-    "/-/api/v1/repos/{org}/{repo}/tags": {
-      "get": {
-        "operationId": "listTags",
-        "summary": "List the tags, with who signed them.",
+    "/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}/approvals": {
+      "post": {
+        "operationId": "approveVersion",
+        "summary": "Approve a registered version. Needs Write and a human caller with an account.",
+        "description": "The reviewer is the caller, and no field names one. The request repeats what the reviewer saw. The same request by the same login returns the first receipt, also after a branch has moved or the approval was withdrawn.",
         "parameters": [
           {
             "$ref": "#/components/parameters/org"
@@ -1894,33 +1895,42 @@
             "$ref": "#/components/parameters/repo"
           },
           {
-            "name": "prefix",
-            "in": "query",
+            "name": "pull_request_id",
+            "in": "path",
+            "required": true,
             "schema": {
               "type": "string"
             },
-            "description": "Keep only the names that start with it."
+            "description": "The ULID of the pull request."
           },
           {
-            "$ref": "#/components/parameters/limit"
-          },
-          {
-            "$ref": "#/components/parameters/cursor"
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the version."
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
-            "description": "A page of tags.",
+            "description": "The receipt of the approval, made by this request or an earlier one with the same values. It doesn't say that the approval still counts.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TagList"
+                  "$ref": "#/components/schemas/ReviewReceipt"
                 }
-              }
-            },
-            "headers": {
-              "Link": {
-                "$ref": "#/components/headers/Link"
               }
             }
           },
@@ -1931,10 +1941,43 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "The caller was denied or has no human account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "With one of these codes, this request approved nothing. The code is decision_refused if the repository, its marker or a rule for approvals doesn't allow it, operation_reused if the operation ID belongs to another request, decision_conflict if other writes kept changing the repository, and manifest_too_large if the repository's manifest has no room. A 409 without one of these codes proves nothing, because a proxy can have sent it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "422": {
             "$ref": "#/components/responses/UnprocessableEntity"
@@ -1946,9 +1989,158 @@
             "$ref": "#/components/responses/Internal"
           },
           "503": {
-            "$ref": "#/components/responses/Unavailable"
+            "description": "With the code outcome_unknown, the approval can exist or still appear, and only the same request finds out. Without a code, a time limit ended the request before it could commit anything.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}/withdrawals": {
+      "post": {
+        "operationId": "withdrawApproval",
+        "summary": "Withdraw an approval of a registered version. Needs Write, or Admin for someone else's approval, and a human caller with an account.",
+        "description": "Accepted also for a stale version and when there is no approval. The same request by the same login returns the first receipt.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "pull_request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the pull request."
+          },
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the version."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The receipt of the withdrawal, made by this request or an earlier one with the same values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The caller was denied, has no human account, or isn't an admin and names another reviewer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such route or repository, for a caller who may know. With the code not_registered, the version isn't registered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "With one of these codes, this request withdrew nothing. The code is decision_refused if the repository or its marker doesn't allow it, operation_reused if the operation ID belongs to another request, and decision_conflict if other writes kept changing the repository. A 409 without one of these codes proves nothing, because a proxy can have sent it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "With the code outcome_unknown, the withdrawal can exist or still appear, and only the same request finds out. Without a code, a time limit ended the request before it could commit anything.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
       }
     },
     "/-/api/v1/repos/{org}/{repo}/tree": {
@@ -2173,6 +2365,535 @@
         ]
       }
     },
+    "/-/api/v1/repos/{org}/{repo}/review/merges": {
+      "get": {
+        "operationId": "listMerges",
+        "summary": "List the receipts of the forge's own merges and cancellations, by operation ID. Needs only the forge's client credential.",
+        "description": "The route compares no review marker, so it also works after a restore, and each receipt has the marker that its operation committed under. A receipt that appears between two pages can be missing from the list. The request must have no Authorization header. The route needs no body, and refuses one that has any field.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "repository_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the repository that the forge means. It must be that of the repository in the path."
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of receipts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeReceiptList"
+                }
+              }
+            },
+            "headers": {
+              "Link": {
+                "$ref": "#/components/headers/Link"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "The request has an Authorization header, or its Margit-Forge-Client header is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Margit-Forge-Client realm=\"margit\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The repository doesn't exist, or the client may not act on it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The path has an invalid name, or the server doesn't know the route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The repository has another ID, or review was never enabled in it. Neither says anything about a merge.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "repository_id isn't given exactly once as a ULID, or limit or cursor is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "Reading the review index took too long.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "forgeClient": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "mergePullRequest",
+        "summary": "Merge a registered version by fast-forward. Needs Write, a human caller with an account, and the forge's client credential.",
+        "description": "Only the forge calls this route, with the caller's bearer token and its own credential. The binding must name both. The same request by the same login returns the first receipt, also after a branch has moved. If the merge was cancelled first, the receipt says so.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MergeBinding"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What was recorded for the operation ID, by this request or an earlier one. The outcome can be cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The caller was denied or has no human account. With the code invalid_forge_client, the Margit-Forge-Client header is missing or invalid, or the client may not act on the repository.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "With the code merge_refused, the ID in the path or the marker isn't the one in the binding, review is unavailable, the merge isn't a fast-forward, the version isn't current, or admission or the ref policy refuses the update. With the code operation_reused, the operation ID was used for another merge. With manifest_too_large, the receipt would grow the manifest past 2 MiB. With merge_conflict, the repository kept changing during the request. None of these ends the merge, because an earlier send of it can still commit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "The binding is malformed, names another forge client or person, or has a request digest that isn't that of its values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "With the code outcome_unknown, it isn't known whether the operation was recorded, and the client sends the same request again. Without a code, the request took too long and recorded nothing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "forgeClient": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/review/merges/{operation_id}": {
+      "get": {
+        "operationId": "getMerge",
+        "summary": "Get the receipt of one of the forge's own merges or cancellations. Needs only the forge's client credential.",
+        "description": "The route compares no review marker, so it also works after a restore, and each receipt has the marker that its operation committed under. The forge compares every value of the binding with those it sent. The request must have no Authorization header. The route needs no body, and refuses one that has any field.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "operation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the merge, which the forge chose."
+          },
+          {
+            "name": "repository_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the repository that the forge means. It must be that of the repository in the path."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What was recorded for the operation ID. The outcome can be cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "The request has an Authorization header, or its Margit-Forge-Client header is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Margit-Forge-Client realm=\"margit\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The repository doesn't exist, or the client may not act on it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The path has an invalid name, or the server doesn't know the route. With the code receipt_not_found, this client has no receipt under the operation ID, which doesn't prove that the merge failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The repository has another ID, or review was never enabled in it. Neither says anything about a merge.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "The operation ID isn't a ULID, or repository_id isn't given exactly once as a ULID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "Reading the review index took too long.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "forgeClient": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/review/merge-cancellations": {
+      "post": {
+        "operationId": "cancelMerge",
+        "summary": "Cancel a merge that the forge may have sent. Needs only the forge's client credential.",
+        "description": "The request must have no Authorization header. The binding is that of the merge, with the same request digest. If the merge committed first, the receipt says so. The person in the binding is only the forge's claim.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MergeBinding"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What was recorded for the operation ID, by this request or an earlier one. The outcome can be committed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "The request has an Authorization header, or its Margit-Forge-Client header is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer realm=\"margit\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The repository doesn't exist, or the client may not act on it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The path has an invalid name, or the server doesn't know the route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "With the code merge_refused, the ID in the path or the marker isn't the one in the binding, or review is unavailable. With the code operation_reused, the operation ID was used for another merge. With manifest_too_large, the receipt would grow the manifest past 2 MiB. With merge_conflict, the repository kept changing during the request. None of these ends the merge, because an earlier send of it can still commit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "The binding is malformed, names another forge client, or has a request digest that isn't that of its values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "With the code outcome_unknown, it isn't known whether the operation was recorded, and the client sends the same request again. Without a code, the request took too long and recorded nothing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "forgeClient": []
+          }
+        ]
+      }
+    },
     "/-/api/v1/repos/{org}/{repo}/wal": {
       "get": {
         "operationId": "listWAL",
@@ -2358,6 +3079,138 @@
             "basicAuth": []
           }
         ]
+      }
+    },
+    "/-/api/v1/tokens": {
+      "post": {
+        "operationId": "issueToken",
+        "summary": "Issue a service-account token. Needs HostAdmin.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueTokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/tags": {
+      "get": {
+        "operationId": "listTags",
+        "summary": "List the tags, with who signed them.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "prefix",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Keep only the names that start with it."
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of tags.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagList"
+                }
+              }
+            },
+            "headers": {
+              "Link": {
+                "$ref": "#/components/headers/Link"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
       }
     },
     "/-/api/v1/signer-keys": {
@@ -2614,69 +3467,6 @@
           }
         ]
       }
-    },
-    "/-/api/v1/tokens": {
-      "post": {
-        "operationId": "issueToken",
-        "summary": "Issue a service-account token. Needs HostAdmin.",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/IssueTokenRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "The token.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/IssuedToken"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          },
-          "415": {
-            "$ref": "#/components/responses/UnsupportedMediaType"
-          },
-          "422": {
-            "$ref": "#/components/responses/UnprocessableEntity"
-          },
-          "500": {
-            "$ref": "#/components/responses/Internal"
-          },
-          "501": {
-            "$ref": "#/components/responses/NotImplemented"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "basicAuth": []
-          }
-        ]
-      }
     }
   },
   "components": {
@@ -2731,6 +3521,135 @@
           "suspended",
           "not_before",
           "event_id"
+        ]
+      },
+      "MergeBinding": {
+        "type": "object",
+        "description": "Everything that identifies a merge. The body of a request to merge or to cancel, and what storage recorded.",
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "description": "The ULID of the merge, which the forge chose. A cancellation names the one of the merge."
+          },
+          "request_digest": {
+            "type": "string",
+            "description": "The SHA-384 request digest of the other values, for a merge and its cancellation alike. 96 lowercase hex digits."
+          },
+          "marker": {
+            "type": "string",
+            "description": "The review marker that the forge expects the repository to have."
+          },
+          "forge_client_id": {
+            "type": "string",
+            "description": "The client ID in the request's forge credential."
+          },
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository that the forge means. It must be that of the repository in the path."
+          },
+          "pull_request_id": {
+            "type": "string",
+            "description": "The ULID of the pull request."
+          },
+          "version_id": {
+            "type": "string",
+            "description": "The ULID of the version to merge."
+          },
+          "source_ref_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The full name of the source branch, at most 1000 bytes. Standard base64."
+          },
+          "target_ref_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The full name of the target branch, as source_ref_raw. It must be another branch."
+          },
+          "source_oid": {
+            "type": "string",
+            "description": "The commit that the source branch must be at, and that the target branch moves to. Lowercase hex."
+          },
+          "target_oid": {
+            "type": "string",
+            "description": "The commit that the target branch must be at. Lowercase hex."
+          },
+          "merge_base": {
+            "type": "string",
+            "description": "The merge base of both commits. A merge is refused unless it is target_oid. Lowercase hex."
+          },
+          "actor_account_id": {
+            "type": "string",
+            "description": "The account ID of the person who merges."
+          },
+          "actor_subject": {
+            "type": "string",
+            "description": "The exact subject of that person's login, oidc-<issuer key>:<sub>."
+          }
+        },
+        "required": [
+          "operation_id",
+          "request_digest",
+          "marker",
+          "forge_client_id",
+          "repository_id",
+          "pull_request_id",
+          "version_id",
+          "source_ref_raw",
+          "target_ref_raw",
+          "source_oid",
+          "target_oid",
+          "merge_base",
+          "actor_account_id",
+          "actor_subject"
+        ]
+      },
+      "MergeReceipt": {
+        "type": "object",
+        "description": "What storage recorded for the operation ID of a merge. A merge and its cancellation share one receipt.",
+        "properties": {
+          "binding": {
+            "$ref": "#/components/schemas/MergeBinding"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "committed",
+              "cancelled"
+            ],
+            "description": "Whether the merge committed or was cancelled. Neither changes later."
+          },
+          "seq": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "The sequence number of the commit that recorded it."
+          },
+          "entry_key": {
+            "type": "string",
+            "description": "The object key of the WAL entry that recorded it."
+          }
+        },
+        "required": [
+          "binding",
+          "outcome",
+          "seq",
+          "entry_key"
+        ]
+      },
+      "MergeReceiptList": {
+        "type": "object",
+        "description": "One page of the merge receipts of one forge client, by operation ID.",
+        "properties": {
+          "receipts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MergeReceipt"
+            }
+          }
+        },
+        "required": [
+          "receipts"
         ]
       },
       "SuspendAccountRequest": {
@@ -3045,56 +3964,6 @@
           "refs"
         ]
       },
-      "Tag": {
-        "type": "object",
-        "description": "A tag, which is a ref under refs/tags/.",
-        "properties": {
-          "name": {
-            "type": "string",
-            "description": "The full name, with each run of bytes that aren't UTF-8 replaced by one U+FFFD."
-          },
-          "name_raw": {
-            "type": "string",
-            "format": "byte",
-            "description": "The exact name. Standard base64."
-          },
-          "oid": {
-            "type": "string",
-            "description": "Object ID in lowercase hex."
-          },
-          "target_oid": {
-            "type": "string",
-            "description": "The object that an annotated tag names directly, in lowercase hex. Missing for a lightweight tag, and for one that margit didn't read."
-          },
-          "tagger": {
-            "$ref": "#/components/schemas/Signature"
-          },
-          "signature": {
-            "$ref": "#/components/schemas/SignatureResult"
-          }
-        },
-        "required": [
-          "name",
-          "name_raw",
-          "oid",
-          "signature"
-        ]
-      },
-      "TagList": {
-        "type": "object",
-        "description": "One page of tags, in name order.",
-        "properties": {
-          "tags": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Tag"
-            }
-          }
-        },
-        "required": [
-          "tags"
-        ]
-      },
       "TreeEntry": {
         "type": "object",
         "description": "One entry of a tree.",
@@ -3192,39 +4061,6 @@
           "email",
           "time",
           "tz_offset"
-        ]
-      },
-      "SignatureResult": {
-        "type": "object",
-        "description": "What margit found out about the SSH signature in a commit or a tag. It says nothing about the names in the object.",
-        "properties": {
-          "state": {
-            "type": "string",
-            "enum": [
-              "verified",
-              "unknown_key",
-              "invalid",
-              "unsupported",
-              "unavailable",
-              "none"
-            ],
-            "description": "verified: valid, and the key is registered to an account. unknown_key: valid, but the key isn't registered or was removed. invalid: malformed, doesn't match, or the tag names another tag than its ref. unsupported: not an SSH signature, or a form that margit doesn't check. unavailable: margit couldn't check it. none: not signed."
-          },
-          "fingerprint": {
-            "type": "string",
-            "description": "SHA256: and the unpadded base64 digest of the key. Only for verified and unknown_key."
-          },
-          "algorithm": {
-            "type": "string",
-            "description": "The SSH type of the key, such as ssh-ed25519. Only for verified and unknown_key."
-          },
-          "account_id": {
-            "type": "string",
-            "description": "The account that registered the key. Only for verified, and only for a caller with a token."
-          }
-        },
-        "required": [
-          "state"
         ]
       },
       "Commit": {
@@ -3592,6 +4428,139 @@
           "source_oid",
           "target_oid",
           "merge_base"
+        ]
+      },
+      "ApproveRequest": {
+        "type": "object",
+        "description": "The body of a request to approve a version. It holds the comparison that the reviewer saw.",
+        "additionalProperties": false,
+        "properties": {
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository that the client means. It must be that of the repository in the path."
+          },
+          "marker": {
+            "type": "string",
+            "description": "The review marker that the client expects the repository to have."
+          },
+          "operation_id": {
+            "type": "string",
+            "description": "A ULID that the client chose for this request and stored before it sent it."
+          },
+          "source_ref_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The full name of the source branch, at most 1000 bytes. Standard base64."
+          },
+          "target_ref_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The full name of the target branch, as source_ref_raw."
+          },
+          "source_oid": {
+            "type": "string",
+            "description": "The source commit. Lowercase hex."
+          },
+          "target_oid": {
+            "type": "string",
+            "description": "The target commit. Lowercase hex."
+          },
+          "merge_base": {
+            "type": "string",
+            "description": "The merge base of both commits. Lowercase hex."
+          },
+          "latest_withdrawal_seq": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "x-go-type": "*uint64",
+            "description": "The seq in the receipt of the latest withdrawal of the caller's approval of this version, or 0 to state that there is none."
+          }
+        },
+        "required": [
+          "repository_id",
+          "marker",
+          "operation_id",
+          "source_ref_raw",
+          "target_ref_raw",
+          "source_oid",
+          "target_oid",
+          "merge_base",
+          "latest_withdrawal_seq"
+        ]
+      },
+      "WithdrawRequest": {
+        "type": "object",
+        "description": "The body of a request to withdraw an approval.",
+        "additionalProperties": false,
+        "properties": {
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository that the client means. It must be that of the repository in the path."
+          },
+          "marker": {
+            "type": "string",
+            "description": "The review marker that the client expects the repository to have."
+          },
+          "operation_id": {
+            "type": "string",
+            "description": "A ULID that the client chose for this request and stored before it sent it."
+          },
+          "reviewer_account_id": {
+            "type": "string",
+            "description": "The account ID of the reviewer whose approval is withdrawn."
+          }
+        },
+        "required": [
+          "repository_id",
+          "marker",
+          "operation_id",
+          "reviewer_account_id"
+        ]
+      },
+      "ReviewReceipt": {
+        "type": "object",
+        "description": "What an approval or a withdrawal recorded.",
+        "properties": {
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository."
+          },
+          "marker": {
+            "type": "string",
+            "description": "The review marker of the request."
+          },
+          "operation_id": {
+            "type": "string",
+            "description": "The operation ID of the request."
+          },
+          "pull_request_id": {
+            "type": "string",
+            "description": "The ULID of the pull request."
+          },
+          "version_id": {
+            "type": "string",
+            "description": "The ULID of the version."
+          },
+          "reviewer_account_id": {
+            "type": "string",
+            "description": "The account ID of the reviewer whose approval was given or withdrawn."
+          },
+          "seq": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "The sequence number of the commit that recorded it."
+          }
+        },
+        "required": [
+          "repository_id",
+          "marker",
+          "operation_id",
+          "pull_request_id",
+          "version_id",
+          "reviewer_account_id",
+          "seq"
         ]
       },
       "WALEntry": {
@@ -4337,6 +5306,89 @@
         "required": [
           "message",
           "request_id"
+        ]
+      },
+      "Tag": {
+        "type": "object",
+        "description": "A tag, which is a ref under refs/tags/.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The full name, with each run of bytes that aren't UTF-8 replaced by one U+FFFD."
+          },
+          "name_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The exact name. Standard base64."
+          },
+          "oid": {
+            "type": "string",
+            "description": "Object ID in lowercase hex."
+          },
+          "target_oid": {
+            "type": "string",
+            "description": "The object that an annotated tag names directly, in lowercase hex. Missing for a lightweight tag, and for one that margit didn't read."
+          },
+          "tagger": {
+            "$ref": "#/components/schemas/Signature"
+          },
+          "signature": {
+            "$ref": "#/components/schemas/SignatureResult"
+          }
+        },
+        "required": [
+          "name",
+          "name_raw",
+          "oid",
+          "signature"
+        ]
+      },
+      "TagList": {
+        "type": "object",
+        "description": "One page of tags, in name order.",
+        "properties": {
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tag"
+            }
+          }
+        },
+        "required": [
+          "tags"
+        ]
+      },
+      "SignatureResult": {
+        "type": "object",
+        "description": "What margit found out about the SSH signature in a commit or a tag. It says nothing about the names in the object.",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "unknown_key",
+              "invalid",
+              "unsupported",
+              "unavailable",
+              "none"
+            ],
+            "description": "verified: valid, and the key is registered to an account. unknown_key: valid, but the key isn't registered or was removed. invalid: malformed, doesn't match, or the tag names another tag than its ref. unsupported: not an SSH signature, or a form that margit doesn't check. unavailable: margit couldn't check it. none: not signed."
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "SHA256: and the unpadded base64 digest of the key. Only for verified and unknown_key."
+          },
+          "algorithm": {
+            "type": "string",
+            "description": "The SSH type of the key, such as ssh-ed25519. Only for verified and unknown_key."
+          },
+          "account_id": {
+            "type": "string",
+            "description": "The account that registered the key. Only for verified, and only for a caller with a token."
+          }
+        },
+        "required": [
+          "state"
         ]
       },
       "SignerKey": {

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha512"
@@ -40,6 +41,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing"
@@ -73,6 +75,10 @@ type crashSeed struct {
 	// policy is the ref policy of the repository, or nil. Only a seed with review
 	// state has one.
 	policy *margitv1.RefPolicy
+
+	// pullRequest is the ID of the pull request that a test registers, or empty for
+	// crashPullRequest. source and target are its branches, or empty for dev and main.
+	pullRequest, source, target string
 
 	// flags are extra flags of every pod, and env the extra environment of every
 	// child process.
@@ -220,7 +226,7 @@ func (s *crashSeed) review(t *testing.T) *crashSeed {
 
 // withPolicy returns the seed, which has review state, with a ref policy on top.
 // The policy allows the fast-forwards of main that the tests push, and refuses
-// every push to release.
+// every push to release. A merge into topic needs one approval.
 func (s *crashSeed) withPolicy(t *testing.T) *crashSeed {
 	t.Helper()
 	p := *s
@@ -230,6 +236,7 @@ func (s *crashSeed) withPolicy(t *testing.T) *crashSeed {
 			Ref: []byte("refs/heads/release"), RequiredApprovals: 1,
 			RequiredChecks: []*margitv1.RequiredCheck{{Context: "ci/build", Reporter: "serviceaccount:ci"}},
 		},
+		{Ref: []byte("refs/heads/topic"), RequiredApprovals: 1},
 	}}
 	_, store := s.store(t)
 	waltest.SetRefPolicy(t, store, s.signer, s.repoID, p.policy)
@@ -293,9 +300,10 @@ func getObject(t *testing.T, g objectstore.Getter, key string) []byte {
 	return b
 }
 
-// holdMaintenance holds the maintenance lease until the test ends, so no pod
-// sweeps, compacts or runs GC.
-func holdMaintenance(t *testing.T, store *s3.Store) {
+// holdMaintenance holds the maintenance lease until the test ends or calls
+// release, so no pod sweeps, compacts or runs GC. After release, a pod can take
+// the lease at once.
+func holdMaintenance(t *testing.T, store waltest.Store) (release func()) {
 	t.Helper()
 	holder := make([]byte, 16)
 	_, _ = rand.Read(holder)
@@ -317,7 +325,28 @@ func holdMaintenance(t *testing.T, store *s3.Store) {
 			}
 		}
 	})
-	t.Cleanup(func() { cancel(); wg.Wait() })
+	stop := func() { cancel(); wg.Wait() }
+	t.Cleanup(stop)
+	return func() {
+		t.Helper()
+		stop()
+		if err := l.Release(t.Context()); err != nil {
+			t.Fatalf("release the maintenance lease: %v", err)
+		}
+	}
+}
+
+func TestHoldMaintenance(t *testing.T) {
+	s := fake.New(nil)
+	release := holdMaintenance(t, s)
+	pod := lease.New(s, maintenance.LeaseKey, bytes.Repeat([]byte{1}, 16), time.Now)
+	if ok, err := pod.TryAcquire(t.Context()); ok || err != nil {
+		t.Fatalf("a pod took the held lease: %v, %v", ok, err)
+	}
+	release()
+	if ok, err := pod.TryAcquire(t.Context()); !ok || err != nil {
+		t.Fatalf("a pod didn't get the released lease: %v, %v", ok, err)
+	}
 }
 
 // crashEnv is one crash test's bucket, the child process to kill and a second
@@ -690,7 +719,7 @@ func (e *crashEnv) verify(want string) {
 		log[i] = entry
 	}
 	e.checkPolicy(m, log)
-	e.checkIndex(m, log)
+	e.checkIndex(m, entries, log)
 	for _, p := range m.GetPacks() {
 		for _, ref := range []*margitv1.ObjectRef{p.GetData(), p.GetIndex()} {
 			b := getObject(e.T, e.store, ref.GetKey())
@@ -728,8 +757,9 @@ func (e *crashEnv) checkPolicy(m *margitv1.Manifest, log []*margitv1.Entry) {
 
 // checkIndex checks that m has version 3, or 4 with a ref policy, and a review
 // index that is complete and holds the records that the entries of the log imply,
-// and no others. Without review state in the seed, m must have version 2 and none.
-func (e *crashEnv) checkIndex(m *margitv1.Manifest, log []*margitv1.Entry) {
+// and no others. refs names the entries. Without review state in the seed, m must have
+// version 2 and none.
+func (e *crashEnv) checkIndex(m *margitv1.Manifest, refs []*margitv1.ObjectRef, log []*margitv1.Entry) {
 	e.Helper()
 	r := m.GetReview()
 	if !e.seed.reviewed() {
@@ -754,18 +784,56 @@ func (e *crashEnv) checkIndex(m *margitv1.Manifest, log []*margitv1.Entry) {
 	}
 
 	// No push deletes a ref, so only the first one that reaches a commit
-	// introduces it. The token has no account.
+	// introduces it.
 	reaches := map[string][]string{e.seed.next: {e.seed.next}, e.seed.last: {e.seed.next, e.seed.last}}
-	want, refs, enabled := map[string]uint64{}, map[string]bool{}, false
-	registered := map[string]proto.Message{}
+	want, moved, introduced, enabled := map[string]uint64{}, map[string]bool{}, map[string]bool{}, false
+	values := map[string]proto.Message{}
 	register := func(k string, seq uint64, value proto.Message) {
 		e.Helper()
 		if _, ok := want[k]; ok {
-			e.Fatalf("the log registers %q twice", k)
+			e.Fatalf("the log records %q twice", k)
 		}
-		want[k], registered[k] = seq, value
+		want[k], values[k] = seq, value
 	}
-	for _, entry := range log {
+	for i, entry := range log {
+		account := entry.GetActorAccountId()
+
+		// A later approval or withdrawal replaces the record of an earlier one, but
+		// every operation has a receipt of its own.
+		if a := entry.GetApprove(); a != nil {
+			k := key(reviewindex.ApprovalKey(a.GetPullRequestId(), a.GetVersionId(), account))
+			want[k], values[k] = entry.GetSeq(), a.GetApproval()
+			register(key(reviewindex.AccountOperationKey(account, a.GetOperationId())), entry.GetSeq(), &margitv1.ReviewOperation{
+				Outcome: margitv1.ReviewOutcome_REVIEW_OUTCOME_COMMITTED, EntryKey: refs[i].GetKey(),
+				Approve: &margitv1.ApproveOperation{
+					RequestDigest: a.GetRequestDigest(), PullRequestId: a.GetPullRequestId(), VersionId: a.GetVersionId(), Approval: a.GetApproval(),
+				},
+			})
+		}
+		if w := entry.GetWithdraw(); w != nil {
+			k := key(reviewindex.WithdrawalKey(w.GetPullRequestId(), w.GetVersionId(), w.GetReviewerAccountId()))
+			want[k], values[k] = entry.GetSeq(), w.GetWithdrawal()
+			register(key(reviewindex.AccountOperationKey(account, w.GetOperationId())), entry.GetSeq(), &margitv1.ReviewOperation{
+				Outcome: margitv1.ReviewOutcome_REVIEW_OUTCOME_COMMITTED, EntryKey: refs[i].GetKey(),
+				Withdraw: &margitv1.WithdrawOperation{
+					RequestDigest: w.GetRequestDigest(), PullRequestId: w.GetPullRequestId(), VersionId: w.GetVersionId(),
+					ReviewerAccountId: w.GetReviewerAccountId(), Withdrawal: w.GetWithdrawal(),
+				},
+			})
+		}
+
+		// A merge and its cancellation have the same key. The updates below give the
+		// ref record of a merge.
+		binding, outcome := entry.GetPush().GetMerge(), margitv1.ReviewOutcome_REVIEW_OUTCOME_COMMITTED
+		if c := entry.GetCancelMerge(); c != nil {
+			binding, outcome = c.GetMerge(), margitv1.ReviewOutcome_REVIEW_OUTCOME_CANCELLED //nolint:misspell // the spelling of ADR 0087
+		}
+		if binding != nil {
+			register(key(reviewindex.ForgeOperationKey(binding.GetForgeClientId(), binding.GetOperationId())), entry.GetSeq(), &margitv1.ReviewOperation{
+				Outcome: outcome, EntryKey: refs[i].GetKey(), Merge: binding,
+			})
+		}
+
 		// The record of a pull request has no seq.
 		if r := entry.GetRegisterPullRequest(); r != nil {
 			register(key(reviewindex.PullRequestKey(r.GetPullRequestId())), 0, r.GetPullRequest())
@@ -776,21 +844,21 @@ func (e *crashEnv) checkIndex(m *margitv1.Manifest, log []*margitv1.Entry) {
 		}
 		for _, u := range entry.GetPush().GetUpdates() {
 			ref := key(reviewindex.RefKey(u.GetRef()))
-			refs[ref] = true
+			moved[ref] = true
 			if !enabled {
 				continue
 			}
 			want[ref] = entry.GetSeq()
 			for _, c := range reaches[u.GetNewOid()] {
-				k := key(reviewindex.IntroducerKey(c, reviewindex.Unattributed))
-				if want[k] == 0 {
-					want[k] = entry.GetSeq()
+				if !introduced[c] {
+					introduced[c] = true
+					want[key(reviewindex.IntroducerKey(c, cmp.Or(account, reviewindex.Unattributed)))] = entry.GetSeq()
 				}
 			}
 		}
 		if entry.GetEnableReview() != nil {
 			enabled = true
-			for ref := range refs {
+			for ref := range moved {
 				want[ref] = entry.GetSeq()
 			}
 		}
@@ -817,13 +885,20 @@ func (e *crashEnv) checkIndex(m *margitv1.Manifest, log []*margitv1.Entry) {
 	if !maps.Equal(got, want) {
 		e.Fatalf("the review index has %d records that differ from the %d that the log implies", len(got), len(want))
 	}
-	for k, value := range registered {
+	for k, value := range values {
 		var rec proto.Message
 		var err error
-		if _, ok := value.(*margitv1.ReviewPullRequest); ok {
+		switch value.(type) {
+		case *margitv1.ReviewPullRequest:
 			rec, err = reviewindex.DecodePullRequest(records[k])
-		} else {
+		case *margitv1.ReviewVersion:
 			rec, err = reviewindex.DecodeVersion(records[k])
+		case *margitv1.ReviewApproval:
+			rec, err = reviewindex.DecodeApproval(records[k])
+		case *margitv1.ReviewWithdrawal:
+			rec, err = reviewindex.DecodeWithdrawal(records[k])
+		default:
+			rec, err = reviewindex.DecodeOperation(e.seed.repoID, records[k])
 		}
 		if err != nil || !proto.Equal(rec, value) {
 			e.Fatalf("the review index has %v for %q, %v, and the signed entry has %v", rec, k, err, value)
@@ -961,8 +1036,8 @@ func skip(r faultproxy.Rule, n int) faultproxy.Rule {
 }
 
 // rival pushes another ref at oid through the second pod while the child's first
-// CAS waits, so the child loses that CAS. The push has a pack unless oid is
-// base.
+// CAS waits, so the child loses that CAS. The child's cache lacks the pack of that
+// push.
 func (e *crashEnv) rival(oid string) faultproxy.Rule {
 	r := manifestCAS
 	r.Times, r.Fault = 1, faultproxy.Delay(0)
@@ -975,8 +1050,10 @@ func (e *crashEnv) rival(oid string) faultproxy.Rule {
 }
 
 // TestCrash kills a process at every point of docs/adr/0059-crash-failpoints.md,
-// and around the writes of a settings change and a registration, and checks that
-// readers see a whole state and that a restart recovers.
+// and around the writes of a settings change, a registration, an approval, a
+// withdrawal, a merge and its cancellation, and checks that readers see a whole state
+// and that a restart recovers.
+// It also restores manifests with review state, which ends review.
 func TestCrash(t *testing.T) {
 	isolate(t)
 	seed := newCrashSeed(t)
@@ -987,7 +1064,8 @@ func TestCrash(t *testing.T) {
 	crashAbandoned(t, seed)
 
 	reviewed := seed.review(t)
-	for _, s := range []*crashSeed{reviewed, reviewed.withPolicy(t)} {
+	protected := reviewed.withPolicy(t)
+	for _, s := range []*crashSeed{reviewed, protected} {
 		crashPush(t, s)
 		crashLostReply(t, s)
 		crashSettings(t, s)
@@ -999,6 +1077,13 @@ func TestCrash(t *testing.T) {
 		crashReviewRestore(t, s)
 		crashRegister(t, s)
 	}
+
+	// A decision doesn't read the ref policy, so one seed keeps the suite short.
+	crashDecide(t, protected)
+	restoreDecide(t, protected)
+
+	// A merge does, and the rule of its target makes it count approvals.
+	crashMerge(t, protected)
 }
 
 // crashPush kills a pod around every store request of a push, and at each step
@@ -1024,12 +1109,6 @@ func crashPush(t *testing.T, seed *crashSeed) {
 		orphans int
 	}
 
-	// With review state, a push that loses its CAS to one with a pack isn't
-	// retried, because the pod's cache lacks that pack.
-	rivalAt := seed.last
-	if seed.reviewed() {
-		rivalAt = seed.base
-	}
 	writes := map[string]faultproxy.Rule{"pack": packPut, "index": idxPut, "entry": entryPut, "manifest": manifestCAS}
 	points := []point{
 		{name: "read-back", landed: true, rules: func(e *crashEnv) []faultproxy.Rule {
@@ -1063,10 +1142,10 @@ func crashPush(t *testing.T, seed *crashSeed) {
 				return []faultproxy.Rule{throttled, e.hold(manifestCAS, applied)}
 			}},
 			point{name: when + "retried entry", rival: true, rules: func(e *crashEnv) []faultproxy.Rule {
-				return []faultproxy.Rule{e.rival(rivalAt), e.hold(skip(entryPut, 1), applied)}
+				return []faultproxy.Rule{e.rival(seed.last), e.hold(skip(entryPut, 1), applied)}
 			}},
 			point{name: when + "retried manifest", landed: applied, rival: true, rules: func(e *crashEnv) []faultproxy.Rule {
-				return []faultproxy.Rule{e.rival(rivalAt), e.hold(manifestCAS, applied)}
+				return []faultproxy.Rule{e.rival(seed.last), e.hold(manifestCAS, applied)}
 			}},
 		)
 		if seed.reviewed() {
@@ -1089,7 +1168,7 @@ func crashPush(t *testing.T, seed *crashSeed) {
 					// The hold starts once the rival has won, so it skips the nodes of
 					// the first attempt.
 					point{name: when + "retried " + node, nodes: retried, orphans: 1, rival: true, rules: func(e *crashEnv) []faultproxy.Rule {
-						r := e.rival(rivalAt)
+						r := e.rival(seed.last)
 						push := r.Held
 						r.Held = func() { push(); e.proxy.Add(hold(e)) }
 						return []faultproxy.Rule{r}
@@ -1123,7 +1202,7 @@ func crashPush(t *testing.T, seed *crashSeed) {
 			}
 			if p.rival {
 				seq++
-				e.checkRival(rivalAt)
+				e.checkRival(seed.last)
 			}
 			after := e.manifest()
 			if got := after.Manifest.GetSeq(); got != seq {
@@ -1149,7 +1228,7 @@ func crashPush(t *testing.T, seed *crashSeed) {
 			e.checkCache(want)
 			e.recover(want)
 			if p.rival {
-				e.checkRival(rivalAt)
+				e.checkRival(seed.last)
 			}
 		})
 	}

@@ -18,7 +18,7 @@ import (
 // the sequence number to continue below.
 func (h *handler) listWAL(w http.ResponseWriter, r *http.Request, c *call) {
 	q := r.URL.Query()
-	limit, ok := parseLimit(q.Get("limit"))
+	limit, ok := parseLimit(q)
 	if !ok {
 		h.error(w, r, http.StatusUnprocessableEntity, "limit must be an integer from 1 to 100")
 		return

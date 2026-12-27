@@ -15,6 +15,10 @@ import (
 const (
 	reviewersPath  = secretPull + "/reviewers"
 	reviewerSecret = "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrs"
+
+	// zzSearch is long for the reason of annHandle. The handle zz_private and the
+	// malformed values in TestReviewersPageRefused start with it.
+	zzSearch = "zz_privat"
 )
 
 // reviewerStore is behind the reviewers page. Like the real one, it asks storage
@@ -158,8 +162,27 @@ func refuseSession(e *formEnv, answer http.HandlerFunc) {
 	e.store.writeAccess, e.store.active = answer, answer
 }
 
+// checkReviewersPrivate checks that neither the page nor the log holds a handle,
+// the search, the cursor or the repository. It leaves the page out of its errors,
+// because the page has a form token.
+func (e *formEnv) checkReviewersPrivate(t *testing.T, body string) {
+	t.Helper()
+	log := e.logs.String()
+	for _, marker := range []string{annHandle, zzSearch, "acme/secret"} {
+		if strings.Contains(body, marker) {
+			t.Errorf("%q in the page", marker)
+		}
+		if strings.Contains(log, marker) {
+			t.Errorf("%q in the log", marker)
+		}
+	}
+	if strings.Contains(log, "secret") {
+		t.Error("the repository's name in the log")
+	}
+}
+
 // TestReviewersPageRefused also checks that neither a page nor the log holds a
-// handle or the search.
+// handle, the search, the cursor or the repository.
 func TestReviewersPageRefused(t *testing.T) {
 	for name, tt := range map[string]struct {
 		change func(*formEnv, *reviewerStore)
@@ -179,13 +202,11 @@ func TestReviewersPageRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e, s := newReviewersEnv(t)
 			tt.change(e, s)
-			for _, query := range []string{"", "?q=zz_", "?q=zz_&cursor=zz_private"} {
+			for _, query := range []string{"", "?q=" + zzSearch, "?q=" + zzSearch + "&cursor=zz_private"} {
 				w, body := e.b.get(t, e.pod, reviewersPath+query)
 				e.check(t, w, body, tt.status)
 				contains(t, body, tt.want)
-				if strings.Contains(body+e.logs.String(), "zz_") || strings.Contains(e.logs.String(), "secret") {
-					t.Errorf("a handle, the search or the repository in the page or the log:\n%s\n%s", body, e.logs.String())
-				}
+				e.checkReviewersPrivate(t, body)
 			}
 		})
 	}
@@ -194,12 +215,10 @@ func TestReviewersPageRefused(t *testing.T) {
 	// is at fault.
 	e, s := newReviewersEnv(t)
 	s.err = refused(422)
-	for query, status := range map[string]int{"?q=zz_A": 422, "?q=zz_&cursor=zz_A": 404, "?cursor=zz_A": 404} {
+	for query, status := range map[string]int{"?q=" + zzSearch + "A": 422, "?q=" + zzSearch + "&cursor=" + zzSearch + "A": 404, "?cursor=" + zzSearch + "A": 404} {
 		w, body := e.b.get(t, e.pod, reviewersPath+query)
 		e.check(t, w, body, status)
-		if strings.Contains(body+e.logs.String(), "zz_") {
-			t.Errorf("%s: the page or the log repeats it:\n%s", query, body)
-		}
+		e.checkReviewersPrivate(t, body)
 	}
 }
 

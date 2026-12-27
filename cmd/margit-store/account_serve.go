@@ -14,6 +14,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/authn/oidc"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -118,6 +119,10 @@ func (closedAccounts) Accepts(context.Context, string, time.Time) (string, bool,
 
 func (closedAccounts) Active(context.Context, []string) ([]string, error) {
 	return nil, errPinMismatch
+}
+
+func (closedAccounts) CountApprovals(context.Context, reviewindex.MergeReview) (int, error) {
+	return 0, errPinMismatch
 }
 
 func (closedAccounts) LookupHuman(context.Context, string) (string, error) {

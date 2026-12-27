@@ -1,6 +1,6 @@
 # 0033. Storage API foundation, organizations and repositories
 
-- Status: accepted, the encoding row, the `storageapi.proto` messages and the alternative of hand-written Go structs superseded by [0038](0038-storage-api-openapi.md), `Authenticate` and `Check` in the wrapper in "Routes and authorization" and the actor taken from the principal in "Endpoints", only for merge cancellations, superseded by [0101](0101-forge-cancellation-actor.md), the list of actions, only for `WriteSelf`, superseded by [0104](0104-ssh-commit-signatures.md)
+- Status: accepted, the encoding row, the `storageapi.proto` messages and the alternative of hand-written Go structs superseded by [0038](0038-storage-api-openapi.md), `Authenticate` and `Check` in the wrapper in "Routes and authorization" and the actor taken from the principal in "Endpoints", only for merge cancellations, superseded by [0101](0101-forge-cancellation-actor.md), the list of actions, only for `WriteSelf`, superseded by [0104](0104-ssh-commit-signatures.md), `Authenticate`, `Check` and the 404 for a missing name in the wrapper in "Routes and authorization", and the challenge in a 401 that the wrapper takes from [0020](0020-authn-authz-admission.md#smart-http), only for get and list of merge receipts, superseded by [0108](0108-merge-receipt-credentials.md)
 - Date: 2026-12-13
 - Feature: Storage API (phase 1), [#29](https://github.com/KimNorgaard/margit/issues/29)
 

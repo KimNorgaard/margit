@@ -30,7 +30,7 @@ const (
 func (h *handler) listCommits(w http.ResponseWriter, r *http.Request, c *call) {
 	q := r.URL.Query()
 	rev, p := q.Get("ref"), q.Get("path")
-	limit, ok := parseLimit(q.Get("limit"))
+	limit, ok := parseLimit(q)
 	if !ok {
 		h.error(w, r, http.StatusUnprocessableEntity, badLimit)
 		return

@@ -53,7 +53,7 @@ Run the soak with `MARGIT_PERF_SOAK=24h`.
 
 ## Running the measurements
 
-`just up`, then `just perf`, which runs every `TestPerf*` test in `cmd/margit-store/perf_test.go`.
+`just up`, then `just perf`, which runs every `TestPerf*` test in `cmd/margit-store`.
 `just perf '^TestPerfPush$'` runs one.
 The tests have the `e2e` and `perf` build tags, so `just race`, `just e2e` and CI skip them.
 They run without `-race`, which would distort the timings.
@@ -61,6 +61,43 @@ They run without `-race`, which would distort the timings.
 Each test prints its results as the Markdown tables below.
 With `go test -artifacts -outputdir DIR`, every pod writes a heap profile at start and every hour under `DIR/_artifacts`, and the soak logs each pod's `runtime/metrics` memory classes every hour.
 Run the soak with `-timeout 25h` to pass `just perf` its own timeout of 4 hours.
+
+### Review storage
+
+`just perf '^TestPerfReview$'` measures a repository with a [review index](adr/0089-review-index.md), as [ADR 0087](adr/0087-review-storage.md#consequences) requires.
+[Results](#review-storage-under-load) has four runs of it, two without and two with [#1048](https://github.com/KimNorgaard/margit/pull/1048).
+
+No command can enable review yet, so the test writes that state and the ref policy to the bucket itself.
+Every other record comes from a real push or API request to a pod without the injected latency:
+
+- 1,000 pull requests, which all propose the same commit.
+- 100,000 introducer records, from pushes of 1,000 commits each by one account, and one more for the proposed commit.
+  `MARGIT_PERF_INTRODUCERS` sets another number, for example 2000 for a quick check of the test itself.
+
+The test holds the maintenance lease while it writes these records, so no pod compacts meanwhile.
+A repack that commits during a push to a repository with a review index makes the push fail with `fetch and push again` ([ADR 0087](adr/0087-review-storage.md)).
+The test then compacts the repository once and releases the lease.
+
+Three new pods then serve the repository with the injected latency and run their normal maintenance.
+The test clones it once from each pod before the first table, and again right before the burst.
+The test prints two tables:
+
+- A push of 1,000 new commits, their approval and their merge into a branch that requires one approval, 10 times in a row through one pod.
+  The registration between the push and the approval isn't timed.
+  The merge has to finish within 60 seconds.
+- 20 bots, each on its own branch, as in the last row of `TestPerfPush`.
+  The [push criterion](#scale-targets) applies to this table.
+  The test fails if no update succeeds.
+
+The first table's runs and the bots' branches add to the index, so by default the burst starts with 110,002 introducer records and 1,010 pull requests.
+Before each table, the test counts the records in the stored index, prints the numbers and fails if they aren't the expected ones.
+
+The test prints the times and doesn't compare them with these limits.
+The store requests include those of the pods' background maintenance.
+
+Pushes of 1,000 commits into full leaves, which [ADR 0089](adr/0089-review-index.md#consequences) requires, are deferred to a test of their own.
+This test doesn't control how full the leaves are that a push changes, so its results don't cover that case.
+The [performance gate](review-workflow.md#production-rollout) (R2) stays open until every workload it lists has been measured.
 
 ## Results
 
@@ -234,6 +271,75 @@ Measured at commit `bf2af0a` with git 2.56.1, otherwise as in [Setup](#setup).
 - Objects from lost races reach GC by the rules of [ADR 0029](adr/0029-compaction-and-gc.md), which the GC tests cover.
   The 7-day retention window is longer than any run here, so these measurements don't show them deleted.
 
+### Review storage under load
+
+`TestPerfReview`, four runs on 2026-12-27 with the default sizes and one minute per burst ([what it measures](#review-storage)).
+Runs 1 and 2 are the baseline.
+Runs 3 and 4 include [#1048](https://github.com/KimNorgaard/margit/pull/1048), which lets a push that lost the manifest CAS download the packs it lacks and retry.
+All four use the same fixture and settings.
+
+- Runs 1 and 2: production code at commit `9694308a`, which wasn't merged then.
+  Its push code is identical to that of [#1043](https://github.com/KimNorgaard/margit/pull/1043).
+- Run 3: an earlier version of #1048, before it refused manifests that list a pack twice.
+- Run 4: the final implementation of #1048, at its branch head `7006c582`.
+  The squash commit on `main` has a different tree, because it also contains [#1047](https://github.com/KimNorgaard/margit/pull/1047).
+  The branch head also has other changes that the code of runs 1 and 2 lacks, whose effect wasn't measured separately.
+- Go 1.27.5, git 2.98.0, macOS on arm64, Apple M3 Pro.
+- versitygw 1.12.0, on Docker with 4 CPUs and 8,309,272,576 bytes of memory.
+- 20 ms of injected store latency.
+- A local race test run overlapped the preparation of the repository in run 1.
+  No other local test suite ran during run 2, and no race test run during runs 3 and 4.
+
+The test compacted the repository to 1 pack and no WAL entries before it measured.
+Pods that start cold with a compaction backlog weren't measured.
+
+A push, an approval and a merge of 1,000 commits, each 10 times per run:
+
+| Run | Step | p50 ms | max ms | Store requests, mean |
+|---|---|---|---|---|
+| 1 | Push | 2805 | 8121 | 1097.6 |
+| 1 | Approval | 1936 | 2009 | 561.7 |
+| 1 | Merge | 2254 | 2331 | 563.6 |
+| 2 | Push | 2777 | 3077 | 1116.0 |
+| 2 | Approval | 1957 | 2007 | 571.0 |
+| 2 | Merge | 2231 | 2284 | 573.1 |
+| 3 | Push | 2790 | 2942 | 1133.5 |
+| 3 | Approval | 1948 | 2014 | 579.5 |
+| 3 | Merge | 2237 | 2362 | 581.2 |
+| 4 | Push | 2783 | 2875 | 1116.9 |
+| 4 | Approval | 1905 | 1959 | 570.8 |
+| 4 | Merge | 2223 | 2281 | 572.9 |
+
+20 bots on 3 pods, each on its own branch:
+
+| Run | Updates/s | Attempts per update | p50 ms | p95 ms | max ms | Gave up | 429 | CAS conflicts | Store requests per update |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 1.53 | 2.55 | 6171 | 31691 | 51740 | 3 | 0 | 171 | 80.4 |
+| 2 | 1.57 | 2.50 | 7695 | 27750 | 48382 | 1 | 0 | 170 | 78.3 |
+| 3 | 2.38 | 1.01 | 7839 | 12736 | 17866 | 0 | 0 | 2 | 55.3 |
+| 4 | 2.38 | 1.01 | 7662 | 12987 | 17902 | 0 | 0 | 2 | 55.2 |
+
+- **The burst fails the [push criterion](#scale-targets) in all four runs.**
+  The p95 was 31.7 and 27.8 seconds in the baseline and 12.7 and 13.0 seconds with #1048, against the limit of 6 seconds.
+- "CAS conflicts" counts only the pushes that were refused with a conflict, which the client sees and has to fetch and push again.
+  A lost CAS that the pod retries itself with success isn't in that column.
+  `margit_push_retries_total` counts those retries, but the test doesn't report it.
+  The drop from about 170 to 2 therefore doesn't show that fewer writes lost the CAS.
+- The latencies cover only updates that succeeded, retries included.
+  The updates that gave up after 10 attempts, 3 in run 1 and 1 in run 2, aren't in the percentiles.
+  No update gave up in runs 3 and 4.
+- The p50 of the burst didn't improve.
+  It was 6.2 and 7.7 seconds in the baseline and 7.8 and 7.7 seconds with #1048.
+- The merge meets its limit of 60 seconds.
+  The slowest of the 40 merges took 2.4 seconds.
+- The slowest push of 1,000 commits took 8.1 seconds in run 1 and 2.9 to 3.1 seconds in the others.
+  The push criterion applies to the burst, not to these pushes.
+- The cause of the remaining latency isn't known yet.
+  The rows in [Pushes on one repository](#pushes-on-one-repository) come from older code and another git version, so the difference from them doesn't show what the review index costs.
+
+The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
+The burst misses its criterion, and pushes into full leaves and the gate's other workloads haven't been measured.
+
 ### Many repositories
 
 `TestPerfRepos`, idle repositories, one pod.
@@ -339,12 +445,15 @@ It ran before the fix for [#537](https://github.com/KimNorgaard/margit/issues/53
 These hold on the setup above and are lower bounds for a real store.
 
 - **One branch takes about 1 update per second.**
-  One bot per branch never retries.
-  Two bots add retries and an occasional failed pipeline step.
+  In the [earlier benchmark](#pushes-on-one-repository), without a review index, one bot per branch never retried.
+  Two bots on one branch add retries and an occasional failed pipeline step.
   From 5 on, expect p95 latency above 15 seconds and regular failed steps.
   Give each bot its own repository, or batch updates in one pipeline step.
-- **One repository takes about 4 to 5 pushes per second on 3 pods** when 5 or more writers each have their own branch.
-  More writers add latency, about 0.23 seconds per writer at that rate.
+- **One repository without a review index took about 4 to 5 pushes per second on 3 pods** in the same benchmark, when 5 or more writers each had their own branch.
+  More writers added latency, about 0.23 seconds per writer at that rate.
+  Don't plan with these numbers for a repository with a review index.
+  With 20 writers on their own branches, the [review runs](#review-storage-under-load) with #1048 reached 2.38 updates per second with 1.01 attempts per update and a p95 of about 13 seconds.
+  Before #1048 they reached 1.53 to 1.57 updates per second with 2.50 to 2.55 attempts, and some updates gave up.
 - **Pod resources.**
   In the 24-hour soak, the busiest pod used at most 0.52 cores and 99 MiB, or 138 MiB with its git processes apart from one 5-minute row at 257 MiB.
   Since [ADR 0072](adr/0072-gc-memory.md), the pod with the maintenance lease holds about 90 bytes for each push of the last 7 days, measured in a unit test, and at most 14 MB for each year that a repository compacts every minute (estimated).

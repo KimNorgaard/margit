@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -43,176 +44,222 @@ const (
 // ErrRecord for an invalid record, or as in RecordedCommits. It reads as
 // CountIntroducers does, so g must allow concurrent calls.
 func CheckEligible(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64, reviewerID string, a *margitv1.Approve, commits []string) error { //nolint:revive // argument-limit: the arguments of CountIntroducers with the approval for the limit
-	if err := CheckComparison(a.GetSourceRef(), a.GetTargetRef(), a.GetSourceOid(), a.GetTargetOid(), a.GetMergeBase()); err != nil {
-		return refuseApproval(err.Error())
-	}
-	keys, err := newApprovalKeys(a, reviewerID)
+	withdrawalKey, err := WithdrawalKey(a.GetPullRequestId(), a.GetVersionId(), reviewerID)
 	if err != nil {
 		return err
+	}
+	c := comparison{
+		pullRequestID: a.GetPullRequestId(), versionID: a.GetVersionId(),
+		sourceRef: a.GetSourceRef(), targetRef: a.GetTargetRef(),
+		sourceOID: a.GetSourceOid(), targetOID: a.GetTargetOid(), mergeBase: a.GetMergeBase(),
+	}
+	f, err := readVersionFacts(ctx, g, repoID, root, throughSeq, ErrApprovalRefused, c, commits, withdrawalKey)
+	if err != nil {
+		return err
+	}
+	if err := f.checkIndependent(reviewerID); err != nil {
+		return err
+	}
+	return f.checkDecisions(withdrawalKey, reviewerID, a)
+}
+
+// comparison is the version that an approval or a merge names, with the refs and
+// commits that it expects.
+type comparison struct {
+	pullRequestID, versionID        string
+	sourceRef, targetRef            []byte
+	sourceOID, targetOID, mergeBase string
+}
+
+// readVersionFacts reads what the index says about the version that c names and its
+// proposed commits, and the records with the keys in extra. It refuses a version
+// that isn't registered with the values in c, is stale or has too many commits,
+// introducers or approvals. A refusal wraps refusal, and the other errors are those
+// of CheckEligible.
+func readVersionFacts(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64, refusal error, c comparison, commits []string, extra ...[]byte) (*versionFacts, error) { //nolint:revive // argument-limit: the arguments of CheckEligible with the refusal and more keys
+	f := &versionFacts{refusal: refusal, records: map[string]Record{}, introduced: map[string]bool{}, introducers: map[string]bool{}, approvals: map[string]approvalFact{}}
+	if err := CheckComparison(c.sourceRef, c.targetRef, c.sourceOID, c.targetOID, c.mergeBase); err != nil {
+		return nil, f.refuse(err.Error())
+	}
+	keys, err := newVersionKeys(c)
+	if err != nil {
+		return nil, err
 	}
 	prefixes, err := introducerPrefixes(commits)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	prefixes = slices.CompactFunc(prefixes, bytes.Equal)
 	if len(prefixes) > maxProposed {
-		return refuseApproval(fmt.Sprintf("the version has more than %d proposed commits", maxProposed))
+		return nil, f.refuse(fmt.Sprintf("the version has more than %d proposed commits", maxProposed))
 	}
-	f := &approvalFacts{records: map[string]Record{}, introduced: map[string]bool{}}
-	unread := slices.Concat(prefixes, keys.exact(), [][]byte{keys.approvals})
+	unread := slices.Concat(prefixes, keys.exact(), extra, [][]byte{keys.approvals})
 	slices.SortFunc(unread, bytes.Compare)
-	err = visitPrefixes(ctx, g, repoID, root, throughSeq, unread, func(n *Node, prefixes [][]byte) error {
-		return f.add(n, prefixes, reviewerID)
-	})
-	if err != nil {
-		return err
+	if err := visitPrefixes(ctx, g, repoID, root, throughSeq, unread, f.add); err != nil {
+		return nil, err
 	}
-
-	opener, err := f.checkVersion(keys, a)
-	if err != nil {
-		return err
+	if err := f.checkVersion(keys, c); err != nil {
+		return nil, err
 	}
-	if !slices.Contains(commits, a.GetSourceOid()) && a.GetSourceOid() != a.GetMergeBase() {
-		return errors.New("reviewindex: the proposed commits lack the source")
+	if !slices.Contains(commits, c.sourceOID) && c.sourceOID != c.mergeBase {
+		return nil, errors.New("reviewindex: the proposed commits lack the source")
 	}
-	if err := f.checkIndependent(opener, reviewerID, len(prefixes)); err != nil {
-		return err
-	}
-	return f.checkDecisions(keys, a)
+	f.attributed = !f.introducers[Unattributed] && len(f.introduced) == len(prefixes)
+	return f, nil
 }
 
-func refuseApproval(reason string) error {
-	return fmt.Errorf("%w: %s", ErrApprovalRefused, reason)
-}
-
-// approvalKeys are the keys that decide about one approval, besides those of the
-// introducers.
-type approvalKeys struct {
-	pullRequest, version, sourceRef, targetRef, withdrawal []byte
+// versionKeys are the keys that decide about one version, besides those of the
+// introducers and withdrawals.
+type versionKeys struct {
+	pullRequest, version, sourceRef, targetRef []byte
 
 	// approvals is what the keys of all approvals of the version start with.
 	approvals []byte
 }
 
-func newApprovalKeys(a *margitv1.Approve, reviewerID string) (approvalKeys, error) {
-	var k approvalKeys
-	var errs [6]error
-	k.pullRequest, errs[0] = PullRequestKey(a.GetPullRequestId())
-	k.version, errs[1] = VersionKey(a.GetPullRequestId(), a.GetVersionId())
-	k.sourceRef, errs[2] = RefKey(a.GetSourceRef())
-	k.targetRef, errs[3] = RefKey(a.GetTargetRef())
-	k.withdrawal, errs[4] = WithdrawalKey(a.GetPullRequestId(), a.GetVersionId(), reviewerID)
-	k.approvals, errs[5] = ulidKey(kindApproval, a.GetPullRequestId(), a.GetVersionId())
+func newVersionKeys(c comparison) (versionKeys, error) {
+	var k versionKeys
+	var errs [5]error
+	k.pullRequest, errs[0] = PullRequestKey(c.pullRequestID)
+	k.version, errs[1] = VersionKey(c.pullRequestID, c.versionID)
+	k.sourceRef, errs[2] = RefKey(c.sourceRef)
+	k.targetRef, errs[3] = RefKey(c.targetRef)
+	k.approvals, errs[4] = ulidKey(kindApproval, c.pullRequestID, c.versionID)
 	return k, errors.Join(errs[:]...)
 }
 
-func (k approvalKeys) exact() [][]byte {
-	return [][]byte{k.pullRequest, k.version, k.sourceRef, k.targetRef, k.withdrawal}
+func (k versionKeys) exact() [][]byte {
+	return [][]byte{k.pullRequest, k.version, k.sourceRef, k.targetRef}
 }
 
-// approvalFacts is what the index says about one approval.
-type approvalFacts struct {
+// versionFacts is what the index says about one version.
+type versionFacts struct {
+	// refusal is the error that every refusal wraps.
+	refusal error
+
 	// records holds those with one of the exact keys.
 	records map[string]Record
 
 	// introduced holds the commits with an introducer record.
 	introduced map[string]bool
 
-	introducers  int
-	unattributed bool
+	// introducers holds the accounts in introducerRecords records, which can
+	// include Unattributed.
+	introducers       map[string]bool
+	introducerRecords int
 
-	// byReviewer says that the reviewer introduced a commit.
-	byReviewer bool
+	// attributed says that every proposed commit has a known introducer.
+	attributed bool
 
-	// approvals counts those of other reviewers, also withdrawn ones, because
-	// their records stay.
-	approvals int
+	opener string
+
+	// approvals holds those of every reviewer by account ID, also withdrawn ones,
+	// because their records stay. It never holds more than maxVersionApprovals.
+	approvals map[string]approvalFact
+}
+
+type approvalFact struct {
+	seq      uint64
+	issuedAt time.Time
+}
+
+func (f *versionFacts) refuse(reason string) error {
+	return fmt.Errorf("%w: %s", f.refusal, reason)
 }
 
 // add takes the records under prefixes from the leaf n.
-func (f *approvalFacts) add(n *Node, prefixes [][]byte, reviewerID string) error {
+func (f *versionFacts) add(n *Node, prefixes [][]byte) error {
 	for _, p := range prefixes {
 		for _, r := range n.withPrefix(p) {
 			switch r.Key[0] {
 			case kindIntroducer:
-				account := string(r.Key[1+oidSize:])
 				f.introduced[string(r.Key[1:1+oidSize])] = true
-				f.introducers++
-				f.unattributed = f.unattributed || account == Unattributed
-				f.byReviewer = f.byReviewer || account == reviewerID
+				f.introducers[string(r.Key[1+oidSize:])] = true
+				f.introducerRecords++
 			case kindApproval:
+				// Each record is another reviewer's, because an approval replaces the
+				// reviewer's last one. One more than the limit is too many even if the
+				// reviewer who asks has one of them.
+				if len(f.approvals) == maxVersionApprovals {
+					return f.refuse(fmt.Sprintf("the version has more than %d approvals", maxVersionApprovals))
+				}
+
 				// An invalid approval isn't an absent one.
-				if _, err := DecodeApproval(r); err != nil {
+				a, err := DecodeApproval(r)
+				if err != nil {
 					return err
 				}
-				if !bytes.HasSuffix(r.Key, []byte(reviewerID)) {
-					f.approvals++
-				}
+				f.approvals[string(r.Key[len(p):])] = approvalFact{seq: r.Seq, issuedAt: a.GetCredentialIssuedAt().AsTime()}
 			default:
 				f.records[string(r.Key)] = r
 			}
 		}
 	}
-	if f.introducers > maxVersionIntroducers {
-		return refuseApproval(fmt.Sprintf("the proposed commits have more than %d introducer records", maxVersionIntroducers))
+	if f.introducerRecords > maxVersionIntroducers {
+		return f.refuse(fmt.Sprintf("the proposed commits have more than %d introducer records", maxVersionIntroducers))
 	}
 	return nil
 }
 
-// checkVersion refuses an approval of anything but the registered version, or of
-// one that is stale. It returns the opener's account ID.
-func (f *approvalFacts) checkVersion(keys approvalKeys, a *margitv1.Approve) (opener string, _ error) {
+// checkVersion refuses anything but the registered version, and one that is stale.
+// It sets the opener.
+func (f *versionFacts) checkVersion(keys versionKeys, c comparison) error {
 	pr, foundPR := f.records[string(keys.pullRequest)]
 	version, foundVersion := f.records[string(keys.version)]
 	if !foundPR || !foundVersion {
-		return "", refuseApproval("the version isn't registered")
+		return f.refuse("the version isn't registered")
 	}
 	p, err := DecodePullRequest(pr)
 	if err != nil {
-		return "", err
+		return err
 	}
 	v, err := DecodeVersion(version)
 	if err != nil {
-		return "", err
+		return err
 	}
-	if !bytes.Equal(p.GetSourceRef(), a.GetSourceRef()) || !bytes.Equal(p.GetTargetRef(), a.GetTargetRef()) ||
-		v.GetSourceOid() != a.GetSourceOid() || v.GetTargetOid() != a.GetTargetOid() || v.GetMergeBase() != a.GetMergeBase() {
-		return "", refuseApproval("the version is registered with other refs or commits")
+	if !bytes.Equal(p.GetSourceRef(), c.sourceRef) || !bytes.Equal(p.GetTargetRef(), c.targetRef) ||
+		v.GetSourceOid() != c.sourceOID || v.GetTargetOid() != c.targetOID || v.GetMergeBase() != c.mergeBase {
+		return f.refuse("the version is registered with other refs or commits")
 	}
 
 	// Equal tips wouldn't show that a ref never moved.
 	for _, key := range [][]byte{keys.sourceRef, keys.targetRef} {
 		ref, found := f.records[string(key)]
 		if !found {
-			return "", refuseApproval("the index has no record of a branch")
+			return f.refuse("the index has no record of a branch")
 		}
 		if ref.Seq > version.Seq {
-			return "", refuseApproval("the version is stale")
+			return f.refuse("the version is stale")
 		}
 	}
-	return p.GetOpenerAccountId(), nil
+	f.opener = p.GetOpenerAccountId()
+	return nil
 }
 
 // checkIndependent refuses the opener and whoever introduced a proposed commit, and
-// anyone if the introducer of one is unknown. proposed is the number of proposed
-// commits.
-func (f *approvalFacts) checkIndependent(opener, reviewerID string, proposed int) error {
+// anyone if the introducer of one is unknown.
+func (f *versionFacts) checkIndependent(reviewerID string) error {
 	switch {
-	case opener == reviewerID:
-		return refuseApproval("the reviewer opened the pull request")
-	case f.byReviewer:
-		return refuseApproval("the reviewer introduced a proposed commit")
-	case f.unattributed, len(f.introduced) != proposed:
-		return refuseApproval("the introducer of a proposed commit is unknown")
+	case f.opener == reviewerID:
+		return f.refuse("the reviewer opened the pull request")
+	case f.introducers[reviewerID]:
+		return f.refuse("the reviewer introduced a proposed commit")
+	}
+	return f.checkAttributed()
+}
+
+func (f *versionFacts) checkAttributed() error {
+	if !f.attributed {
+		return f.refuse("the introducer of a proposed commit is unknown")
 	}
 	return nil
 }
 
 // checkDecisions refuses an approval that a withdrawal overtook, and one over the
 // limit.
-func (f *approvalFacts) checkDecisions(keys approvalKeys, a *margitv1.Approve) error {
+func (f *versionFacts) checkDecisions(withdrawalKey []byte, reviewerID string, a *margitv1.Approve) error {
 	var latest uint64
-	if r, found := f.records[string(keys.withdrawal)]; found {
+	if r, found := f.records[string(withdrawalKey)]; found {
 		// An invalid withdrawal isn't an absent one.
 		if _, err := DecodeWithdrawal(r); err != nil {
 			return err
@@ -220,10 +267,14 @@ func (f *approvalFacts) checkDecisions(keys approvalKeys, a *margitv1.Approve) e
 		latest = r.Seq
 	}
 	if a.GetLatestWithdrawalSeq() != latest {
-		return refuseApproval("the request doesn't name the latest withdrawal")
+		return f.refuse("the request doesn't name the latest withdrawal")
 	}
-	if f.approvals >= maxVersionApprovals {
-		return refuseApproval(fmt.Sprintf("the version already has %d approvals", maxVersionApprovals))
+	others := len(f.approvals)
+	if _, found := f.approvals[reviewerID]; found {
+		others--
+	}
+	if others >= maxVersionApprovals {
+		return f.refuse(fmt.Sprintf("the version already has %d approvals", maxVersionApprovals))
 	}
 	return nil
 }

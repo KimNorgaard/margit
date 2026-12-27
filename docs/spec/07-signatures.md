@@ -376,7 +376,7 @@ A suspended account keeps `verified`, because the answer would otherwise show wh
 ### 10.2. The signature
 
 The signature is in OpenSSH's SSHSIG format, in the namespace `git`, with the hash `sha256` or `sha512`.
-The accepted key types are those of [Spec 13, Storage API](13-storage-api.md#46-signer-keys), section 4.6.
+The accepted key types are those of [Spec 13, Storage API](13-storage-api.md#48-signer-keys), section 4.8.
 An RSA key signs with `rsa-sha2-256` or `rsa-sha2-512`.
 A signature by a hardware key without the touch flag is `invalid`.
 

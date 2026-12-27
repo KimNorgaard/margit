@@ -25,6 +25,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/ulid"
@@ -145,10 +146,11 @@ func TestOpenAccounts(t *testing.T) {
 		confirm := f.accounts.Confirm(t.Context(), oidc.Login{}, time.Now())
 		accountID, accepted, accepts := f.checker.Accepts(t.Context(), "", time.Now())
 		_, active := f.checker.Active(t.Context(), nil)
+		_, count := f.checker.CountApprovals(t.Context(), reviewindex.MergeReview{})
 		_, lookup := f.lookup.LookupHuman(t.Context(), "")
 		_, suspend := f.admin.Suspend(t.Context(), wal.Actor{}, "")
 		_, reactivate := f.admin.Reactivate(t.Context(), wal.Actor{}, "", "")
-		for _, err := range []error{admit, confirm, accepts, active, lookup, suspend, reactivate} {
+		for _, err := range []error{admit, confirm, accepts, active, count, lookup, suspend, reactivate} {
 			if !errors.Is(err, errPinMismatch) || errors.Is(err, oidc.ErrRefused) {
 				t.Errorf("%s: %v, want no decision", name, err)
 			}

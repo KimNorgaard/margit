@@ -1,0 +1,5 @@
+{
+  "code": "merge_refused",
+  "message": "merge refused: the target branch isn't at the target commit",
+  "request_id": "<ulid>"
+}

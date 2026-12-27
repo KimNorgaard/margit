@@ -15,7 +15,7 @@ import (
 // listRefs answers a page of the manifest's refs, which are sorted by name.
 func (h *handler) listRefs(w http.ResponseWriter, r *http.Request, c *call) {
 	q := r.URL.Query()
-	limit, ok := parseLimit(q.Get("limit"))
+	limit, ok := parseLimit(q)
 	if !ok {
 		h.error(w, r, http.StatusUnprocessableEntity, badLimit)
 		return

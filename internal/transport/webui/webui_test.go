@@ -377,7 +377,10 @@ func do(t *testing.T, h http.Handler, r *http.Request) (*httptest.ResponseRecord
 			t.Errorf("%s %s: %s is %q, want %q", r.Method, r.URL, k, got, want)
 		}
 	}
-	return w, w.Body.String()
+
+	// The menu of refs has the only script, once and in exactly this form, so
+	// the tests can refuse any other.
+	return w, strings.Replace(w.Body.String(), `<script src="/-/assets/refs.js" defer></script>`, "", 1)
 }
 
 func get(t *testing.T, h http.Handler, target string) (*httptest.ResponseRecorder, string) {
@@ -579,8 +582,9 @@ func TestHostileNames(t *testing.T) {
 	}
 	contains(t, body, "&lt;img src=x onerror=alert(1)&gt;", "<bdi>bad\uFFFD</bdi>")
 
-	// Each link on the page leads to its own directory.
+	// Each link in the listing leads to its own directory.
 	n := 0
+	_, body, _ = strings.Cut(body, "<table")
 	for part := range strings.SplitSeq(body, `<a href="/acme/app/tree/`) {
 		if n++; n == 1 {
 			continue
@@ -689,7 +693,7 @@ func TestFileExpansion(t *testing.T) {
 		if w.Code != http.StatusOK || len(body) > 8*client.PreviewLimit {
 			t.Errorf("%s: status %d, %d bytes of HTML", name, w.Code, len(body))
 		}
-		if n := strings.Count(body, "<"); n > 100 {
+		if n := strings.Count(body, "<"); n > 150 {
 			t.Errorf("%s: %d tags", name, n)
 		}
 	}
@@ -712,7 +716,7 @@ func TestFileLinks(t *testing.T) {
 	h := start(t, s)
 
 	follow := func(body, route string) []string {
-		_, body, _ = strings.Cut(body, "<main>") // Skip the tabs.
+		_, body, _ = strings.Cut(strings.Replace(body, menuOf(body), "", 1), "<main>") // Skip the tabs and the menu.
 		hrefs := make([]string, 0, len(names))
 		for _, m := range regexp.MustCompile(`<a href="(/acme/app/`+route+`/[^"]*)"`).FindAllStringSubmatch(body, -1) {
 			hrefs = append(hrefs, html.UnescapeString(m[1]))
@@ -1384,8 +1388,8 @@ func TestNoCredentialsForwarded(t *testing.T) {
 		r.Header.Set("X-Forwarded-User", "browser-user")
 		do(t, h, r)
 	}
-	if len(s.requests) != 15 {
-		t.Fatalf("%d storage requests, want 15", len(s.requests))
+	if len(s.requests) != 21 {
+		t.Fatalf("%d storage requests, want 21", len(s.requests))
 	}
 	for _, r := range s.requests {
 		if s := fmt.Sprint(r.Header, r.URL); strings.Contains(s, "browser-") {
@@ -1408,6 +1412,7 @@ func TestAssets(t *testing.T) {
 	h := start(t, newStorage())
 	for name, want := range map[string]string{
 		"style.css":                 "text/css; charset=utf-8",
+		"refs.js":                   "text/javascript; charset=utf-8",
 		"margit-wordmark-navy.svg":  "image/svg+xml",
 		"margit-wordmark-light.svg": "image/svg+xml",
 	} {

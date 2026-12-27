@@ -1,7 +1,7 @@
 # 14. Forge API
 
 - Status: draft
-- Updated: 2026-12-26
+- Updated: 2026-12-27
 
 ## Abstract
 
@@ -232,8 +232,9 @@ This is the response to a GET of one pull request.
 IDs are ULIDs, and `state` is `open` or `closed`.
 
 `independent_review_eligible` says whether approvals of the pull request can ever count as independent review.
-For that, storage has to record who opened the pull request at the moment it is opened, and storage can't do that yet.
-Registering it later would rest on the forge's word alone.
+For that, storage has to record who opened the pull request at the moment it is opened.
+Storage has routes for that ([Spec 13, Storage API](13-storage-api.md), sections 4.5.1 and 14.3), but the forge doesn't call them yet.
+Registering a pull request after it was opened would rest on the forge's word alone.
 
 - A server MUST set `independent_review_eligible` to false for a pull request that was opened without registration in storage.
 - A server MUST NOT put an account ID or a subject in a response.
@@ -851,7 +852,8 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - Forms to open and refresh a pull request are not specified yet.
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
 - Comments on a line, changing or removing a comment, and naming its author are not specified yet.
-- Registration in storage, approvals and merging are not specified yet.
+- How the forge registers pull requests and versions in storage, how it uses approvals, and merging are not specified yet.
+  [Spec 13, Storage API](13-storage-api.md), sections 4.5, 4.6 and 14.3, specifies storage's own routes for registrations and approvals.
 
 ## References
 

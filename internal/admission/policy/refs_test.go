@@ -3,6 +3,7 @@ package policy_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -115,6 +116,79 @@ func TestCheckRefsInvalidPolicy(t *testing.T) {
 		err := policy.RefChecker{}.CheckRefs(t.Context(), p, []*margitv1.RefUpdate{ref("old", "new", "refs/heads/other")}, ancestry)
 		if !errors.Is(err, manifest.ErrRefPolicy) || errors.Is(err, admission.ErrDenied) {
 			t.Errorf("%s: CheckRefs = %v, want only ErrRefPolicy", name, err)
+		}
+	}
+}
+
+// Each merge row of the rules table in docs/adr/0093-ref-policy.md, and the required
+// checks of docs/adr/0098-required-status-checks.md.
+func TestCheckMerge(t *testing.T) {
+	boom := errors.New("boom")
+	emptied, invalid := refPolicy(), refPolicy()
+	emptied.Rules = nil
+	invalid.Rules[1].Ref = []byte("refs/heads/*")
+	both := refPolicy()
+	both.Rules[0].RequiredApprovals = 1
+	both.Rules[0].RequiredChecks = append(both.Rules[0].RequiredChecks, &margitv1.RequiredCheck{Context: "lint", Reporter: "serviceaccount:ci"})
+	const (
+		build = "ci/build serviceaccount:ci new"
+		lint  = "lint serviceaccount:ci new"
+	)
+	const needsApproval = "\"refs/heads/reviewed\" requires 1 approvals, and "
+	for name, tc := range map[string]struct {
+		p      *margitv1.RefPolicy
+		u      *margitv1.RefUpdate
+		passed []string // The checks that succeeded, with their reporter and commit.
+		n      int
+		err    error  // The error that comes with n.
+		denied string // Part of the denial.
+		want   error  // Any other error.
+	}{
+		"no policy":                       {p: nil, u: ref("new", "old", "refs/heads/reviewed")},
+		"emptied policy":                  {p: emptied, u: ref("new", "old", "refs/heads/reviewed")},
+		"no rule":                         {p: refPolicy(), u: ref("new", "old", "refs/heads/other")},
+		"0 approvals, fast-forward":       {p: refPolicy(), u: ref("old", "new", "refs/heads/open")},
+		"0 approvals, not a fast-forward": {p: refPolicy(), u: ref("new", "old", "refs/heads/open"), denied: "only a fast-forward"},
+		"0 approvals, create":             {p: refPolicy(), u: ref("", "new", "refs/heads/open"), denied: "can only be moved"},
+		"0 approvals, delete":             {p: refPolicy(), u: ref("old", "", "refs/heads/open"), denied: "can only be moved"},
+		"1 approval":                      {p: refPolicy(), u: ref("old", "new", "refs/heads/reviewed"), n: 1},
+		"1 approval, more":                {p: refPolicy(), u: ref("old", "new", "refs/heads/reviewed"), n: 2},
+		"1 approval, none":                {p: refPolicy(), u: ref("old", "new", "refs/heads/reviewed"), denied: needsApproval + "0 count"},
+		"1 approval, negative":            {p: refPolicy(), u: ref("old", "new", "refs/heads/reviewed"), n: -1, denied: needsApproval},
+		"1 approval, not a fast-forward":  {p: refPolicy(), u: ref("new", "old", "refs/heads/reviewed"), n: 1, denied: "only a fast-forward"},
+		"1 approval, unknown":             {p: refPolicy(), u: ref("old", "new", "refs/heads/reviewed"), n: 1, err: boom, want: boom},
+		"check":                           {p: refPolicy(), u: ref("old", "new", "refs/heads/checked"), n: 1, denied: `"refs/heads/checked" requires the check "ci/build", and "serviceaccount:ci" has reported no success`},
+		"check passed":                    {p: refPolicy(), u: ref("old", "new", "refs/heads/checked"), passed: []string{build}},
+		"check passed for the old commit": {p: refPolicy(), u: ref("old", "new", "refs/heads/checked"), passed: []string{"ci/build serviceaccount:ci old"}, denied: "requires the check"},
+		"check passed, no fast-forward":   {p: refPolicy(), u: ref("new", "old", "refs/heads/checked"), passed: []string{build}, denied: "only a fast-forward"},
+		"1 of 2 checks":                   {p: both, u: ref("old", "new", "refs/heads/checked"), passed: []string{build}, n: 1, denied: `requires the check "lint"`},
+		"2 checks, no approval":           {p: both, u: ref("old", "new", "refs/heads/checked"), passed: []string{build, lint}, denied: "requires 1 approvals"},
+		"2 checks and 1 approval":         {p: both, u: ref("old", "new", "refs/heads/checked"), passed: []string{build, lint}, n: 1},
+		"invalid policy":                  {p: invalid, u: ref("old", "new", "refs/heads/other"), n: 1, want: manifest.ErrRefPolicy},
+	} {
+		err := policy.RefChecker{}.CheckMerge(t.Context(), tc.p, tc.u, ancestry, func(_ context.Context, oid string, c *margitv1.RequiredCheck) (bool, error) {
+			return slices.Contains(tc.passed, c.GetContext()+" "+c.GetReporter()+" "+oid), nil
+		}, func(context.Context) (int, error) { return tc.n, tc.err })
+		switch {
+		case tc.denied != "":
+			if !errors.Is(err, admission.ErrDenied) || !strings.Contains(err.Error(), tc.denied) {
+				t.Errorf("%s: CheckMerge = %v, want ErrDenied with %q", name, err, tc.denied)
+			}
+		case !errors.Is(err, tc.want) || errors.Is(err, admission.ErrDenied):
+			t.Errorf("%s: CheckMerge = %v, want %v", name, err, tc.want)
+		}
+	}
+
+	for _, answer := range []bool{false, true} {
+		err := policy.RefChecker{}.CheckMerge(t.Context(), refPolicy(), ref("old", "new", "refs/heads/open"),
+			func(context.Context, string, string) (bool, error) { return answer, boom }, nil, nil)
+		if !errors.Is(err, boom) || errors.Is(err, admission.ErrDenied) {
+			t.Errorf("unknown ancestry, answer %t: CheckMerge = %v, want only %v", answer, err, boom)
+		}
+		err = policy.RefChecker{}.CheckMerge(t.Context(), refPolicy(), ref("old", "new", "refs/heads/checked"), ancestry,
+			func(context.Context, string, *margitv1.RequiredCheck) (bool, error) { return answer, boom }, nil)
+		if !errors.Is(err, boom) || errors.Is(err, admission.ErrDenied) {
+			t.Errorf("unknown check result, answer %t: CheckMerge = %v, want only %v", answer, err, boom)
 		}
 	}
 }

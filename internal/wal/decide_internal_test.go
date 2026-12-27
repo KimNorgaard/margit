@@ -48,10 +48,11 @@ var (
 )
 
 // decisionSnapshot is indexedSnapshot at seq 4, with a version that alice registered
-// and bob may approve. Carol introduced its commit.
+// and bob may approve. Its source branch is at the commit that carol introduced.
 func decisionSnapshot(t *testing.T) (*slowStore, *Writer, manifest.Snapshot) {
 	t.Helper()
 	s, w, snap := indexedSnapshot(t)
+	setRef(t, snap.Manifest, 1, newOID)
 	snap = commitRecords(t, s, w, snap, introducer(t, 3, newOID, carol))
 	r := registration()
 	r.FirstVersion.SourceOid = newOID
@@ -61,6 +62,18 @@ func decisionSnapshot(t *testing.T) (*slowStore, *Writer, manifest.Snapshot) {
 	}
 	s.puts, s.stored = map[string]int{}, nil
 	return s, w, snap
+}
+
+// setRef moves one of the refs of indexedSnapshot in m.
+func setRef(t *testing.T, m *margitv1.Manifest, n int, oid string) {
+	t.Helper()
+	for _, r := range m.GetRefs() {
+		if bytes.Equal(r.GetName(), refName(n)) {
+			r.Oid = oid
+			return
+		}
+	}
+	t.Fatalf("no ref %s", refName(n))
 }
 
 func approval(id string, withdrawalSeq uint64) *margitv1.Approve {
@@ -133,6 +146,12 @@ func lookUp(t *testing.T, s objectstore.Getter, snap manifest.Snapshot, key []by
 func checkReceipt(t *testing.T, s objectstore.Getter, snap manifest.Snapshot, account, id string, got ReviewReceipt) *margitv1.Entry { //nolint:revive // argument-limit: test helper.
 	t.Helper()
 	key, err := reviewindex.AccountOperationKey(account, id)
+	return checkReceiptAt(t, s, snap, key, err, got)
+}
+
+// checkReceiptAt is checkReceipt for the receipt with key.
+func checkReceiptAt(t *testing.T, s objectstore.Getter, snap manifest.Snapshot, key []byte, err error, got ReviewReceipt) *margitv1.Entry { //nolint:revive // argument-limit: test helper.
+	t.Helper()
 	rec, found := lookUp(t, s, snap, key, err)
 	if !found || rec.Seq != got.Seq {
 		t.Fatalf("receipt at seq %d, %t, want %d", rec.Seq, found, got.Seq)
@@ -642,9 +661,18 @@ func TestApproveReadsOnce(t *testing.T) {
 		w.guard.g = gets
 		reads := w.ReviewReads()
 		reads.size = maxReviewReads
+
+		// The caller looks for the receipt first.
+		key, err := reviewindex.AccountOperationKey(bob, approveID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := reads.Lookup(t.Context(), reviewRepo, snap.Manifest, key); err != nil || found {
+			t.Fatalf("Lookup = %v, %v, want no receipt", found, err)
+		}
 		request := approval(approveID, 0)
 		request.SourceOid = commits[0]
-		got, err := w.approve(t.Context(), reviewer, reviewRepo, snap, podMarker, request, commits, reads)
+		got, err := w.ApproveWithReads(t.Context(), reviewer, reviewRepo, snap, podMarker, request, commits, reads)
 		if err != nil {
 			t.Fatal(err)
 		}

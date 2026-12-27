@@ -412,6 +412,50 @@ func TestPushRetryCounted(t *testing.T) {
 	}
 }
 
+// With review state, a push that loses the manifest CAS to a push through another
+// pod commits on top of it, though its own pod has never seen the other pack.
+func TestPushRetryAddsPacks(t *testing.T) {
+	var armed atomic.Bool
+	var rival func() error
+	a := allow
+	a.admit = admitFunc(func(context.Context, *margitv1.AdmissionRequest) error {
+		if !armed.Swap(false) {
+			return nil
+		}
+		return rival()
+	})
+	a.retries = metrics.NewRegistry().Counter("retries_total", "Retries.")
+	e := newEnv(t, a)
+	w := work(t, e.url+"/acme/widgets")
+	git(t, w, "checkout", "-q", "-b", "main")
+	commitFile(t, w, "a", []byte("a"))
+	git(t, w, "push", "-q", "origin", "main")
+
+	const marker = "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"
+	waltest.EnableReview(t, e.s, signingtest.Signer(), e.id, marker)
+	e.w = e.w.WithReviewMarkers(map[string]string{e.id: marker})
+	one, two := e.serve(a)+"/acme/widgets", e.serve(a)+"/acme/widgets"
+	other := work(t, two)
+	theirs := commitFile(t, other, "b", []byte("b"))
+	mine := commitFile(t, w, "c", []byte("c"))
+	rival = func() error {
+		if out, err := gitErr(t, other, "push", "-q", "origin", "HEAD:refs/heads/theirs"); err != nil {
+			return fmt.Errorf("rival push: %w: %s", err, out)
+		}
+		return nil
+	}
+
+	armed.Store(true)
+	git(t, w, "push", "-q", one, "HEAD:refs/heads/mine")
+	if got := e.refs(); got["refs/heads/mine"] != mine || got["refs/heads/theirs"] != theirs {
+		t.Fatalf("refs = %v, want mine at %s and theirs at %s", got, mine, theirs)
+	}
+	if got := a.retries.Value(); got != 1 {
+		t.Errorf("retries = %v, want 1", got)
+	}
+	git(t, work(t, one), "fsck", "--full", "--strict")
+}
+
 func TestPushAdmission(t *testing.T) {
 	alice := authn.Principal{Subject: "alice", Groups: []string{"dev"}, Scopes: []string{"acme/widgets:write"}, TokenID: "t1"}
 	var mu sync.Mutex
@@ -494,6 +538,44 @@ func TestPushRefPolicy(t *testing.T) {
 		}
 		if refs := e.refs(); !equal(refs, before) {
 			t.Errorf("%s: refs = %v, want %v", name, refs, before)
+		}
+	}
+}
+
+// A successful check opens its branch to a merge only, so a push of the checked commit
+// is refused, also one that creates the branch.
+func TestPushAfterCheckSuccess(t *testing.T) {
+	e := newEnv(t, allow)
+	w := work(t, e.url+"/acme/widgets")
+	git(t, w, "checkout", "-q", "-b", "main")
+	commitFile(t, w, "a", []byte("a"))
+	git(t, w, "push", "-q", "origin", "main", "main:checked")
+	oid := commitFile(t, w, "b", []byte("b"))
+	git(t, w, "push", "-q", "origin", "main")
+
+	const reporter, tokenID = "serviceaccount:ci", "01ARYZ6S41TSV4RRFFQ69G5FA5"
+	checks := []*margitv1.RequiredCheck{{Context: "ci/build", Reporter: reporter}}
+	waltest.EnableReview(t, e.s, signingtest.Signer(), e.id, "initial-01ARYZ6S41TSV4RRFFQ69G5FAV")
+	waltest.SetRefPolicy(t, e.s, signingtest.Signer(), e.id, &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{
+		{Ref: []byte("refs/heads/checked"), RequiredChecks: checks},
+		{Ref: []byte("refs/heads/missing"), RequiredChecks: checks},
+	}})
+	waltest.ReportCheck(t, e.s, signingtest.Signer(), e.id, &margitv1.Entry{
+		Actor: reporter, ActorTokenId: tokenID,
+		Body: &margitv1.Entry_ReportCheck{ReportCheck: &margitv1.ReportCheck{Commit: oid, Result: &margitv1.ReviewCheckResult{
+			Context: "ci/build", State: margitv1.CheckState_CHECK_STATE_SUCCESS, Id: "01ARYZ6S41TSV4RRFFQ69G5FA6",
+			ReporterSubject: reporter, TokenId: tokenID,
+		}}},
+	})
+
+	before := e.refs()
+	for _, branch := range []string{"checked", "missing"} {
+		out, err := gitErr(t, w, "push", "origin", oid+":refs/heads/"+branch)
+		if err == nil || !strings.Contains(out, "the ref policy refuses the push") || !strings.Contains(out, "moves only through a merge") {
+			t.Errorf("%s: push = %v, %s, want a refusal by the ref policy", branch, err, out)
+		}
+		if refs := e.refs(); !equal(refs, before) {
+			t.Errorf("%s: refs = %v, want %v", branch, refs, before)
 		}
 	}
 }

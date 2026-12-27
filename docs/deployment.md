@@ -674,7 +674,7 @@ More pods don't raise one repository's push rate ([performance.md](performance.m
 
 ## Fetches
 
-A pod runs at most `-max-reads` git processes for fetches, Storage API browse requests and registrations at once ([ADR 0050](adr/0050-read-and-request-limits.md)).
+A pod runs at most `-max-reads` git processes for fetches, Storage API browse requests, registrations, approvals and merges at once ([ADR 0050](adr/0050-read-and-request-limits.md)).
 A request takes a slot only while git runs, so requests waiting for a repository's lock or download hold none.
 A request waits up to 30 seconds for a slot and then gets `429 Too Many Requests` with `Retry-After: 10`.
 git retries a refused `GET` when `http.maxRetries` is set, and fails a refused fetch `POST`, so pipelines that fetch should retry too.
@@ -1866,7 +1866,7 @@ Releases don't include it, so build it with `just build`.
   It never forwards the browser's cookies or headers.
   Only the pull request API forwards a caller's own access token.
 - Set request rate and connection limits per address at its ingress.
-  A file, history, branch or tag page makes two Storage API calls, and a repository or directory page makes three.
+  A branch or tag page makes two Storage API calls, a file page or the first page of a history four, and a repository or directory page five.
   The root directory of a repository makes one more if it has a README.
   A commit page makes two, or one for an initial commit.
   An organization page makes one for every 30 repositories.
@@ -2721,9 +2721,12 @@ Follow the [restore steps in ADR 0087](adr/0087-review-storage.md#restore), whic
 
 `-forge-clients-file` names a JSON file with the forges that may send review requests, and the repositories each may act on ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
 The flag is optional.
-Only the routes that read and write registrations take the credential, and `margit-forge` can't send it yet, so no deployment needs the file today.
-Those routes check the caller's access token or browser session and their access to the repository first, and answer 401 or 403 without the code below if either fails.
+Only the routes for registrations, merges, merge cancellations and merge receipts take the credential, and `margit-forge` can't send it yet, so no deployment needs the file today.
+The routes for registrations and merges check the caller's access token or browser session and their access to the repository first, and answer 401 or 403 without the code below if either fails.
 After that they answer 403 with the code `invalid_forge_client` to a request without a valid credential for the repository, which on a pod without the file is every request.
+The routes that cancel a merge and read merge receipts take only this credential.
+They answer 401 to a request without a valid one or with an `Authorization` header, and 403 if the client may not act on the repository ([ADR 0101](adr/0101-forge-cancellation-actor.md), [ADR 0108](adr/0108-merge-receipt-credentials.md)).
+A proxy that adds an `Authorization` header therefore breaks them.
 
 | Flag | Default | Meaning |
 |---|---|---|

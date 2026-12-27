@@ -23,6 +23,13 @@ func SetGitTimeout(d time.Duration) (restore func()) {
 	return func() { gitTimeout = old }
 }
 
+// SetReceiptTimeout sets the bound on each read of a request for merge receipts.
+func SetReceiptTimeout(d time.Duration) (restore func()) {
+	old := receiptTimeout
+	receiptTimeout = d
+	return func() { receiptTimeout = old }
+}
+
 // SetMissingTime sets the bound on the slow search for last commits.
 func SetMissingTime(d time.Duration) (restore func()) {
 	old := missingTime

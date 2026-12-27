@@ -20,7 +20,7 @@ import (
 // returned, and the next page lists after it.
 func (h *handler) listAudit(w http.ResponseWriter, r *http.Request, _ *call) {
 	q := r.URL.Query()
-	limit, ok := parseLimit(q.Get("limit"))
+	limit, ok := parseLimit(q)
 	if !ok {
 		h.error(w, r, http.StatusUnprocessableEntity, "limit must be an integer from 1 to 100")
 		return

@@ -1,7 +1,7 @@
 # 12. Operations
 
 - Status: draft
-- Updated: 2026-12-26
+- Updated: 2026-12-27
 
 ## Abstract
 
@@ -228,13 +228,13 @@ A pod does not check that the repositories in the file exist.
 
 ## 7. The forge client file
 
-A forge proves that a review request comes from it with a credential of its own, next to the token of the person it acts for ([ADR 0087](../adr/0087-review-storage.md#forge-credential)).
+A forge proves that a review request comes from it with a credential of its own, next to the token of the person it acts for if there is one ([ADR 0087](../adr/0087-review-storage.md#forge-credential)).
 The client file lists the forges that a pod accepts and the repositories that each may act on.
 [Spec 13, Storage API](13-storage-api.md), section 4.4, specifies the credential.
 
 The client file is optional.
 A pod without it accepts no forge credential.
-Only the routes for registrations take the credential so far ([Spec 13, Storage API](13-storage-api.md), sections 4.5 and 14.3).
+Only the routes for registrations, merges, merge cancellations and merge receipts take the credential so far ([Spec 13, Storage API](13-storage-api.md), sections 4.5, 4.7 and 14.3).
 
 The file is one JSON object of at most 1 MiB (1,048,576 bytes).
 Its only member is `clients`, a list of objects with these members.

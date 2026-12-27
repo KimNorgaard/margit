@@ -16,8 +16,9 @@ type Action int
 const (
 	Read Action = iota + 1
 	Write
-	// Admin changes a repository's settings, or creates a repository in an
-	// organization.
+	// Admin changes a repository's settings, withdraws another person's approval in
+	// it, or creates a repository in an organization. See
+	// docs/adr/0086-approval-attestations.md.
 	Admin
 	// HostAdmin acts on the host as a whole, on the zero Resource.
 	HostAdmin

@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -44,6 +45,11 @@ const (
 	// lastCommitsTimeout bounds the call for the last commits of a directory.
 	// git may have to walk the whole history for it.
 	lastCommitsTimeout = 3 * time.Second
+
+	// menuTimeout bounds the calls for the refs of the menu, and menuBytes the
+	// names and links in it, because each link repeats the path of the page.
+	menuTimeout = 3 * time.Second
+	menuBytes   = 256 << 10
 
 	// maxRows bounds the size of a directory page. A row can take many
 	// kilobytes, because its link repeats the escaped path.
@@ -72,7 +78,7 @@ var templateText string
 
 var templates = template.Must(template.New("webui").Parse(templateText))
 
-//go:embed assets/style.css assets/favicon.svg assets/margit-wordmark-navy.svg assets/margit-wordmark-light.svg
+//go:embed assets/style.css assets/refs.js assets/favicon.svg assets/margit-wordmark-navy.svg assets/margit-wordmark-light.svg
 var assets embed.FS
 
 const svgType = "image/svg+xml"
@@ -80,6 +86,7 @@ const svgType = "image/svg+xml"
 // assetTypes has the content type of each file the handler serves.
 var assetTypes = map[string]string{
 	"style.css":                 "text/css; charset=utf-8",
+	"refs.js":                   "text/javascript; charset=utf-8",
 	"favicon.svg":               svgType,
 	"margit-wordmark-navy.svg":  svgType,
 	"margit-wordmark-light.svg": svgType,
@@ -196,13 +203,20 @@ type view struct {
 	Branches string
 	Tags     string
 
+	// Menu switches to another ref, on the pages of a directory, a file and a
+	// history. It is nil if the refs can't be read.
+	Menu *refMenu
+
 	// Heading, Refs, Path and Current belong to a branch or tag page. Path is
 	// the path its links keep, and Current the URL the visitor came from. It is
-	// empty where the link to the default branch covers it.
+	// empty where the link to the default branch covers it. Search is the start
+	// of the names that the page is limited to, and All the URL without that limit.
 	Heading string
 	Refs    []refRow
 	Path    string
 	Current string
+	Search  string
+	All     string
 
 	Crumbs  []crumb
 	Entries []entry
@@ -272,6 +286,21 @@ type run struct{ Kind, Text string }
 type refRow struct {
 	Name, Quoted, URL, Root string
 	Default, Selected       bool
+}
+
+// refMenu is the menu of branches and tags. Branches and Tags are the paths of
+// the pages that its search opens, with Kind and Ref as their view and ref
+// parameters. More is set when the repository has names that aren't in it.
+type refMenu struct {
+	Groups         []refGroup
+	Branches, Tags string
+	Kind, Ref      string
+	More           bool
+}
+
+type refGroup struct {
+	Heading string
+	Refs    []refRow
 }
 
 // commitRow is one commit in a history.
@@ -575,11 +604,11 @@ func (h *handler) refs(ctx context.Context, r *http.Request, prefix string) (*vi
 		return nil, errNotFound
 	}
 	q := r.URL.Query()
-	kind, cursor := q.Get("view"), q.Get(cursorParam)
+	kind, cursor, search := q.Get("view"), q.Get(cursorParam), q.Get("q")
 	if kind != viewFile && kind != viewHistory && kind != viewFileHistory {
 		kind = ""
 	}
-	page, err := h.client.ListRefs(ctx, repo.Org, repo.Name, client.RefQuery{Prefix: prefix, Cursor: cursor})
+	page, err := h.client.ListRefs(ctx, repo.Org, repo.Name, client.RefQuery{Prefix: prefix + search, Cursor: cursor})
 	if err != nil {
 		return nil, err
 	}
@@ -589,6 +618,10 @@ func (h *handler) refs(ctx context.Context, r *http.Request, prefix string) (*vi
 	first := v.Branches
 	if k, _ := splitRef(prefix); k == "Tag" {
 		v.Heading, first = "Tags", v.Tags
+	}
+	if search != "" {
+		v.Search, v.All = v.plain(display(search)), first
+		first += "&" + url.Values{"q": {search}}.Encode()
 	}
 	v.Title = v.Heading + " · " + v.Title
 	v.Path = v.plain(display(path))
@@ -607,22 +640,98 @@ func (h *handler) refs(ctx context.Context, r *http.Request, prefix string) (*vi
 	}
 	v.Refs = make([]refRow, 0, len(page.Refs))
 	for _, item := range page.Refs {
-		full := string(item.NameRaw)
-		_, name := splitRef(full)
-		row := refRow{
-			Name:     v.plain(display(name)),
-			URL:      refTarget(repo, kind, full, path),
-			Root:     pageURL(repo, "tree", full, ""),
-			Default:  full == repo.DefaultBranch,
-			Selected: full == ref,
-		}
-		row.Quoted = quotedRef(name)
-		if row.Root == row.URL {
-			row.Root = ""
-		}
-		v.Refs = append(v.Refs, row)
+		v.Refs = append(v.Refs, v.refRow(repo, place{kind, ref, path}, string(item.NameRaw)))
 	}
 	return v, nil
+}
+
+// refRow is the row of the ref full. Its link opens the same place at full.
+func (v *view) refRow(repo *storageapiv1.Repository, at place, full string) refRow {
+	_, name := splitRef(full)
+	row := refRow{
+		Name:     v.plain(display(name)),
+		Quoted:   quotedRef(name),
+		URL:      refTarget(repo, at.kind, full, at.path),
+		Root:     pageURL(repo, "tree", full, ""),
+		Default:  full == repo.DefaultBranch,
+		Selected: full == at.ref,
+	}
+	if row.Root == row.URL {
+		row.Root = ""
+	}
+	return row
+}
+
+// place is what a page shows: path at ref, with the view kind.
+type place struct{ kind, ref, path string }
+
+// menu adds the menu of refs to v, the page of at. The page is useful without
+// it, so a failure only leaves it out.
+func (h *handler) menu(ctx context.Context, v *view, repo *storageapiv1.Repository, at place) {
+	readCtx, cancel := context.WithTimeout(ctx, menuTimeout)
+	defer cancel()
+	prefixes := [...]string{"refs/heads/", "refs/tags/"}
+	var pages [len(prefixes)]*client.RefPage
+	var errs [len(prefixes)]error
+	var wg sync.WaitGroup
+	for i, prefix := range prefixes {
+		wg.Go(func() {
+			pages[i], errs[i] = h.client.ListRefs(readCtx, repo.Org, repo.Name, client.RefQuery{Prefix: prefix})
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(errs[:]...); err != nil {
+		// The browser may be gone, as in fail.
+		if ctx.Err() == nil {
+			h.log.WarnContext(ctx, "read refs for the menu", "error", err)
+		}
+		return
+	}
+	m := &refMenu{Branches: pageURL(repo, "branches", at.ref, at.path), Tags: pageURL(repo, "tags", at.ref, at.path), Kind: at.kind}
+	// The form sends the parameters, not the URLs.
+	m.Branches, _, _ = strings.Cut(m.Branches, "?")
+	m.Tags, _, _ = strings.Cut(m.Tags, "?")
+	// A browser can't send bytes that aren't UTF-8, and no page holds raw bidi
+	// characters. Without the field, the search selects the default branch.
+	if v.plain(display(at.ref)) == at.ref {
+		m.Ref = at.ref
+	}
+	for i, prefix := range prefixes {
+		// The default branch and the ref of the page come first, because the
+		// page of refs may end before them.
+		var names []string
+		for _, name := range []string{repo.DefaultBranch, at.ref} {
+			// A complete page shows whether the ref exists.
+			exists := pages[i].Next != "" || slices.ContainsFunc(pages[i].Refs, func(item storageapiv1.Ref) bool {
+				return string(item.NameRaw) == name
+			})
+			if exists && strings.HasPrefix(name, prefix) && !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+		for _, item := range pages[i].Refs {
+			if name := string(item.NameRaw); !slices.Contains(names[:min(len(names), 2)], name) {
+				names = append(names, name)
+			}
+		}
+		m.More = m.More || pages[i].Next != ""
+		group := refGroup{Heading: [...]string{"Branches", "Tags"}[i]}
+		remaining := menuBytes / len(prefixes)
+		for _, name := range names {
+			row := v.refRow(repo, at, name)
+			if remaining -= len(row.Name) + len(row.Quoted) + len(row.URL); remaining < 0 {
+				m.More = true
+				break
+			}
+			group.Refs = append(group.Refs, row)
+		}
+		if len(group.Refs) > 0 {
+			m.Groups = append(m.Groups, group)
+		}
+	}
+	if len(m.Groups) > 0 {
+		v.Menu = m
+	}
 }
 
 // tree shows a directory. Without a path and a ref, it is the repository's
@@ -638,6 +747,7 @@ func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
 	tree, err := h.client.GetTree(ctx, repo.Org, repo.Name, ref, path)
 	if unborn(r, err) {
 		v.Unborn = true
+		h.menu(ctx, v, repo, place{"", ref, path})
 		return v, nil
 	}
 	if err != nil {
@@ -654,6 +764,7 @@ func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
 	if last := h.lastCommits(ctx, repo, ref, path); last != nil && last.Oid == tree.Oid {
 		v.addLast(repo, last)
 	}
+	h.menu(ctx, v, repo, place{"", ref, path})
 	return v, nil
 }
 
@@ -778,6 +889,7 @@ func (h *handler) history(ctx context.Context, r *http.Request) (*view, error) {
 	}
 	if unborn(r, err) {
 		v.Unborn = true
+		h.menu(ctx, v, repo, place{kind, ref, path})
 		return v, nil
 	}
 	if err != nil {
@@ -790,6 +902,8 @@ func (h *handler) history(ctx context.Context, r *http.Request) (*view, error) {
 		// Storage follows the cursor independently of the ref in the URL.
 		v.Ref, v.HasBidi = "", false
 		v.First = first
+	} else {
+		h.menu(ctx, v, repo, place{kind, ref, path})
 	}
 	if page.Next != "" {
 		v.Next = first + "&" + url.Values{cursorParam: {page.Next}}.Encode()
@@ -1116,6 +1230,7 @@ func (h *handler) file(ctx context.Context, r *http.Request) (*view, error) {
 	}
 	v.setText(blob)
 	v.Lines = lineNumbers(v.Text)
+	h.menu(ctx, v, repo, place{viewFile, ref, path})
 	return v, nil
 }
 

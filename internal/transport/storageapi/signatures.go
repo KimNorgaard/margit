@@ -166,7 +166,7 @@ func parseObjects(b []byte, cut bool) (map[string][]byte, error) {
 // reads the refs from the snapshot that the tag objects are read at.
 func (h *handler) listTags(w http.ResponseWriter, r *http.Request, c *call) {
 	q := r.URL.Query()
-	limit, ok := parseLimit(q.Get("limit"))
+	limit, ok := parseLimit(q)
 	if !ok {
 		h.error(w, r, http.StatusUnprocessableEntity, badLimit)
 		return
