@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/authn/token"
@@ -309,16 +310,131 @@ func TestBrowserRefused(t *testing.T) {
 	}
 }
 
-// An IdP error or a missing code ends the login without a token request.
+// An IdP error, even an empty one, or a missing code ends the login without a token request.
 func TestBrowserNoRedeem(t *testing.T) {
-	for _, query := range []string{"error=access_denied&code=c1&state=", "code=&state="} {
+	for _, query := range []string{
+		"error=access_denied&code=c1&state=", "error=&code=c1&state=", "error&code=c1&state=", "code=&state=",
+	} {
 		e := newBrowser(t, nil)
 		c, q := e.login(t)
-		e.callback(t, c, query+q.Get("state"))
-		if e.posts.Load() != 0 {
-			t.Errorf("%s: %d token requests", query, e.posts.Load())
+		w := e.callback(t, c, query+q.Get("state"))
+		if w.Code != http.StatusBadRequest || !cleared(w) {
+			t.Errorf("%s: %d, cleared %v, want 400 and cleared", query, w.Code, cleared(w))
+		}
+		if e.posts.Load() != 0 || e.issued != 0 {
+			t.Errorf("%s: %d token requests and %d issued tokens, want none", query, e.posts.Load(), e.issued)
 		}
 	}
+}
+
+// A malformed query never redeems a code. It clears the cookie only when the
+// state still matches, and its text reaches neither the log nor the page.
+func TestBrowserMalformedQuery(t *testing.T) {
+	for name, tc := range map[string]struct {
+		query   string // STATE stands for the login's state
+		cleared bool
+	}{
+		"bad escape after":  {"code=c1&state=STATE&x=SENTINEL%zz", true},
+		"bad escape before": {"x=SENTINEL%zz&code=c1&state=STATE", true},
+		"bad error value":   {"error=SENTINEL%zz&code=c1&state=STATE", true},
+		"semicolon":         {"code=c1&state=STATE&error=SENTINEL;x=1", true},
+		"bad state":         {"code=c1&state=STATE%zz", false},
+		"other state":       {"code=c1&state=other&x=SENTINEL%zz", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newBrowser(t, nil)
+			c, q := e.login(t)
+			w := e.callback(t, c, strings.Replace(tc.query, "STATE", q.Get("state"), 1))
+			if w.Code != http.StatusBadRequest || cleared(w) != tc.cleared {
+				t.Errorf("%d, cleared %v, want 400, %v", w.Code, cleared(w), tc.cleared)
+			}
+			if e.posts.Load() != 0 || e.issued != 0 {
+				t.Errorf("%d token requests and %d issued tokens, want none", e.posts.Load(), e.issued)
+			}
+			for where, text := range map[string]string{"log": e.log.String(), "page": w.Body.String()} {
+				if strings.Contains(text, "SENTINEL") || strings.Contains(text, "%zz") || strings.Contains(text, "invalid URL escape") {
+					t.Errorf("%s shows query text\n%s", where, text)
+				}
+			}
+		})
+	}
+}
+
+// A failed code exchange logs a fixed reason. Neither the log nor the page
+// holds text from the token endpoint.
+func TestBrowserExchangeNoLeaks(t *testing.T) {
+	const (
+		sentinel = "SENTINEL"
+		failed   = "oidc: code exchange failed"
+	)
+	for name, tc := range map[string]struct {
+		status      int
+		contentType string
+		body        string
+		reason      string
+	}{
+		"error fields":       {400, "application/json", `{"error":"SENTINEL","error_description":"SENTINEL","error_uri":"SENTINEL"}`, failed},
+		"error body":         {403, "text/html", "<p>SENTINEL</p>", failed},
+		"error with 200":     {200, "application/json", `{"error":"SENTINEL","id_token":"SENTINEL"}`, failed},
+		"malformed response": {200, "application/json", `{"access_token":"SENTINEL","expires_in":"SENTINEL"}`, failed},
+		"redirect":           {302, "", "", failed},
+		"truncated body":     {200, "application/json", `{"access_token":"SENTINEL"`, failed},
+		"server error":       {503, "text/plain", "SENTINEL", ErrUnavailable.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newBrowser(t, nil)
+			c, q := e.login(t)
+			e.is.token = func(w http.ResponseWriter, _ *http.Request) {
+				if tc.status == http.StatusFound {
+					w.Header().Set("Location", "/"+sentinel)
+				}
+				if name == "truncated body" {
+					w.Header().Set("Content-Length", "1000")
+				}
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}
+			w := e.callback(t, c, "code=c1&state="+q.Get("state"))
+			if w.Code != http.StatusBadRequest || !cleared(w) || e.issued != 0 {
+				t.Errorf("%d, cleared %v, %d issued tokens, want 400, cleared and none", w.Code, cleared(w), e.issued)
+			}
+			if log := e.log.String(); strings.Contains(log, sentinel) || !strings.Contains(log, `reason="`+tc.reason+`"`) {
+				t.Errorf("log %q, want reason %q and no upstream text", log, tc.reason)
+			}
+			if strings.Contains(w.Body.String(), sentinel) {
+				t.Errorf("page shows upstream text\n%s", w.Body)
+			}
+		})
+	}
+}
+
+// roundTripper is a function that serves as an http.RoundTripper.
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A token endpoint that sends no headers before the client's timeout is
+// unavailable, although http.Client drops the transport's error then.
+func TestBrowserExchangeTimeout(t *testing.T) {
+	e := newBrowser(t, nil)
+	c, q := e.login(t)
+	synctest.Test(t, func(t *testing.T) {
+		e.provider.cfg.HTTPClient = clientFor(roundTripper(func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			// The client's timer fires at the same instant as the context. Let it
+			// run first, so the client always sees its own timeout.
+			synctest.Wait()
+			return nil, r.Context().Err()
+		}))
+		w := e.callback(t, c, "code=c1&state="+q.Get("state"))
+		if w.Code != http.StatusBadRequest || !cleared(w) || e.issued != 0 {
+			t.Errorf("%d, cleared %v, %d issued tokens, want 400, cleared and none", w.Code, cleared(w), e.issued)
+		}
+		if log := e.log.String(); !strings.Contains(log, `reason="`+ErrUnavailable.Error()+`"`) {
+			t.Errorf("log %q, want reason %q", log, ErrUnavailable)
+		}
+	})
 }
 
 func approval() Approval {

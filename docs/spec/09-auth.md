@@ -678,12 +678,17 @@ On `GET /-/auth/callback`, the pod runs the following steps in order.
 1. If the cookie fails verification, log the failure and reply with a 400 HTML error page.
 1. Compare the query `state` against the cookie's `state` in constant time.
    If they do not match, reply with a 400 HTML error page and leave the cookie in place so a stray or forged callback cannot erase an in-progress login.
+   In a malformed query string, only the parameters that decode count here, so a `state` that doesn't decode is a mismatch.
 1. Once `state` matches, the pod MUST clear the cookie (`Set-Cookie` with the same name and attributes, empty value, and `Max-Age=0`) regardless of the outcome.
    This also applies when another pod started the login and accounts have since closed.
-1. If the `error` query parameter is present or `code` is empty, reply with a 400 HTML error page without calling `token_endpoint`.
+1. If the query string is malformed anywhere, the `error` query parameter is present, even with an empty value, or `code` is empty, reply with a 400 HTML error page without calling `token_endpoint`.
+   A parameter that doesn't decode could be the IdP's `error`, so the pod refuses the whole callback.
 1. If the account pin disagrees with the OIDC settings (Section 7.8), reply with a 500 HTML error page without exchanging the code.
 1. Exchange `code` at `token_endpoint` with `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier`, and client authentication using the browser client ID and client secret.
    Any exchange failure replies with a 400 HTML error page, even when the IdP is unreachable.
+   The pod MUST NOT log text from a failed exchange's response, because that text can hold a token or anything else the IdP put there.
+   It logs one fixed reason when its last request to `token_endpoint` gets a 5xx status or no valid HTTP response within the timeout, and another for every other failure.
+   A response whose body breaks off or stalls after its headers counts as one of the other failures.
 1. If the token response contains no `id_token` string, reply with a 400 HTML error page.
 1. Verify `id_token` (Section 7.2) with the browser client ID as audience and the cookie's `nonce`.
    If the ID token is invalid, reply with a 400 HTML error page.
