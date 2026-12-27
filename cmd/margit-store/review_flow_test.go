@@ -151,6 +151,22 @@ func approvalFields(page reply) url.Values {
 	return form
 }
 
+// approvals returns the approvals in the log.
+func (h *reviewHost) approvals() []*margitv1.Entry {
+	h.t.Helper()
+	var found []*margitv1.Entry
+	for _, ref := range h.read().Manifest.GetEntries() {
+		_, e, err := wal.Read(h.t.Context(), h.st, signingtest.Verifier(h.t, fake.New(nil)), h.repo, ref)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if e.GetApprove() != nil {
+			found = append(found, e)
+		}
+	}
+	return found
+}
+
 // submit posts form to srv as a browser does from the page.
 func (h *reviewHost) submit(srv *httptest.Server, c *http.Cookie, form url.Values) reply {
 	h.t.Helper()
@@ -274,6 +290,47 @@ func TestReviewApproval(t *testing.T) {
 		if r.status != http.StatusBadRequest || !strings.Contains(r.body, "no valid sign-in") {
 			t.Errorf("%s after the revocation: %d\n%s", name, r.status, r.body)
 		}
+	}
+}
+
+// Registering a version, signing in to the forge, signing in to storage and opening the
+// page record no approval. Submitting the form of the page records one.
+func TestReviewApprovalOnlyOnSubmit(t *testing.T) {
+	h := newReviewHost(t, "alice")
+	registered := h.read().Version
+	unapproved := func(after string) {
+		t.Helper()
+		if got := h.approvals(); len(got) != 0 || h.read().Version != registered {
+			t.Fatalf("%s: approvals %v, or another commit", after, got)
+		}
+	}
+	unapproved("registration")
+
+	h.idp.subject = func(string) string { return "alice" }
+	newWriteSession(t, h.srv, h.idp, true)
+	account := h.binding("alice").GetAccountId()
+	if account == "" {
+		t.Fatal("alice has no account after her sign-in to the forge")
+	}
+	unapproved("sign-in to the forge")
+
+	got := h.signInToApprove(h.srv)
+	c, rc := h.confirmed(got)
+	unapproved("sign-in to storage")
+
+	page := h.get(h.srv.URL+got.location, c)
+	form := approvalFields(page)
+	if page.status != http.StatusOK || form.Get("operation_id") != rc.GetOperationId() {
+		t.Fatalf("page: %d, want the form\n%s", page.status, page.body)
+	}
+	unapproved("page")
+
+	if r := h.submit(h.srv, c, form); r.status != http.StatusOK {
+		t.Fatalf("form: %d\n%s", r.status, r.body)
+	}
+	if got := h.approvals(); len(got) != 1 || got[0].GetApprove().GetOperationId() != rc.GetOperationId() ||
+		got[0].GetActorAccountId() != account || got[0].GetActorTokenId() != rc.GetTokenId() {
+		t.Errorf("approvals %v, want only the one that alice confirmed", got)
 	}
 }
 
