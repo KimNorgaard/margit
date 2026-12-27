@@ -9,10 +9,11 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 
 - Pull requests can be opened, listed, read, refreshed, described, closed and commented on through the Forge API.
   The browser shows them, can post comments and replies, and can close them and edit their descriptions.
+  It also has forms to open and refresh them, but only with registration, so they work in no repository before S9.
 - Nothing protects a branch, and there is no check.
   Storage has routes that register a pull request and its versions and read a registration, for a forge with its client credential.
   They take the person's access token, or their browser session to register.
-  `margit-forge` calls them with the access token, and only if it has `-forge-credential-file`.
+  `margit-forge` calls them only if it has `-forge-credential-file`, with the access token for the Forge API and the session for its forms.
   Two more routes approve a version and withdraw an approval, with the person's access token only.
   A route for merges takes the person's token and the forge's client credential, and one that cancels a merge takes the client credential alone.
   They all work only in a repository with review enabled, so none can use them yet.
@@ -57,15 +58,15 @@ These items can proceed at the same time.
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
 | Review storage | R1 | S9 | Policy, in `internal/manifest` and `internal/wal` |
-| Review messages | B1 | B3, B4 and B5 after B1 | Policy, in `wal.proto` |
-| Ref policy | P3 after R1 | C2 and C5 after R8 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
-| Reviewers | D1 | B9 | B1, in the forge database migrations |
+| Browser review and merge | B3, B4 and B5 | B6 after B4 and B5 | None |
+| Ref policy | P3 after R1 | C2 and C5 after R8 | Review storage, in `internal/manifest` and `internal/wal` |
+| Reviewers | D1 | B9 | None |
 
 B9 can start when the server API of D1 is merged, before D1 is checked.
 R2 can start too, and has to finish before release N+1.
 Release M (R8) can be the same release as R1, and C2 and C5 wait for it.
 
-Release N (R1) joins the first three lanes.
+Release N (R1) waits for no other lane, because every item it needs is checked.
 S9 and P3 wait for it, because the release after N is the first that may turn on review or set a policy.
 
 ## Foundations
@@ -376,84 +377,25 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 
 ### Forge and browser
 
-- [ ] **B1. Registration in the Forge API.** Open and refresh commit a pending registration, register in storage and then publish.
+- [x] **B1. Registration in the Forge API.** Open and refresh commit a pending registration, register in storage and then publish.
   [#50], [#51], ADRs [0076], [0090] and [0102](adr/0102-registration-manifest-cap.md).
-    - Needs S12.
-    - Merged so far: PRs 1019, 1020, 1057, 1060, 1062, 1064, 1067, 1069, 1071 and 1072.
-    - Built so far: `pkg/client` calls the three registration routes.
-      `TestRegistrationRequests`, `TestRegistrationNotSent`, `TestRegistrationLongestToken`, `TestTokenSourceErrorRedacted`, `TestTokenNotSent`, `TestRegistrationRefsCopied`, `TestRegistrationLongValues`, `TestRegistrationUnlistedCode`, `TestRegisterOutcomes`, `TestRegistrationExactMatch`, `TestGetRegistrationErrors`, `TestRegistrationLostReply`, `TestRegistrationTimeout`, `TestRegistrationMalformedLocation`, `TestRegisterNoHTTP2Replay`, `FuzzRegistrationError` and `FuzzMatchRegistration` in `pkg/client`.
-      `TestClientRegistrationReplacedAnswer` and `TestClientRegistrationRefused` in `internal/transport/storageapi` run it against the real routes, and `TestClientRegistrationForms` there compares its checks with those of storage.
-    - Done when `independent_review_eligible` is true only for registered pull requests, the API works as before where storage can't register, and the forge handles the outcome of each send as [ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome) requires.
-        - Accepted exception: with the credential, opening a pull request can be 422 where it succeeded before, also where storage can't register.
+    - Evidence: PRs 1019, 1020, 1057, 1060, 1062, 1064, 1067, 1069, 1071, 1072, 1082 and 1084, and the pull request from branch `test/overlap372`.
+      The tests use fixtures for the review state, because nothing can enable review before S9.
+        - Eligibility: `TestHandlerEligible` and `TestDocumentedGrants` in `internal/forge/pulls`.
+        - Where storage can't register: `TestHandlerRegistersNothing` there, and `TestServeRegisters` in `cmd/margit-forge`, which runs the forge with and without the credential.
+          Accepted exception: with the credential, opening a pull request can be 422 where it succeeded before.
           The comparison then has a field for the marker, even a null one, which can push an answer just below the client's 16 MiB limit over it ([deployment.md](deployment.md#register-pull-requests-in-storage)).
-        - Exact match: after an unknown outcome, a retry gets the registration by its exact IDs first, and the forge publishes only if every registered value matches.
-          If the lookup finds nothing, the registration stays pending, and the retry can send the same IDs and values again.
-        - Send accounting: the forge adds each send to the pending registration in PostgreSQL before it makes it, and only while the attempt is pending.
-          One transaction locks the pending registration, records a send's definite result once and ends the attempt if ADR 0102 allows it.
-        - Refusal: `manifest_too_large` ends the attempt only if every other send is resolved and none registered.
-          A send that is still running, has an unknown outcome or lost its forge pod is unresolved.
-    - Also done only when these forge tests of ADR 0102 pass, for a first and a later version.
-        - A refusal ends the attempt if no other send exists, but leaves the registration pending after an earlier unknown outcome.
-        - Two pods send the same registration, and the first is refused after the second registered.
-          The test runs once with the second send's result recorded before the refusal, and once with it recorded after the refusal.
-          In both orders the registration stays pending or published, and a retry returns it with one entry in the WAL.
-        - Two pods send the same registration, and compaction makes the room in a full manifest that lets the second register.
-          The first send, which read the full manifest, is still refused, in both of the orders above.
-        - The first send is refused while the second is held before its CAS.
-          A lookup finds nothing and the registration stays pending.
-          After the release a retry finds the registration, or, if the manifest was filled first, the second refusal ends the attempt.
-        - An attempt ends while another pod is about to record a send, and that pod sends no request to storage.
-    - Built so far: with `review=true`, storage's [compare](spec/13-storage-api.md#86-compare) tells a signed-in caller the marker to register with, or null where review is off or has ended.
-      The client method is `CompareForRegistration`, and `Compare` never asks for the marker.
-      `TestCompareReview`, `TestCompareReviewOptIn` and `TestCompareReviewSnapshot` in `internal/transport/storageapi`, `TestReviewMarker` in `internal/wal`, and `TestCompareForRegistration`, `TestCompareForRegistrationRefusesReview`, `TestCompareForRegistrationLimit` and `FuzzCompareForRegistration` in `pkg/client` cover it.
-      The forge must not take `ErrTooLarge` from this method for a branch that moved.
-    - Built so far: schema version 11 of the forge database, with the table for pending registrations (`TestUpgradeLeavesVersionsUnregistered`, `TestRegistrationConstraints`, `TestRegistrationSends` and `TestRegistrationKeyConstraints` in `internal/forge/collabdb`).
-      `internal/forge/pulls` starts and loads a pending registration and accounts for its sends.
-      `TestStartOpenRegistration`, `TestStartRefreshRegistration`, `TestConcurrentRegistrationStart`, `TestRegistrationRacesOpen` and `TestRegistrationLostReplies` cover the start and retries.
-      `TestSends`, `TestCopiedSend`, `TestSendRacesRefusal` and `TestRefusalRacesPublication` cover the accounting on PostgreSQL in both orders, for a first and a later version, without storage.
-      `PublishOpen` and `PublishRefresh` compare storage's answer with the registration and publish it in one transaction.
-      `TestPublish`, `TestPublishMismatch`, `TestPublishKeyBinding`, `TestPublishUnregisteredPullRequest` and `TestPublishRefusesOtherRefs` cover the exact match.
-      `TestPublishRollsBack`, `TestPublishHiddenUntilCommit`, `TestConcurrentPublish`, `TestPublishRacesChange`, `TestPublishRacesSameKey`, `TestPublishReplay`, `TestPublishRefused` and `TestPublishLostReply` cover the transaction, races and retries on PostgreSQL.
-      `TestPublishDelayed` covers the creation times and the order of the list, and `TestRefreshedSuperseded` the last access check before a 409.
-    - Built so far: `Dispatcher` in `internal/forge/pulls` sends a pending registration, looks it up after an unknown outcome and publishes it.
-      `TestSendRefused` covers what each answer of storage proves, with the real client.
-      `TestDispatch`, `TestDispatchOutcomes`, `TestDispatchNotSent`, `TestDispatchLostReply`, `TestDispatchLookupFails`, `TestDispatchRefusedAfterUnknown`, `TestDispatchOverlap`, `TestDispatchRefusedBeforeAnswer`, `TestDispatchEndedByOther`, `TestDispatchEndedBeforeSend`, `TestDispatchAccessLost`, `TestDispatchOtherLogin`, `TestDispatchSuperseded`, `TestDispatchLooksUpOverlappingSend`, `TestDispatchSupersededBeforeRetry`, `TestDispatchRefusedDuringLookup`, `TestDispatchSupersededDuringLookup`, `TestDispatchSupersededDuringFailure`, `TestDispatchWithoutCredential`, `TestDispatchUnregisteredPullRequest`, `TestDispatchNotStarted` and `TestDispatchInvalid` cover the forge's side of the ADR 0102 tests on PostgreSQL, against a fake of storage's routes.
-      The fake counts entries and has no WAL or manifest.
-    - Built so far: the routes to open and refresh start a registration and dispatch it, if `pulls.NewHandler` gets the forge's own credential.
-      `margit-forge` passes the one in `-forge-credential-file`, and none without the flag.
-      `TestRegisterAnswers` and `TestCompareForRegistration` in `internal/forge/pulls` cover the answers and the marker without a database.
-      `TestHandlerRegisters`, `TestHandlerRegisterRacesSameKey`, `TestHandlerRegistersNothing`, `TestHandlerRegisterCompareFails`, `TestHandlerRegisterLostReply`, `TestHandlerRegisterRefused`, `TestHandlerRegisterOtherLogin`, `TestHandlerRegisterLosesAccess`, `TestHandlerRegisterSuperseded` and `TestHandlerRegisterSupersededBeforeRetry` there cover both routes on PostgreSQL, against a fake of storage's routes.
-    - Built so far: a forge without the credential answers a retry of a registration from the database and changes nothing.
-      The documented database role gets `SELECT` on four columns of `pull_request_registrations` and on the two registration columns of `idempotency_keys` for it, and no grant to register.
-      `TestDocumentedGrants` in `internal/forge/pulls` retries published registrations with only the documented grants, and checks that the role can't register or change a key.
-      `TestHandlerRegisterOutcomeWithDocumentedGrants` there expects the same 409 with only those grants as from a pod that registers, after a refusal, a close or another refresh, and 503 while the registration can still be published.
-      `TestServeReviewers` in `cmd/margit-forge` checks the query that lists any other privilege.
-    - Built so far: the forge tests of ADR 0102 on PostgreSQL against storage's own routes and WAL, with an object store in memory, for the routes to open and refresh.
-      They are in `internal/transport/storageapi`, and count the entries that register a version.
-        - `TestForgeRegistrationLostReply` loses storage's answer, moves the branch and fills the manifest, and expects a retry on other pods to publish the version with one entry, but only after storage has answered its lookup.
-        - `TestForgeRegistrationManifestTooLarge` expects a refusal to end the attempt, but not after a send with an unknown outcome.
-          Each retry then looks the version up by its IDs and sends the recorded values, which storage refuses while the branches are at other commits and registers once they are back.
-        - `TestForgeRegistrationRefusedAfterOther` pauses the first send after storage has read a full manifest for it, makes room and registers through a second pod.
-          It expects storage to still refuse the first send, and the second pod to publish its result whether it gets it before the refusal is recorded or after.
-          In both orders, a retry returns that version without another send or entry.
-        - `TestForgeRegistrationRefusedWhileHeld` holds a send before its CAS while another pod is refused, and releases it with and without room in the manifest.
-          With room, the reply is lost and a retry finds the registration with a lookup.
+        - Exact match and publication: `TestPublishMismatch`, `TestPublishRacesChange` and `TestPublishLostReply` in `internal/forge/pulls`.
+        - Outcome of each send: `TestSendRefused`, `TestDispatchOutcomes`, `TestSends` and `TestSendRacesRefusal` there.
 
-      The case of an attempt that ends before another pod records its send never reaches storage, so `TestDispatchEndedBeforeSend` covers it.
-    - Built so far: `independent_review_eligible` is true for a version that was published with its registration, in every route that returns a pull request.
-      It needs no further grant, because the four columns tell whether a version is registered.
-      `TestHandlerEligible` in `internal/forge/pulls` covers the field on PostgreSQL, against a fake of storage's routes.
-      `TestDocumentedGrants` there reads registered and unregistered versions with only the documented grants.
-    - Built so far: `margit-forge serve -forge-credential-file` turns registration on, and [deployment.md](deployment.md#register-pull-requests-in-storage) has the additional grants of the database role and the rollout.
-      `TestForgeCredentialFlag`, `TestForgeCredentialInOIDCSecret` and `TestForgeCredentialInDatabasePassword` in `cmd/margit-forge` cover the refusals at startup, and `TestServeReadsSecretsOnce` that no secret changes after its check.
-      `TestServeRegisters` there runs the forge with and without the flag as that role on PostgreSQL, against a fake of storage's routes, and checks the documented query and the way back.
-      `TestHandlerRegistersWithDocumentedGrants` in `internal/forge/pulls` covers a lost reply, a conflict, a refusal and a close during the send with only those grants, and the privileges that the role lacks.
-      The grants include `INSERT` on `pull_requests.created_at`, which publication sets, and `SELECT` on all of `pull_request_registrations`.
-      On `pull_request_registrations`, `INSERT` covers only `repository_id`, `pull_request_id`, `version_id`, `author_account_id`, `author_subject`, `source_ref`, `target_ref`, `source_oid`, `target_oid`, `merge_base_oid`, `expected_version_id` and `marker`, and `UPDATE` only `state` and `unresolved_sends`.
-      With `UPDATE` on the whole table, the role could change `expected_version_id` of a pending refresh, and publication would replace a version that the request never named.
-      Publication never changes a key, so the role needs no `UPDATE` on `idempotency_keys`.
-    - Left: the test in which compaction makes the room.
-      `TestForgeRegistrationRefusedAfterOther` covers both orders, but it makes the room by deleting a branch and never compacts.
+      These forge tests of ADR 0102 run for a first and a later version.
+      Those named `TestForgeRegistration` are in `internal/transport/storageapi`, and run on PostgreSQL against storage's own routes and WAL, with an object store in memory.
+        - A refusal ends the attempt, but not after an unknown outcome: `TestForgeRegistrationManifestTooLarge`.
+        - The first of two sends is refused after the second registered, in both orders, with room from a deleted branch and from a compaction: `TestForgeRegistrationRefusedAfterOther`.
+        - The first send is refused while the second is held before its CAS, and the second then registers or is refused: `TestForgeRegistrationRefusedBeforeHeld`.
+          `TestForgeRegistrationRefusedWhileHeld` holds the first send and refuses the second.
+        - A lost reply is looked up and published with one entry: `TestForgeRegistrationLostReply`.
+        - An attempt ends before another pod records its send, which never reaches storage: `TestDispatchEndedBeforeSend` in `internal/forge/pulls`.
 - [x] **B2. Close form.** POST `/{org}/{repo}/pulls/{id}/close` behind `-browser-pull-requests`.
   [#51], [#53], ADR [0090].
     - Evidence: the pull request from branch `feat/browser-close`.
@@ -461,23 +403,29 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 - [ ] **B3. Open and refresh forms.** They register through the session routes.
   [#51], [#53], ADR [0090].
     - Needs B1, B2 and S13.
-      S13 is needed to approve a browser-opened pull request as another account and to refuse its opener.
-    - Done when the tests of ADR 0090 pass, including retries on another pod, after a new sign-in and after a rotation of the CSRF key.
-    - Built so far: `PostOpen` and `PostRefresh` in `internal/forge/pulls` open and refresh for a browser session with the code of the API, and never without registration.
-      `TestPostRegisterNotStarted`, `TestPostRegisterDeadline`, `TestCheckMarker`, `TestCheckMoved` and `TestSendRefused` cover the refusals, the deadline and what storage's answers prove, without a database.
-      `TestPostRegisters`, `TestPostRegisterUnknown`, `TestPostRegisterUnknownThenRefused`, `TestPostRegisterRefused`, `TestPostRegisterRefusedAfterUnknown`, `TestPostRegisterOtherLogin`, `TestPostRegisterLosesAccess`, `TestPostUnregistrable`, `TestPostWithoutCredential`, `TestPostRefreshUnchanged`, `TestPostRefreshUnchangedRace`, `TestPostRefreshSuperseded` and `TestPostRefreshMerging` cover both on PostgreSQL, against a fake of storage's routes.
-    - Built so far: `internal/transport/webui` has both forms, their routes and their error pages, which exist only when `Auth.OpenPull` and `Auth.RefreshPull` are set.
-      `TestOpen`, `TestOpenRetryMistyped`, `TestRefresh`, `TestRefreshRetryText`, `TestRefreshUnchanged`, `TestRefreshConflict`, `TestRefreshMerging`, `TestOpenOtherAccount`, `TestRegisterBusy`, `TestRegisterRetry`, `TestRegisterRetryStaleToken`, `TestRegisterOtherLogin`, `TestRegisterRefused`, `TestRegisterDeadline`, `TestRegisterOriginAndPath`, `TestRegisterFormsHidden`, `TestOpenFieldsRefused`, `TestRefreshBesideOtherParts` and `TestRegisterOff` cover them against a fake of `internal/forge/pulls`.
-    - Built so far: `margit-forge` turns the forms on only with both `-browser-pull-requests` and `-forge-credential-file`, and [deployment.md](deployment.md#forms-to-open-and-refresh) has the rollout, the time limits and the retries.
-      `TestFormError` and `TestServeRegistrationFormsWithoutDatabase` cover the flags and the errors without a database.
-      `TestServeRegistrationForms` opens and refreshes through the pages on PostgreSQL, against a fake of storage's routes, and finishes a refresh after a merge that was reserved during it is cancelled.
-    - Built so far: `TestBrowserRegistrationRetry` in `cmd/margit-store` opens and refreshes through the pages on PostgreSQL, against storage's own session routes and WAL, with an object store in memory.
-      It loses storage's answer, moves the branch and retries on a second forge pod with another CSRF key, first with the old session and then after a new sign-in.
-      It expects each stale form to change nothing and to keep its handle.
-      It also loses the answer when the retry looks the registration up, and expects nothing published until a lookup by the recorded IDs succeeds.
-      The registered version is then published once, without another send or CAS.
-    - Built so far: `TestBrowserOpenedPullApproval` in `cmd/margit-store` opens a pull request through the form on PostgreSQL, and follows the forge's link to storage's approval page.
-      Storage refuses the opener, who introduced no commit, and records the approval of another account.
+    - Done when the tests of ADR 0090 pass.
+    - Left: a test for each form that loses the reply to a stored open, refresh or close, and then sends the same handle as another account.
+      It expects 403 without the handle, and no further change.
+      `TestRegisterRefused` and `TestCloseRefused` in `internal/transport/webui` switch the account before the first submission, and the first attempt in `TestOpenOtherAccount` there stores nothing.
+      Only `TestCommentRetryOtherForm` there covers this case, for a comment.
+    - Evidence so far: PRs 1074, 1078, 1080, 1081, 1084 and 1087, and the pull request from branch `test/refresh373`.
+      The tests use fixtures for the review state, because nothing can enable review before S9.
+      The tests of ADR 0090, which also cover the comment and close forms:
+        - Lost replies, on another pod, after a new sign-in and after a rotation of the CSRF key: `TestBrowserRegistrationRetry` in `cmd/margit-store`, against storage's own session routes and WAL, also after a branch moved.
+          `TestRegisterRetryStaleToken`, `TestCommentRetryStaleToken` and `TestCloseRetryStaleToken` in `internal/transport/webui` cover each form.
+        - Another account or repository, except for the tests that are left: `TestOpenOtherAccount`, `TestRegisterRefused`, `TestCommentRetryOtherForm` and `TestCloseRefused` there.
+        - A retry returns the first result after another user refreshed: `TestBrowserRefreshRetryAfterOther` in `cmd/margit-store` for a refresh, and `TestPostComment` in `internal/forge/pulls` for a comment.
+          A closed pull request can't be refreshed, so `TestPostClose` there retries only the close.
+        - Close or refresh before the publication: `TestPostRefreshSuperseded` and `TestPublishRacesChange` there.
+        - Access and credentials before each CAS: `TestSessionRegistration` in `cmd/margit-store`, and `TestSessionRegisterRefused` and `TestSessionRegisterReauthorized` in `internal/transport/storageapi`.
+          `TestSessionAuthentication` in `internal/authn/oidc` covers the forge's secret on every session route.
+        - No input on error pages, no form after a failed origin check, denied `ReadSelf` and 9,000 double quotes: `TestRegisterRefused`, `TestOpenFieldsRefused`, `TestRegisterOriginAndPath`, `TestCommentRefused`, `TestCommentOrigin`, `TestCloseRefused` and `TestCloseOrigin` in `internal/transport/webui`.
+        - Storage pods without the routes, and sessions without `writable`: `TestCommentFormHidden` there, and `TestPostRegisterNotStarted` and `TestPostCommentRefused` in `internal/forge/pulls`.
+          `TestPostRegisterUnknown` there covers a pod that answers the write check but lacks the registration routes.
+        - Overlapping scopes: `TestSessionWritable` and `TestSessionPrincipal` in `internal/authn/token`.
+        - Approval by another account, and refusal of the opener: `TestBrowserOpenedPullApproval` in `cmd/margit-store`.
+
+      `TestServeRegistrationForms` in `cmd/margit-forge` covers the wiring with both flags, and `TestServeRegistrationFormsWithoutDatabase` there that the routes don't exist with only one of them.
 - [ ] **B4. Approval page.** Storage serves `/-/review/approve` and `/-/review/confirm`, and the forge links to them.
   [#39], [#53], ADR [0091].
     - Needs S13 and B1.
