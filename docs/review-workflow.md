@@ -537,11 +537,15 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Built so far: `ReserveMerge` in `internal/forge/pulls`, the transaction that reserves a merge.
       `TestReserveMerge`, `TestReserveMergeReplay`, `TestReserveMergeRefused`, `TestReserveMergeKeyScope`, `TestReserveMergeInvalid`, `TestConcurrentReserveMerge`, `TestReserveMergeRetryDuringCancel`, `TestReserveMergeRacesKey`, `TestReserveMergeRacesFirstPublication`, `TestReserveMergeWithoutKey`, `TestReserveMergeLostReply`, `TestMergeDigest` and `TestCheckBinding` cover it, and `TestMergeRacesChange` races it against a close, a refresh and a publication.
       No route calls it.
-      Its caller has to check the intent value and get the registration from storage again, and needs a lookup of the key to skip the latter on a retry.
+      Its caller has to check the intent value on every request, retries included, before any lookup of the key.
+      It then calls `ReplayMerge`, and gets the registration from storage again only if that finds no operation for the key (`TestReplayMerge`).
     - Built so far: `SettleMerge` in `internal/forge/pulls`, the transaction that ends a reserved merge with storage's receipt.
       `TestSettleMerge`, `TestSettleMergeReplay`, `TestSettleMergeMismatch`, `TestSettleMergeInconsistent`, `TestSettleMergeRaces`, `TestSettleMergeThenChange`, `TestSettleMergeLostReply` and `TestSettleMergeStopped` cover it.
       Nothing calls it.
-      Recovery still has to find the pending operations, get their receipts, and cancel after the deadline.
+    - Built so far: `PendingMerges` in `internal/forge/pulls`, which lists the pending operations page by page and moves on whether or not they could be settled.
+      `TestPendingMerges`, `TestPendingMergesProgress`, `TestPendingMergesArrivals`, `TestPendingMergesIndex` and `TestPendingMergesError` cover it.
+      Nothing calls it.
+      Recovery still has to get their receipts, cancel after the deadline, and retry with a backoff.
     - Built so far: the page after a refused close or refresh in the browser names a pending or finished merge.
       While the merge is pending, the page keeps the form and its key (`TestCloseMerging` and `TestRefreshMerging` in `internal/transport/webui`, `TestFormError`, `TestServeComment` and `TestServeRegistrationForms` in `cmd/margit-forge`).
     - Before a route reserves a merge:
