@@ -122,6 +122,14 @@ type Auth struct {
 	ListPulls func(ctx context.Context, c *client.Client, org, repo, cursor string) (prs []PullRequest, next string, err error)
 	ReadPull  func(ctx context.Context, c *client.Client, org, repo, id, cursor string) (pr *PullDetails, next string, err error)
 
+	// ReadVersion reads one recorded version of a pull request, which need not be
+	// the current one, with the comments on it, and ListVersions a page of the
+	// versions. They are set or nil together, and set only together with ReadPull,
+	// whose rules they have. A refresh is no error for ReadVersion, and for
+	// ListVersions only one since the previous page is.
+	ReadVersion  func(ctx context.Context, c *client.Client, org, repo, id, version, cursor string) (v *VersionDetails, next string, err error)
+	ListVersions func(ctx context.Context, c *client.Client, org, repo, id, cursor string) (VersionPage, error)
+
 	// StorageOrigin is storage's public origin, as https://host[:port], and "" for no
 	// links to its approval page. It is only the target of links and never of the
 	// forge's requests. See docs/adr/0091-browser-approval.md.

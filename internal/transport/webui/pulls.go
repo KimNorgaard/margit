@@ -29,7 +29,7 @@ var (
 	// read, or since the page that its cursor comes from.
 	errStalePage = errors.New("webui: pull request refreshed")
 
-	// errNoCommit means that the current version doesn't list the selected commit.
+	// errNoCommit means that the version of the page doesn't list the selected commit.
 	errNoCommit = errors.New("webui: commit not in the pull request")
 )
 
@@ -117,7 +117,13 @@ type pullDetails struct {
 	// the forge's state of the pull request.
 	Approve string
 
-	// Commits are those of the current version, newest first, and MoreCommits
+	// Versions is the URL of the list of versions, and empty if there is none.
+	// Version is the one that the page of a version shows, and nil on the page of the
+	// pull request. The page of a version has no form and no link to approve.
+	Versions string
+	Version  *versionRow
+
+	// Commits are those of the version, newest first, and MoreCommits
 	// counts the ones that storage left out. AllCommits is the page with the
 	// changes of all of them, and Selected the commit whose changes are shown, or
 	// nil.
@@ -206,7 +212,9 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 		MergeBase:    commit(pr.MergeBaseOID),
 		Outdated:     pr.Outdated,
 		Description:  v.plain(pr.Description),
-		Comments:     make([]commentRow, len(pr.Comments)),
+	}
+	if h.auth.ListVersions != nil {
+		v.Pull.Versions = versionsURL(repo, pr.ID, "")
 	}
 
 	// Everyone who can read the page gets the link, because the sign-in at storage can
@@ -218,16 +226,7 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 		v.Pull.Edited = date(pr.DescriptionEditedAt.Unix(), "")
 	}
 	v.later(Text{Kind: textComment, Text: v.Pull.Description}, func(out template.HTML) { v.Pull.DescriptionHTML = out })
-	for i, c := range pr.Comments {
-		row := commentRow{ID: c.ID, Text: v.plain(c.Body), Date: date(c.CreatedAt.Unix(), ""), Parent: crumb{Name: c.ParentID}}
-
-		// The parent can be on another page, or come after its reply.
-		if c.ParentID != "" && slices.ContainsFunc(pr.Comments, func(p PullComment) bool { return p.ID == c.ParentID }) {
-			row.Parent.URL = "#comment-" + c.ParentID
-		}
-		v.Pull.Comments[i] = row
-		v.later(Text{Kind: textComment, Text: row.Text}, func(out template.HTML) { v.Pull.Comments[i].HTML = out })
-	}
+	v.comments(pr.Comments)
 	if h.auth.ReadReview != nil {
 		if err := h.review(ctx, r, v, pr); err != nil {
 			return nil, err
@@ -242,7 +241,22 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 	return v, nil
 }
 
-// review adds the commits of the current version to v, and the diff of all of
+// comments adds comments to v, without forms to reply.
+func (v *view) comments(comments []PullComment) {
+	v.Pull.Comments = make([]commentRow, len(comments))
+	for i, c := range comments {
+		row := commentRow{ID: c.ID, Text: v.plain(c.Body), Date: date(c.CreatedAt.Unix(), ""), Parent: crumb{Name: c.ParentID}}
+
+		// The parent can be on another page, or come after its reply.
+		if c.ParentID != "" && slices.ContainsFunc(comments, func(p PullComment) bool { return p.ID == c.ParentID }) {
+			row.Parent.URL = "#comment-" + c.ParentID
+		}
+		v.Pull.Comments[i] = row
+		v.later(Text{Kind: textComment, Text: row.Text}, func(out template.HTML) { v.Pull.Comments[i].HTML = out })
+	}
+}
+
+// review adds the commits of the version pr.VersionID to v, and the diff of all of
 // them or of the one that the query selects.
 func (h *handler) review(ctx context.Context, r *http.Request, v *view, pr *PullDetails) error {
 	selected := r.URL.Query().Get("commit")

@@ -39,7 +39,7 @@
 
 {{define "tabs"}}{{if and .Repo .PullsLink (ne .Template "error")}}<nav class="tabs" aria-label="Repository">
   <a href="{{template "files-url" .}}"{{if eq .Template "repo" "file"}} aria-current="page"{{else if eq .Template "history" "commit" "refs"}} aria-current="true"{{end}}>Files</a>
-  <a href="/{{.Org}}/{{.Repo}}/pulls"{{if eq .Template "pulls" "pull" "changes" "reviewers" "listing"}} aria-current="page"{{end}}>Pull requests</a>
+  <a href="/{{.Org}}/{{.Repo}}/pulls"{{if eq .Template "pulls" "pull" "versions" "changes" "reviewers" "listing"}} aria-current="page"{{end}}>Pull requests</a>
 </nav>
 {{end}}{{end}}
 
@@ -266,11 +266,14 @@
 
 {{define "pull"}}{{template "head" .}}
 <div class="bar"><h1><bdi>{{.Pull.Title}}</bdi></h1></div>
-<p class="summary"><span class="tag">{{.Pull.State}}</span>{{if .Pull.Outdated}} <span class="tag">Outdated</span>{{end}}
+<p class="summary"><span class="tag">{{.Pull.State}}</span>{{if .Pull.Outdated}} <span class="tag">Outdated</span>{{end}}{{with .Pull.Version}} <span class="tag">{{if .Current}}Current version{{else}}Earlier version{{end}}</span>{{end}}
   <span>{{template "branch" .Pull.Source}} at <a href="{{.Pull.SourceCommit.URL}}"><code>{{.Pull.SourceCommit.Name}}</code></a> into {{template "branch" .Pull.Target}} at <a href="{{.Pull.TargetCommit.URL}}"><code>{{.Pull.TargetCommit.Name}}</code></a></span>
   <span class="muted">Merge base <a href="{{.Pull.MergeBase.URL}}"><code>{{.Pull.MergeBase.Name}}</code></a></span>
   <span class="muted">Opened {{.Pull.Date}}</span>
   <a href="#comments">Comments</a>
+  {{- if .Pull.Versions}}
+  <a href="{{.Pull.Versions}}">Versions</a>
+  {{- end}}
   {{- if .Pull.Reviewers}}
   <a href="{{.Pull.Reviewers}}">Reviewers</a>
   {{- end}}
@@ -278,7 +281,8 @@
   <a href="{{.Pull.Approve}}">Approve</a>
   {{- end}}
 </p>
-{{template "bidi" .}}{{with .Pull}}{{if .Description}}<section class="description" aria-label="Description">
+{{with .Pull.Version}}<p class="notice">This page only shows version <code>{{.ID}}</code>, recorded {{.Date}}, with its own comments. <a href="{{$.Pull.URL}}">{{if .Current}}Open the pull request{{else}}Open the current version{{end}}</a></p>
+{{end}}{{template "bidi" .}}{{with .Pull}}{{if .Description}}<section class="description" aria-label="Description">
 {{if .DescriptionHTML}}<section class="md" dir="auto">{{.DescriptionHTML}}</section>{{else}}<div class="message" dir="auto">{{.Description}}</div>{{end}}
 {{if .Edited}}<p class="muted">Description edited {{.Edited}}</p>
 {{end}}</section>
@@ -306,7 +310,7 @@
 {{end}}{{end}}{{template "patch" .}}{{if .Pull.Changes}}<p><a href="{{.Pull.Changes}}">Open the changed files of all commits one by one</a></p>
 {{end}}</div>
 <section id="comments">
-<h2>Comments on the current version</h2>
+<h2>Comments on {{if .Pull.Version}}this{{else}}the current{{end}} version</h2>
 {{if .Pull.Comments}}<ol class="comments">
 {{range .Pull.Comments}}  <li id="comment-{{.ID}}"><p class="muted">{{.Date}} · <a href="#comment-{{.ID}}"><code>{{.ID}}</code></a>
   {{- if .Parent.Name}} · In reply to {{if .Parent.URL}}<a href="{{.Parent.URL}}"><code>{{.Parent.Name}}</code></a>{{else}}<code>{{.Parent.Name}}</code> on another page{{end}}{{end}}</p>{{if .HTML}}<section class="md" dir="auto">{{.HTML}}</section>{{else}}<div class="message" dir="auto">{{.Text}}</div>{{end}}
@@ -320,13 +324,26 @@
 {{- end}}</li>
 {{end}}</ol>
 {{else}}<p>No comments found.</p>
-{{end}}{{if or .First .Next}}<nav class="bar" aria-label="Pages of comments">{{if .First}}<a href="{{.First}}">Current discussion</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Newer</a>{{end}}</nav>
+{{end}}{{if or .First .Next}}<nav class="bar" aria-label="Pages of comments">{{if .First}}<a href="{{.First}}">{{if .Pull.Version}}First comments{{else}}Current discussion{{end}}</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Newer</a>{{end}}</nav>
 {{end}}{{template "comment-form" .}}{{if .CloseForm}}<details><summary>Close pull request</summary>
 {{template "close-form" .}}</details>
 {{end}}{{if .FormNote}}<p class="muted">{{.FormNote}}</p>
 {{end}}</section>
 </div>
 {{template "foot" .}}{{end}}
+
+{{define "versions"}}{{template "head" .}}
+{{with .Versions}}<div class="bar">
+  <h1>Versions</h1>
+  <a href="{{.Pull}}">Pull request</a>
+</div>
+{{end}}{{template "bidi" .}}{{with .Versions}}{{if .Selected}}<p>You came from version <code>{{.Selected}}</code>.</p>
+{{end}}{{if .Rows}}<ol class="commits" aria-label="Versions, newest first">
+{{range .Rows}}  <li><a href="{{.URL}}"{{if .Selected}} aria-current="true"{{end}}>{{.Date}}</a>{{if .Current}} <span class="tag">Current</span>{{end}}{{if .Selected}} <span class="tag">Selected</span>{{end}} <span class="muted">{{template "branch" .Source}} at <code>{{.SourceCommit}}</code> into {{template "branch" .Target}} at <code>{{.TargetCommit}}</code> · <code>{{.ID}}</code></span></li>
+{{end}}</ol>
+{{else}}<p>No versions found.</p>
+{{end}}{{end}}{{if or .First .Next}}<nav class="bar" aria-label="Pages of versions">{{if .First}}<a href="{{.First}}">Newest</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Older</a>{{end}}</nav>
+{{end}}{{template "foot" .}}{{end}}
 
 {{define "handle"}}  <input type="hidden" name="idempotency_key" value="{{.Key}}">
 {{if .Version}}  <input type="hidden" name="version_id" value="{{.Version}}">
@@ -433,6 +450,9 @@
   <h1>{{if .File}}Changes in {{template "file-name" .File}}{{else}}Changes{{end}}</h1>
   {{- if .File}}
   <a href="{{.URL}}">All changes</a>
+  {{- end}}
+  {{- if .VersionPage}}
+  <a href="{{.VersionPage}}">This version</a>
   {{- end}}
   <a href="{{.Discussion}}">Current discussion</a>
 </div>

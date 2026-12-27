@@ -592,6 +592,42 @@ A client that sees another `current_version_id` than on the page before starts a
 - A server MUST look the pull request of the list up by the repository ID and the pull request ID together, and answer 404 for a pull request of another repository.
 - A server MUST name the current version in `current_version_id` on every page, because its place in the list doesn't identify it.
 
+#### 6.8.2. The version pages
+
+The web UI shows the same list and each version to a signed-in visitor who may read the repository.
+Both pages come with the page of the pull request, which links to the list, and need none of the flags for the forms.
+
+| Path | Shows |
+| --- | --- |
+| `GET /{org}/{repo}/pulls/{id}/versions` | 30 versions in the order of section 6.8.1, with the current one marked |
+| `GET /{org}/{repo}/pulls/{id}/versions/{version}` | The title and state of the pull request, and the recorded commits, the diff and the comments of one version |
+
+The list takes `cursor`, and `version` with the ID of the version to mark as selected.
+The page of a version links to the list with its own ID there, so the visitor sees where they came from.
+The mark stays when the visitor opens the next page.
+The current version in the list links to the page of the pull request, where a visitor who may write finds the forms.
+
+The page of a version takes `commit` and `cursor`, and says whether the version is the current one.
+It doesn't say whether a branch has moved, because the forge compares no branches for it.
+The page shows 30 comments at a time, oldest first, and a reply names its parent as on the page of the pull request.
+A refresh doesn't disturb it, because an earlier version and its comments stay as they are.
+Someone can still comment on an earlier version through section 6.6, and that comment appears here.
+
+The next page of the list is different.
+A new version would be missing from the pages that the visitor has seen, so the forge puts the ID of the current version in the cursor and answers 409 if it has changed.
+
+- A forge MUST look the pull request and the version of these pages up by the repository ID and the IDs in the path together, and answer 404 unless all belong together, because a visitor could otherwise read another repository's versions or comments.
+- A forge MUST NOT show a form that changes the pull request, or the link of section 6.22, on the page of a version, even of the current one, because a refresh can replace that version while the page is open.
+- A forge MUST show only comments on the version in the path there, on every page of them, because a comment says something about the commits of its own version.
+
+| Status of the pages | Meaning |
+| --- | --- |
+| 200 | The page, with a notice in place of a diff that can't be read |
+| 401 | The visitor isn't signed in, or storage refused the session |
+| 404 | Unknown repository, pull request or version, the visitor can't read the repository, the query is malformed, a `cursor`, `commit` or `version` that the page takes is invalid or repeated, or the version doesn't list the `commit` |
+| 409 | The pull request was refreshed since the previous page of the list |
+| 503 | Storage or the database can't answer, or the forge is busy |
+
 ### 6.9. The comment form
 
 A browser has a session cookie and no access token, so it can't use the routes above.
@@ -649,7 +685,7 @@ Every other answer is a page.
 A form in such a page is empty but for the handle and the form token of the current session.
 After a reply it has an empty field for `parent_id`, because the page can't repeat the ID, and the visitor copies it from the page of the pull request.
 Another ID than the first one is a 403 without a form, because `context` doesn't match.
-After a refresh the page of the pull request no longer shows the comments on the earlier version, so the visitor finds the ID only through the list of section 6.6.
+After a refresh the page of the pull request no longer shows the comments on the earlier version, so the visitor finds the ID on the page of that version (section 6.8.2) or through the list of section 6.6.
 The page with the form therefore names the `version_id` of the handle and the path of that list, and warns that another ID loses the form.
 A new sign-in makes the old token stale, so the first submission after it is a 403 that stores nothing, and the second one counts.
 As in section 5, a 401, 403, 404, 429 or 503 can follow the commit, and the page says so.

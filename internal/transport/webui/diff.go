@@ -124,7 +124,7 @@ func readDiffOptions(r *http.Request) diffOptions {
 func viewURL(r *http.Request, key, value string) string {
 	q, next := r.URL.Query(), url.Values{}
 	keep := []string{"commit", cursorParam}
-	if r.PathValue("version") != "" {
+	if strings.HasSuffix(r.Pattern, "/changes") {
 		keep = fileParams
 	}
 	for _, k := range keep {

@@ -74,7 +74,7 @@ Signed-in users can list pull requests, read the changes in the current version 
 - The page links to the Changes page only when it can't show the diff, for example because it is too large or one file isn't UTF-8.
   Other files can still be read one by one there.
 - The Changes page belongs to one recorded version, whose ID is in its URL, so a push or refresh doesn't change what it compares.
-- It lists the changed files with their line counts, and links back to the current discussion.
+- It lists the changed files with their line counts, and links back to the page of its version and to the current discussion.
 - Each text file links to a page with its diff, unless a path is over 4,096 bytes or the link would be over 8 KiB.
   Nothing loads a diff in the background.
 - The Changes page shows a diff itself only when the list is complete and holds a single text file with at most 500 changed lines, and the diff is at most 100 KiB.
@@ -82,6 +82,13 @@ Signed-in users can list pull requests, read the changes in the current version 
   Otherwise the visitor opens each diff from its file.
 - A diff over 1 MiB is never shown.
   The Changes page has the `git diff` command to run in a clone.
+
+- The page of a pull request links to its versions, 30 to a page and newest first, with the current one marked.
+- Each version has a page with its own commits, diff and comments, including replies.
+  It says whether the version is the current one, and links to the pull request.
+  It has no form and no Approve link, so nobody comments on, closes or approves an old version by mistake.
+- The list marks the version that the visitor came from.
+  A refresh between two pages of the list gives a notice, because the new version would be missing.
 
 With `-browser-pull-requests` on, the page of a pull request has a form to comment on its current version, and one to close it while it is open ([how they work](deployment.md#pull-request-forms)).
 Whoever opened it can edit the description there.

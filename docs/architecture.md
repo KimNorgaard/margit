@@ -2115,6 +2115,13 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   `pulls.ReadReview` reads the comparison and one patch within 20 seconds, and then asks for the repository again.
   If the changes can't be read, the page shows the pull request and its comments with a notice in place of the diff.
   A selected commit must be in the comparison's list, which has at most 250, and otherwise the visitor gets a 404 page that links to the pull request.
+- The page of a pull request links to the list of its versions, and each version has a page with its commits, its diff and the comments on it ([Spec 14](spec/14-forge-api.md#682-the-version-pages)).
+    - `pulls.ReadVersions` and `pulls.ReadVersion` make the checks of the API's lists of versions and comments, and ask for the repository again after the last query.
+      `cmd/margit-forge` passes them on without the authors.
+    - The page of a version never has a form or a link to approve, even if the version is the current one, because a refresh can replace it while the page is open.
+      The handler of that page doesn't call the code that makes the forms.
+    - The cursor of the list holds the ID of the current version, and the next page is a 409 if that has changed.
+      The page of a version needs no such check, because its comments stay with it.
 - If the diff can't be shown but the files are known, the page links to the list of changed files in the version, where each one can be read by itself.
   The URL of a changes page holds the version ID, so the page keeps showing that version after a refresh.
   It lists the changed files with their line counts, and says so when files or commits are missing.
