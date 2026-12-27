@@ -74,7 +74,7 @@ func TestReadmeVisitorGone(t *testing.T) {
 	}))
 	defer srv.Close()
 	var logs bytes.Buffer
-	h := webui.New(client.New(srv.URL, nil, srv.Client()), nil, slog.New(slog.NewTextHandler(&logs, nil)))
+	h := webui.New(client.New(srv.URL, nil, srv.Client()), nil, nil, slog.New(slog.NewTextHandler(&logs, nil)))
 	do(t, h, httptest.NewRequestWithContext(ctx, http.MethodGet, "/acme/app", nil))
 	if ctx.Err() == nil || logs.Len() != 0 {
 		t.Errorf("canceled: %v, logs %q", ctx.Err(), logs.String())

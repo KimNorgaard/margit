@@ -32,7 +32,7 @@ func TestUpgradeKeepsClosedPullRequests(t *testing.T) {
 	}), nil)
 
 	const pulls = `
-SELECT string_agg((to_jsonb(p) - 'closer_account_id' - 'closer_subject')::text, ', ' ORDER BY id)
+SELECT string_agg((to_jsonb(p) - '{closer_account_id,closer_subject,description,description_revision,description_edited_at}'::text[])::text, ', ' ORDER BY id)
 FROM margit_collaboration.pull_requests p`
 	before := query[string](t, db, pulls)
 	wantErr(t, "Check before", Check(ctx, db), ErrOutdated)

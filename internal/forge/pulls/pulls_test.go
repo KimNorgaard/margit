@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha512"
 	"database/sql"
 	"errors"
 	"io"
@@ -143,7 +144,7 @@ func TestOpenAndGet(t *testing.T) {
 		t.Errorf("created at %v and %v, want one time", got.CreatedAt, got.Version.CreatedAt)
 	}
 	want := pulls.PullRequest{
-		RepositoryID: r.RepositoryID, ID: got.ID, Opener: r.Opener, Title: r.Title, State: "open", CreatedAt: got.CreatedAt,
+		RepositoryID: r.RepositoryID, ID: got.ID, Opener: r.Opener, Title: r.Title, State: "open", CreatedAt: got.CreatedAt, DescriptionRevision: 1,
 		Version: pulls.Version{
 			ID: got.Version.ID, Author: r.Opener, SourceRef: r.SourceRef, TargetRef: r.TargetRef,
 			SourceOID: r.SourceOID, TargetOID: r.TargetOID, MergeBaseOID: r.MergeBaseOID, CreatedAt: got.Version.CreatedAt,
@@ -255,9 +256,55 @@ FROM margit_collaboration.pull_request_versions`, next)
 	}
 }
 
+// An open from before descriptions has the digest of that build, and its retry
+// after the upgrade finds the pull request with the description it has now.
+func TestOpenReplayAfterUpgrade(t *testing.T) {
+	db, _ := newDatabase(t)
+	r := request()
+	first := mustOpen(t, db, r)
+
+	// Turn the database into one of version 9, with the digest in its literal form.
+	exec(t, db, `
+ALTER TABLE margit_collaboration.pull_requests
+	DROP CONSTRAINT pull_requests_description_check,
+	DROP COLUMN description,
+	DROP COLUMN description_revision,
+	DROP COLUMN description_edited_at`)
+	exec(t, db, `DELETE FROM margit_collaboration.schema_migrations WHERE version = 10`)
+	digest := sha512.Sum384([]byte("open\x00refs/heads/caf\xe9\x00refs/heads/main\x00Add caf\u00e9"))
+	exec(t, db, `UPDATE margit_collaboration.idempotency_keys SET request_digest = $1`, digest[:])
+	if err := collabdb.Check(t.Context(), db); !errors.Is(err, collabdb.ErrOutdated) {
+		t.Fatalf("Check before the upgrade: got %v, want ErrOutdated", err)
+	}
+
+	if err := collabdb.Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustOpen(t, db, r); got != first {
+		t.Errorf("retry after the upgrade: got %+v, want %+v", got, first)
+	}
+	want := mustEdit(t, db, editing(first, "Why"))
+	if want.ID != first.ID || want.Version != first.Version || want.Description != "Why" || want.DescriptionRevision != 2 {
+		t.Fatalf("edit after the upgrade: got %+v", want)
+	}
+	if got := mustOpen(t, db, moved(r)); got != want {
+		t.Errorf("Open after the edit: got %+v, want %+v", got, want)
+	}
+	if got, err := pulls.Replay(t.Context(), db, r); err != nil || got != want {
+		t.Errorf("Replay after the edit: got %+v, %v, want %+v", got, err, want)
+	}
+	wantRows(t, db, 1)
+}
+
 func TestListLargestLimit(t *testing.T) {
 	db, _ := newDatabase(t)
-	want := []pulls.PullRequest{mustOpen(t, db, request())}
+	r := request()
+	r.Description = "Why"
+	edited := mustEdit(t, db, editing(mustOpen(t, db, r), "Because"))
+
+	// A list has the revision and the time of the edit, but not the text.
+	edited.Description = ""
+	want := []pulls.PullRequest{edited}
 	for _, limit := range []int{math.MaxInt - 1, math.MaxInt} {
 		if got, more, err := pulls.List(t.Context(), db, repo, "", limit); err != nil || more || !slices.Equal(got, want) {
 			t.Errorf("limit %d: got %+v, %v, %v, want %+v", limit, got, more, err, want)

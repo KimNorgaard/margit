@@ -43,6 +43,22 @@ func TestOpenDigest(t *testing.T) {
 	if !bytes.Equal(got, want[:]) {
 		t.Errorf("got %x, want %x", got, want)
 	}
+
+	// An open from before descriptions must match the first form.
+	want = sha512.Sum384([]byte("open\x00refs/heads/topic\x00refs/heads/main\x00Add search\x00Why"))
+	got = OpenRequest{Title: "Add search", Description: "Why", SourceRef: "refs/heads/topic", TargetRef: "refs/heads/main"}.digest()
+	if !bytes.Equal(got, want[:]) {
+		t.Errorf("with a description: got %x, want %x", got, want)
+	}
+}
+
+// As in TestOpenDigest.
+func TestEditDigest(t *testing.T) {
+	want := sha512.Sum384([]byte("description\x00pull\x0012\x00Why"))
+	got := EditRequest{RepositoryID: "repository", PullRequestID: "pull", Revision: 12, Description: "Why"}.digest()
+	if !bytes.Equal(got, want[:]) {
+		t.Errorf("got %x, want %x", got, want)
+	}
 }
 
 // As in TestOpenDigest.

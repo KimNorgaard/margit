@@ -7,8 +7,8 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 
 ## State
 
-- Pull requests can be opened, listed, read, refreshed, closed and commented on through the Forge API.
-  The browser shows them, can post comments and replies, and can close them.
+- Pull requests can be opened, listed, read, refreshed, described, closed and commented on through the Forge API.
+  The browser shows them, can post comments and replies, and can close them and edit their descriptions.
 - Nothing protects a branch, and there is no check.
   Storage has routes that register a pull request and its versions and read a registration, for a forge with its client credential.
   They take the person's access token, or their browser session to register.
@@ -24,7 +24,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   Only the routes for registrations, merges, merge cancellations and merge receipts accept it.
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
   In the browser they can do the same.
-- The Forge API refuses to open, refresh, comment, close, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
+- The Forge API refuses to open, refresh, comment, close, edit a description, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
 - Required checks follow ADR [0098].
   Direct pushes to a branch with required checks are refused, and a merge into it looks up their results, but nothing writes a result or a rule with checks.
 
@@ -70,7 +70,7 @@ S9 and P3 wait for it, because the release after N is the first that may turn on
   [#715], [#717], [#718], ADRs [0077], [0081], [0083] and [0088].
     - Evidence: PRs 768, 803, 804, 827 and 828.
       `TestAuthenticateAccount`, `TestCaller`, `TestServeAccountsCredentials`, `TestServeAccountsSuspension` and `TestPushRetry`.
-- [x] **F2. Forge database.** Explicit migrations up to schema version 9 hold profiles, pull requests, versions, comments, reviewer listings and assignments, and idempotency keys.
+- [x] **F2. Forge database.** Explicit migrations up to schema version 10 hold profiles, pull requests with descriptions, versions, comments, reviewer listings and assignments, and idempotency keys.
   [#719], [#720], [#721], ADRs [0078], [0082] and [0084].
     - Evidence: PRs 767, 806, 819, 830, 864, 906, 908 and 921.
       `TestBootstrap`, `TestConcurrentMigrators`, `TestPullRequestConstraints`, `TestReplyConstraints`, `TestListingConstraints`, `TestAssignmentConstraints`, `TestListingKeyConstraints` and `TestAssignmentKeyConstraints` in `internal/forge/collabdb`.

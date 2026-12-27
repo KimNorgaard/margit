@@ -356,6 +356,7 @@ func TestDocumentedGrants(t *testing.T) {
 	pr := mustOpen(t, serve, request())
 	mustComment(t, serve, comment(pr))
 	mustClose(t, serve, closing(mustRefresh(t, serve, refreshing(pr))))
+	mustEdit(t, serve, editing(pr, "Why"))
 	for name, query := range map[string]string{
 		"read the closer":               `SELECT closer_subject FROM margit_collaboration.pull_requests`,
 		"insert a state":                `INSERT INTO margit_collaboration.pull_requests (state) VALUES ('closed')`,
