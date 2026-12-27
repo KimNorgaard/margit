@@ -32,6 +32,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/requestid"
+	"github.com/KimNorgaard/margit/internal/signerkeys"
 	"github.com/KimNorgaard/margit/internal/usecases/decide"
 	"github.com/KimNorgaard/margit/internal/usecases/register"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -156,6 +157,14 @@ type Config struct {
 	// AccountAdmin suspends and reactivates accounts. nil means the server can't,
 	// and both routes answer 501.
 	AccountAdmin accountAdministrator
+	// SignerKeys holds the SSH keys that people sign with. It can be nil if
+	// ActorAccounts finds no account.
+	SignerKeys *signerkeys.Repository
+	// ActorAccounts finds the caller's account for SignerKeys. nil means accounts
+	// are disabled, and the signer key routes answer 501.
+	ActorAccounts actorAccounts
+	// PublicURL is margit's external URL, which a proof for a signer key names.
+	PublicURL string
 	// ReviewerSecrets are the credentials that the active accounts route
 	// accepts from the forge, 32 bytes each. There are two while the secret
 	// rotates, and without any the route refuses every request.
@@ -201,6 +210,10 @@ const (
 	// perItem checks nothing before the handler, which checks Read on every
 	// item it returns.
 	perItem
+
+	// ownKey checks nothing before the handler, which checks the action if the
+	// signer key in the path is the caller's own, and HostAdmin if it isn't.
+	ownKey
 )
 
 type route struct {
@@ -256,6 +269,9 @@ var routes = []route{
 	{"GET /-/api/v1/caller", authz.ReadSelf, host, (*handler).getCaller, signedIn},
 	{"POST /-/api/v1/accounts/suspend", authz.HostAdmin, host, (*handler).suspendAccount, signedIn},
 	{"POST /-/api/v1/accounts/reactivate", authz.HostAdmin, host, (*handler).reactivateAccount, signedIn},
+	{"GET /-/api/v1/signer-keys", authz.WriteSelf, host, (*handler).listSignerKeys, signedIn},
+	{"POST /-/api/v1/signer-keys", authz.WriteSelf, host, (*handler).addSignerKey, signedIn},
+	{"DELETE /-/api/v1/signer-keys/{fingerprint}", authz.WriteSelf, ownKey, (*handler).removeSignerKey, signedIn},
 	{"POST /-/api/v1/orgs", authz.HostAdmin, host, (*handler).createOrg, anyone},
 	{"GET /-/api/v1/orgs/{org}", authz.HostAdmin, host, (*handler).getOrg, anyone},
 	{"POST /-/api/v1/tokens", authz.HostAdmin, host, (*handler).issueToken, anyone},
@@ -271,6 +287,7 @@ var routes = []route{
 	{"POST /-/api/v1/repos/{org}/{repo}/active-accounts", authz.Write, repository, (*handler).getActiveAccounts, signedIn},
 	{"GET /-/api/v1/repos/{org}/{repo}/refs", authz.Read, repository, (*handler).listRefs, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/refs/{ref...}", authz.Read, repository, (*handler).getRef, anyone},
+	{"GET /-/api/v1/repos/{org}/{repo}/tags", authz.Read, repository, (*handler).listTags, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/tree", authz.Read, repository, (*handler).getTree, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/tree/{path...}", authz.Read, repository, (*handler).getTree, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/last-commits", authz.Read, repository, (*handler).getLastCommits, anyone},
@@ -319,6 +336,10 @@ type handler struct {
 	// changes holds one slot for each account change that maxAccountChanges
 	// allows.
 	changes chan struct{}
+
+	// signers holds one slot for each request about signer keys that
+	// maxSignerRequests allows.
+	signers chan struct{}
 }
 
 // New returns the Storage API handler, for paths under /-/api/. It panics if
@@ -339,6 +360,7 @@ func newHandler(c Config) *handler {
 	h := &handler{
 		Config: c, mux: http.NewServeMux(), refusals: authn.NewRefusalLog(c.Log, time.Now),
 		lookups: make(chan struct{}, maxLookups), changes: make(chan struct{}, maxAccountChanges),
+		signers:   make(chan struct{}, maxSignerRequests),
 		registrar: register.Registrar{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git},
 		decider:   decide.Decider{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git},
 	}
@@ -419,7 +441,7 @@ func (h *handler) admit(w http.ResponseWriter, r *http.Request, c *call) bool {
 		h.unauthorized(w, r)
 		return false
 	}
-	return c.route.kind == perItem || h.check(w, r, c.route, c)
+	return c.route.kind == perItem || c.route.kind == ownKey || h.check(w, r, c.route, c)
 }
 
 // validPath reports whether the names in the path, if any, are valid.
@@ -437,7 +459,7 @@ func (h *handler) check(w http.ResponseWriter, r *http.Request, rt route, c *cal
 	var missing bool
 	var lookupErr error
 	switch rt.kind {
-	case host, perItem:
+	case host, perItem, ownKey:
 	case organization:
 		res = authz.Resource{Org: c.org}
 	case repository, repositoryOrAdmin:

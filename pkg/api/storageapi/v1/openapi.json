@@ -3,7 +3,7 @@
   "info": {
     "title": "margit Storage API",
     "version": "v1",
-    "description": "The Storage API serves the caller's identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, approvals, merges, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
+    "description": "The Storage API serves the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, refs, browse, compare, registrations, approvals, merges, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -1015,6 +1015,9 @@
           },
           {
             "$ref": "#/components/parameters/cursor"
+          },
+          {
+            "$ref": "#/components/parameters/signatures"
           }
         ],
         "responses": {
@@ -1079,6 +1082,9 @@
               "type": "string"
             },
             "description": "A 40-character lowercase hex object ID."
+          },
+          {
+            "$ref": "#/components/parameters/signatures"
           }
         ],
         "responses": {
@@ -1155,6 +1161,9 @@
               "type": "boolean"
             },
             "description": "Adds review to the comparison for a signed-in caller. Any value but true is 422."
+          },
+          {
+            "$ref": "#/components/parameters/signatures"
           }
         ],
         "responses": {
@@ -3134,6 +3143,330 @@
           }
         ]
       }
+    },
+    "/-/api/v1/repos/{org}/{repo}/tags": {
+      "get": {
+        "operationId": "listTags",
+        "summary": "List the tags, with who signed them.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "prefix",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Keep only the names that start with it."
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of tags.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagList"
+                }
+              }
+            },
+            "headers": {
+              "Link": {
+                "$ref": "#/components/headers/Link"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/-/api/v1/signer-keys": {
+      "get": {
+        "operationId": "listSignerKeys",
+        "summary": "List the caller's SSH signer keys, removed ones included. Needs a signed-in caller and WriteSelf.",
+        "description": "A signer key shows who signed a commit or a tag. It never gives access.",
+        "responses": {
+          "200": {
+            "description": "The keys, in the order they were first added.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignerKeyList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The credential isn't a person's with a write scope, or the person has no account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          },
+          "503": {
+            "description": "The signer keys are unavailable, because no operator has set them up or this server can't use what is stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "addSignerKey",
+        "summary": "Add an SSH signer key to the caller's account. Needs a signed-in caller and WriteSelf.",
+        "description": "Every signed-in reader of a commit that the key signed can then see the caller's account ID.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddSignerKeyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The caller already has the key, and nothing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignerKey"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The key was added, or added again after it was removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignerKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The credential isn't a person's with a write scope, or the person has no account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The key belongs to another account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "The key, title or proof isn't valid, or the account or the server can hold no more keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          },
+          "503": {
+            "description": "The signer keys are unavailable, or the server could not establish the outcome. Sending the request again is safe.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/signer-keys/{fingerprint}": {
+      "delete": {
+        "operationId": "removeSignerKey",
+        "summary": "Remove an SSH signer key. Needs a signed-in caller, and WriteSelf for the caller's own key or HostAdmin for another one.",
+        "description": "Commits and tags that the key signed no longer show a signer, earlier ones included. Only the owner can add the key again.",
+        "parameters": [
+          {
+            "name": "fingerprint",
+            "in": "path",
+            "required": true,
+            "description": "The SHA-256 digest of the public key, in unpadded base64url.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The removed key. Nothing changed if it was removed before.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignerKey"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The credential has neither WriteSelf nor HostAdmin, the person has no account, or the key is the caller's own and the credential lacks WriteSelf.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The caller has no such key. The answer is the same for a key of another account, unless the caller has HostAdmin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          },
+          "503": {
+            "description": "The signer keys are unavailable, or the server could not establish the outcome. Sending the request again is safe.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -3755,6 +4088,9 @@
           "message": {
             "type": "string",
             "description": "The message, with each run of bytes that aren't UTF-8 replaced by one U+FFFD."
+          },
+          "signature": {
+            "$ref": "#/components/schemas/SignatureResult"
           }
         },
         "required": [
@@ -4474,6 +4810,21 @@
           },
           "signing_key_revoked": {
             "$ref": "#/components/schemas/AuditSigningKeyRevoked"
+          },
+          "signer_key_added": {
+            "$ref": "#/components/schemas/AuditSignerKeyChange"
+          },
+          "signer_key_removed": {
+            "$ref": "#/components/schemas/AuditSignerKeyChange"
+          },
+          "signer_keys_initialized": {
+            "$ref": "#/components/schemas/AuditSignerKeysWrite"
+          },
+          "signer_keys_signed": {
+            "$ref": "#/components/schemas/AuditSignerKeysWrite"
+          },
+          "signer_keys_restored": {
+            "$ref": "#/components/schemas/AuditSignerKeysRestored"
           }
         },
         "required": [
@@ -4997,6 +5348,246 @@
           "message",
           "request_id"
         ]
+      },
+      "Tag": {
+        "type": "object",
+        "description": "A tag, which is a ref under refs/tags/.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The full name, with each run of bytes that aren't UTF-8 replaced by one U+FFFD."
+          },
+          "name_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The exact name. Standard base64."
+          },
+          "oid": {
+            "type": "string",
+            "description": "Object ID in lowercase hex."
+          },
+          "target_oid": {
+            "type": "string",
+            "description": "The object that an annotated tag names directly, in lowercase hex. Missing for a lightweight tag, and for one that margit didn't read."
+          },
+          "tagger": {
+            "$ref": "#/components/schemas/Signature"
+          },
+          "signature": {
+            "$ref": "#/components/schemas/SignatureResult"
+          }
+        },
+        "required": [
+          "name",
+          "name_raw",
+          "oid",
+          "signature"
+        ]
+      },
+      "TagList": {
+        "type": "object",
+        "description": "One page of tags, in name order.",
+        "properties": {
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tag"
+            }
+          }
+        },
+        "required": [
+          "tags"
+        ]
+      },
+      "SignatureResult": {
+        "type": "object",
+        "description": "What margit found out about the SSH signature in a commit or a tag. It says nothing about the names in the object.",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "unknown_key",
+              "invalid",
+              "unsupported",
+              "unavailable",
+              "none"
+            ],
+            "description": "verified: valid, and the key is registered to an account. unknown_key: valid, but the key isn't registered or was removed. invalid: malformed, doesn't match, or the tag names another tag than its ref. unsupported: not an SSH signature, or a form that margit doesn't check. unavailable: margit couldn't check it. none: not signed."
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "SHA256: and the unpadded base64 digest of the key. Only for verified and unknown_key."
+          },
+          "algorithm": {
+            "type": "string",
+            "description": "The SSH type of the key, such as ssh-ed25519. Only for verified and unknown_key."
+          },
+          "account_id": {
+            "type": "string",
+            "description": "The account that registered the key. Only for verified, and only for a caller with a token."
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "SignerKey": {
+        "type": "object",
+        "description": "A public SSH key that a person signs commits and tags with.",
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "description": "SHA256: and the unpadded base64 digest, as ssh-keygen prints it."
+          },
+          "algorithm": {
+            "type": "string",
+            "description": "The type of the key, such as ssh-ed25519."
+          },
+          "title": {
+            "type": "string"
+          },
+          "added_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the key was added, or added again. RFC 3339 in UTC."
+          },
+          "removed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the key was removed. RFC 3339 in UTC, or null."
+          }
+        },
+        "required": [
+          "fingerprint",
+          "algorithm",
+          "title",
+          "added_at",
+          "removed_at"
+        ]
+      },
+      "SignerKeyList": {
+        "type": "object",
+        "description": "The signer keys of one account.",
+        "properties": {
+          "signer_keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SignerKey"
+            }
+          }
+        },
+        "required": [
+          "signer_keys"
+        ]
+      },
+      "AddSignerKeyRequest": {
+        "type": "object",
+        "description": "A signer key to add.",
+        "properties": {
+          "public_key": {
+            "type": "string",
+            "description": "The key as in a .pub file, on one line."
+          },
+          "title": {
+            "type": "string",
+            "description": "What the person calls the key, at most 100 characters without control characters."
+          },
+          "proof": {
+            "type": "string",
+            "description": "An armored SSH signature by the key in the namespace margit-signer-key. It covers the lines margit-signer-key-v1, the URL of the server and the caller's account ID, each with a newline."
+          }
+        },
+        "required": [
+          "public_key",
+          "title",
+          "proof"
+        ]
+      },
+      "AuditSignerKeyChange": {
+        "type": "object",
+        "description": "A proposed write that adds or removes a signer key. It doesn't prove that the write succeeded.",
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "description": "SHA256: and the unpadded base64 digest, as ssh-keygen prints it."
+          },
+          "algorithm": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string",
+            "description": "The owner of the key."
+          },
+          "directory_id": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "fingerprint",
+          "algorithm",
+          "account_id",
+          "directory_id",
+          "generation"
+        ]
+      },
+      "AuditSignerKeysWrite": {
+        "type": "object",
+        "description": "A proposed write of the object with all signer keys. It doesn't prove that the write succeeded.",
+        "properties": {
+          "directory_id": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "directory_id",
+          "generation"
+        ]
+      },
+      "AuditSignerKeysRestored": {
+        "type": "object",
+        "description": "A proposed write that replaces the signer keys by a copy. It doesn't prove that the write succeeded.",
+        "properties": {
+          "directory_id": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 1
+          },
+          "copy_sha256": {
+            "type": "string",
+            "description": "The digest of the copy in lowercase hex."
+          },
+          "removed_fingerprints": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "SHA256: and the unpadded base64 digest, as ssh-keygen prints it."
+            },
+            "description": "The keys that the operator marked as removed since the copy."
+          }
+        },
+        "required": [
+          "directory_id",
+          "generation",
+          "copy_sha256",
+          "removed_fingerprints"
+        ]
       }
     },
     "responses": {
@@ -5191,6 +5782,14 @@
           "type": "string"
         },
         "description": "The path from the root tree. It may hold /, and every other byte that isn't an unreserved URI character is percent-encoded."
+      },
+      "signatures": {
+        "name": "signatures",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "description": "Checks the signature of each commit. Any other value than true is refused, and without the parameter nothing is checked."
       }
     },
     "headers": {

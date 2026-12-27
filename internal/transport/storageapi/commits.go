@@ -32,7 +32,7 @@ func (h *handler) listCommits(w http.ResponseWriter, r *http.Request, c *call) {
 	rev, p := q.Get("ref"), q.Get("path")
 	limit, ok := parseLimit(q)
 	if !ok {
-		h.error(w, r, http.StatusUnprocessableEntity, "limit must be an integer from 1 to 100")
+		h.error(w, r, http.StatusUnprocessableEntity, badLimit)
 		return
 	}
 	start, skip, ok := parseLogCursor(q.Get("cursor"))
@@ -47,9 +47,19 @@ func (h *handler) listCommits(w http.ResponseWriter, r *http.Request, c *call) {
 	if !h.checkBrowse(w, r, rev, "") {
 		return
 	}
+	signed, err := optIn(q, "signatures")
+	if err != nil {
+		h.error(w, r, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
 	if start != "" {
 		rev = start
 	}
+	var s signers
+	if signed {
+		s = h.loadSigners(r, c)
+	}
+	var objects map[string][]byte
 	var list *storageapiv1.CommitList
 	var commit string
 	var cut bool
@@ -62,7 +72,9 @@ func (h *handler) listCommits(w http.ResponseWriter, r *http.Request, c *call) {
 		if p != "" {
 			args = append(args, "--", p)
 		}
-		list, cut, err = g.log(ctx, args...)
+		if list, cut, err = g.log(ctx, args...); err == nil && signed {
+			objects, err = g.commitObjects(ctx, list.Commits[:min(limit, len(list.Commits))])
+		}
 		return err
 	})
 	if !ok {
@@ -78,7 +90,13 @@ func (h *handler) listCommits(w http.ResponseWriter, r *http.Request, c *call) {
 		if p != "" {
 			q.Set("path", p)
 		}
+		if signed {
+			q.Set("signatures", "true")
+		}
 		setNext(w, r, limit, commit+"."+strconv.Itoa(skip+len(list.Commits)), q)
+	}
+	if signed {
+		s.addSignatures(list.Commits, objects)
 	}
 	h.write(w, r, http.StatusOK, list)
 }
@@ -91,6 +109,16 @@ func (h *handler) getCommit(w http.ResponseWriter, r *http.Request, c *call) {
 		h.error(w, r, http.StatusUnprocessableEntity, "not a 40-character object ID")
 		return
 	}
+	signed, err := optIn(r.URL.Query(), "signatures")
+	if err != nil {
+		h.error(w, r, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	var s signers
+	if signed {
+		s = h.loadSigners(r, c)
+	}
+	var objects map[string][]byte
 	var list *storageapiv1.CommitList
 	var cut bool
 	ok := h.browse(w, r, c, func(ctx context.Context, g *git) error {
@@ -102,6 +130,9 @@ func (h *handler) getCommit(w http.ResponseWriter, r *http.Request, c *call) {
 			return notFound("commit not found")
 		}
 		list, cut, err = g.log(ctx, "log", "-z", "--date=raw", logFormat, "--max-count=1", "--end-of-options", commit)
+		if err == nil && signed {
+			objects, err = g.commitObjects(ctx, list.Commits)
+		}
 		return err
 	})
 	if !ok {
@@ -114,6 +145,9 @@ func (h *handler) getCommit(w http.ResponseWriter, r *http.Request, c *call) {
 	if len(list.Commits) != 1 {
 		h.fail(w, r, fmt.Errorf("storageapi: git log of %s printed %d commits", oid, len(list.Commits)))
 		return
+	}
+	if signed {
+		s.addSignatures(list.Commits, objects)
 	}
 	h.write(w, r, http.StatusOK, &list.Commits[0])
 }

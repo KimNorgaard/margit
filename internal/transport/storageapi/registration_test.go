@@ -463,6 +463,11 @@ func TestCompareReviewOptIn(t *testing.T) {
 		}
 		return string(got.body)
 	}
+	var both storageapiv1.Comparison
+	r.do("GET", r.comparePath()+"&review=true&signatures=true", "reader", "").decode(t, http.StatusOK, &both)
+	if both.Review == nil || len(both.Commits) == 0 || both.Commits[0].Signature == nil {
+		t.Errorf("with both options: review %v, commits %+v", both.Review, both.Commits)
+	}
 	if patch(r.comparePath()) != patch(r.comparePath()+"&review=true") {
 		t.Error("review=true changed the patch")
 	}

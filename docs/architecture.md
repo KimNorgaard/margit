@@ -17,7 +17,7 @@ The design of features that are not built yet, such as SSH, OpenFGA, setting a r
 - Signed commits and signed, attributable ref updates.
 - Every UI action is available through an API and the CLI.
 
-Pushes check ref rules, but no release can set one, ReBAC and commit signatures are not built yet, and the UI only browses repositories.
+Pushes check ref rules, but no release can set one, ReBAC is not built yet, commit signatures are checked but never required, and the UI only browses repositories.
 
 ## Non-goals
 
@@ -872,6 +872,28 @@ A cancellation keeps the Bearer challenge in its 401.
 
 [Spec 9](spec/09-auth.md) defines tokens, revocation and OIDC.
 
+### Signer keys
+
+`auth/signer-keys` says which SSH key belongs to which account, so that the Storage API can say who signed a commit or a tag ([ADR 0104](adr/0104-ssh-commit-signatures.md)).
+The web UI doesn't show it yet.
+
+- `internal/sshsig` parses public keys and verifies the signatures that `ssh-keygen -Y sign` writes, for a fixed list of key types.
+- `internal/signerkeys` reads and changes the one signed object that holds every key.
+  A pod refuses an object that is missing, isn't signed by a trusted key, names another account directory or is older than one it has seen.
+- `GET`, `POST` and `DELETE` on `/-/api/v1/signer-keys` let people list, add and remove their own keys, and let a host admin remove anyone's.
+  Each request checks the caller's account against the live directory.
+- Adding a key needs a signature by it over the server's public URL and the account ID, so nobody can register a public key that isn't theirs.
+- A fingerprint belongs to one account for good.
+  A removed key stays in the object, and only its own account can add it again.
+- A retried change never writes over a change that somebody else made to the same key in the meantime.
+- At most 4 of these requests run at once per pod, because each can read 16 MiB.
+- Only `margit-store signer-keys init` creates the object.
+  `sign` signs it again after a key rotation, and `restore` replaces it by a copy from a backup.
+- `signatures=true` on the history, commit and compare routes, and the tags route, check signatures on request.
+  Storage reads the objects with `git cat-file --batch`, at most 8 MiB for each request, and checks them after it has given the read slot back.
+- Results use a copy of the keys that a pod revalidates after 10 seconds.
+  When the keys can't be read, signatures are `unavailable` and the rest of the answer is the same.
+
 ### Signing keys
 
 NSA's December 2026 advisory lists EdDSA and every elliptic curve except P-384 and P-521 as dependencies to inventory and replace.
@@ -1601,7 +1623,9 @@ It calls the Storage API through `pkg/client` and links no server code.
 
 - `margit auth login` stores a token for both API calls and git's credential helper.
 - Tokens go in `hosts.json` in the user's config directory, with mode 0600, or in a Docker credential helper that the user names ([ADR 0041](adr/0041-cli-login-and-git-credentials.md)).
-- `margit org`, `margit repo` and `margit admin` map to the Storage API.
+- `margit org`, `margit repo`, `margit signer-key` and `margit admin` map to the Storage API.
+- `margit signer-key add` runs `ssh-keygen` to prove that the user holds the key, over the URL that it connects to.
+  It reads the `.pub` file and never the private key.
 - `margit admin account suspend` and `reactivate` send their request once, also when an HTTP/2 server refuses the stream.
   A token that is over 4096 bytes or holds a control character is refused before that, so the outcome is known.
   They wait up to 2 minutes for the response headers, because storage can take 30 seconds to find a slot and 30 more for the change.

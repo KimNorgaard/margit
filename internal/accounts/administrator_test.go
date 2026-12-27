@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -89,6 +90,46 @@ func wantConflict(t *testing.T, name string, got accounts.AccountStatus, err err
 	if got != want || !errors.Is(err, accounts.ErrState) || errors.Is(err, accounts.ErrUnknownOutcome) {
 		t.Errorf("%s: got %+v, %v, want %+v and only ErrState", name, got, err, want)
 	}
+}
+
+func TestActorAccount(t *testing.T) {
+	b := adminBuckets(t)
+	r := b.pod(t)
+	check := b.unchanged(t)
+	old := requestBy(principalOf("bob"))
+	old.TokenID = ulid.New(b.status(t, "bob").NotBefore.Add(-time.Second))
+	noToken := requestBy(principalOf("bob"))
+	noToken.TokenID = ""
+	for name, tt := range map[string]struct {
+		actor wal.Actor
+		want  error
+	}{
+		"active":                 {requestBy(principalOf("bob")), nil},
+		"never suspended":        {requestBy(principalOf("zoe")), nil},
+		"suspended":              {requestBy(principalOf("alina")), accounts.ErrActorRefused},
+		"from before the cutoff": {old, accounts.ErrActorRefused},
+		"unbound":                {requestBy(principalOf("nobody")), accounts.ErrUnbound},
+		"service account":        {requestBy(robot), accounts.ErrUnbound},
+		"other issuer":           {requestBy(authn.HumanSubject("https://other.example", "bob")), accounts.ErrActorRefused},
+		"anonymous":              {requestBy(""), accounts.ErrActorRefused},
+		"no token ID":            {noToken, accounts.ErrIntent},
+	} {
+		got, err := r.ActorAccount(t.Context(), tt.actor)
+		if tt.want != nil {
+			checkRefused(t, name, got, err, tt.want)
+			continue
+		}
+		_, sub, _ := strings.Cut(tt.actor.Subject, ":")
+		if want := b.status(t, sub).AccountID; err != nil || got != want {
+			t.Errorf("%s: got %q, %v, want %q", name, got, err, want)
+		}
+	}
+	check("ActorAccount")
+
+	// A pod that knew bob as active sees his suspension at once.
+	must(t)(b.admin(t).Suspend(t.Context(), requestBy(robot), principalOf("bob")))
+	got, err := r.ActorAccount(t.Context(), requestBy(principalOf("bob")))
+	checkRefused(t, "suspended since", got, err, accounts.ErrActorRefused)
 }
 
 func TestAdministrator(t *testing.T) {

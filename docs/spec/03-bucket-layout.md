@@ -1,7 +1,7 @@
 # 3. Bucket layout
 
 - Status: draft
-- Updated: 2026-12-26
+- Updated: 2026-12-27
 
 ## Abstract
 
@@ -51,6 +51,7 @@ All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, 
 | `repos/<id>/review-observations/<ulid>` | `SignedToken` with a `ReviewObservation` | Create-only | Immutable | [Section 7.1](#71-observations-of-review-state) |
 | `auth/accounts` | `SignedAccountDirectory` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Section 4.4](#44-account-directory) |
 | `auth/signing-keys` | `KeySet` protobuf | Create-only, then `If-Match` | Mutable, contended (grows only, never deleted) | [Spec 7, Signatures](07-signatures.md) |
+| `auth/signer-keys` | `SignedSignerKeys` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Section 4.10](#410-signer-keys) |
 | `auth/revocations` | `Revocations` protobuf | Create-only, then `If-Match` | Mutable, contended (grows apart from pruning, never deleted) | [Spec 9, Authentication and authorization](09-auth.md) |
 | `auth/endorsements/<key-id>/<scope>` | `SignedEndorsement` protobuf | Create-only | Immutable (fixed key, see section 4.1) | [Spec 7, Signatures](07-signatures.md) |
 | `events/lease` | `Lease` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Spec 4, Data formats](04-formats.md) |
@@ -65,7 +66,7 @@ All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, 
 
 Implementations MUST NOT use the reserved keys in the table above for unrelated data.
 
-- Additional keys under `auth/` are reserved for per-principal SSH public keys, which are not specified yet.
+- Additional keys under `auth/` are reserved for the SSH public keys that people will log in with, which are not specified yet.
 
 ## 3. Identifiers
 
@@ -152,7 +153,7 @@ On conflict or uncertainty writing the marker, the writer checks that key by GET
 ### 4.2. Contended objects
 
 Contended objects are keys that multiple pods may attempt to create or update at the same time.
-In this specification series, the contended objects are `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/accounts`, `auth/revocations`, `events/lease`, `maintenance/lease`, and `events/cursors/<repo-id>`.
+In this specification series, the contended objects are `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/accounts`, `auth/signer-keys`, `auth/revocations`, `events/lease`, `maintenance/lease`, and `events/cursors/<repo-id>`.
 
 Writers MUST obey four rules for every contended object:
 
@@ -164,10 +165,10 @@ Writers MUST obey four rules for every contended object:
    Deleting `auth/revocations` makes every revoked token valid again, because the next pod start recreates it empty.
    A lease is released by a conditional write that marks it free, so no store needs a conditional delete.
    The one exception is the manifest of an unnamed repository, which garbage collection deletes with the rest of the repository (Section 7).
-1. Write a fresh 16-byte random `writer_token` on every write to `Manifest`, `NameClaim`, `Organization`, `KeySet`, `AccountDirectory`, `Revocations`, `Lease`, and `Cursor` ([Spec 4, Data formats](04-formats.md)).
+1. Write a fresh 16-byte random `writer_token` on every write to `Manifest`, `NameClaim`, `Organization`, `KeySet`, `AccountDirectory`, `SignerKeys`, `Revocations`, `Lease`, and `Cursor` ([Spec 4, Data formats](04-formats.md)).
    On S3, identical object bytes produce identical ETags, so without a fresh `writer_token` a later write that restores earlier content could repeat an old ETag and allow a delayed `If-Match` write to succeed.
 
-In schema version 1, `orgs/<org>/org` and `names/<org>/<repo>` are written once with a create-only write and never updated, while `repos/<id>/manifest`, `auth/signing-keys`, `auth/accounts`, `auth/revocations`, `events/lease`, `maintenance/lease`, and `events/cursors/<repo-id>` are updated with `If-Match`.
+In schema version 1, `orgs/<org>/org` and `names/<org>/<repo>` are written once with a create-only write and never updated, while `repos/<id>/manifest`, `auth/signing-keys`, `auth/accounts`, `auth/signer-keys`, `auth/revocations`, `events/lease`, `maintenance/lease`, and `events/cursors/<repo-id>` are updated with `If-Match`.
 `orgs/<org>/org` and `names/<org>/<repo>` still carry a `writer_token` so future features such as repository rename and transfer can rewrite them with compare-and-swap without losing version uniqueness.
 `auth/signing-keys` grows monotonically, because pods only append missing public keys at startup and never remove keys ([Spec 7, Signatures](07-signatures.md)).
 `auth/revocations` grows too, except that a subject's `before` time can move forward and every write drops token IDs and subject entries whose ULID time or `before` time is more than 367 days before the writer's clock ([Spec 9, Authentication and authorization](09-auth.md)).
@@ -688,6 +689,54 @@ A successful publication does not reopen anything.
 A pod reads its pin only when it starts, so the operator restarts every pod that has accounts on with the new pin ([Spec 9, section 7.8](09-auth.md#78-turning-accounts-on)).
 A pod with the old pin refuses the new directory, and with it every human.
 
+### 4.10. Signer keys
+
+People sign commits and tags with their own SSH keys.
+`auth/signer-keys` says which key belongs to which account, in one signed object for the whole deployment ([ADR 0104](../adr/0104-ssh-commit-signatures.md)).
+Its format is `SignedSignerKeys` ([Spec 4, Data formats](04-formats.md#511-signer-keys)).
+A signer key never gives access to anything.
+
+An operator creates the object once, with a command, and confirms that the deployment never had one.
+A missing object is an error everywhere else.
+If a pod created it on demand, a lost object would come back empty, and then anyone could register a key that its owner had removed.
+
+- A pod MUST NOT create `auth/signer-keys` on its own.
+- A reader MUST treat the object as unavailable if it is missing, is over 8 MiB, fails verification under [Spec 7, section 3.2](07-signatures.md#32-signer-keys), breaks a rule of [Spec 4, section 5.11](04-formats.md#511-signer-keys), or has a lower `generation` than the highest one the process knew before it sent the read.
+  Someone who can write to the bucket could otherwise put an older signed object back.
+  A process that has just started knows no generation, so it can't notice.
+
+A writer changes the object in this order.
+
+1. Read the object, and stop if it is unavailable.
+1. Check the change against what the object holds now.
+   Stop without a write if the object already says what the change wants.
+1. Raise `generation` by one and choose a new `writer_token`.
+1. Write the audit event of the change ([Spec 11, Audit log](11-audit-log.md)), and put its ID in the `event_id` of the key that changes.
+1. Sign the result and write it with `If-Match` on the version from the first step.
+
+If another write won or the reply was lost, the writer starts over with a new event.
+The object it reads then tells whether its own write landed, because the object holds the `writer_token` of that write, or the key names the event of that write.
+If neither is there and the key names an event that the writer didn't see before its first attempt, somebody else has changed the key since.
+
+- A writer MUST NOT change a key again when a later change to that key may have followed its own.
+  A repeated add would otherwise bring back a key that an administrator removed a moment after the first add.
+- A writer that stops without knowing whether its write landed MUST say that the outcome is unknown.
+- A writer MUST NOT leave an account with more than 50 keys that aren't removed, or with more than 200 keys in all, when it adds a key.
+  Keys with `removed_by_admin` don't count toward the 200.
+  A thief with a stolen token can fill the account by adding and removing keys, and an administrator then frees it by removing those keys again.
+- A writer MUST NOT add a key if the payload would then be over 4 MiB.
+  The limit is below what readers accept, because removing a key makes the object grow too, and a removal has to work on a full object.
+
+An operator replaces an object that was lost or that they don't trust by a copy from a backup.
+They stop every storage pod first, because a running one refuses the lower generation of the copy.
+
+- A restore MUST refuse a copy whose SHA-256 digest isn't the one the operator recorded outside the bucket.
+  The signature on the copy isn't enough, because a stolen signing key could have made it.
+- A restore MUST mark every key that the operator names as removed since the copy as removed.
+  The audit log has their fingerprints.
+
+The restore raises the copy's generation by one, signs it with the current keys, and writes it with a create-only write, or with `If-Match` over the object that is there.
+
 ## 5. Discovery
 
 A reader finds every byte of a repository by following a chain of direct `GET` requests from the repository's name to its manifest and then to the exact keys the manifest lists.
@@ -718,7 +767,7 @@ To read a repository addressed as `<org>/<repo>`, a pod follows four steps:
 1. Download any live pack (`repos/<id>/packs/<ulid>.pack`) and pack index (`repos/<id>/packs/<ulid>.idx`) listed in the manifest that the pod's local cache lacks, checking each object's byte size and SHA-384 digest against its `ObjectRef` before using the bytes ([Spec 4, Data formats](04-formats.md), [Spec 8, Git over HTTP](08-git-http.md)).
 1. When reading WAL history, issue a `GET` for each `repos/<id>/wal/<seq>-<ulid>` listed in the manifest's `entries`, check its size and SHA-384 digest against its `ObjectRef`, and verify its signatures and key binding before trusting the decoded `Entry` ([Spec 7, Signatures](07-signatures.md)).
 
-Direct `GET` requests also resolve `orgs/<org>/org` when checking whether an organization exists, `auth/signing-keys` when loading or refreshing public signing keys, `auth/endorsements/<key-id>/<scope>` when verifying a signature by a revoked key, `auth/revocations` when reading token revocations, and `sessions/<id>/record` and `sessions/<id>/ended` when a browser session is used or ended ([Spec 9, Authentication and authorization](09-auth.md)).
+Direct `GET` requests also resolve `orgs/<org>/org` when checking whether an organization exists, `auth/signing-keys` when loading or refreshing public signing keys, `auth/signer-keys` when listing or changing the SSH keys that people sign commits with, `auth/endorsements/<key-id>/<scope>` when verifying a signature by a revoked key, `auth/revocations` when reading token revocations, and `sessions/<id>/record` and `sessions/<id>/ended` when a browser session is used or ended ([Spec 9, Authentication and authorization](09-auth.md)).
 
 Readers MUST NOT use `LIST` to discover packs, pack indexes, WAL entries, or checkpoints.
 Listing a repository prefix fails in two ways.

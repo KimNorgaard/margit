@@ -27,7 +27,7 @@ const accountInitTimeout = 3 * time.Minute
 func accountCmd(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) > 0 {
 		switch args[0] {
-		case "init":
+		case initCommand:
 			return initAccounts(ctx, args[1:], stdout, stderr)
 		case "confirm-init":
 			return confirmAccounts(ctx, args[1:], stderr)

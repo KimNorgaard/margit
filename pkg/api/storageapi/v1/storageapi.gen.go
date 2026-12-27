@@ -88,6 +88,36 @@ func (e RepositoryVisibility) Valid() bool {
 	}
 }
 
+// Defines values for SignatureResultState.
+const (
+	SignatureResultStateInvalid     SignatureResultState = "invalid"
+	SignatureResultStateNone        SignatureResultState = "none"
+	SignatureResultStateUnavailable SignatureResultState = "unavailable"
+	SignatureResultStateUnknownKey  SignatureResultState = "unknown_key"
+	SignatureResultStateUnsupported SignatureResultState = "unsupported"
+	SignatureResultStateVerified    SignatureResultState = "verified"
+)
+
+// Valid indicates whether the value is a known member of the SignatureResultState enum.
+func (e SignatureResultState) Valid() bool {
+	switch e {
+	case SignatureResultStateInvalid:
+		return true
+	case SignatureResultStateNone:
+		return true
+	case SignatureResultStateUnavailable:
+		return true
+	case SignatureResultStateUnknownKey:
+		return true
+	case SignatureResultStateUnsupported:
+		return true
+	case SignatureResultStateVerified:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TreeEntryType.
 const (
 	TreeEntryTypeBlob   TreeEntryType = "blob"
@@ -145,6 +175,18 @@ type ActiveAccounts struct {
 type ActiveAccountsRequest struct {
 	// AccountIds 0 to 100 account IDs, each a ULID and each at most once.
 	AccountIds []string `json:"account_ids"`
+}
+
+// AddSignerKeyRequest A signer key to add.
+type AddSignerKeyRequest struct {
+	// Proof An armored SSH signature by the key in the namespace margit-signer-key. It covers the lines margit-signer-key-v1, the URL of the server and the caller's account ID, each with a newline.
+	Proof string `json:"proof"`
+
+	// PublicKey The key as in a .pub file, on one line.
+	PublicKey string `json:"public_key"`
+
+	// Title What the person calls the key, at most 100 characters without control characters.
+	Title string `json:"title"`
 }
 
 // ApproveRequest The body of a request to approve a version. It holds the comparison that the reviewer saw.
@@ -224,6 +266,21 @@ type AuditEvent struct {
 	// SessionGrant A browser session grant before the session record is created.
 	SessionGrant *AuditSessionGrant `json:"session_grant,omitempty"`
 
+	// SignerKeyAdded A proposed write that adds or removes a signer key. It doesn't prove that the write succeeded.
+	SignerKeyAdded *AuditSignerKeyChange `json:"signer_key_added,omitempty"`
+
+	// SignerKeyRemoved A proposed write that adds or removes a signer key. It doesn't prove that the write succeeded.
+	SignerKeyRemoved *AuditSignerKeyChange `json:"signer_key_removed,omitempty"`
+
+	// SignerKeysInitialized A proposed write of the object with all signer keys. It doesn't prove that the write succeeded.
+	SignerKeysInitialized *AuditSignerKeysWrite `json:"signer_keys_initialized,omitempty"`
+
+	// SignerKeysRestored A proposed write that replaces the signer keys by a copy. It doesn't prove that the write succeeded.
+	SignerKeysRestored *AuditSignerKeysRestored `json:"signer_keys_restored,omitempty"`
+
+	// SignerKeysSigned A proposed write of the object with all signer keys. It doesn't prove that the write succeeded.
+	SignerKeysSigned *AuditSignerKeysWrite `json:"signer_keys_signed,omitempty"`
+
 	// SigningKeyAdded A new signing key.
 	SigningKeyAdded *AuditSigningKeyAdded `json:"signing_key_added,omitempty"`
 
@@ -281,6 +338,35 @@ type AuditSessionGrant struct {
 
 	// Writable Ascending zero-based positions in scopes whose exact target also had write or admin at sign-in. Empty unless the session was created with write.
 	Writable []uint32 `json:"writable"`
+}
+
+// AuditSignerKeyChange A proposed write that adds or removes a signer key. It doesn't prove that the write succeeded.
+type AuditSignerKeyChange struct {
+	// AccountId The owner of the key.
+	AccountId   string `json:"account_id"`
+	Algorithm   string `json:"algorithm"`
+	DirectoryId string `json:"directory_id"`
+
+	// Fingerprint SHA256: and the unpadded base64 digest, as ssh-keygen prints it.
+	Fingerprint string `json:"fingerprint"`
+	Generation  uint64 `json:"generation"`
+}
+
+// AuditSignerKeysRestored A proposed write that replaces the signer keys by a copy. It doesn't prove that the write succeeded.
+type AuditSignerKeysRestored struct {
+	// CopySha256 The digest of the copy in lowercase hex.
+	CopySha256  string `json:"copy_sha256"`
+	DirectoryId string `json:"directory_id"`
+	Generation  uint64 `json:"generation"`
+
+	// RemovedFingerprints The keys that the operator marked as removed since the copy.
+	RemovedFingerprints []string `json:"removed_fingerprints"`
+}
+
+// AuditSignerKeysWrite A proposed write of the object with all signer keys. It doesn't prove that the write succeeded.
+type AuditSignerKeysWrite struct {
+	DirectoryId string `json:"directory_id"`
+	Generation  uint64 `json:"generation"`
 }
 
 // AuditSigningKeyAdded A new signing key.
@@ -344,6 +430,9 @@ type Commit struct {
 
 	// Parents In the order git stores them.
 	Parents []string `json:"parents"`
+
+	// Signature What margit found out about the SSH signature in a commit or a tag. It says nothing about the names in the object.
+	Signature *SignatureResult `json:"signature,omitempty"`
 }
 
 // CommitList One page of history, newest first.
@@ -769,10 +858,75 @@ type Signature struct {
 	TzOffset string `json:"tz_offset"`
 }
 
+// SignatureResult What margit found out about the SSH signature in a commit or a tag. It says nothing about the names in the object.
+type SignatureResult struct {
+	// AccountId The account that registered the key. Only for verified, and only for a caller with a token.
+	AccountId *string `json:"account_id,omitempty"`
+
+	// Algorithm The SSH type of the key, such as ssh-ed25519. Only for verified and unknown_key.
+	Algorithm *string `json:"algorithm,omitempty"`
+
+	// Fingerprint SHA256: and the unpadded base64 digest of the key. Only for verified and unknown_key.
+	Fingerprint *string `json:"fingerprint,omitempty"`
+
+	// State verified: valid, and the key is registered to an account. unknown_key: valid, but the key isn't registered or was removed. invalid: malformed, doesn't match, or the tag names another tag than its ref. unsupported: not an SSH signature, or a form that margit doesn't check. unavailable: margit couldn't check it. none: not signed.
+	State SignatureResultState `json:"state"`
+}
+
+// SignatureResultState verified: valid, and the key is registered to an account. unknown_key: valid, but the key isn't registered or was removed. invalid: malformed, doesn't match, or the tag names another tag than its ref. unsupported: not an SSH signature, or a form that margit doesn't check. unavailable: margit couldn't check it. none: not signed.
+type SignatureResultState string
+
+// SignerKey A public SSH key that a person signs commits and tags with.
+type SignerKey struct {
+	// AddedAt When the key was added, or added again. RFC 3339 in UTC.
+	AddedAt time.Time `json:"added_at"`
+
+	// Algorithm The type of the key, such as ssh-ed25519.
+	Algorithm string `json:"algorithm"`
+
+	// Fingerprint SHA256: and the unpadded base64 digest, as ssh-keygen prints it.
+	Fingerprint string `json:"fingerprint"`
+
+	// RemovedAt When the key was removed. RFC 3339 in UTC, or null.
+	RemovedAt *time.Time `json:"removed_at"`
+	Title     string     `json:"title"`
+}
+
+// SignerKeyList The signer keys of one account.
+type SignerKeyList struct {
+	SignerKeys []SignerKey `json:"signer_keys"`
+}
+
 // SuspendAccountRequest The body of a suspension.
 type SuspendAccountRequest struct {
 	// Subject The exact subject of the human's access tokens, oidc-<issuer key>:<sub>.
 	Subject string `json:"subject"`
+}
+
+// Tag A tag, which is a ref under refs/tags/.
+type Tag struct {
+	// Name The full name, with each run of bytes that aren't UTF-8 replaced by one U+FFFD.
+	Name string `json:"name"`
+
+	// NameRaw The exact name. Standard base64.
+	NameRaw []byte `json:"name_raw"`
+
+	// Oid Object ID in lowercase hex.
+	Oid string `json:"oid"`
+
+	// Signature What margit found out about the SSH signature in a commit or a tag. It says nothing about the names in the object.
+	Signature SignatureResult `json:"signature"`
+
+	// Tagger A commit's author or committer.
+	Tagger *Signature `json:"tagger,omitempty"`
+
+	// TargetOid The object that an annotated tag names directly, in lowercase hex. Missing for a lightweight tag, and for one that margit didn't read.
+	TargetOid *string `json:"target_oid,omitempty"`
+}
+
+// TagList One page of tags, in name order.
+type TagList struct {
+	Tags []Tag `json:"tags"`
 }
 
 // Tree A tree's entries, in git's order.
@@ -986,6 +1140,9 @@ type Repo = string
 // Revision defines model for revision.
 type Revision = string
 
+// Signatures defines model for signatures.
+type Signatures = string
+
 // BadRequest The body of every error response.
 type BadRequest = Error
 
@@ -1068,6 +1225,15 @@ type ListCommitsParams struct {
 
 	// Cursor Opaque. Take it from the Link header, never build it.
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// Signatures Checks the signature of each commit. Any other value than true is refused, and without the parameter nothing is checked.
+	Signatures *Signatures `form:"signatures,omitempty" json:"signatures,omitempty"`
+}
+
+// GetCommitParams defines parameters for GetCommit.
+type GetCommitParams struct {
+	// Signatures Checks the signature of each commit. Any other value than true is refused, and without the parameter nothing is checked.
+	Signatures *Signatures `form:"signatures,omitempty" json:"signatures,omitempty"`
 }
 
 // CompareParams defines parameters for Compare.
@@ -1080,6 +1246,9 @@ type CompareParams struct {
 
 	// Review Adds review to the comparison for a signed-in caller. Any value but true is 422.
 	Review *bool `form:"review,omitempty" json:"review,omitempty"`
+
+	// Signatures Checks the signature of each commit. Any other value than true is refused, and without the parameter nothing is checked.
+	Signatures *Signatures `form:"signatures,omitempty" json:"signatures,omitempty"`
 }
 
 // CompareFileParams defines parameters for CompareFile.
@@ -1148,6 +1317,18 @@ type GetRegistrationParams struct {
 	Marker string `form:"marker" json:"marker"`
 }
 
+// ListTagsParams defines parameters for ListTags.
+type ListTagsParams struct {
+	// Prefix Keep only the names that start with it.
+	Prefix *string `form:"prefix,omitempty" json:"prefix,omitempty"`
+
+	// Limit Items per page.
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor Opaque. Take it from the Link header, never build it.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
 // GetRootTreeParams defines parameters for GetRootTree.
 type GetRootTreeParams struct {
 	// Ref A full ref name or a 40-character lowercase hex object ID. Absent or empty means the default branch.
@@ -1213,6 +1394,9 @@ type WithdrawApprovalJSONRequestBody = WithdrawRequest
 
 // RevokeJSONRequestBody defines body for Revoke for application/json ContentType.
 type RevokeJSONRequestBody = RevokeRequest
+
+// AddSignerKeyJSONRequestBody defines body for AddSignerKey for application/json ContentType.
+type AddSignerKeyJSONRequestBody = AddSignerKeyRequest
 
 // IssueTokenJSONRequestBody defines body for IssueToken for application/json ContentType.
 type IssueTokenJSONRequestBody = IssueTokenRequest

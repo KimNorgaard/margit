@@ -101,6 +101,16 @@ A live directory verifier MUST reject a revoked key even if an endorsement exist
 The endorsement scopes in section 9 do not cover the account directory.
 Checking the canonical form after verification detects encodings that a recovery tool could not reproduce.
 
+### 3.2. Signer keys
+
+The signed message is the ASCII string `margit.v1.SignerKeys`, one zero byte and the exact bytes of `SignedSignerKeys.signer_keys` ([Spec 4, Data formats](04-formats.md#511-signer-keys)).
+These are margit's own signatures over the list of people's SSH keys.
+Section 10 has the signatures that people make with those keys.
+
+- A verifier of signer keys MUST verify both signatures over those bytes before it decodes them.
+- A verifier of signer keys MUST reject a revoked key even if an endorsement exists.
+  The object has one current version, so the operator signs it again instead of endorsing it (section 8).
+
 ## 4. Keys and key IDs
 
 Every public key is represented as a DER-encoded `SubjectPublicKeyInfo` (PKIX) structure.
@@ -263,6 +273,8 @@ Rotation takes two rollouts so every pod trusts the new key IDs before any pod s
    At startup, each pod checks that its new key IDs are in its trusted list and publishes the new public keys to `auth/signing-keys` before signing any entry.
    A pod that adds a key then records it in a `SigningKeyAdded` audit event ([Spec 11, Audit log](11-audit-log.md)).
    Running peers that have not cached the updated key set refresh `auth/signing-keys` via conditional GET the first time they verify an entry signed with the new keys.
+1. If the bucket has `auth/signer-keys`, sign that object again with the new keys, using the operator tool.
+   The tool verifies the object with the trusted list first.
 1. Keep the old key IDs in the configured trusted list for as long as WAL entries signed by those keys remain in the bucket.
    Because no pod holds the old private keys anymore, the old keys remain verify-only while their public keys stay in `auth/signing-keys`.
 
@@ -309,6 +321,8 @@ A key that was revoked after it signed an endorsement therefore needs an endorse
 An operator revokes a compromised key pair in three steps.
 
 1. Rotate the keys as section 8 describes, so no pod signs with the compromised keys.
+   If the holder of the compromised keys could write to the bucket, don't sign `auth/signer-keys` again.
+   Restore it from a copy whose digest you trust ([Spec 3, section 4.10](03-bucket-layout.md#410-signer-keys)).
 1. Run the operator tool against the bucket, with the pods' trusted and revoked lists, the compromised key IDs, and a cut-off time.
    The tool finds every message the pair signed: the WAL entries of every named repository, through the manifest and its checkpoints, the audit events, and the endorsements of earlier revocations.
    It reads each message's store `LastModified` with a LIST before it reads the message, and endorses the messages stored before the cut-off.
@@ -334,7 +348,63 @@ Revocation protects every message written after its endorsements exist.
 A message that the attacker wrote before then, and that the endorsements list, verifies.
 This is the window between the compromise and the revocation, and no rule inside the bucket can close it.
 
-## 10. Not specified yet
+## 10. Commits and tags
+
+People sign commits and tags with their own SSH keys, on their own machines.
+margit checks such a signature when a client asks and never stores the result ([ADR 0104](../adr/0104-ssh-commit-signatures.md)).
+A result therefore changes when somebody registers or removes a key.
+No result makes storage refuse a push.
+
+### 10.1. States
+
+| State | Meaning |
+| --- | --- |
+| `verified` | The signature is valid, and its key is registered to an account. |
+| `unknown_key` | The signature is valid, but its key isn't registered or was removed. |
+| `invalid` | The signature is malformed or doesn't match the object, or a signed tag names another tag than its ref. |
+| `unsupported` | It isn't an SSH signature, or it has a form or an algorithm that margit doesn't check. |
+| `unavailable` | The server couldn't read the registered keys or the whole object. |
+| `none` | The object has no signature. |
+
+`verified` says who holds the key.
+It says nothing about the author, committer and tagger in the object, which anyone can set to any name.
+
+- A server MUST NOT report `verified` on the ground of a name or an email address in the object.
+- A server MUST report `unavailable` for a signed object when it can't read or trust the signer keys.
+
+A suspended account keeps `verified`, because the answer would otherwise show who is suspended.
+
+### 10.2. The signature
+
+The signature is in OpenSSH's SSHSIG format, in the namespace `git`, with the hash `sha256` or `sha512`.
+The accepted key types are those of [Spec 13, Storage API](13-storage-api.md#48-signer-keys), section 4.8.
+An RSA key signs with `rsa-sha2-256` or `rsa-sha2-512`.
+A signature by a hardware key without the touch flag is `invalid`.
+
+- A verifier MUST refuse an envelope with another version than 1, another namespace, a `reserved` field that isn't empty, bytes after the last field, or more than 16 KiB.
+- A verifier MUST accept a composite key's signature only if both halves verify.
+
+### 10.3. What is signed
+
+A verifier works on the exact bytes of the object.
+git shows no error for some objects that somebody changed after they were signed, so margit is stricter than git.
+
+For a commit, the signature is the value of the `gpgsig` header, and the signed text is the object without that header.
+
+- A commit with more than one `gpgsig` header MUST be `invalid`.
+- A commit with another header whose name starts with `gpgsig` MUST be `unsupported`.
+  git leaves every such header out of the signed text, so anyone can add one to a signed commit.
+  If the commit also has more than one `gpgsig` header, it is `invalid`.
+
+For an annotated tag, the signature starts at the last line that begins an SSH, OpenPGP or X.509 signature, and the signed text is everything before it.
+A lightweight tag is `none`, even if the commit that it names is signed.
+
+- A tag object with a header whose name starts with `gpgsig` MUST be `unsupported`.
+- A signed tag MUST be `invalid` unless the name in the object is the name of the ref after `refs/tags/`.
+  git accepts a signed `v1` under the name `v2`.
+- An object with anything after the end line of its signature MUST be `invalid`.
+
+## 11. Not specified yet
 
 - Signatures on attestations are not specified yet.
   They will use the same hybrid algorithm pair with their own domain prefix.

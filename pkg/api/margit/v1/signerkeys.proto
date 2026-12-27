@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package margit.v1;
+
+import "google/protobuf/timestamp.proto";
+import "margit/v1/wal.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// SignedSignerKeys is the object at auth/signer-keys, rewritten by CAS and
+// never deleted. See docs/adr/0104-ssh-commit-signatures.md.
+message SignedSignerKeys {
+  // An encoded SignerKeys. Signatures cover these exact bytes.
+  bytes signer_keys = 1;
+  // One ML-DSA-87 signature and one ECDSA-P384-SHA384 signature.
+  repeated Signature signatures = 2;
+}
+
+// SignerKeys holds the SSH keys that people sign commits and tags with. They
+// never give access.
+message SignerKeys {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // 16 random bytes, new on every write, so versions never repeat.
+  bytes writer_token = 2;
+  // The directory_id of the account directory that the account IDs are from.
+  string directory_id = 3;
+  // 1 at initialization, and one higher on every write.
+  uint64 generation = 4;
+  // At most one per fingerprint. A removed key stays, so that nobody else can
+  // register it.
+  repeated SignerKey keys = 5;
+}
+
+// SignerKey is the public SSH key of one account.
+message SignerKey {
+  // The 32 bytes of the SHA-256 digest of the public key in the SSH wire
+  // format.
+  bytes fingerprint = 1;
+  // The type of the key, such as ssh-ed25519.
+  string algorithm = 2;
+  string account_id = 3;
+  // What the owner calls the key.
+  string title = 4;
+  // When the key was added, or added again.
+  google.protobuf.Timestamp added_at = 5;
+  // Set while the key is removed.
+  google.protobuf.Timestamp removed_at = 6;
+  // The audit event of the last change.
+  string event_id = 7;
+  // Set while the key is removed and somebody other than its owner removed it.
+  // It then doesn't count toward the owner's limit.
+  bool removed_by_admin = 8;
+}

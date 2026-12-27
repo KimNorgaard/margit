@@ -17,6 +17,9 @@ func TestCheck(t *testing.T) {
 	alice := func(scopes ...string) authn.Principal {
 		return authn.Principal{Subject: "alice", Scopes: scopes}
 	}
+	human := func(scopes ...string) authn.Principal {
+		return authn.Principal{Subject: authn.HumanSubject("https://idp.example.com", "alice"), Scopes: scopes}
+	}
 	for _, tc := range []struct {
 		name string
 		p    authn.Principal
@@ -52,8 +55,8 @@ func TestCheck(t *testing.T) {
 		{"uppercase", alice("ACME/app:write"), authz.Read, private, false},
 		{"empty scope", alice(""), authz.Read, private, false},
 		{"zero action", alice("acme/app:write"), 0, public, false},
-		{"unknown action", alice("acme/app:admin", "host:admin"), authz.ReadSelf + 1, private, false},
-		{"unknown action on host", alice("acme/app:admin", "host:admin"), authz.ReadSelf + 1, host, false},
+		{"unknown action", alice("acme/app:admin", "host:admin"), authz.WriteSelf + 1, private, false},
+		{"unknown action on host", alice("acme/app:admin", "host:admin"), authz.WriteSelf + 1, host, false},
 		{"no scopes reads self", alice(), authz.ReadSelf, host, true},
 		{"anonymous reads self", anonymous, authz.ReadSelf, host, false},
 		{"anonymous with scopes reads self", authn.Principal{Scopes: []string{"host:admin"}}, authz.ReadSelf, host, false},
@@ -61,6 +64,15 @@ func TestCheck(t *testing.T) {
 		{"self on private repository", alice("acme/*:admin", "host:admin"), authz.ReadSelf, private, false},
 		{"self on public repository", alice("acme/*:admin", "host:admin"), authz.ReadSelf, public, false},
 		{"self on public host", alice(), authz.ReadSelf, authz.Resource{Public: true}, false},
+		{"read scope writes self", human("acme/app:read"), authz.WriteSelf, host, false},
+		{"write scope writes self", human("acme/app:read", "acme/app:write"), authz.WriteSelf, host, true},
+		{"admin scope writes self", human("acme/*:admin"), authz.WriteSelf, host, true},
+		{"host admin writes self", human("host:admin"), authz.WriteSelf, host, false},
+		{"invalid scope writes self", human("acme:write"), authz.WriteSelf, host, false},
+		{"no scopes writes self", human(), authz.WriteSelf, host, false},
+		{"service account writes self", authn.Principal{Subject: "serviceaccount:ci", Scopes: []string{"acme/app:write"}}, authz.WriteSelf, host, false},
+		{"anonymous writes self", authn.Principal{Scopes: []string{"acme/app:write"}}, authz.WriteSelf, host, false},
+		{"write self on repository", human("acme/app:write"), authz.WriteSelf, private, false},
 		{"no scopes administers host", alice(), authz.HostAdmin, host, false},
 		{"admin scope reads", alice("acme/app:admin"), authz.Read, private, true},
 		{"admin scope writes", alice("acme/app:admin"), authz.Write, private, true},

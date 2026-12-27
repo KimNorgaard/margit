@@ -93,9 +93,12 @@ Like `SignedEntry`, it keeps the encoded event as raw bytes and puts the signatu
 | 21 | `session_grant` | `SessionGrant` | `oneof body` case for the grant of a browser session. |
 | 22 | `session_end_requested` | `SessionEndRequested` | `oneof body` case for a verified request to end a browser session. |
 | 23 | `account_directory_intent` | `AccountDirectoryIntent` | Proposed change to the account directory. |
+| 24 | `signer_key_added` | `SignerKeyAdded` | Proposed addition of a person's SSH signer key. |
+| 25 | `signer_key_removed` | `SignerKeyRemoved` | Proposed removal of a person's SSH signer key. |
+| 26 | `signer_keys_initialized` | `SignerKeysInitialized` | Proposed first write of `auth/signer-keys`. |
+| 27 | `signer_keys_signed` | `SignerKeysSigned` | Proposed new signature on `auth/signer-keys`. |
+| 28 | `signer_keys_restored` | `SignerKeysRestored` | Proposed replacement of `auth/signer-keys` by a copy. |
 | 29 | `review_grant` | `ReviewGrant` | `oneof body` case for a sign-in to confirm one approval or merge. |
-
-Fields 24 to 28 are left for the signer key events of [ADR 0104](../adr/0104-ssh-commit-signatures.md), which are not specified yet.
 
 `id` is inside the signed bytes for the same reason `Entry` carries `repo_id` and `seq`.
 Without it, anyone with bucket write access could copy a validly signed event to a second key and make one action appear twice.
@@ -198,6 +201,33 @@ Concurrent logout requests can repeat this event.
 A request that finds the session absent, ended or long expired writes none.
 Neither event proves that its object write completed.
 
+Five bodies record writes of `auth/signer-keys` ([Spec 3, Bucket layout](03-bucket-layout.md#410-signer-keys)).
+Each records a proposed write, so the event alone doesn't prove that the write took effect.
+The change took effect if the key in the object names the event, or if a later version of the object followed from it.
+
+`SignerKeyAdded` and `SignerKeyRemoved` have the same fields.
+The actor of the event is whoever asked, who isn't the owner when an administrator removes a key.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `fingerprint` | `bytes` | The 32-byte SHA-256 digest of the public key. |
+| 2 | `algorithm` | `string` | The SSH key type. |
+| 3 | `account_id` | `string` | The account that owns the key. |
+| 4 | `directory_id` | `string` | The ID of the account directory. |
+| 5 | `generation` | `uint64` | The proposed generation. |
+
+`SignerKeysInitialized` has only `directory_id` as field 1, because the first generation is always 1.
+`SignerKeysSigned` has `directory_id` as field 1 and the proposed `generation` as field 2.
+
+`SignerKeysRestored` names the copy, so the keys that came back can be compared with it later.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `directory_id` | `string` | The ID of the account directory. |
+| 2 | `generation` | `uint64` | The proposed generation. |
+| 3 | `copy_sha256` | `bytes` | The SHA-256 digest of the copy. |
+| 4 | `removed_fingerprints` | `repeated bytes` | The keys that the operator named as removed since the copy. |
+
 `ReviewGrant` records that storage authorized a sign-in to confirm one approval or one merge in the browser ([ADR 0109](../adr/0109-review-grant-event.md)).
 The person gets a cookie that can confirm only that action, and the event lets an operator find the cookie's ID and revoke it.
 The sign-in and its cookie are not specified yet, and nothing writes this event yet.
@@ -273,6 +303,8 @@ Key publication is the exception, because its event is signed with the key it re
 | Revoking a token ID or a subject through the Storage API | `TokenRevoked` | The caller | Before `auth/revocations` changes. |
 | Binding a subject to a new account with the operator tool | `AccountDirectoryIntent` | `operator` | Before the conditional write of `auth/accounts`. A retry after a lost race writes another event. |
 | Binding a subject to a new account at sign-in, in `automatic` mode ([Spec 9, Authentication and authorization](09-auth.md), section 7.8) | `AccountDirectoryIntent` | The login's subject, with `request_id` | Before the conditional write of `auth/accounts`, and before the token or session is created. A retry after a lost race writes another event. |
+| Adding or removing a signer key through the Storage API | `SignerKeyAdded` or `SignerKeyRemoved` | The caller | Before each conditional write of `auth/signer-keys`. A retry after a lost race writes another event. |
+| Creating, signing or restoring `auth/signer-keys` with the operator tool | `SignerKeysInitialized`, `SignerKeysSigned` or `SignerKeysRestored` | `operator` | Before the conditional write of `auth/signer-keys`. |
 | Creating an organization | `OrganizationCreated` | The caller | After a GET finds no organization, and before the create-only PUT ([Spec 6, Names and repository creation](06-names.md)). |
 | A pod adding its public key to `auth/signing-keys` | `SigningKeyAdded`, one per added key | `pod:<hostname>` | After the key set holds the key, and before the pod opens its listener. |
 | Revoking signing keys with the operator tool | `SigningKeyRevoked` | `operator` | Before the first endorsement is written. A rerun after a failure writes a second event. |
