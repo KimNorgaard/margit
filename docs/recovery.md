@@ -23,6 +23,7 @@ The examples use the buckets `margit` and `margit-backup`, the organization `acm
 | A name claim is damaged | [Repair the claim](#repair-a-name-claim) |
 | The bucket is lost | [Restore the bucket](#restore-a-bucket) |
 | The account directory must move to a new epoch or to version 2 | [Recover the account directory](#recover-the-account-directory), which needs an intact live directory |
+| A pull request stays `merging` and the forge logs `code manifest_too_large` | Nothing to restore. [Make room in the manifest](#finish-a-merge-at-the-manifest-cap). |
 | `auth/signer-keys` is lost, damaged, or may have been written with a stolen signing key | [Restore the signer keys](#restore-the-signer-keys) |
 
 ## Prepare
@@ -1153,6 +1154,143 @@ After a restore, or a failover to a standby that lacks commits:
 
 If the history has a gap, or you can't tell whether it has one, keep assignment off.
 
+## Finish a merge at the manifest cap
+
+Storage refuses a merge and its cancellation if either would grow the repository's manifest past 2 MiB ([ADR 0107](adr/0107-merge-manifest-cap.md)).
+The pull request then stays `merging`, and nobody can close, refresh or merge it until storage has room for one receipt.
+No release can enable review, and no route of the forge reserves a merge yet, so this can't happen in production yet.
+
+With [`-recover-merges`](deployment.md#recover-merges), each forge pod logs a JSON line like this one for every refused try:
+
+```json
+{"time":"2026-12-27T09:00:00Z","level":"WARN","msg":"recover merge","retry_in":7500000000,"error":"pulls: storage answered with status 409 and code manifest_too_large"}
+```
+
+Search for `msg` and `error` with these values.
+`retry_in` is in nanoseconds.
+
+The line names no repository and no merge, so with several pending merges it can be about any of them.
+Judge a merge only by its own row and manifest, as the steps below do.
+A merge that stays pending for another reason logs another error or none, and these steps don't help it.
+After a restore, for example, the code is `merge_refused`.
+
+This state has no time limit, also when maintenance is healthy.
+Compaction makes room only once 256 entries are old enough to fold, or at 16 packs if some can merge.
+Below both, the manifest stays full until someone deletes branches or tags.
+
+- Don't change `merge_operations` or `pull_requests` by hand, because a merge that was sent earlier can still commit once there is room.
+- Don't restore or edit the manifest, and don't change the marker, the forge client ID or its repositories.
+  Storage then refuses the cancellation for good, or until the client is back.
+- Keep `-recover-merges` on.
+  A restart of the forge is safe but frees nothing.
+
+Before each cancellation, the forge asks storage for the receipt.
+It ends the merge in its database only when it has a valid receipt with the whole binding that it recorded, so the state in the database confirms the receipt.
+
+1. Find the merges that are still pending 10 minutes after their deadline, when the forge has normally tried several times:
+
+   ```sh
+   psql "service=forge" -X -c "SELECT org, repo, repository_id, operation_id, pull_request_id, deadline
+     FROM margit_collaboration.merge_operations WHERE state = 'pending' AND deadline < now() - interval '10 minutes'"
+   ```
+
+1. Read the size of the repository's manifest, with the `repository_id` of one row:
+
+   ```sh
+   aws s3api head-object --bucket margit --key "repos/<repository_id>/manifest" --query ContentLength
+   ```
+
+   The cap is 2,097,152 bytes.
+   If the size is more than about 150 bytes below it, the manifest has room for a receipt.
+   Delete nothing then, and go to [the check of the outcome](#check-the-outcome-in-the-forge).
+
+1. Check whether compaction can make the room, because it deletes no ref.
+   This needs a token with `host:admin`:
+
+   ```sh
+   margit admin usage acme/widgets
+   ```
+
+    - With 256 `pending entries` or more, or 16 `packs` or more, compaction is due, except that packs count only if some can merge.
+      Wait a few minutes, and read the size again.
+    - If the numbers don't go down, look for the messages `compacted`, `compact` and `take maintenance lease` in the logs of the storage pods, and fix what they report.
+      A failed compaction is tried again after 5 minutes, and later after up to 1 hour.
+    - Below both numbers, waiting doesn't help unless others still push, and no command starts a compaction.
+
+1. If compaction can't make room, have the owners of the repository [delete unused branches or tags](#delete-refs-to-make-room).
+1. [Check the outcome in the forge](#check-the-outcome-in-the-forge).
+
+### Delete refs to make room
+
+A deletion can't be undone from storage alone, so someone with `Write` who knows the repository does it by hand.
+If no ref can safely be deleted, stop here.
+The pull request then stays `merging` until compaction or a later deletion makes room, and margit has no other way to end the merge.
+
+1. In a clone, print the URLs that git reads from and pushes to:
+
+   ```sh
+   git remote get-url --all origin
+   git remote get-url --push --all origin
+   ```
+
+   Continue only if each command prints one line, and both lines are the URL of this repository in margit.
+   A clone can push to another repository than the one it reads, such as a fork, and the deletion would then hit that one.
+
+1. List the branches and tags with their OIDs:
+
+   ```sh
+   git ls-remote --refs --heads --tags origin
+   ```
+
+1. Choose the refs, and have their owners approve each one together with its OID in the list.
+
+    - Leave out the default branch, the branches of open pull requests and every ref that a [ref policy](adr/0093-ref-policy.md) protects.
+    - Leave out names with characters other than ASCII letters, digits, `/`, `.`, `_` and `-`, because a shell can turn them into the name of another ref.
+    - A ref takes its full name and about 48 bytes.
+      One push must free at least the size of the manifest minus 2,097,152, plus 300 bytes for the entries of the deletion and the receipt.
+    - Free more if the owners agree, because other writes can take the room first.
+
+1. Fetch each approved ref to a local ref outside `refs/heads` and `refs/tags`, such as `refs/deleted/<name>`, and compare its OID with the approved one.
+   Keep the clone, so that someone can push the ref back.
+1. Read the size again, and check that the merge is still pending.
+   If so, delete all approved refs in one `git push --atomic` to `origin`, with `--force-with-lease=<ref>:<oid>` for each, where `<ref>` is the full name and `<oid>` the full approved OID.
+   Several pushes can fail where one succeeds, because each adds an entry.
+
+If a ref has moved since the approval, git refuses the whole push with `stale info`.
+Then ask its owners again, and don't replace the OID on your own.
+A deletion without the OIDs also deletes commits that were pushed after the approval.
+
+### Check the outcome in the forge
+
+The forge tries again within about 2 minutes, and later if many merges are pending.
+Enter the `repository_id` and `operation_id` of the row:
+
+```sh
+psql "service=forge" -X -v repository="<repository_id>" -v operation="<operation_id>" <<'SQL'
+SELECT m.state AS merge, p.state AS pull_request
+FROM margit_collaboration.merge_operations m
+JOIN margit_collaboration.pull_requests p ON p.repository_id = m.repository_id AND p.id = m.pull_request_id
+WHERE m.repository_id = :'repository' AND m.operation_id = :'operation';
+SQL
+```
+
+| `merge` | `pull_request` | Meaning |
+|---|---|---|
+| `committed` | `merged` | The merge won, and the target branch moved. |
+| `cancelled` | `open` | The cancellation won, and this merge can never move the branch. The pull request can change again after this. |
+| `pending` | `merging` | The forge has recorded no receipt. This proves nothing about the merge, because it or its cancellation can still commit, or storage can already have the receipt. |
+
+If the merge is still `pending`, read the size of the manifest again.
+
+- If there is room, wait longer, and look for other errors in the forge's log.
+  Delete nothing more, also if the forge still logs `manifest_too_large`, because that line can be about another merge.
+- If there is no room, other writes or this merge's own receipt took it.
+  The forge can have lost storage's reply or failed to record the receipt, and then another deletion doesn't help.
+  Wait for the next try, and fix any `list pending merges` or `recover merge` error in the forge's log other than `manifest_too_large`.
+  Only if the merge is then still `pending` and the forge still logs `manifest_too_large`, go back to the check of compaction, and get approval for any further ref.
+
+After a cancellation the pull request can be merged again, but the new merge needs room for its own receipt too.
+
 ## What is tested
 
 `TestRecovery` in `cmd/margit-store` runs the manifest, claim and bucket restores against real pods.
@@ -1181,6 +1319,11 @@ It shows that they are refused with a new CSRF key and take effect with the old 
 `TestServeReviewers` in `cmd/margit-forge` runs the forge with only the documented grants, turns the API off, deletes the listings and idempotency keys, and starts the forge with a new CSRF key.
 `TestServeListing` and `TestServeAssignment` there send browser forms from before a restore, with the old CSRF key and with a new one.
 The steps in [Restore with the pull request API](#restore-with-the-pull-request-api) were not rehearsed as a whole.
+`TestMergeRecoveryAtManifestCap` in `cmd/margit-store` fills a manifest, has storage refuse a merge and its cancellation, and restarts the forge's recovery.
+It then frees 300 bytes with one push, and expects one matching receipt from the cancellation, and in a second run from a late merge.
+It also compares the forge's JSON log line with the one in [Finish a merge at the manifest cap](#finish-a-merge-at-the-manifest-cap), and reads the outcome with that section's query.
+`TestManifestCapGuideRemote` there runs that section's check of the remote on clones that push to another repository.
+The other commands of that section were not run as a whole.
 
 That drill used schema version 1.
 A later one with schema version 9 on PostgreSQL 17.12, again on one test server, covered the dump, the restore, the ledger, the inserts into every table, the grants and the deletion of the listings.

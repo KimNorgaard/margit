@@ -1577,6 +1577,7 @@ Refreshing adds a version, with these rules:
   The answer to the cancellation can be the receipt of the merge, and `SettleMerge` takes the result from its outcome.
 - After every other answer the operation stays pending, also if the cancellation was refused or its reply was lost.
   Storage refuses every cancellation after a restore, so an operation without a receipt then stays pending until an operator reconciles it.
+  At the manifest cap it stays pending until an operator [makes room](recovery.md#finish-a-merge-at-the-manifest-cap).
 - `pkg/client` compares every value of the binding before it returns a receipt, and `SettleMerge` compares them again with the row that it locked.
 - It holds no transaction while it waits for storage.
   Several pods can recover one operation, because storage records one outcome and the second settlement finds the first one's.
