@@ -84,11 +84,18 @@ type MergeOperation struct {
 // can be lost. Retrying with the same key is safe. If the schema doesn't match
 // this build, it returns the errors of collabdb.Check.
 func ReserveMerge(ctx context.Context, db *sql.DB, r MergeRequest) (MergeOperation, error) {
+	op, _, err := r.reserve(ctx, db)
+	return op, err
+}
+
+// reserve is ReserveMerge. fresh reports whether this call made the reservation, and
+// no other call for the operation ever gets it. Only then may the caller send the
+// merge to storage.
+func (r MergeRequest) reserve(ctx context.Context, db *sql.DB) (op MergeOperation, fresh bool, err error) {
 	if err := checkKey(r.IdempotencyKey); err != nil {
-		return MergeOperation{}, err
+		return MergeOperation{}, false, err
 	}
-	var op MergeOperation
-	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
+	err = collabdb.Write(ctx, db, func(tx *sql.Tx) error {
 		v := r.Version
 
 		// A canceled merge opens the pull request at the same version again. Without
@@ -127,12 +134,13 @@ func ReserveMerge(ctx context.Context, db *sql.DB, r MergeRequest) (MergeOperati
 		if err == nil && op.Binding.OperationId != b.GetOperationId() {
 			return errors.New("pulls: the idempotency key names another merge operation")
 		}
+		fresh = err == nil
 		return err
 	})
 	if err != nil {
-		return MergeOperation{}, err
+		return MergeOperation{}, false, err
 	}
-	return op, nil
+	return op, fresh, nil
 }
 
 // binding returns the binding of a new operation. The caller has locked the pull

@@ -101,7 +101,7 @@ The restored database can lack the key of a request that already took effect, so
 It could then repeat a comment, close a pull request that was open again, or assign a reviewer who was removed.
 Storage can't refuse it either, because these changes are only in the forge's database.
 
-Every POST of sections 6.1, 6.6 to 6.8, 6.14 and 6.18 and the DELETE of section 6.14 therefore carry an intent value, which stops working when the operator replaces the forge's CSRF key, as a restore requires ([ADR 0099](../adr/0099-forge-writes-after-restore.md)).
+Every POST of sections 6.1, 6.6 to 6.8, 6.14, 6.18 and 6.23 and the DELETE of section 6.14 therefore carry an intent value, which stops working when the operator replaces the forge's CSRF key, as a restore requires ([ADR 0099](../adr/0099-forge-writes-after-restore.md)).
 The client gets it from `GET /-/forge/v1/repos/{org}/{repo}/write-intent`, which answers 200 and `{"intent":"<value>"}`, and sends it in the header `Margit-Write-Intent`.
 
 The value is HMAC-SHA-384 under the CSRF key, as 64 characters of unpadded base64url.
@@ -112,7 +112,7 @@ The routes of section 6.11 and the forms of the web UI have values of their own 
 
 - A server MUST make the checks of section 4 for a write before it returns or checks an intent value, because the value proves nothing about the caller.
 - A server MUST NOT change anything when it answers the GET.
-- A server MUST refuse with 400 a POST of section 6.1, 6.6, 6.7, 6.8, 6.14 or 6.18 and a DELETE of section 6.14 that doesn't have exactly one well-formed intent value.
+- A server MUST refuse with 400 a POST of section 6.1, 6.6, 6.7, 6.8, 6.14, 6.18 or 6.23 and a DELETE of section 6.14 that doesn't have exactly one well-formed intent value.
 - A server MUST compare the intent value in constant time before it looks the key up or compares branches, and answer a wrong one with 409 and the message `intent value is stale`, even if the key is recorded, because the record can come from a restored backup.
 - A server MUST NOT let the intent value decide whether a request is a retry, because a client that lost a reply could then never learn the outcome with a new value.
 
@@ -321,14 +321,14 @@ A cancelled merge makes the pull request `open` again, and another merge of the 
 A client that reads the pull request again learns its state at that moment, and not what became of one merge.
 Two reads can both say `merging` for different merges, and `merged` can come from a later merge than the one the client asked about.
 The outcome of one merge is in the result that the forge records for that operation.
-How a client reads that result is not specified yet.
+A client learns it by sending the same merge request again with the same key (section 6.23).
 
-A close, a refresh and a change of the reviewers need the state `open`.
+A merge, a close, a refresh and a change of the reviewers need the state `open`.
 In the API, the refusal of each says whether the pull request is closed or merged or has a pending merge.
 Only an open pull request can have the approval link (section 6.22).
 Comments and edits of the description work in every state.
 A merge moves the target branch, so a merged pull request is normally `outdated` (section 6.2), and that says nothing about whether the merge worked.
-No route starts a merge yet (section 9), so today every pull request is `open` or `closed`.
+margit doesn't serve the route that starts a merge yet (section 6.23), so today every pull request is `open` or `closed`.
 
 The web UI shows the state on the list and on the page of a pull request as Open, Merging, Merged or Closed.
 The page marks an outdated version in every state, also after a merge, but only an open pull request can be refreshed.
@@ -491,7 +491,7 @@ The response is the pull request as in section 6.3, with `state` set to `closed`
 A pull request that is already closed is 409 for every request but a retry of the one that closed it.
 So is one that is merged or has a pending merge, because a merge and a close can't both take effect.
 If the merge is cancelled, the pull request is open again, and the same request with the same key can succeed.
-No route starts a merge yet (section 9).
+margit doesn't serve the route that starts a merge yet (section 6.23).
 The 409 has a different `message` for a used key, a closed pull request, a pending merge, a merged pull request and an old version.
 
 The server records who closed the pull request, as an account ID and the subject of the login.
@@ -1134,19 +1134,71 @@ Storage makes every decision itself, and can refuse a version that the forge lin
 - A forge MUST NOT choose the target of its own requests from the origin of the link, because they go to the configured storage origin and only the visitor's browser has a reason to open the page.
   The operator can configure the same origin for both, and ordinary requests then reach it.
 
+### 6.23. Merging
+
+A merge moves the target branch to the source commit of the current version.
+The forge asks for it, and storage decides whether it happens ([Spec 13, Storage API](13-storage-api.md), section 4.7).
+margit doesn't serve this route yet and answers it like an unknown path.
+A merge whose answer is lost needs every forge pod to look for its receipt, and margit does that only if the operator turns it on.
+
+`POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/merge` needs an account and write access.
+The body has one required field, `version_id`, the ID of the version that the client takes for the current one, with the rules of section 6.7.
+The request has an `Idempotency-Key` (section 5) and an intent value (section 5.1).
+
+The server first reserves the merge, which makes the pull request `merging`.
+While it is, nobody can close it, refresh it or merge it under another key.
+Then the server sends the merge to storage with the caller's token and its own forge credential, and records the outcome in the receipt.
+A receipt of the merge makes the pull request `merged`, which is final.
+A receipt of a cancellation makes it `open` again.
+
+The reply of storage can be lost, and a pod can stop before or after it sends.
+Nothing records which of them happened, so a retry doesn't send the merge.
+It reads what became of the reservation, and this is the same for every login of the account.
+In the background the forge asks storage for the receipt, and cancels the merge if there is none 15 minutes after the reservation ([ADR 0092](../adr/0092-browser-merge.md#recovery)).
+After a restore storage refuses to cancel, so a merge without a receipt stays pending until an operator settles it.
+
+| Outcome | Answer | The same request again |
+| --- | --- | --- |
+| The merge is committed | 200 and the pull request of section 6.3, with `state` set to `merged` and without `outdated` | Gets the same answer |
+| Storage refused the merge or gave no receipt, or the forge couldn't record the outcome | 503 | Gets 503 until the merge has ended, and then 200 or 409 |
+| The merge was cancelled | 409 | Gets 409. Only a new key starts another merge |
+| The pull request is closed or merged, or has another current version | 409 | Gets 409 |
+| Another merge of the pull request is pending | 409 | Is handled as new if that merge is cancelled |
+| Storage doesn't confirm the registration of the version, as after a restore | 409 | Is handled as new |
+| The version was published without registration, or the values of the merge are too large for storage | 422 | Gets 422 |
+
+The last four rows reserve nothing and leave the key free.
+A pending merge isn't a success, so after a 503 a client keeps the request and the key and sends the same request again ([ADR 0099](../adr/0099-forge-writes-after-restore.md#outstanding-requests)).
+A 409 with the message `intent value is stale` (section 5.1) says nothing about the merge.
+Every other 409 means that the forge found no pending merge for the request, so a client that still wants to merge asks the person again and uses a new key.
+
+A refusal by storage is a 503 because it proves only that the refused request committed nothing.
+If a proxy delivered the merge twice, the other delivery can still commit ([ADR 0107](../adr/0107-merge-manifest-cap.md#refusal-and-retries)).
+A 401, 403 or 429 from storage on the merge itself is a 503 too, because it can follow the commit.
+
+- A server MUST ask storage for the registration again before it reserves a merge, with the marker that it recorded, and MUST NOT reserve anything unless every value matches the recorded one, because after a restore storage would refuse both the merge and its cancellation.
+  A retry whose key has a reservation skips this.
+- A server MUST check that the pull request is open, that the version is the current one and that it is registered in the same atomic step that reserves the merge and records the key and the whole binding, because a close or a refresh could otherwise win too.
+- A server MUST send a merge only in the request that reserved it, only after the reservation is committed, and at most once, because a retry could otherwise commit a merge that storage had refused.
+  A proxy can still deliver that one request twice.
+- A server MUST NOT answer 200 before it has durably recorded the outcome `committed` for the stored binding, from a receipt that matches the whole binding.
+  It doesn't have to keep the `seq` and `entry_key` of the receipt, and margit doesn't.
+- A server MUST keep the pull request reserved and answer 503 after a refusal, a timeout and an answer that isn't a receipt, because only a receipt ends a merge ([Spec 13, Storage API](13-storage-api.md), section 4.7).
+- A server MUST resolve the repository again (section 4) before it sends a pull request, a 409 or a 422 of this section, except for a used key, because each one tells the caller about the pull request.
+
 ## 7. Failures
 
 | Status | Meaning |
 | --- | --- |
-| 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST or DELETE doesn't have one `Idempotency-Key`, a POST of section 6.1, 6.6, 6.7, 6.8, 6.14 or 6.18 or a DELETE of section 6.14 doesn't have one well-formed intent value, a POST or DELETE of section 6.11 doesn't have one well-formed consent value, or the query string of a list, of a search or of a request for one file is malformed |
+| 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST or DELETE doesn't have one `Idempotency-Key`, a POST of section 6.1, 6.6, 6.7, 6.8, 6.14, 6.18 or 6.23 or a DELETE of section 6.14 doesn't have one well-formed intent value, a POST or DELETE of section 6.11 doesn't have one well-formed consent value, or the query string of a list, of a search or of a request for one file is malformed |
 | 401 | No Bearer token, or storage refused it. The response has `WWW-Authenticate: Bearer realm="margit"` |
 | 403 | Storage denied the caller, or the caller of a POST or of a route in section 5.1, 6.11, 6.12, 6.13 or 6.14 is not a person with an account, or didn't open the pull request whose description to edit |
 | 404 | Unknown path, repository, pull request, version or parent comment, or nobody with the handle to remove is assigned |
-| 409 | The key was used for another request, or the pull request to close or refresh is closed or merged, or has a pending merge or another current version, or the registration of section 5.2 was refused or belongs to another login, or the pull request whose reviewers to change is closed or merged or has a pending merge, or the description to edit has another revision, or the intent value or the consent value is stale |
+| 409 | The key was used for another request, or the pull request to close or refresh is closed or merged, or has a pending merge or another current version, or the registration of section 5.2 was refused or belongs to another login, or the pull request whose reviewers to change is closed or merged or has a pending merge, or a merge of section 6.23 was cancelled or not reserved, or the description to edit has another revision, or the intent value or the consent value is stale |
 | 413, 415 | The body is too large or has the wrong content type |
-| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12, 6.13 or 6.18, the person can't be assigned, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
+| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12, 6.13, 6.18 or 6.23, the person can't be assigned, the version to merge isn't registered, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
 | 429 | Storage is busy |
-| 503 | Storage or the database can't answer, or the forge is busy |
+| 503 | Storage or the database can't answer, the forge is busy, or the merge that the request asked for is pending |
 
 A 429 and a 503 have `Retry-After: 10`.
 A caller route or an active accounts route that answers 404 is a storage pod of an older version, and a refused reviewer secret is a wrong setting.
@@ -1172,7 +1224,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
 - Comments on a line, changing or removing a comment, and naming its author are not specified yet.
-- Merging, and approving through this API, are not specified yet.
+- Approving through this API is not specified yet.
 
 ## References
 
@@ -1187,8 +1239,10 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - [ADR 0086](../adr/0086-approval-attestations.md).
 - [ADR 0090](../adr/0090-browser-review-actions.md).
 - [ADR 0091](../adr/0091-browser-approval.md).
+- [ADR 0092](../adr/0092-browser-merge.md).
 - [ADR 0095](../adr/0095-browser-reviewer-assignment.md).
 - [ADR 0097](../adr/0097-reviewer-consent-after-restore.md).
 - [ADR 0099](../adr/0099-forge-writes-after-restore.md).
 - [ADR 0102](../adr/0102-registration-manifest-cap.md).
 - [ADR 0105](../adr/0105-pull-request-description.md).
+- [ADR 0107](../adr/0107-merge-manifest-cap.md).
