@@ -2357,6 +2357,149 @@
       }
     },
     "/-/api/v1/repos/{org}/{repo}/review/merges": {
+      "get": {
+        "operationId": "listMerges",
+        "summary": "List the receipts of the forge's own merges and cancellations, by operation ID. Needs only the forge's client credential.",
+        "description": "The route compares no review marker, so it also works after a restore, and each receipt has the marker that its operation committed under. A receipt that appears between two pages can be missing from the list. The request must have no Authorization header. The route needs no body, and refuses one that has any field.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "repository_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the repository that the forge means. It must be that of the repository in the path."
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of receipts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeReceiptList"
+                }
+              }
+            },
+            "headers": {
+              "Link": {
+                "$ref": "#/components/headers/Link"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "The request has an Authorization header, or its Margit-Forge-Client header is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Margit-Forge-Client realm=\"margit\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The repository doesn't exist, or the client may not act on it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The path has an invalid name, or the server doesn't know the route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The repository has another ID, or review was never enabled in it. Neither says anything about a merge.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "repository_id isn't given exactly once as a ULID, or limit or cursor is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "Reading the review index took too long.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "forgeClient": []
+          }
+        ]
+      },
       "post": {
         "operationId": "mergePullRequest",
         "summary": "Merge a registered version by fast-forward. Needs Write, a human caller with an account, and the forge's client credential.",
@@ -2465,6 +2608,146 @@
         "security": [
           {
             "bearerAuth": [],
+            "forgeClient": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/review/merges/{operation_id}": {
+      "get": {
+        "operationId": "getMerge",
+        "summary": "Get the receipt of one of the forge's own merges or cancellations. Needs only the forge's client credential.",
+        "description": "The route compares no review marker, so it also works after a restore, and each receipt has the marker that its operation committed under. The forge compares every value of the binding with those it sent. The request must have no Authorization header. The route needs no body, and refuses one that has any field.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "operation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the merge, which the forge chose."
+          },
+          {
+            "name": "repository_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the repository that the forge means. It must be that of the repository in the path."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What was recorded for the operation ID. The outcome can be cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "The request has an Authorization header, or its Margit-Forge-Client header is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Margit-Forge-Client realm=\"margit\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The repository doesn't exist, or the client may not act on it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The path has an invalid name, or the server doesn't know the route. With the code receipt_not_found, this client has no receipt under the operation ID, which doesn't prove that the merge failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The repository has another ID, or review was never enabled in it. Neither says anything about a merge.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "The operation ID isn't a ULID, or repository_id isn't given exactly once as a ULID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "Reading the review index took too long.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
             "forgeClient": []
           }
         ]
@@ -3019,6 +3302,21 @@
           "outcome",
           "seq",
           "entry_key"
+        ]
+      },
+      "MergeReceiptList": {
+        "type": "object",
+        "description": "One page of the merge receipts of one forge client, by operation ID.",
+        "properties": {
+          "receipts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MergeReceipt"
+            }
+          }
+        },
+        "required": [
+          "receipts"
         ]
       },
       "SuspendAccountRequest": {

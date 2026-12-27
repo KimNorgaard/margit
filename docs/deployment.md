@@ -2661,12 +2661,12 @@ Follow the [restore steps in ADR 0087](adr/0087-review-storage.md#restore), whic
 
 `-forge-clients-file` names a JSON file with the forges that may send review requests, and the repositories each may act on ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
 The flag is optional.
-Only the routes for registrations, merges and merge cancellations take the credential, and `margit-forge` can't send it yet, so no deployment needs the file today.
+Only the routes for registrations, merges, merge cancellations and merge receipts take the credential, and `margit-forge` can't send it yet, so no deployment needs the file today.
 The routes for registrations and merges check the caller's access token or browser session and their access to the repository first, and answer 401 or 403 without the code below if either fails.
 After that they answer 403 with the code `invalid_forge_client` to a request without a valid credential for the repository, which on a pod without the file is every request.
-The route that cancels a merge takes only this credential.
-It answers 401 to a request without a valid one or with an `Authorization` header, and 403 if the client may not act on the repository.
-A proxy that adds an `Authorization` header therefore breaks it.
+The routes that cancel a merge and read merge receipts take only this credential.
+They answer 401 to a request without a valid one or with an `Authorization` header, and 403 if the client may not act on the repository ([ADR 0101](adr/0101-forge-cancellation-actor.md), [ADR 0108](adr/0108-merge-receipt-credentials.md)).
+A proxy that adds an `Authorization` header therefore breaks them.
 
 | Flag | Default | Meaning |
 |---|---|---|

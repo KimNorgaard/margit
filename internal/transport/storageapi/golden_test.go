@@ -147,6 +147,9 @@ func TestGolden(t *testing.T) {
 		check(s.name+"_version", http.StatusOK, s.send(settling, merged.binding(i)))
 	}
 	check("error_merge_refused", http.StatusConflict, doMerge.send(settling, merged.binding(2)))
+	check("get_merge", http.StatusOK, getWithForge(settling, merged.receiptsPath(operation(1)), "", mergeCredential))
+	check("list_merges", http.StatusOK, getWithForge(settling, merged.receiptsPath(""), "", mergeCredential))
+	check("error_receipt_not_found", http.StatusNotFound, getWithForge(settling, merged.receiptsPath(operation(2)), "", mergeCredential))
 
 	admin := &administrator{status: suspendedAlice}
 	accountEnv := newAdminEnv(t, admin)

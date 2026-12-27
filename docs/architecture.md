@@ -359,6 +359,7 @@ Users have no personal namespaces, and only a host admin creates organizations.
 ## Authentication
 
 Every request resolves to a principal before any authorization runs, and a request without credentials resolves to the anonymous one.
+The exceptions are the Storage API routes that cancel a merge and read merge receipts, which authenticate only the forge ([ADR 0101](adr/0101-forge-cancellation-actor.md), [ADR 0108](adr/0108-merge-receipt-credentials.md)).
 A principal carries a subject, groups and token scopes.
 No subject starts with `forge:`, which is reserved for the actor of a merge cancellation ([ADR 0101](adr/0101-forge-cancellation-actor.md)).
 Token and session code refuses to issue or accept one.
@@ -549,8 +550,8 @@ Its log names the kind of failure without the text of the store's error.
 `internal/authn/forgeclient` verifies the credential that a forge will send with review requests ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
 
 - `serve` reads the clients from `-forge-clients-file`, with digests of their secrets and the IDs of the repositories each may act on.
-  The registration, merge and cancellation routes require the credential.
-  Without the file it refuses every request that passed the caller's own checks.
+  The registration, merge, cancellation and merge receipt routes require the credential.
+  Without the file they refuse every request, those for registrations and merges only after the caller's own checks.
 - A pod refuses to start if a client's secret is also a session secret, a reviewer secret or the OIDC client secret.
 - The credential has its own header and is never an access token.
 
@@ -688,14 +689,21 @@ Only `internal/usecases/decide` calls it.
   It looks for a receipt before it refuses a merge for admission, the policy, approvals or checks, and calls again after a conflict.
 
 `(*wal.ReviewReads).MergeReceipt` and `(*wal.ReviewReads).MergeReceipts` get and list the receipts of one forge client, also those of cancellations ([Spec 5](spec/05-wal.md#38-reading-merge-receipts), [ADR 0087](adr/0087-review-storage.md#operations)).
-Nothing calls either of them yet.
+The Storage API has a route for each, `getMerge` and `listMerges` in `internal/transport/storageapi/receipts.go` ([Spec 13](spec/13-storage-api.md#471-reading-receipts)).
 
 - They read the index of the manifest they get, which comes from the guard, and write nothing.
 - They compare no marker and accept an index with a gap, so they also work after a restore.
   A repository without a review index gives `ErrReviewUnavailable`, because that isn't the same as having no receipt.
 - A list returns at most 100 receipts in the order of their operation IDs, and continues behind the last ID of the page before.
   `reviewindex.ForgeOperations` reads only the path to the first of them and the leaves up to the end of the page.
-- Their caller checks the forge credential and the repository ID, and the forge compares the binding and its marker with its own operation.
+- `admitForge` checks the forge credential as for a cancellation and then reads the manifest, all before the body, the query and the IDs ([ADR 0108](adr/0108-merge-receipt-credentials.md)).
+  A 401 has a challenge of its own, `Margit-Forge-Client realm="margit"`, because the routes refuse every Bearer token.
+- The client ID for the lookup comes from the credential, so two clients can use the same operation ID and each gets its own receipt.
+- The routes then compare the repository ID and read the index.
+  The manifest and the index have 30 seconds each.
+  Running out of time is 500 for the manifest, like any other failure to read it, and 503 for the index.
+  A missing receipt is 404 with the code `receipt_not_found`, a repository without a review index is 409, and an index that can't be read is 500.
+- The forge compares the binding and its marker with its own operation.
 
 `internal/usecases/decide` approves a version and withdraws an approval for an authenticated person ([Spec 5](spec/05-wal.md#351-who-may-decide)).
 It has two routes, below `/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}` ([Spec 13](spec/13-storage-api.md#46-approvals-and-withdrawals)).
@@ -727,8 +735,9 @@ The code that decides works as follows.
 
 `internal/usecases/decide` also merges a version and cancels a merge ([Spec 5](spec/05-wal.md#371-who-may-merge)).
 The Storage API has a route for each, `merge` and `cancelMerge` in `internal/transport/storageapi/merge.go`.
-The route for a cancellation is the only one whose entry in the route table takes no principal.
+The routes for a cancellation and for merge receipts are the only ones whose entries in the route table take no principal.
 `admitForge` checks the forge credential there instead, and refuses any `Authorization` header.
+A cancellation keeps the Bearer challenge in its 401.
 
 - `Merger.Merge` needs a person with `Write` and a forge client that may act on the repository.
   `Decider.CancelMerge` needs only the forge client, and its errors hold no client ID and no value of the binding.
@@ -962,7 +971,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
 | API | Covers |
 |---|---|
 | Smart HTTP | Clone, fetch, push |
-| Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, approvals and withdrawals, merges and their cancellations, WAL read, audit log, tokens, verify, usage |
+| Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, approvals and withdrawals, merges, their cancellations and receipts, WAL read, audit log, tokens, verify, usage |
 | Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions, checking their write access and finding active accounts for them, for the forge only and off by default |
 
 All run on the same listener.

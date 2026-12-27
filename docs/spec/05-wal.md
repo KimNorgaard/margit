@@ -531,7 +531,8 @@ A receipt that appears between two pages is therefore missing from the list if i
 A forge that waits for one operation asks for it by its ID.
 
 The merge and cancellation routes return these receipts ([Spec 13, Storage API](13-storage-api.md), section 4.7).
-Dedicated get and list routes are not specified yet.
+Two more routes get and list them, and section 4.7.1 there has their answers, also for a repository without `review`.
+They take only the forge credential, so the forge can use them without a signed-in person ([ADR 0108](../adr/0108-merge-receipt-credentials.md)).
 
 ## 4. Time bounds
 
@@ -935,3 +936,4 @@ This specification depends on BCP 14 for requirement keywords, builds on the com
 - [ADR 0102](../adr/0102-registration-manifest-cap.md).
 - [ADR 0106](../adr/0106-approval-manifest-cap.md).
 - [ADR 0107](../adr/0107-merge-manifest-cap.md).
+- [ADR 0108](../adr/0108-merge-receipt-credentials.md).
