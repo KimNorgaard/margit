@@ -104,7 +104,7 @@ With the same flag on, the page of a pull request links a writer to its reviewer
   It never repeats the handle, and with another one the form is refused and lost.
 
 [ADR 0090](adr/0090-browser-review-actions.md) is the accepted design for the browser forms.
-The forms to open and refresh a pull request are built, but `margit-forge` doesn't turn them on yet.
+The forms to open and refresh a pull request also need `-forge-credential-file` ([how they work](deployment.md#forms-to-open-and-refresh)).
 
 - The list of pull requests has an Open a pull request control that opens the form in place, without JavaScript.
   The branches are full names, and the fields start with `refs/heads/`.

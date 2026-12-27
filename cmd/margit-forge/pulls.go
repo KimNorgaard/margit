@@ -31,8 +31,8 @@ type pullConfig struct {
 
 func addPullFlags(flags *flag.FlagSet, c *pullConfig) {
 	flags.StringVar(&c.reviewerSecretFile, "reviewer-secret-file", "", "`file` with the store's reviewer secret, which turns on the pull request API and needs -database-dsn-file")
-	flags.StringVar(&c.forgeCredentialFile, "forge-credential-file", "", "`file` with <client ID>:<secret> of this forge from the store's -forge-clients-file, which registers pull requests in storage and needs -reviewer-secret-file")
-	flags.BoolVar(&c.forms, "browser-pull-requests", false, "let signed-in users comment on and close pull requests, list themselves as reviewers, and find, assign and remove reviewers in the web UI; needs sign-in, -reviewer-secret-file and storage pods with the session write access and active accounts routes")
+	flags.StringVar(&c.forgeCredentialFile, "forge-credential-file", "", "`file` with <client ID>:<secret> of this forge from the store's -forge-clients-file, which registers pull requests in storage, also from the forms of -browser-pull-requests, and needs -reviewer-secret-file")
+	flags.BoolVar(&c.forms, "browser-pull-requests", false, "let signed-in users comment on and close pull requests, list themselves as reviewers, and find, assign and remove reviewers in the web UI, and with -forge-credential-file also open and refresh pull requests; needs sign-in, -reviewer-secret-file and storage pods with the session routes for each of these")
 }
 
 // check returns what is wrong with the flags, or "".
@@ -169,8 +169,10 @@ func showPulls(auth *webui.Auth, db *sql.DB) {
 // allowForms turns on the web UI's forms to comment on, close and describe a pull request,
 // to list oneself as a reviewer or withdraw, and to assign and remove the
 // reviewers of a pull request on their page, which write to db. reviewerSecret is
-// for client.Sessions.ActiveAccounts.
-func allowForms(auth *webui.Auth, db *sql.DB, reviewerSecret string) {
+// for client.Sessions.ActiveAccounts. The forms to open and refresh a pull request
+// need forgeCredential too, because they never do so without registration, and stay
+// off if it is "".
+func allowForms(auth *webui.Auth, db *sql.DB, reviewerSecret, forgeCredential string) {
 	auth.AddComment = func(ctx context.Context, c *client.Client, p webui.CommentPost) error {
 		return pulls.PostComment(ctx, db, c, pulls.CommentPost(p))
 	}
@@ -195,6 +197,32 @@ func allowForms(auth *webui.Auth, db *sql.DB, reviewerSecret string) {
 	auth.RemoveReviewer = func(ctx context.Context, c *client.Client, p webui.AssignmentPost) error {
 		return reviewers.PostRemoval(ctx, db, c, reviewers.AssignmentPost(p))
 	}
+	if forgeCredential == "" {
+		return
+	}
+	auth.OpenPull = func(ctx context.Context, c *client.Client, p webui.OpenPost) (string, error) {
+		id, err := pulls.PostOpen(ctx, db, c, forgeCredential, pulls.OpenPost(p))
+		return id, formError(err)
+	}
+	auth.RefreshPull = func(ctx context.Context, c *client.Client, p webui.RefreshPost) error {
+		return formError(pulls.PostRefresh(ctx, db, c, forgeCredential, pulls.RefreshPost(p)))
+	}
+}
+
+// formError adds the web UI's error for a refusal that its page has to explain. The
+// status stays that of err.
+func formError(err error) error {
+	for _, e := range []struct{ from, to error }{
+		{pulls.ErrNotPending, webui.ErrNotPending},
+		{pulls.ErrOtherLogin, webui.ErrOtherLogin},
+		{pulls.ErrUnregistrable, webui.ErrUnregistrable},
+		{pulls.ErrUnchanged, webui.ErrUnchanged},
+	} {
+		if errors.Is(err, e.from) {
+			return fmt.Errorf("%w: %w", e.to, err)
+		}
+	}
+	return err
 }
 
 func pullRequest(pr pulls.PullRequest) webui.PullRequest {

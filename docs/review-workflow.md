@@ -465,7 +465,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestPostRegisters`, `TestPostRegisterUnknown`, `TestPostRegisterUnknownThenRefused`, `TestPostRegisterRefused`, `TestPostRegisterRefusedAfterUnknown`, `TestPostRegisterOtherLogin`, `TestPostRegisterLosesAccess`, `TestPostUnregistrable`, `TestPostWithoutCredential`, `TestPostRefreshUnchanged`, `TestPostRefreshUnchangedRace` and `TestPostRefreshSuperseded` cover both on PostgreSQL, against a fake of storage's routes.
     - Built so far: `internal/transport/webui` has both forms, their routes and their error pages, which exist only when `Auth.OpenPull` and `Auth.RefreshPull` are set.
       `TestOpen`, `TestOpenRetryMistyped`, `TestRefresh`, `TestRefreshRetryText`, `TestRefreshUnchanged`, `TestRefreshConflict`, `TestOpenOtherAccount`, `TestRegisterBusy`, `TestRegisterRetry`, `TestRegisterRetryStaleToken`, `TestRegisterOtherLogin`, `TestRegisterRefused`, `TestRegisterDeadline`, `TestRegisterOriginAndPath`, `TestRegisterFormsHidden`, `TestOpenFieldsRefused`, `TestRefreshBesideOtherParts` and `TestRegisterOff` cover them against a fake of `internal/forge/pulls`.
-    - Left: the wiring in `margit-forge`, only with `-browser-pull-requests` and `-forge-credential-file`, and the tests of ADR 0090 that run the forms against PostgreSQL and storage's routes.
+    - Built so far: `margit-forge` turns the forms on only with both `-browser-pull-requests` and `-forge-credential-file`, and [deployment.md](deployment.md#forms-to-open-and-refresh) has the rollout, the time limits and the retries.
+      `TestFormError` and `TestServeRegistrationFormsWithoutDatabase` cover the flags and the errors without a database.
+      `TestServeRegistrationForms` opens and refreshes through the pages on PostgreSQL, against a fake of storage's routes.
+    - Left: the tests of ADR 0090 that run the forms on PostgreSQL against storage's own routes, with lost replies and retries on another pod, after a new sign-in and after a rotation of the CSRF key, and the approval of a browser-opened pull request.
 - [ ] **B4. Approval page.** Storage serves `/-/review/approve` and `/-/review/confirm`, and the forge links to them.
   [#39], [#53], ADR [0091].
     - Needs S13 and B1.
