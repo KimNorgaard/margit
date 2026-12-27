@@ -376,6 +376,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 - [ ] **B1. Registration in the Forge API.** Open and refresh commit a pending registration, register in storage and then publish.
   [#50], [#51], ADRs [0076], [0090] and [0102](adr/0102-registration-manifest-cap.md).
     - Needs S12.
+    - Merged so far: PRs 1019, 1020, 1057, 1060, 1062, 1064, 1067, 1069, 1071 and 1072.
     - Built so far: `pkg/client` calls the three registration routes.
       `TestRegistrationRequests`, `TestRegistrationNotSent`, `TestRegistrationLongestToken`, `TestTokenSourceErrorRedacted`, `TestTokenNotSent`, `TestRegistrationRefsCopied`, `TestRegistrationLongValues`, `TestRegistrationUnlistedCode`, `TestRegisterOutcomes`, `TestRegistrationExactMatch`, `TestGetRegistrationErrors`, `TestRegistrationLostReply`, `TestRegistrationTimeout`, `TestRegistrationMalformedLocation`, `TestRegisterNoHTTP2Replay`, `FuzzRegistrationError` and `FuzzMatchRegistration` in `pkg/client`.
       `TestClientRegistrationReplacedAnswer` and `TestClientRegistrationRefused` in `internal/transport/storageapi` run it against the real routes, and `TestClientRegistrationForms` there compares its checks with those of storage.
@@ -393,6 +394,8 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - Two pods send the same registration, and the first is refused after the second registered.
           The test runs once with the second send's result recorded before the refusal, and once with it recorded after the refusal.
           In both orders the registration stays pending or published, and a retry returns it with one entry in the WAL.
+        - Two pods send the same registration, and compaction makes the room in a full manifest that lets the second register.
+          The first send, which read the full manifest, is still refused, in both of the orders above.
         - The first send is refused while the second is held before its CAS.
           A lookup finds nothing and the registration stays pending.
           After the release a retry finds the registration, or, if the manifest was filled first, the second refusal ends the attempt.
@@ -446,7 +449,8 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       On `pull_request_registrations`, `INSERT` covers only `repository_id`, `pull_request_id`, `version_id`, `author_account_id`, `author_subject`, `source_ref`, `target_ref`, `source_oid`, `target_oid`, `merge_base_oid`, `expected_version_id` and `marker`, and `UPDATE` only `state` and `unresolved_sends`.
       With `UPDATE` on the whole table, the role could change `expected_version_id` of a pending refresh, and publication would replace a version that the request never named.
       Publication never changes a key, so the role needs no `UPDATE` on `idempotency_keys`.
-    - Left: the parts above that aren't on `main` yet, with their PostgreSQL tests passing in CI.
+    - Left: the test in which compaction makes the room.
+      `TestForgeRegistrationRefusedAfterOther` covers both orders, but it makes the room by deleting a branch and never compacts.
 - [x] **B2. Close form.** POST `/{org}/{repo}/pulls/{id}/close` behind `-browser-pull-requests`.
   [#51], [#53], ADR [0090].
     - Evidence: the pull request from branch `feat/browser-close`.
@@ -457,9 +461,11 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       S13 is needed to approve a browser-opened pull request as another account and to refuse its opener.
     - Done when the tests of ADR 0090 pass, including retries on another pod, after a new sign-in and after a rotation of the CSRF key.
     - Built so far: `PostOpen` and `PostRefresh` in `internal/forge/pulls` open and refresh for a browser session with the code of the API, and never without registration.
-      `TestPostRegisterNotStarted`, `TestPostRegisterDeadline`, `TestCheckMarker` and `TestSendRefused` cover the refusals, the deadline and what storage's answers prove, without a database.
-      `TestPostRegisters`, `TestPostRegisterUnknown`, `TestPostRegisterUnknownThenRefused`, `TestPostRegisterRefused`, `TestPostRegisterRefusedAfterUnknown`, `TestPostRegisterOtherLogin`, `TestPostRegisterLosesAccess`, `TestPostUnregistrable`, `TestPostWithoutCredential` and `TestPostRefreshSuperseded` cover both on PostgreSQL, against a fake of storage's routes.
-    - Left: the forms and their pages, the wiring in `margit-forge` and the tests that need them.
+      `TestPostRegisterNotStarted`, `TestPostRegisterDeadline`, `TestCheckMarker`, `TestCheckMoved` and `TestSendRefused` cover the refusals, the deadline and what storage's answers prove, without a database.
+      `TestPostRegisters`, `TestPostRegisterUnknown`, `TestPostRegisterUnknownThenRefused`, `TestPostRegisterRefused`, `TestPostRegisterRefusedAfterUnknown`, `TestPostRegisterOtherLogin`, `TestPostRegisterLosesAccess`, `TestPostUnregistrable`, `TestPostWithoutCredential`, `TestPostRefreshUnchanged`, `TestPostRefreshUnchangedRace` and `TestPostRefreshSuperseded` cover both on PostgreSQL, against a fake of storage's routes.
+    - Built so far: `internal/transport/webui` has both forms, their routes and their error pages, which exist only when `Auth.OpenPull` and `Auth.RefreshPull` are set.
+      `TestOpen`, `TestOpenRetryMistyped`, `TestRefresh`, `TestRefreshRetryText`, `TestRefreshUnchanged`, `TestRefreshConflict`, `TestOpenOtherAccount`, `TestRegisterBusy`, `TestRegisterRetry`, `TestRegisterRetryStaleToken`, `TestRegisterOtherLogin`, `TestRegisterRefused`, `TestRegisterDeadline`, `TestRegisterOriginAndPath`, `TestRegisterFormsHidden`, `TestOpenFieldsRefused`, `TestRefreshBesideOtherParts` and `TestRegisterOff` cover them against a fake of `internal/forge/pulls`.
+    - Left: the wiring in `margit-forge`, only with `-browser-pull-requests` and `-forge-credential-file`, and the tests of ADR 0090 that run the forms against PostgreSQL and storage's routes.
 - [ ] **B4. Approval page.** Storage serves `/-/review/approve` and `/-/review/confirm`, and the forge links to them.
   [#39], [#53], ADR [0091].
     - Needs S13 and B1.

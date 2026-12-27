@@ -174,7 +174,7 @@ func (x posting) fails(t *testing.T, v visitor, status int, reason error) {
 	t.Helper()
 	id, err := x.send(v, "key-1")
 	wantNothingShown(t, id != "", err, status)
-	for _, e := range []error{pulls.ErrNotPending, pulls.ErrOtherLogin, pulls.ErrUnregistrable} {
+	for _, e := range []error{pulls.ErrNotPending, pulls.ErrOtherLogin, pulls.ErrUnregistrable, pulls.ErrUnchanged} {
 		if errors.Is(err, e) != (e == reason) { //nolint:errorlint // reason is one of the listed values or nil.
 			t.Errorf("got %v, want the reason %v", err, reason)
 		}
@@ -394,6 +394,69 @@ func TestPostUnregistrable(t *testing.T) {
 	wantVersions(t, db, 1)
 }
 
+// newUnmoved is the refresh of eachPosting before the branches move.
+func newUnmoved(t *testing.T) (x posting, id string) {
+	t.Helper()
+	db, _ := newDatabase(t)
+	x = newPosting(t, db)
+	id, x.before = x.a.openAlice("setup")
+	x.s.want("setup", 0, 1)
+	clear(x.a.calls)
+	x.send = func(v visitor, key string) (string, error) { return x.refresh(v, refreshPost(id, x.before, key)) }
+	return x, id
+}
+
+// The web UI records the same commits only once, where the API does it again.
+func TestPostRefreshUnchanged(t *testing.T) {
+	x, id := newUnmoved(t)
+	x.fails(t, aliceSession, http.StatusUnprocessableEntity, pulls.ErrUnchanged)
+	if x.a.calls["compare"] != 1 || x.a.calls["refs"] != 0 {
+		t.Errorf("storage calls %v, want one comparison and no list of branches", x.a.calls)
+	}
+	x.s.want("unchanged", 0, 0)
+	x.wantAttempts(t, x.db, "unchanged", "")
+	x.wantUnseen(t, x.db)
+
+	// The key is still free. After a lost reply, the branch moves back.
+	recorded := x.a.branches[topic]
+	x.a.branches[topic] = strings.Repeat("4", 40)
+	x.s.answers = []http.HandlerFunc{x.s.commitLost}
+	x.fails(t, aliceSession, http.StatusServiceUnavailable, nil)
+	x.a.branches[topic] = recorded
+	x.must(t, aliceSignedIn, "key-1")
+	x.must(t, aliceSession, "key-1")
+	pr := mustGet(t, x.db, id)
+	if pr.Version.SourceOID != strings.Repeat("4", 40) {
+		t.Errorf("got the source %s, want the one of the first request", pr.Version.SourceOID)
+	}
+	wantVersions(t, x.db, 2)
+
+	x.a.branches[topic] = pr.Version.SourceOID
+	x.a.want(x.a.refresh(aliceToken, "api", id, pr.Version.ID), http.StatusCreated)
+	wantVersions(t, x.db, 3)
+}
+
+// Another request with the key records moved branches while this one compares them
+// unmoved. This one then finishes the registration.
+func TestPostRefreshUnchangedRace(t *testing.T) {
+	x, id := newUnmoved(t)
+	x.a.afterCompare = func() {
+		x.a.move()
+		_, err := pulls.StartRefreshRegistration(t.Context(), x.db, pulls.RefreshRequest{
+			Version:        pulls.VersionRef{RepositoryID: repo, PullRequestID: id, VersionID: x.before},
+			Author:         pulls.Actor{AccountID: alice, Subject: issuer + "alice"},
+			IdempotencyKey: "key-1",
+			SourceOID:      x.a.branches[topic], TargetOID: x.a.branches[main], MergeBaseOID: strings.Repeat("3", 40),
+		}, marker)
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	x.must(t, aliceSession, "key-1")
+	x.s.want("race", 0, 1)
+	x.wantAttempts(t, x.db, "race", "published 1")
+}
+
 // A forge that lost its credential only reads what became of the attempt, and
 // changes nothing.
 func TestPostWithoutCredential(t *testing.T) {
@@ -448,6 +511,7 @@ func TestPostRefreshSuperseded(t *testing.T) {
 			id, version := x.a.openAlice("open")
 			x.before = version
 			x.s.want("open", 0, 1)
+			x.a.move()
 			x.s.answers = []http.HandlerFunc{func(w http.ResponseWriter, r *http.Request) {
 				other.want(other.close("mgt_alice", "close", id, version), http.StatusOK)
 				tt.answer(x.s)(w, r)

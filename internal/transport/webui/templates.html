@@ -19,7 +19,7 @@
   {{- if .CSRF}}
   <form class="account" action="/-/logout" method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Sign out</button></form>
   {{- else if .SignIn}}
-  <a class="account" href="/-/login"{{if or .CommentForm .CloseForm .ListForm .WithdrawForm .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Sign in</a>
+  <a class="account" href="/-/login"{{if or .CommentForm .CloseForm .OpenForm .RefreshForm .ListForm .WithdrawForm .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Sign in</a>
   {{- end}}
 </header>
 {{template "tabs" .}}<main>
@@ -219,7 +219,10 @@
   <a href="{{.Listing}}">Reviewer listing</a>
 {{- end}}
 </div>
-{{template "bidi" .}}{{if .Pulls}}<ol class="commits" aria-label="Pull requests, newest first">
+{{if .OpenForm}}<details class="edit"><summary>Open a pull request</summary>
+{{template "open-form" .}}</details>
+{{else if .FormNote}}<p class="notice muted">{{.FormNote}}</p>
+{{end}}{{template "bidi" .}}{{if .Pulls}}<ol class="commits" aria-label="Pull requests, newest first">
 {{range .Pulls}}  <li><span class="tag">{{.State}}</span> <a href="{{.URL}}"><bdi>{{.Title}}</bdi></a> <span class="muted">{{template "branch" .Source}} into {{template "branch" .Target}} · {{.Date}}</span></li>
 {{end}}</ol>
 {{else}}<p>No pull requests found.</p>
@@ -254,7 +257,7 @@
   <button type="submit">Save description</button>
 </form></details>
 {{end}}{{end}}{{if .Pull.Outdated}}<p class="notice">A branch has moved or is gone since this version was recorded. The commits below are the recorded ones.</p>
-{{end}}<div class="review">
+{{end}}{{template "refresh-form" .}}<div class="review">
 <div>
 {{if .Pull.Commits}}<ol class="commits select" tabindex="0" aria-label="Commits to show, newest first">
   <li{{if not .Pull.Selected}} class="current"{{end}}><a href="{{.Pull.AllCommits}}"{{if not .Pull.Selected}} aria-current="true"{{end}}>All commits</a></li>
@@ -307,6 +310,26 @@
 {{define "close-form"}}{{if .CloseForm}}<form class="close" action="{{.CloseForm.URL}}" method="post">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
 {{template "handle" .CloseForm}}  <button type="submit">Close pull request</button> <span class="muted">This merges nothing, and a closed pull request can't be opened again.</span>
+</form>
+{{end}}{{end}}
+
+{{define "open-form"}}{{with .OpenForm}}<form class="comment open" action="{{.URL}}" method="post">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+{{template "handle" .}}  <label for="source">Source branch</label>
+  <input id="source" name="source_ref" value="refs/heads/" required maxlength="1000" pattern="refs/heads/.+" title="refs/heads/ and the name of the branch with the change" autocapitalize="none" spellcheck="false">
+  <label for="target">Target branch</label>
+  <input id="target" name="target_ref" value="refs/heads/" required maxlength="1000" pattern="refs/heads/.+" title="refs/heads/ and the name of the branch to merge into" autocapitalize="none" spellcheck="false">
+  <label for="title">Title</label>
+  <input id="title" name="title" required pattern="[\s\S]{1,256}" title="At most 256 characters">
+  <label for="description">Description</label>
+  <textarea id="description" name="description" rows="5"></textarea>
+  <button type="submit">Open pull request</button>
+</form>
+{{end}}{{end}}
+
+{{define "refresh-form"}}{{with .RefreshForm}}<form class="refresh" action="{{.URL}}" method="post">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+{{template "handle" .}}  <button type="submit">Refresh pull request</button> <span class="muted">{{if .Retry}}This repeats the same request and adds at most one version. If the request already recorded its commits, the version has those, even if a branch has moved since.{{else}}This adds a version with the commits that the branches have now.{{end}} Comments stay on the version they were made on.</span>
 </form>
 {{end}}{{end}}
 
@@ -410,9 +433,10 @@
 {{define "error"}}{{template "head" .}}
 <div class="bar"><h1>{{.Title}}</h1></div>
 <p>{{.Message}}</p>
-{{template "comment-form" .}}{{template "close-form" .}}{{template "list-form" .}}{{template "withdraw-form" .}}{{template "reviewer-form" .}}{{if .Reviewers}}<p><a href="{{.Reviewers.URL}}"{{if .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Open the reviewers page</a></p>
+{{template "comment-form" .}}{{template "close-form" .}}{{template "open-form" .}}{{template "refresh-form" .}}{{template "list-form" .}}{{template "withdraw-form" .}}{{template "reviewer-form" .}}{{if .Reviewers}}<p><a href="{{.Reviewers.URL}}"{{if .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Open the reviewers page</a></p>
 {{end}}{{if .Listing}}<p><a href="{{.Listing}}"{{if or .ListForm .WithdrawForm}} target="_blank" rel="noopener"{{end}}>Open the reviewer listing</a></p>
+{{end}}{{if .PullList}}<p><a href="{{.PullList}}"{{if .OpenForm}} target="_blank" rel="noopener"{{end}}>Show pull requests</a></p>
 {{end}}{{if .Restart}}<p><a href="{{.Restart}}">Show the current version</a></p>
-{{end}}{{if .OfferSignIn}}<p><a href="/-/login"{{if or .CommentForm .CloseForm .ListForm .WithdrawForm .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Sign in again</a></p>
+{{end}}{{if .OfferSignIn}}<p><a href="/-/login"{{if or .CommentForm .CloseForm .OpenForm .RefreshForm .ListForm .WithdrawForm .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Sign in again</a></p>
 {{end}}<p><a href="/">Browse repositories</a></p>
 {{template "foot" .}}{{end}}

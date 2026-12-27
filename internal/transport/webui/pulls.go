@@ -153,6 +153,11 @@ func (h *handler) pulls(ctx context.Context, r *http.Request) (*view, error) {
 	if h.auth.ListReviewer != nil {
 		v.Listing = listingURL(repo)
 	}
+	if h.auth.OpenPull != nil {
+		if err := h.offerOpen(ctx, r, v); err != nil {
+			return nil, err
+		}
+	}
 	v.Pulls = make([]pullRow, len(prs))
 	for i, pr := range prs {
 		v.Pulls[i] = v.pullRow(repo, pr)

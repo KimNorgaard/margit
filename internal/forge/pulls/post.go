@@ -210,8 +210,9 @@ type RefreshPost struct {
 
 // PostRefresh is the API's route to refresh a pull request, for the web UI, in the
 // way that PostOpen is the one to open it. It returns ErrUnregistrable also for a
-// pull request that was opened without registration. Status 409 without
-// ErrOtherLogin means that p never makes a version current.
+// pull request that was opened without registration, and ErrUnchanged if a request
+// with a new key would record the commits of the current version again. Status 409
+// without ErrOtherLogin means that p never makes a version current.
 func PostRefresh(ctx context.Context, db *sql.DB, storage *client.Client, credential string, p RefreshPost) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()

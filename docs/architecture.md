@@ -1388,8 +1388,8 @@ To open a pull request, the handler makes these calls to storage with the caller
   `pulls.PostDescription` also reports whether a failed edit can have been stored.
   It says no only if the edit failed before the commit or the error proves that the commit was never sent.
 - `pulls.PostOpen` and `pulls.PostRefresh` are the routes to open and to refresh, in the same way.
-  No page calls them yet.
-  They share every step after the first write check with the API, and differ from it in [how they register](#forge-pull-requests).
+  The [web UI](#web-ui) has forms for them, but `margit-forge` doesn't connect the two yet.
+  They share the steps after the first write check with the API, and differ from it in [how they register](#forge-pull-requests) and in refusing a refresh that would record the same commits.
 - Responses hold no account ID or subject, so a comment doesn't say who wrote it.
 - Every response with a pull request says in `independent_review_eligible` whether its version has a `published` registration.
   The same statement reads both, so the answer belongs to that version.
@@ -1476,6 +1476,9 @@ With the credential, the routes differ in these ways:
   If the forge has no credential, storage names no marker or the pull request was opened without registration, the answer is `ErrUnregistrable` with status 422, and nothing is stored.
   A key that already has a result still returns it.
   A key whose registration isn't published gets the answers above, also without the credential.
+- `PostRefresh` returns `ErrUnchanged` with status 422, and stores nothing, if the comparison has both tips of the current version.
+  It checks the comparison that the registration would record, so it makes no other call for it, and looks the key up again before it refuses.
+  The API still adds such a version.
 - A refusal with status 409 also wraps `ErrNotPending` if the form needs a new key, and `ErrOtherLogin` if the first login can still finish with the same key.
 - A retry can come from any session of the recorded login, because the registration doesn't name the session.
 - Their work has a deadline of 90 seconds, like a request of the API.
@@ -1815,6 +1818,14 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   After a reply, the form asks for the parent's ID again.
   The page names the version from the handle and the API path that lists its comments, because the parent leaves the pull request page after a refresh.
   A page for a request from another site has no form.
+- The list of pull requests has a [form to open one](spec/14-forge-api.md#620-the-form-to-open-a-pull-request), and the page of an outdated open one has a [form to refresh it](spec/14-forge-api.md#621-the-refresh-form), if `Auth.OpenPull` and `Auth.RefreshPull` are set.
+  `margit-forge` doesn't set them yet, so neither the forms nor their routes exist there.
+  They need the forge's own credential, and never fall back to a pull request without registration.
+- These two forms have a deadline of 95 seconds in place of a page's 40, because storage can take a minute to register.
+  That leaves the 90 seconds of `pulls.PostOpen` 5 more for the session's exchange, and the answer still fits the server's write timeout of 2 minutes.
+  A form holds one of the 16 page slots all that time, so at most 4 of them run at once and any other gets 503 with its handle.
+- A page after a 409 keeps the handle if another login of the account sent the form first, or if the key of a form to open was used with other values.
+  The registration can still be pending then, and a form with a new key could open a second pull request.
 - The same flag turns on a page per repository on which a writer lists themselves as a reviewer, renews or withdraws ([ADR 0095](adr/0095-browser-reviewer-assignment.md), [Spec 14](spec/14-forge-api.md#615-the-forms-of-the-listing-page)).
   Its forms call `reviewers.PostListing` and `reviewers.PostWithdrawal` in the same process, which make the checks of the API routes with the session's write access route.
   The form token takes the place of the consent value, because both depend on the CSRF key.

@@ -161,6 +161,21 @@ type Auth struct {
 	// key was used for another request.
 	EditDescription func(ctx context.Context, c *client.Client, p DescriptionPost) (maybeStored bool, err error)
 
+	// OpenPull opens a pull request and returns its ID, and RefreshPull adds a
+	// version to one. Both register in storage with the visitor's session and never
+	// change anything without that, so they are nil unless the forge has its own
+	// credential for registrations. They are set or nil together, and set only
+	// together with AddComment.
+	//
+	// The rules are those of AddComment, except that a refusal can wrap
+	// ErrNotPending, ErrOtherLogin or ErrUnregistrable, and one of RefreshPull also
+	// ErrUnchanged. Any other status 409 means that the form to refresh can never
+	// succeed, or that the key of the form to open was used with other values, which
+	// can still open a pull request. They get 95 seconds less the time of the session
+	// exchange, and can take 10 seconds more to record a refusal.
+	OpenPull    func(ctx context.Context, c *client.Client, p OpenPost) (id string, err error)
+	RefreshPull func(ctx context.Context, c *client.Client, p RefreshPost) error
+
 	// ListReviewer lists the visitor as a reviewer in a repository or renews the
 	// listing, and WithdrawReviewer removes it. They are set or nil together with
 	// AddComment, and their rules are the same, except that status 409 means that
