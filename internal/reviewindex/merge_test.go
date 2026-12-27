@@ -1,12 +1,17 @@
 package reviewindex_test
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -35,6 +40,10 @@ func newMergeCase(tb testing.TB) *mergeCase {
 
 func (c *mergeCase) evaluate(g objectstore.Getter, root *margitv1.ObjectRef) (reviewindex.MergeReview, error) {
 	return reviewindex.EvaluateMerge(c.tb.Context(), g, idA, root, c.seq()-1, c.b, c.commits)
+}
+
+func (c *mergeCase) checkVersion(g objectstore.Getter, root *margitv1.ObjectRef) error {
+	return reviewindex.CheckMergeVersion(c.tb.Context(), g, idA, root, c.seq()-1, c.b)
 }
 
 func reviewers(r reviewindex.MergeReview) []string {
@@ -168,48 +177,73 @@ func TestEvaluateMergeRefused(t *testing.T) {
 			c.add(reviewindex.Record{Key: k, UncheckedValue: []byte("x")})
 		}
 	}
+	pullRequestKey := func(*mergeCase) ([]byte, error) { return reviewindex.PullRequestKey(idC) }
+	versionKey := func(*mergeCase) ([]byte, error) { return reviewindex.VersionKey(idC, idB) }
+
+	// extended adds a field that no reader knows to the record with the key.
+	extended := func(key func(c *mergeCase) ([]byte, error)) func(c *mergeCase) {
+		return func(c *mergeCase) {
+			k := c.key(key(c))
+			for _, records := range c.history {
+				for i, r := range records {
+					if bytes.Equal(r.Key, k) {
+						records[i].UncheckedValue = protowire.AppendVarint(protowire.AppendTag(slices.Clone(r.UncheckedValue), 1000, protowire.VarintType), 1)
+						return
+					}
+				}
+			}
+			c.tb.Fatalf("no record %q", k)
+		}
+	}
 	for name, tt := range map[string]struct {
 		change func(c *mergeCase)
 		want   error
 		reason string
+
+		// approvals is set if the introducers or approvals are at fault, not the version.
+		approvals bool
 	}{
 		// Stale versions.
-		"source moved": {func(c *mergeCase) { c.push([]string{"refs/heads/topic"}, pusher) }, refused, "stale"},
-		"target moved": {func(c *mergeCase) { c.push([]string{"refs/heads/main"}, pusher) }, refused, "stale"},
+		"source moved": {func(c *mergeCase) { c.push([]string{"refs/heads/topic"}, pusher) }, refused, "stale", false},
+		"target moved": {func(c *mergeCase) { c.push([]string{"refs/heads/main"}, pusher) }, refused, "stale", false},
 		"target moved away and back": {func(c *mergeCase) {
 			c.push([]string{"refs/heads/main"}, pusher)
 			c.push([]string{"refs/heads/main"}, pusher)
-		}, refused, "stale"},
+		}, refused, "stale", false},
 		"no target ref record": {func(c *mergeCase) {
 			c.drop(c.key(reviewindex.RefKey([]byte("refs/heads/main"))))
-		}, refused, "no record of a branch"},
+		}, refused, "no record of a branch", false},
 
 		// Attribution.
 		"machine or unknown pusher": {func(c *mergeCase) {
 			c.push([]string{"refs/heads/copy"}, reviewindex.Unattributed, commit(1))
-		}, refused, "unknown"},
-		"no introducer record": {func(c *mergeCase) { c.commits = append(c.commits, commit(2)) }, refused, "unknown"},
+		}, refused, "unknown", true},
+		"no introducer record": {func(c *mergeCase) { c.commits = append(c.commits, commit(2)) }, refused, "unknown", true},
 
 		// Every value of the binding that the registration has too.
-		"unknown version":      {func(c *mergeCase) { c.b.VersionId = idA }, refused, "isn't registered"},
-		"unknown pull request": {func(c *mergeCase) { c.b.PullRequestId = idB }, refused, "isn't registered"},
-		"other source ref":     {func(c *mergeCase) { c.b.SourceRef = []byte("refs/heads/topic2") }, refused, "other refs or commits"},
-		"other target ref":     {func(c *mergeCase) { c.b.TargetRef = []byte("refs/heads/release") }, refused, "other refs or commits"},
-		"other source OID":     {func(c *mergeCase) { c.b.SourceOid = commit(1) }, refused, "other refs or commits"},
-		"other target OID":     {func(c *mergeCase) { c.b.TargetOid = commit(1) }, refused, "other refs or commits"},
-		"other merge base":     {func(c *mergeCase) { c.b.MergeBase = commit(1) }, refused, "other refs or commits"},
+		"unknown version":      {func(c *mergeCase) { c.b.VersionId = idA }, refused, "isn't registered", false},
+		"unknown pull request": {func(c *mergeCase) { c.b.PullRequestId = idB }, refused, "isn't registered", false},
+		"other source ref":     {func(c *mergeCase) { c.b.SourceRef = []byte("refs/heads/topic2") }, refused, "other refs or commits", false},
+		"other target ref":     {func(c *mergeCase) { c.b.TargetRef = []byte("refs/heads/release") }, refused, "other refs or commits", false},
+		"other source OID":     {func(c *mergeCase) { c.b.SourceOid = commit(1) }, refused, "other refs or commits", false},
+		"other target OID":     {func(c *mergeCase) { c.b.TargetOid = commit(1) }, refused, "other refs or commits", false},
+		"other merge base":     {func(c *mergeCase) { c.b.MergeBase = commit(1) }, refused, "other refs or commits", false},
 
 		// Errors that decide nothing.
-		"no binding":         {func(c *mergeCase) { c.b = nil }, reviewindex.ErrBinding, ""},
-		"no target OID":      {func(c *mergeCase) { c.b.TargetOid = "" }, reviewindex.ErrBinding, "target OID"},
-		"another repository": {func(c *mergeCase) { c.b.RepoId = idB }, reviewindex.ErrBinding, "another repository"},
-		"malformed commit":   {func(c *mergeCase) { c.commits = []string{"main"} }, reviewindex.ErrKey, ""},
+		"no binding":                      {func(c *mergeCase) { c.b = nil }, reviewindex.ErrBinding, "", false},
+		"no target OID":                   {func(c *mergeCase) { c.b.TargetOid = "" }, reviewindex.ErrBinding, "target OID", false},
+		"another repository":              {func(c *mergeCase) { c.b.RepoId = idB }, reviewindex.ErrBinding, "another repository", false},
+		"malformed commit":                {func(c *mergeCase) { c.commits = []string{"main"} }, reviewindex.ErrKey, "", true},
+		"malformed pull request":          {invalid(pullRequestKey), reviewindex.ErrRecord, "", false},
+		"malformed version":               {invalid(versionKey), reviewindex.ErrRecord, "", false},
+		"pull request with unknown field": {extended(pullRequestKey), reviewindex.ErrRecord, "unknown field", false},
+		"version with unknown field":      {extended(versionKey), reviewindex.ErrRecord, "unknown field", false},
 		"invalid approval": {invalid(func(*mergeCase) ([]byte, error) {
 			return reviewindex.ApprovalKey(idC, idB, other)
-		}), reviewindex.ErrRecord, ""},
+		}), reviewindex.ErrRecord, "", true},
 		"invalid withdrawal": {invalid(func(*mergeCase) ([]byte, error) {
 			return reviewindex.WithdrawalKey(idC, idB, other)
-		}), reviewindex.ErrRecord, ""},
+		}), reviewindex.ErrRecord, "", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newMergeCase(t)
@@ -224,6 +258,15 @@ func TestEvaluateMergeRefused(t *testing.T) {
 			}
 			if got.Excluded != nil || got.Approvals != nil {
 				t.Errorf("got %+v with an error", got)
+			}
+
+			// CheckMergeVersion agrees about the version, and leaves the rest to EvaluateMerge.
+			want := tt.want
+			if tt.approvals {
+				want = nil
+			}
+			if err := c.checkVersion(s, c.updated(s)); !errors.Is(err, want) || err != nil && !strings.Contains(err.Error(), tt.reason) {
+				t.Errorf("CheckMergeVersion = %v, want %v with %q", err, want, tt.reason)
 			}
 		})
 	}
@@ -390,5 +433,139 @@ func TestEvaluateMergeDamaged(t *testing.T) {
 	root := c.updated(s)
 	if _, err := reviewindex.EvaluateMerge(t.Context(), s, idA, root, c.seq()-2, c.b, c.commits); !errors.Is(err, reviewindex.ErrNode) {
 		t.Errorf("index that ends too early: got %v, want ErrNode", err)
+	}
+}
+
+// The check reads only the version and its branches, and a damaged node on their paths
+// never leads to a result.
+func TestCheckMergeVersionReads(t *testing.T) {
+	c := newMergeCase(t)
+	s := fake.New(nil)
+	root, _ := c.scattered(s)
+	l := &keyLog{Getter: s}
+	if err := c.checkVersion(l, root); err != nil {
+		t.Fatal(err)
+	}
+
+	// The root, and one leaf for each of the four records.
+	if len(l.keys) != 5 {
+		t.Errorf("read %v, want 5 nodes", l.keys)
+	}
+	for _, key := range l.keys {
+		s.Add(fake.Rule{Op: fake.OpGet, Key: key, Times: 1, Fault: fake.Corrupt()})
+		if err := c.checkVersion(s, root); !errors.Is(err, reviewindex.ErrNode) || errors.Is(err, reviewindex.ErrMergeRefused) {
+			t.Errorf("damaged %s: got %v, want ErrNode", key, err)
+		}
+	}
+	if err := reviewindex.CheckMergeVersion(t.Context(), s, idA, root, 0, c.b); !errors.Is(err, reviewindex.ErrNode) {
+		t.Errorf("index that ends too early: got %v, want ErrNode", err)
+	}
+}
+
+// keepLog is a Getter that records the key of each request that succeeds, and what it
+// is asked to keep.
+type keepLog struct {
+	objectstore.Getter
+	mu   sync.Mutex
+	got  []string
+	kept map[string][]byte
+}
+
+func (k *keepLog) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+	o, err := k.Getter.Get(ctx, key, v)
+	if err == nil {
+		k.mu.Lock()
+		k.got = append(k.got, key)
+		k.mu.Unlock()
+	}
+	return o, err
+}
+
+func (k *keepLog) Keep(key string, b []byte) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.kept[key] = b
+}
+
+// Whatever reads the index, a Getter gets every intact node to keep and never a damaged
+// one. That holds also if the result hides the damage, as a count past its limit can.
+func TestKeepOnlyIntactNodes(t *testing.T) {
+	c := newMergeCase(t)
+	c.withdraw(idC, idB, reviewer)
+	seq := c.seq() - 1
+	for name, read := range map[string]func(g objectstore.Getter, root *margitv1.ObjectRef) error{
+		"lookup": func(g objectstore.Getter, root *margitv1.ObjectRef) error {
+			_, _, err := reviewindex.Lookup(t.Context(), g, idA, root, seq, c.key(reviewindex.VersionKey(idC, idB)))
+			return err
+		},
+		"approval": func(g objectstore.Getter, root *margitv1.ObjectRef) error {
+			return reviewindex.CheckEligible(t.Context(), g, idA, root, seq, account(4), c.approve, c.commits)
+		},
+		"merge approvals": func(g objectstore.Getter, root *margitv1.ObjectRef) error {
+			_, err := c.evaluate(g, root)
+			return err
+		},
+		"merge version": func(g objectstore.Getter, root *margitv1.ObjectRef) error { return c.checkVersion(g, root) },
+		"recorded commits": func(g objectstore.Getter, root *margitv1.ObjectRef) error {
+			_, err := reviewindex.RecordedCommits(t.Context(), g, idA, root, seq, c.commits)
+			return err
+		},
+		"introducers": func(g objectstore.Getter, root *margitv1.ObjectRef) error {
+			_, err := reviewindex.CountIntroducers(t.Context(), g, idA, root, seq, c.commits, 100)
+			return err
+		},
+		"introducers past the limit": func(g objectstore.Getter, root *margitv1.ObjectRef) error {
+			_, err := reviewindex.CountIntroducers(t.Context(), g, idA, root, seq, c.commits, 0)
+			return err
+		},
+		"update": func(g objectstore.Getter, root *margitv1.ObjectRef) error {
+			_, _, err := reviewindex.Update(t.Context(), g, idA, root, seq, []reviewindex.Record{{Key: c.key(reviewindex.RefKey([]byte("refs/heads/main"))), Seq: seq + 1}})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(nil)
+			root, leaves := c.scattered(s)
+			nodes := slices.Concat(leaves, []*margitv1.ReviewChild{{Node: root}})
+			intact := map[string][]byte{}
+			for _, n := range nodes {
+				o, err := s.Get(t.Context(), n.GetNode().GetKey(), "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, err := io.ReadAll(o.Body)
+				if err := errors.Join(err, o.Body.Close()); err != nil {
+					t.Fatal(err)
+				}
+				intact[n.GetNode().GetKey()] = b
+			}
+
+			l := &keyLog{Getter: s}
+			k := &keepLog{Getter: l, kept: map[string][]byte{}}
+			if err := read(k, root); err != nil {
+				t.Fatal(err)
+			}
+
+			// A count that passes its limit cancels its other requests, so not every
+			// request has to give a node.
+			slices.Sort(k.got)
+			got := slices.Compact(k.got)
+			if len(got) < 2 || len(k.kept) != len(got) {
+				t.Errorf("kept %d nodes of the %d read, want all of at least 2", len(k.kept), len(got))
+			}
+			slices.Sort(l.keys)
+			for _, damaged := range slices.Compact(l.keys) {
+				s.Add(fake.Rule{Op: fake.OpGet, Key: damaged, Times: 1, Fault: fake.Corrupt()})
+				k := &keepLog{Getter: s, kept: map[string][]byte{}}
+				if err := read(k, root); err != nil && !errors.Is(err, reviewindex.ErrNode) {
+					t.Errorf("damaged %s: got %v, want ErrNode or a result without it", damaged, err)
+				}
+				for key, b := range k.kept {
+					if key == damaged || !bytes.Equal(b, intact[key]) {
+						t.Errorf("damaged %s: kept wrong bytes of %s", damaged, key)
+					}
+				}
+			}
+		})
 	}
 }

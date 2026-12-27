@@ -7,13 +7,11 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
-	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	"github.com/KimNorgaard/margit/pkg/api/reviewdigest"
@@ -57,23 +55,6 @@ func mustCancel(t *testing.T, w *Writer, snap manifest.Snapshot, b *margitv1.Mer
 		t.Fatal(err)
 	}
 	return got
-}
-
-// commitMerge stores a commit after snap that holds the receipt of the merge b, and
-// returns both. It stands in for a merge until a writer commits one.
-func commitMerge(t *testing.T, s *slowStore, w *Writer, snap manifest.Snapshot, b *margitv1.MergeBinding) (manifest.Snapshot, ReviewReceipt) {
-	t.Helper()
-	seq := snap.Manifest.GetSeq() + 1
-	key, err := reviewindex.ForgeOperationKey(b.GetForgeClientId(), b.GetOperationId())
-	if err != nil {
-		t.Fatal(err)
-	}
-	op := &margitv1.ReviewOperation{Merge: b, Outcome: margitv1.ReviewOutcome_REVIEW_OUTCOME_COMMITTED, EntryKey: newEntryKey(reviewRepo, seq, time.Now())}
-	r, err := reviewindex.OperationRecord(reviewRepo, key, seq, op)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return commitRecords(t, s, w, snap, r), ReviewReceipt{Seq: seq, Operation: op}
 }
 
 // checkCanceled checks that got is the receipt of a cancellation of b at seq, that the
@@ -129,11 +110,12 @@ func TestCancelMerge(t *testing.T) {
 // the merge's if the merge committed first.
 func TestCancelMergeReplay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s, w, snap := indexedSnapshot(t)
-		b := pendingMerge(nil)
+		s, w, snap := decisionSnapshot(t)
+		b := readyMerge(nil)
 		canceled := mustCancel(t, w, snap, b)
-		merged := pendingMerge(func(b *margitv1.MergeBinding) { b.OperationId = laterID })
-		later, committed := commitMerge(t, s, w, current(t, s), merged)
+		merged := readyMerge(func(b *margitv1.MergeBinding) { b.OperationId = laterID })
+		committed := mustMerge(t, w, current(t, s), merged)
+		later := current(t, s)
 		s.puts = map[string]int{}
 
 		for name, tc := range map[string]struct {
@@ -152,17 +134,17 @@ func TestCancelMergeReplay(t *testing.T) {
 			"target ref":   func(b *margitv1.MergeBinding) { b.TargetRef = refName(3) },
 			"source":       func(b *margitv1.MergeBinding) { b.SourceOid = oldOID },
 			"target":       func(b *margitv1.MergeBinding) { b.TargetOid = newOID },
-			"merge base":   func(b *margitv1.MergeBinding) { b.MergeBase = oldOID },
+			"merge base":   func(b *margitv1.MergeBinding) { b.MergeBase = newOID },
 			"account":      func(b *margitv1.MergeBinding) { b.ActorAccountId = carol },
 			"subject":      func(b *margitv1.MergeBinding) { b.ActorSubject = carolSubject },
 		} {
-			if got, err := cancelMerge(t.Context(), w, later, pendingMerge(edit)); !errors.Is(err, ErrOperationReused) || got.Operation != nil {
+			if got, err := cancelMerge(t.Context(), w, later, readyMerge(edit)); !errors.Is(err, ErrOperationReused) || got.Operation != nil {
 				t.Errorf("%s: %v, %v, want ErrOperationReused", name, got, err)
 			}
 		}
 
 		// The receipt doesn't hide a wrong digest.
-		wrong := pendingMerge(nil)
+		wrong := readyMerge(nil)
 		wrong.RequestDigest[0]++
 		if got, err := cancelMerge(t.Context(), w, later, wrong); !errors.Is(err, reviewindex.ErrBinding) || got.Operation != nil {
 			t.Errorf("wrong digest: %v, %v, want ErrBinding", got, err)
@@ -172,7 +154,7 @@ func TestCancelMergeReplay(t *testing.T) {
 		}
 
 		// The ID belongs to the client, so another one can use it.
-		other := pendingMerge(func(b *margitv1.MergeBinding) { b.ForgeClientId = "client-9" })
+		other := readyMerge(func(b *margitv1.MergeBinding) { b.ForgeClientId = "client-9" })
 		checkCanceled(t, s, other, later.Manifest.GetSeq()+1, mustCancel(t, w, later, other))
 	})
 }
@@ -250,28 +232,28 @@ func TestCancelMergeRefused(t *testing.T) {
 // Whoever loses the CAS commits nothing, and the next call decides on the newer
 // manifest. A merge that won keeps its receipt.
 func TestCancelMergeLostCAS(t *testing.T) {
-	b := pendingMerge(nil)
+	b := readyMerge(nil)
 	for name, tc := range map[string]struct {
 		winner  func(t *testing.T, s *slowStore, w *Writer, snap manifest.Snapshot)
 		outcome margitv1.ReviewOutcome
 		seq     uint64
 	}{
-		"merge": {func(t *testing.T, s *slowStore, w *Writer, snap manifest.Snapshot) {
+		"merge": {func(t *testing.T, _ *slowStore, w *Writer, snap manifest.Snapshot) {
 			t.Helper()
-			commitMerge(t, s, w, snap, b)
-		}, margitv1.ReviewOutcome_REVIEW_OUTCOME_COMMITTED, cancelSeq},
+			mustMerge(t, w, snap, b)
+		}, margitv1.ReviewOutcome_REVIEW_OUTCOME_COMMITTED, decisionSeq},
 		"itself": {func(t *testing.T, _ *slowStore, w *Writer, snap manifest.Snapshot) {
 			t.Helper()
 			mustCancel(t, w, snap, b)
-		}, margitv1.ReviewOutcome_REVIEW_OUTCOME_CANCELLED, cancelSeq}, //nolint:misspell // the spelling of ADR 0087
+		}, margitv1.ReviewOutcome_REVIEW_OUTCOME_CANCELLED, decisionSeq}, //nolint:misspell // the spelling of ADR 0087
 		"push": {func(t *testing.T, s *slowStore, w *Writer, snap manifest.Snapshot) {
 			t.Helper()
-			commitRecords(t, s, w, snap, refRecords(t, cancelSeq, 2)...)
-		}, margitv1.ReviewOutcome_REVIEW_OUTCOME_CANCELLED, cancelSeq + 1}, //nolint:misspell // the spelling of ADR 0087
+			commitRecords(t, s, w, snap, refRecords(t, decisionSeq, 2)...)
+		}, margitv1.ReviewOutcome_REVIEW_OUTCOME_CANCELLED, decisionSeq + 1}, //nolint:misspell // the spelling of ADR 0087
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				s, w, snap := indexedSnapshot(t)
+				s, w, snap := decisionSnapshot(t)
 				other := w.WithReviewMarkers(podMarkers(podMarker))
 				c := &casStore{slowStore: s}
 				var won []byte
@@ -301,7 +283,7 @@ func TestCancelMergeLostCAS(t *testing.T) {
 func TestCancelMergeReusesReads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := pendingMerge(nil)
-		s, w, snap := sizedSnapshot(t, MaxManifestSize-cancelGrowth(t))
+		s, w, snap := sizedSnapshot(t, MaxManifestSize-forgeGrowth(t, cancelMerge))
 		gets := &countedGets{Getter: s, gets: map[string]int{}}
 		w.guard.g = gets
 		var newer manifest.Snapshot
@@ -336,180 +318,5 @@ func TestCancelMergeReusesReads(t *testing.T) {
 			t.Errorf("the retry read %v again under the same root", again)
 		}
 		checkCanceled(t, s, b, newer.Manifest.GetSeq()+1, got)
-	})
-}
-
-// cancelGrowth returns how many bytes a cancellation adds to the manifest.
-func cancelGrowth(t *testing.T) int {
-	t.Helper()
-	return growth(t, func(ctx context.Context, w *Writer, snap manifest.Snapshot) (manifest.Snapshot, error) {
-		_, err := cancelMerge(ctx, w, snap, pendingMerge(nil))
-		return manifest.Snapshot{}, err
-	})
-}
-
-// checkCancelTooLarge checks that a cancellation on snap is refused for the size and
-// sends nothing, not even a node or the entry.
-func checkCancelTooLarge(t *testing.T, s *casStore, w *Writer, snap manifest.Snapshot) {
-	t.Helper()
-	s.puts = map[string]int{}
-	before, entries := storedManifest(t, s), len(snap.Manifest.GetEntries())
-	got, err := cancelMerge(t.Context(), w, snap, pendingMerge(nil))
-	if err != ErrManifestTooLarge || got.Operation != nil { //nolint:errorlint // It is returned unwrapped.
-		t.Errorf("got %v, %v, want ErrManifestTooLarge", got, err)
-	}
-	if len(s.puts) != 0 || !bytes.Equal(storedManifest(t, s), before) || len(snap.Manifest.GetEntries()) != entries {
-		t.Errorf("sent %v, want nothing and an unchanged manifest", s.puts)
-	}
-}
-
-// A cancellation may write a manifest of exactly the cap and none of a byte more. At
-// the cap, a recorded one still gets its receipt, and the checks of the request still
-// come first.
-func TestCancelMergeManifestSize(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		fits := MaxManifestSize - cancelGrowth(t)
-		b := pendingMerge(nil)
-		s, w, snap := sizedSnapshot(t, fits)
-		got := mustCancel(t, w, snap, b)
-		if n := len(storedManifest(t, s)); n != MaxManifestSize || s.n != 1 {
-			t.Errorf("stored %d bytes with %d CAS requests, want %d with one", n, s.n, MaxManifestSize)
-		}
-		full := current(t, s)
-		s.puts = map[string]int{}
-		if again := mustCancel(t, w, full, b); again.Seq != got.Seq || !proto.Equal(again.Operation, got.Operation) {
-			t.Errorf("replay = %v, want the receipt %v", again, got)
-		}
-		wrong := pendingMerge(func(b *margitv1.MergeBinding) { b.OperationId = laterID })
-		wrong.RequestDigest[0]++
-		for name, tc := range map[string]struct {
-			b    *margitv1.MergeBinding
-			want error
-		}{
-			"other request": {pendingMerge(func(b *margitv1.MergeBinding) { b.VersionId = laterVersionID }), ErrOperationReused},
-			"other marker":  {pendingMerge(func(b *margitv1.MergeBinding) { b.Marker = otherMarker }), ErrReviewUnavailable},
-			"wrong digest":  {wrong, reviewindex.ErrBinding},
-		} {
-			if _, err := cancelMerge(t.Context(), w, full, tc.b); !errors.Is(err, tc.want) {
-				t.Errorf("%s: %v, want %v", name, err, tc.want)
-			}
-		}
-		if len(s.puts) != 0 {
-			t.Errorf("sent %v at the cap, want nothing", s.puts)
-		}
-
-		for _, size := range []int{fits + 1, MaxManifestSize, MaxManifestSize + 1000} {
-			s, w, snap := sizedSnapshot(t, size)
-			checkCancelTooLarge(t, s, w, snap)
-
-			// It stays refused, and commits once there is room.
-			checkCancelTooLarge(t, s, w, snap)
-			got := mustCancel(t, w, compaction(t, s), b)
-			checkCanceled(t, s, b, snap.Manifest.GetSeq()+1, got)
-		}
-	})
-}
-
-// Each call measures the manifest that it replaces, not the one of an earlier call.
-func TestCancelMergeManifestSizeAfterConflict(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		fits := MaxManifestSize - cancelGrowth(t)
-		for name, tc := range map[string]struct {
-			write func(t *testing.T, s *casStore) manifest.Snapshot
-			full  bool
-		}{"filled": {fill, true}, "compacted": {compaction, false}} {
-			// The first CAS loses, or its reply is lost as well.
-			for _, lost := range []bool{false, true} {
-				s, w, snap := sizedSnapshot(t, fits)
-				var newer manifest.Snapshot
-				s.before = func(n int) {
-					if n != 1 {
-						return
-					}
-					newer = tc.write(t, s)
-					if lost {
-						// Added after the winner's write, which would meet it otherwise.
-						s.Add(fake.Rule{Op: fake.OpPut, Key: manifest.Key(reviewRepo), Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-					}
-				}
-				_, err := cancelMerge(t.Context(), w, snap, pendingMerge(nil))
-				if !errors.Is(err, ErrConflict) || errors.Is(err, ErrManifestTooLarge) {
-					t.Fatalf("%s, reply lost %t: %v, want ErrConflict", name, lost, err)
-				}
-				if tc.full {
-					checkCancelTooLarge(t, s, w, newer)
-					continue
-				}
-				got := mustCancel(t, w, newer, pendingMerge(nil))
-				checkCanceled(t, s, pendingMerge(nil), newer.Manifest.GetSeq()+1, got)
-			}
-		}
-	})
-}
-
-// A commit that reaches the cap and loses its reply is found, at once or by a retry,
-// and is never refused for the size.
-func TestCancelMergeLostReply(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		fits := MaxManifestSize - cancelGrowth(t)
-		b := pendingMerge(nil)
-		for _, down := range []bool{false, true} {
-			s, w, snap := sizedSnapshot(t, fits)
-			gets := &downGets{Getter: s}
-			w.guard.g = gets
-			s.before = func(int) { gets.down = down }
-			s.Add(fake.Rule{Op: fake.OpPut, Key: manifest.Key(reviewRepo), Times: 1, Fault: fake.DropResponse()})
-			got, err := cancelMerge(t.Context(), w, snap, b)
-			gets.down = false
-			if down {
-				if !errors.Is(err, ErrUnknownOutcome) || errors.Is(err, ErrManifestTooLarge) || got.Operation != nil || s.n != 1 {
-					t.Fatalf("got %v, %v after %d CAS requests, want ErrUnknownOutcome after one", got, err, s.n)
-				}
-				s.puts = map[string]int{}
-				got, err = cancelMerge(t.Context(), w, current(t, s), b)
-				if len(s.puts) != 0 {
-					t.Errorf("the retry sent %v, want nothing", s.puts)
-				}
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			checkCanceled(t, s, b, snap.Manifest.GetSeq()+1, got)
-		}
-	})
-}
-
-// While the outcome is unknown, the writer reports only that, also when another write
-// filled the manifest. A CAS that is still on its way can't land after a newer write.
-func TestCancelMergeUnknownOutcome(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		fits := MaxManifestSize - cancelGrowth(t)
-
-		s, w, snap := sizedSnapshot(t, fits)
-		gets := &downGets{Getter: s}
-		w.guard.g = gets
-		var newer manifest.Snapshot
-		s.before = func(int) {
-			newer, gets.down = fill(t, s), true
-		}
-		if _, err := cancelMerge(t.Context(), w, snap, pendingMerge(nil)); !errors.Is(err, ErrUnknownOutcome) || errors.Is(err, ErrManifestTooLarge) || errors.Is(err, ErrConflict) {
-			t.Fatalf("read-back failed: %v, want only ErrUnknownOutcome", err)
-		}
-		if s.n != 1 {
-			t.Errorf("sent %d CAS requests, want one", s.n)
-		}
-		gets.down, s.before = false, nil
-		checkCancelTooLarge(t, s, w, newer)
-
-		s, w, snap = sizedSnapshot(t, fits)
-		s.Add(fake.Rule{Op: fake.OpPut, Key: manifest.Key(reviewRepo), Times: casResends + 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-		if _, err := cancelMerge(t.Context(), w, snap, pendingMerge(nil)); !errors.Is(err, ErrUnknownOutcome) || s.n != casResends+1 {
-			t.Fatalf("%v after %d CAS requests, want ErrUnknownOutcome after %d", err, s.n, casResends+1)
-		}
-		held, cond := s.body, s.cond
-		mustCancel(t, w, current(t, s), pendingMerge(nil))
-		if _, err := s.Store.Put(t.Context(), manifest.Key(reviewRepo), bytes.NewReader(held), int64(len(held)), cond); !errors.Is(err, objectstore.ErrPreconditionFailed) {
-			t.Errorf("the held CAS = %v, want ErrPreconditionFailed", err)
-		}
 	})
 }

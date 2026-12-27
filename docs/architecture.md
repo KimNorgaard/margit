@@ -658,16 +658,30 @@ Only `internal/usecases/decide` calls them.
 - A withdrawal has no cap, and a stale version or a missing approval doesn't stop it.
 
 `(*wal.Writer).CancelMergeWithReads` commits the cancellation of a merge and its receipt with one CAS ([Spec 5](spec/05-wal.md#36-merge-cancellations), [ADR 0101](adr/0101-forge-cancellation-actor.md)).
-Nothing calls it yet, and no code commits a merge.
+Nothing calls it yet.
 
 - It takes the authenticated forge client, the ID of the HTTP request and the binding, and makes one attempt on the snapshot it gets.
 - It refuses a binding of another client or repository, or with another digest than its values have.
-  Then it looks for a receipt under the client and operation ID, where a merge will put its own.
+  Then it looks for a receipt under the client and operation ID, where a merge puts its own.
 - It doesn't check the registration, because the forge must be able to cancel a merge that storage refused or never received.
 - A cancellation that would grow the manifest past 2 MiB gives `ErrManifestTooLarge` ([ADR 0107](adr/0107-merge-manifest-cap.md)).
   Unlike for an approval, this check comes before the uploads, because the forge repeats a refused cancellation without a limit.
 - Its caller checks the forge credential and calls again after a conflict, with the same request ID.
   It passes the same `ReviewReads` to every call, so a retry reuses the nodes that earlier ones read.
+
+`(*wal.Writer).Merge` commits a fast-forward merge with one CAS, which moves the target branch and writes the entry and the receipt ([Spec 5](spec/05-wal.md#37-merges), [ADR 0087](adr/0087-review-storage.md#operations)).
+Nothing calls it yet.
+
+- It takes the authenticated person and forge client and the binding, and makes one attempt on the snapshot it gets.
+- It checks the binding, the marker, the index and the digest, and then looks for a receipt.
+  The receipt can be that of a cancellation, so the caller has to look at its outcome.
+- A new merge needs both branches at the commits in the binding, in the manifest that the CAS replaces.
+  `reviewindex.CheckMergeVersion` then checks that the version is registered with the same values and that neither branch has moved since.
+- It uploads no pack and runs no Git, because the source branch already reaches every commit.
+  The registered merge base shows that the merge is a fast-forward.
+- The manifest cap applies before the uploads, as for a cancellation.
+- Its caller checks everything else on the same snapshot before each call: the credentials, the person's access, admission, the ref policy, the approvals with `EvaluateMerge` and `CountApprovals`, and the required checks.
+  It looks for a receipt before it refuses a merge for admission, the policy, approvals or checks, and calls again after a conflict.
 
 `internal/usecases/decide` approves a version and withdraws an approval for an authenticated person ([Spec 5](spec/05-wal.md#351-who-may-decide)).
 It has two routes, below `/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}` ([Spec 13](spec/13-storage-api.md#46-approvals-and-withdrawals)).

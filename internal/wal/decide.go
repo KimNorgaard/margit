@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -144,20 +145,117 @@ func (w *Writer) CancelMerge(ctx context.Context, clientID, requestID, repoID st
 
 // CancelMergeWithReads is CancelMerge with reads as in ApproveWithReads.
 func (w *Writer) CancelMergeWithReads(ctx context.Context, clientID, requestID, repoID string, snap manifest.Snapshot, b *margitv1.MergeBinding, reads *ReviewReads) (ReviewReceipt, error) { //nolint:revive // argument-limit: as CancelMerge.
-	if _, err := reviewindex.EncodeMergeBinding(b); err != nil {
+	if err := checkOwner(b, clientID, repoID); err != nil {
 		return ReviewReceipt{}, err
-	}
-	if b.GetForgeClientId() != clientID {
-		return ReviewReceipt{}, fmt.Errorf("%w: another forge client", reviewindex.ErrBinding)
-	}
-	if b.GetRepoId() != repoID {
-		return ReviewReceipt{}, fmt.Errorf("%w: another repository", reviewindex.ErrBinding)
 	}
 
 	a := Actor{Subject: forgePrefix + clientID, RequestID: requestID}
 	e := &margitv1.Entry{Body: &margitv1.Entry_CancelMerge{CancelMerge: &margitv1.CancelMerge{Merge: proto.CloneOf(b)}}}
 	allow := func(context.Context) error { return nil }
 	return w.decide(ctx, a, repoID, snap, b.GetMarker(), e, allow, reads)
+}
+
+// Merge commits the fast-forward merge that b describes on top of snap, for the person a
+// and the forge client clientID. One CAS moves the target branch to the source commit
+// and writes the entry and the receipt. It uploads no pack, because the source branch
+// already holds every commit.
+//
+// If the index of snap already has a receipt for the client and operation ID, Merge
+// writes nothing. For the same binding it returns that receipt, also when a branch has
+// moved since. Its outcome says whether the merge committed or was canceled, so the
+// caller must look at it. Any other binding gives ErrOperationReused.
+//
+// It gives reviewindex.ErrBinding for a b that is invalid, names another client,
+// repository or person, or has another digest than its values. It gives
+// reviewindex.ErrMergeRefused unless both branches are at the commits in b, the version
+// is registered with the values in b and isn't stale, and the merge is a fast-forward.
+//
+// It decides nothing else. For the same snap, and before each call, the caller checks
+// the access of a and the credential of clientID, admission, and the ref policy with
+// the approvals and checks that it requires. A receipt needs only the first two, so a
+// caller that would refuse a new merge looks for one first, with reads.
+//
+// A merge that would grow the manifest past MaxManifestSize gives ErrManifestTooLarge
+// and uploads nothing, as for CancelMerge. A refusal leaves no receipt, and another send
+// of the same merge can still commit, so only a receipt ends the merge for the forge.
+// The other errors are as for Approve, and it never retries either.
+//
+// reads are those of the caller's checks and of its other calls for this request, or
+// nil.
+func (w *Writer) Merge(ctx context.Context, a Actor, clientID, repoID string, snap manifest.Snapshot, b *margitv1.MergeBinding, reads *ReviewReads) (ReviewReceipt, error) { //nolint:revive // argument-limit: as CancelMergeWithReads, with the person who merges.
+	if err := checkOwner(b, clientID, repoID); err != nil {
+		return ReviewReceipt{}, err
+	}
+	if b.GetActorAccountId() != a.AccountID || b.GetActorSubject() != a.Subject {
+		return ReviewReceipt{}, fmt.Errorf("%w: another person", reviewindex.ErrBinding)
+	}
+	if reads == nil {
+		reads = w.ReviewReads()
+	}
+
+	b = proto.CloneOf(b)
+	e := &margitv1.Entry{Body: &margitv1.Entry_Push{Push: &margitv1.Push{
+		Updates: []*margitv1.RefUpdate{{Ref: b.GetTargetRef(), OldOid: b.GetTargetOid(), NewOid: b.GetSourceOid()}},
+		Merge:   b,
+	}}}
+	mergeable := func(ctx context.Context) error { return checkMergeable(ctx, reads, repoID, snap.Manifest, b) }
+	return w.decide(ctx, a, repoID, snap, b.GetMarker(), e, mergeable, reads)
+}
+
+// checkOwner returns reviewindex.ErrBinding unless b is a valid binding of clientID for
+// repoID.
+func checkOwner(b *margitv1.MergeBinding, clientID, repoID string) error {
+	if _, err := reviewindex.EncodeMergeBinding(b); err != nil {
+		return err
+	}
+	if b.GetForgeClientId() != clientID {
+		return fmt.Errorf("%w: another forge client", reviewindex.ErrBinding)
+	}
+	if b.GetRepoId() != repoID {
+		return fmt.Errorf("%w: another repository", reviewindex.ErrBinding)
+	}
+	return nil
+}
+
+// checkMergeable returns reviewindex.ErrMergeRefused unless b is a fast-forward of the
+// branches in m to a registered version that isn't stale.
+func checkMergeable(ctx context.Context, reads *ReviewReads, repoID string, m *margitv1.Manifest, b *margitv1.MergeBinding) error {
+	// Storage computed the registered merge base with git, and CheckMergeVersion compares
+	// it with the one in b. If it is the target, the source descends from the target.
+	if b.GetMergeBase() != b.GetTargetOid() || b.GetSourceOid() == b.GetTargetOid() {
+		return fmt.Errorf("%w: it isn't a fast-forward", reviewindex.ErrMergeRefused)
+	}
+
+	// The merge introduces no commit only because the source branch reaches them all in m.
+	for _, tip := range []struct {
+		ref []byte
+		oid string
+	}{{b.GetSourceRef(), b.GetSourceOid()}, {b.GetTargetRef(), b.GetTargetOid()}} {
+		if !slices.ContainsFunc(m.GetRefs(), func(r *margitv1.Ref) bool {
+			return bytes.Equal(r.GetName(), tip.ref) && r.GetOid() == tip.oid
+		}) {
+			return fmt.Errorf("%w: a branch isn't at the commit of the version", reviewindex.ErrMergeRefused)
+		}
+	}
+
+	// As in ApproveWithReads, this keeps the other path that the update changes.
+	key, err := reviewindex.RefKey(b.GetTargetRef())
+	if err != nil {
+		return err
+	}
+	if _, _, err := reads.Lookup(ctx, repoID, m, key); err != nil {
+		return fmt.Errorf("wal: look up the target branch: %w", err)
+	}
+	review := m.GetReview()
+	return reviewindex.CheckMergeVersion(ctx, reads, repoID, review.GetRoot(), review.GetThroughSeq(), b)
+}
+
+// mergeBinding returns the binding in e if e is a merge or its cancellation, or nil.
+func mergeBinding(e *margitv1.Entry) *margitv1.MergeBinding {
+	if b := e.GetPush().GetMerge(); b != nil {
+		return b
+	}
+	return e.GetCancelMerge().GetMerge()
 }
 
 // checkRegistered returns nil only if the index of m holds a valid registration of
@@ -191,8 +289,8 @@ func checkRegistered(ctx context.Context, reads *ReviewReads, repoID string, m *
 	return err
 }
 
-// decide returns the receipt of the request in e, an approval, a withdrawal or a merge
-// cancellation, or commits e if there is none and check allows it. check uses reads too.
+// decide returns the receipt of the request in e, an approval, a withdrawal, a merge or
+// a merge cancellation, or commits e if there is none and check allows it. check uses reads too.
 func (w *Writer) decide(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, marker string, e *margitv1.Entry, check func(context.Context) error, reads *ReviewReads) (ReviewReceipt, error) { //nolint:revive // argument-limit: as Approve.
 	if err := checkVersion(repoID, snap); err != nil {
 		return ReviewReceipt{}, err
@@ -204,7 +302,7 @@ func (w *Writer) decide(ctx context.Context, a Actor, repoID string, snap manife
 	}
 
 	// The forge computed this digest, and a receipt must not hold a wrong one.
-	if b := e.GetCancelMerge().GetMerge(); b != nil && !bytes.Equal(b.GetRequestDigest(), reviewdigest.Merge(b)) {
+	if b := mergeBinding(e); b != nil && !bytes.Equal(b.GetRequestDigest(), reviewdigest.Merge(b)) {
 		return ReviewReceipt{}, fmt.Errorf("%w: the digest isn't that of the values", reviewindex.ErrBinding)
 	}
 
@@ -237,7 +335,12 @@ func (w *Writer) decide(ctx context.Context, a Actor, repoID string, snap manife
 		return ReviewReceipt{}, err
 	}
 
-	next, err := nextManifest(snap.Manifest)
+	var next *margitv1.Manifest
+	if p := e.GetPush(); p != nil {
+		next, err = apply(snap.Manifest, p.GetUpdates())
+	} else {
+		next, err = nextManifest(snap.Manifest)
+	}
 	if err != nil {
 		return ReviewReceipt{}, err
 	}
@@ -254,12 +357,16 @@ func (w *Writer) decide(ctx context.Context, a Actor, repoID string, snap manife
 }
 
 // operation returns the key and the value of the receipt of e, an approval or a
-// withdrawal by accountID or a merge cancellation. entryKey is the key of e.
+// withdrawal by accountID, a merge or a merge cancellation. entryKey is the key of e.
 func operation(e *margitv1.Entry, accountID, entryKey string) ([]byte, *margitv1.ReviewOperation, error) {
 	op := &margitv1.ReviewOperation{Outcome: margitv1.ReviewOutcome_REVIEW_OUTCOME_COMMITTED, EntryKey: entryKey}
-	if b := e.GetCancelMerge().GetMerge(); b != nil {
-		// A merge has the same key, so whichever commits first stops the other.
-		op.Merge, op.Outcome = b, margitv1.ReviewOutcome_REVIEW_OUTCOME_CANCELLED //nolint:misspell // the spelling of ADR 0087
+	if b := mergeBinding(e); b != nil {
+		op.Merge = b
+		if e.GetCancelMerge() != nil {
+			op.Outcome = margitv1.ReviewOutcome_REVIEW_OUTCOME_CANCELLED //nolint:misspell // the spelling of ADR 0087
+		}
+
+		// Both have the same key, so whichever commits first stops the other.
 		key, err := reviewindex.ForgeOperationKey(b.GetForgeClientId(), b.GetOperationId())
 		return key, op, err
 	}
@@ -282,9 +389,9 @@ func operation(e *margitv1.Entry, accountID, entryKey string) ([]byte, *margitv1
 	return key, op, err
 }
 
-// decisionRecords returns the record of the approval or withdrawal in e, and its
-// receipt. A merge cancellation has only a receipt. entryKey is the key that e will
-// have.
+// decisionRecords returns the record of the approval or withdrawal in e, or of the
+// branch that the merge in e moves, and its receipt. A merge cancellation has only a
+// receipt. entryKey is the key that e will have.
 func decisionRecords(e *margitv1.Entry, entryKey string) ([]reviewindex.Record, error) {
 	key, op, err := operation(e, e.GetActorAccountId(), entryKey)
 	if err != nil {
@@ -299,6 +406,9 @@ func decisionRecords(e *margitv1.Entry, entryKey string) ([]reviewindex.Record, 
 	switch {
 	case e.GetCancelMerge() != nil:
 		return []reviewindex.Record{receipt}, nil
+	case e.GetPush() != nil:
+		decision.Seq = e.GetSeq()
+		decision.Key, err = reviewindex.RefKey(e.GetPush().GetMerge().GetTargetRef())
 	case e.GetApprove() != nil:
 		a := e.GetApprove()
 		decision, err = reviewindex.ApprovalRecord(a.GetPullRequestId(), a.GetVersionId(), e.GetActorAccountId(), e.GetSeq(), a.GetApproval())
