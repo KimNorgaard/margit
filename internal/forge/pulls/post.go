@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
@@ -88,6 +89,61 @@ func PostClose(ctx context.Context, db *sql.DB, storage *client.Client, p CloseP
 	req.Closer, req.Version.RepositoryID, req.Version.PullRequestID = closer, repositoryID, p.PullRequestID
 	_, err = c.close(ctx, db, req)
 	return err
+}
+
+// MergePost is a merge that a signed-in visitor asks for with a form of the web UI. All
+// its strings come from the visitor's request.
+type MergePost struct {
+	Org, Repo, PullRequestID string
+
+	// VersionID is the version that the visitor saw as the current one.
+	VersionID string
+
+	IdempotencyKey string
+
+	// Confirm and WriteAccess are those of CommentPost.
+	Confirm     func(accountID, repositoryID string) error
+	WriteAccess func(ctx context.Context) (repositoryID string, err error)
+}
+
+// PostMerge reserves a merge for the web UI and sends nothing to storage that could
+// commit one. The visitor has to confirm the merge on storage's page, and
+// PendingBrowserMerge returns what that needs. MergeRecovery ends a merge that nobody
+// confirms, so a build that serves the form must require -recover-merges.
+//
+// credential is the forge's own, as for client.GetRegistration. Without it, nothing is
+// reserved. The caller has checked the origin of the request, and Confirm checks the
+// form token, which takes the place of the API's intent value
+// (docs/adr/0099-forge-writes-after-restore.md#merge).
+//
+// It returns nil if the merge is reserved or already committed, for a retry too. A retry
+// through another login of the account gets nil for a merge that only the first login can
+// confirm. The errors follow the rules of PostComment. Status 409 or 422 means that p has
+// no pending merge. A 409 wraps ErrMerging if another merge of the pull
+// request is pending, and sending p again with the same key can then succeed if that one
+// is canceled.
+func PostMerge(ctx context.Context, db *sql.DB, storage *client.Client, credential string, p MergePost) error {
+	c := call{client: storage, org: p.Org, repo: p.Repo}
+	actor, repositoryID, err := c.sessionWriter(ctx, p.Confirm, p.WriteAccess)
+	if err != nil {
+		return err
+	}
+	in, err := newClose(p.IdempotencyKey, p.VersionID)
+	if err != nil {
+		return err
+	}
+	req := MergeRequest{Version: in.Version, Actor: actor, IdempotencyKey: in.IdempotencyKey, browser: true}
+	req.Version.RepositoryID, req.Version.PullRequestID = repositoryID, p.PullRequestID
+	op, _, err := c.merge(ctx, db, req, credential, func(ctx context.Context) error {
+		return checkSessionWrite(ctx, repositoryID, p.WriteAccess)
+	})
+	if err != nil {
+		return mergeRefusal(err)
+	}
+	if op.State == string(storageapiv1.Cancelled) { //nolint:misspell // The receipt's spelling.
+		return errMergeCanceled
+	}
+	return nil
 }
 
 // DescriptionPost is a description that a signed-in visitor sends with a form of
