@@ -1,0 +1,214 @@
+//go:build e2e
+
+package compat
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json/v2"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
+
+	"github.com/KimNorgaard/margit/internal/accounts"
+)
+
+// TestGoldenAccounts lets the current code write what the previous release
+// can't write yet, and reads the bucket as TestGolden does. It keeps
+// `just golden` working for the next previousRelease.
+func TestGoldenAccounts(t *testing.T) {
+	bin := buildCurrent(t)
+	setStoreEnv(t)
+	e := newEnv(t)
+	pod := e.serve(bin)
+	e.issueAdmin(bin)
+	e.call(pod, "POST", "/orgs", map[string]any{"name": "two"}, nil)
+	pod.stop(t)
+	e.finishGolden(bin, newExternal(t), filepath.Join(t.TempDir(), "golden.zip"), (*golden).checkAccounts)
+}
+
+// external is an HTTPS server that is both the identity provider and the
+// recovery bucket of the account directory. The golden files leave that bucket
+// out, so it only has to satisfy account init.
+type external struct {
+	*httptest.Server
+	signer jose.Signer
+
+	// Files with the credentials that serve and account init read.
+	forgeSecret, clientSecret, scopeMap, archiveKeys string
+
+	// secrets must not get into the golden files.
+	secrets []string
+}
+
+// newExternal also makes every process that the test starts later trust the
+// server. Go reads SSL_CERT_FILE on macOS too since 1.27.
+func newExternal(t *testing.T) *external {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := &external{}
+	if x.signer, err = jose.NewSigner(jose.SigningKey{Algorithm: jose.ES384, Key: key}, (&jose.SignerOptions{}).WithHeader("kid", "k1")); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	reply := func(path string, body func() any) {
+		mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.MarshalWrite(w, body())
+		})
+	}
+	reply("/.well-known/openid-configuration", func() any {
+		return map[string]string{"issuer": x.URL, "authorization_endpoint": x.URL + "/auth", "token_endpoint": x.URL + "/token", "jwks_uri": x.URL + "/keys"}
+	})
+	reply("/keys", func() any {
+		return jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1", Algorithm: "ES384", Use: "sig"}}}
+	})
+	archive := archiveBucket()
+	mux.HandleFunc("/backup", archive)
+	mux.HandleFunc("/backup/", archive)
+	x.Server = httptest.NewTLSServer(mux)
+	t.Cleanup(x.Close)
+
+	dir := t.TempDir()
+	file := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	t.Setenv("SSL_CERT_FILE", file("ca.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: x.Certificate().Raw}))))
+	forge, client, archiveSecret := random32(), random32(), random32()
+	x.secrets = []string{forge, client, archiveSecret}
+	x.forgeSecret, x.clientSecret = file("forge", forge), file("client", client)
+	x.scopeMap = file("scope-map.json", `{"dev": ["two/*:write"]}`)
+
+	// The archive's access key must differ from that of the live bucket.
+	x.archiveKeys = file("archive", "[default]\naws_access_key_id = ARCHIVE\naws_secret_access_key = "+archiveSecret+"\n")
+	return x
+}
+
+// archiveBucket serves a bucket with a default Object Lock retention. It checks
+// no signatures.
+func archiveBucket() http.HandlerFunc {
+	var mu sync.Mutex
+	objects := map[string][]byte{}
+	return func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		b, exists := objects[r.URL.Path]
+
+		// Objects are written once, so all of them can have the same ETag.
+		w.Header().Set("ETag", `"v1"`)
+		switch {
+		case r.URL.Query().Has("object-lock"):
+			_, _ = io.WriteString(w, "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention>"+
+				"<Mode>COMPLIANCE</Mode><Days>1</Days></DefaultRetention></Rule></ObjectLockConfiguration>")
+		case r.Method == http.MethodPut:
+			body, err := io.ReadAll(r.Body)
+			switch {
+			case err != nil:
+				w.WriteHeader(http.StatusInternalServerError)
+			case exists:
+				w.WriteHeader(http.StatusPreconditionFailed)
+			default:
+				objects[r.URL.Path] = body
+			}
+		case !exists:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, "<Error><Code>NoSuchKey</Code></Error>")
+		default:
+			w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+			w.Header().Set("X-Amz-Object-Lock-Mode", "COMPLIANCE")
+			w.Header().Set("X-Amz-Object-Lock-Retain-Until-Date", time.Now().Add(24*time.Hour).UTC().Format(time.RFC3339))
+			_, _ = w.Write(b)
+		}
+	}
+}
+
+// oidcArgs returns the flags that serve and account init share.
+func (x *external) oidcArgs() []string {
+	return []string{"-oidc-issuer=" + x.URL, "-oidc-client-id=web", "-oidc-cli-client-id=cli", "-oidc-forge-client-id=forge"}
+}
+
+// serveArgs returns the flags that turn on browser sessions.
+func (x *external) serveArgs() []string {
+	return append(x.oidcArgs(), "-oidc-client-secret-file="+x.clientSecret, "-oidc-scope-map="+x.scopeMap, "-session-secret-file="+x.forgeSecret)
+}
+
+// writeAccounts signs a person in to p and out again as the forge does, and
+// creates the account directory with bin. It returns the directory's pin as the
+// comment of the golden files.
+func (e *env) writeAccounts(bin string, p *pod, x *external) string {
+	e.Helper()
+	now, nonce := time.Now(), random32()
+	idToken, err := jwt.Signed(x.signer).Claims(jwt.Claims{
+		Issuer: x.URL, Subject: "alice", Audience: jwt.Audience{"forge"},
+		IssuedAt: jwt.NewNumericDate(now), Expiry: jwt.NewNumericDate(now.Add(5 * time.Minute)),
+	}).Claims(map[string]any{"groups": []string{"dev"}, "nonce": nonce}).Serialize()
+	if err != nil {
+		e.Fatal(err)
+	}
+	secret := random32()
+	x.secrets = append(x.secrets, idToken, secret)
+
+	// The digest covers the 32 bytes and not their base64 form.
+	raw, err := base64.RawURLEncoding.DecodeString(secret)
+	if err != nil {
+		e.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	digest := base64.RawURLEncoding.EncodeToString(sum[:])
+	forge := x.secrets[0]
+
+	var session struct {
+		ID string `json:"id"`
+	}
+	e.send(p, "POST /-/sessions", forge, map[string]any{"id_token": idToken, "nonce": nonce, "digest": digest, "write": true}, &session)
+	e.send(p, "POST /-/sessions/end", forge, map[string]any{"id": session.ID, "digest": digest}, nil)
+
+	args := append([]string{"account", "init"}, x.oidcArgs()...)
+	args = append(args, "-trusted-key-ids="+e.trusted,
+		"-archive-bucket=backup", "-archive-region=us-east-1", "-archive-endpoint="+x.URL, "-archive-credentials-file="+x.archiveKeys,
+		"-confirm-fresh-install", "-confirm-common-namespace", "-confirm-complete-client-set")
+	out := output(e.T, bin, e.storeArgs(args...)...)
+
+	// Only the IDs come from the release. The rest is what oidcArgs asked for,
+	// so a directory with the clients in the wrong roles doesn't match the pin.
+	pin := accounts.Config{StartGeneration: 1, Issuer: x.URL, BrowserClientID: "web", CLIClientID: "cli", ForgeClientID: "forge"}
+	_, err = fmt.Sscanf(out, "directory_id=%s\nepoch=%s\n", &pin.DirectoryID, &pin.Epoch)
+	want := fmt.Sprintf("directory_id=%s\nepoch=%s\nstart_generation=1\nissuer=%q\nbrowser_client_id=\"web\"\ncli_client_id=\"cli\"\nforge_client_id=\"forge\"",
+		pin.DirectoryID, pin.Epoch, x.URL)
+	if err != nil || out != want {
+		e.Fatalf("account init printed the pin\n%s\nwant\n%s\n(%v)", out, want, err)
+	}
+	b, err := json.Marshal(pin)
+	if err != nil {
+		e.Fatal(err)
+	}
+	return string(b)
+}
+
+// random32 returns 32 random bytes in unpadded URL-safe base64.
+func random32() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}

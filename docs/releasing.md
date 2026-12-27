@@ -96,6 +96,14 @@ The tag message becomes the release notes.
    just race
    ```
 
+   `just golden` writes the file only if the current code can read it and no stored object contains one of these values as plain text:
+
+    - the admin token and the push token
+    - for a release after `v0.1.0-rc.1`, also the OIDC client secret, the ID token, the browser session's secret, the forge's shared secret and the archive's secret access key
+
+   It doesn't search for the webhook secret, the live store's secret access key or the private signing keys.
+   The pin of the account directory isn't in the bucket, so it is the comment of the zip file.
+
 ### Previous release
 
 `just e2e` runs `previousRelease` and the current code on one bucket, and `just race` reads the golden files, which hold a bucket that `previousRelease` wrote.

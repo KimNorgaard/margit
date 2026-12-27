@@ -7,6 +7,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha512"
+	"encoding/json/v2"
 	"io"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/checkpoint"
@@ -39,7 +41,11 @@ const previousRelease = "v0.1.0-rc.1"
 // there, and a second key pair endorses what they signed.
 var signingKeyDir = filepath.Join("..", "signing", "testdata", "valid")
 
-// goldenFile is a zip file with every object of a bucket that release wrote.
+// tokenKeyDir has the token keys of every pod in these tests.
+var tokenKeyDir = filepath.Join("..", "..", "cmd", "margit-store", "testdata", "token-keys")
+
+// goldenFile is a zip file with every object of a bucket that release wrote. Its
+// comment is the accounts.Config that pins the account directory, if it has one.
 func goldenFile(release string) string {
 	return filepath.Join("testdata", release+".zip")
 }
@@ -53,6 +59,13 @@ type golden struct {
 
 	// seen has the name of each message and each body type that was decoded.
 	seen map[protoreflect.FullName]bool
+
+	// pin is what an operator keeps outside the bucket about its account
+	// directory.
+	pin accounts.Config
+
+	// ended is whether the logout marker of a session was read.
+	ended bool
 }
 
 // TestGolden reads every object of the previous release's bucket as a pod
@@ -61,11 +74,24 @@ func TestGolden(t *testing.T) {
 	if previousRelease == "" {
 		t.Skip("no previous release to test against")
 	}
-	g := &golden{T: t, store: fake.New(time.Now), objects: map[string][]byte{}, read: map[string]bool{}, seen: map[protoreflect.FullName]bool{}}
-	g.load(goldenFile(previousRelease))
+	g := newGolden(t, goldenFile(previousRelease))
+	g.readAll()
+	g.checkSeen()
+}
 
+// newGolden loads the bucket in the zip file at path.
+func newGolden(t *testing.T, path string) *golden {
+	t.Helper()
+	g := &golden{T: t, store: fake.New(time.Now), objects: map[string][]byte{}, read: map[string]bool{}, seen: map[protoreflect.FullName]bool{}}
+	g.load(path)
+	return g
+}
+
+// readAll reads every object of the bucket.
+func (g *golden) readAll() {
+	g.Helper()
 	ks := decode(g, "auth/signing-keys", signing.Decode)
-	revoked := strings.Split(keyIDs(t, signingKeyDir), ",")
+	revoked := strings.Split(keyIDs(g.T, signingKeyDir), ",")
 	var trusted []string
 	for _, k := range ks.GetKeys() {
 		if id := signing.KeyID(k); !slices.Contains(revoked, id) {
@@ -77,7 +103,7 @@ func TestGolden(t *testing.T) {
 	decode(g, "auth/revocations", token.DecodeRevocations)
 	for _, key := range []string{"events/lease", "maintenance/lease"} {
 		if len(decode(g, key, lease.Decode).GetHolder()) == 0 {
-			t.Errorf("%s is free, want a held lease", key)
+			g.Errorf("%s is free, want a held lease", key)
 		}
 	}
 	for key := range g.objects {
@@ -89,23 +115,80 @@ func TestGolden(t *testing.T) {
 				decode(g, key, eventbridge.DecodeCursor)
 			}
 		case "audit":
-			se, e, err := audit.Read(t.Context(), g.store, v, key)
+			se, e, err := audit.Read(g.Context(), g.store, v, key)
 			g.check(key, err, se, e)
+		case "sessions":
+			g.session(key)
 		case "names":
 			g.repository(v, decode(g, key, names.Decode).GetRepoId())
 		}
+		if key == accounts.Key {
+			g.accounts(v)
+		}
 		if ids, ok := strings.CutPrefix(key, "auth/endorsements/"); ok {
 			id, scope, _ := strings.Cut(ids, "/")
-			se, e, err := v.ReadEndorsement(t.Context(), id, scope)
+			se, e, err := v.ReadEndorsement(g.Context(), id, scope)
 			g.check(key, err, se, e)
 		}
 	}
 	for key := range g.objects {
 		if !g.read[key] {
-			t.Errorf("nothing read %s", key)
+			g.Errorf("nothing read %s", key)
 		}
 	}
-	g.checkSeen()
+}
+
+// accounts reads the account directory and checks it against its audit intent.
+func (g *golden) accounts(v *signing.Verifier) {
+	g.Helper()
+	d, err := accounts.DecodeV2(g.Context(), v, g.pin, g.objects[accounts.Key])
+	g.check(accounts.Key, err, d)
+	_, e, err := audit.Read(g.Context(), g.store, v, audit.Prefix+d.GetEventId())
+	g.check(audit.Prefix+d.GetEventId(), err)
+	g.check(accounts.Key, accounts.MatchIntent(e, d))
+}
+
+// session reads an object of a browser session. The session has expired, so
+// only garbage collection still reads its record.
+func (g *golden) session(key string) {
+	g.Helper()
+	id, object, _ := strings.Cut(strings.TrimPrefix(key, "sessions/"), "/")
+	switch object {
+	case "record":
+		keys, err := token.LoadKeys(tokenKeyDir)
+		g.check(key, err)
+		_, err = token.SessionExpiry(keys, id, g.objects[key])
+		g.check(key, err)
+		signed, s := &margitv1.SignedToken{}, &margitv1.BrowserSession{}
+		g.check(key, proto.Unmarshal(g.objects[key], signed), signed)
+		g.check(key, proto.Unmarshal(signed.GetToken(), s), s)
+	case "ended":
+		if n := len(g.objects[key]); n != 0 {
+			g.Errorf("%s has %d bytes, want an empty marker", key, n)
+		}
+		if _, ok := g.objects["sessions/"+id+"/record"]; !ok {
+			g.Errorf("%s ends a session without a record", key)
+		}
+		g.read[key], g.ended = true, true
+	}
+}
+
+// checkAccounts checks that the golden files hold a browser session, its logout
+// and an account directory. Each audit event is written before its object, so
+// the event doesn't show that the object exists.
+func (g *golden) checkAccounts() {
+	g.Helper()
+	for _, name := range []protoreflect.FullName{
+		"margit.v1.SessionGrant", "margit.v1.SessionEndRequested", "margit.v1.AccountDirectoryIntent",
+		"margit.v1.BrowserSession", "margit.v1.AccountDirectory",
+	} {
+		if !g.seen[name] {
+			g.Errorf("the golden files hold no %s", name)
+		}
+	}
+	if !g.ended {
+		g.Errorf("the golden files hold no logout marker")
+	}
 }
 
 func (g *golden) load(path string) {
@@ -115,6 +198,11 @@ func (g *golden) load(path string) {
 		g.Fatal(err)
 	}
 	defer func() { _ = z.Close() }()
+	if z.Comment != "" {
+		if err := json.Unmarshal([]byte(z.Comment), &g.pin); err != nil {
+			g.Fatalf("the pin in %s: %v", path, err)
+		}
+	}
 	for _, f := range z.File {
 		r, err := f.Open()
 		if err != nil {
@@ -230,6 +318,10 @@ func (g *golden) repository(v *signing.Verifier, id string) {
 // only reads goes into unwritten.
 func (g *golden) checkSeen() {
 	g.Helper()
+	if previousRelease != "v0.1.0-rc.1" {
+		g.checkAccounts()
+	}
+
 	// The rc.1 writer predates browser sessions and the account directory.
 	// Remove these exceptions when the golden fixture includes a sign-in, a
 	// sign-out and an account directory write.
