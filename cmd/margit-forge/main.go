@@ -4,7 +4,7 @@
 // See docs/adr/0074-web-ui-architecture.md, docs/adr/0075-browser-sessions.md,
 // docs/adr/0076-pull-request-versions.md, docs/adr/0078-forge-persistence.md,
 // docs/adr/0082-forge-profiles.md, docs/adr/0084-reviewer-search-and-assignment.md,
-// docs/adr/0090-browser-review-actions.md and
+// docs/adr/0090-browser-review-actions.md, docs/adr/0091-browser-approval.md and
 // docs/adr/0095-browser-reviewer-assignment.md.
 package main
 
@@ -87,7 +87,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		return errUsage
 	}
 	signIn, msg := ac.check()
-	if m := prc.check(fs, pc.dsnFile); m != "" {
+	if m := prc.check(fs, pc.dsnFile, ac.publicURL); m != "" {
 		msg = m
 	}
 	if pc.dsnFile != "" && !signIn {
@@ -130,7 +130,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 			store.show(auth)
 		}
 		if reviewerSecret != "" {
-			showPulls(auth, store.db)
+			showPulls(auth, store.db, prc.storagePublicURL)
 			if prc.forms {
 				allowForms(auth, store.db, reviewerSecret, forgeCredential)
 			}
@@ -185,7 +185,7 @@ func checkURL(name, v string) string {
 		strings.Contains(v, "#") || (u.Path != "" && u.Path != "/") {
 		return "-" + name + " must be https://host[:port] with no user, path, query or fragment"
 	}
-	if u.Scheme != "https" {
+	if u.Scheme != httpsScheme {
 		return "-" + name + " must use https"
 	}
 	return ""

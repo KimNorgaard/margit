@@ -47,8 +47,12 @@ type PullRequest struct {
 type PullDetails struct {
 	PullRequest
 
-	// VersionID is the ID of the current version.
-	VersionID string
+	RepositoryID string
+
+	// VersionID is the ID of the current version, and Registered means that this
+	// version is registered in storage.
+	VersionID  string
+	Registered bool
 
 	SourceOID, TargetOID, MergeBaseOID string
 
@@ -103,6 +107,11 @@ type pullDetails struct {
 	// Reviewers is the URL of the reviewers page, and empty unless the visitor can
 	// write.
 	Reviewers string
+
+	// Approve is the URL of storage's approval page for the current version, and
+	// empty for no link. Storage can refuse a version that has one, and doesn't know
+	// that a pull request is closed.
+	Approve string
 
 	// Commits are those of the current version, newest first, and MoreCommits
 	// counts the ones that storage left out. AllCommits is the page with the
@@ -194,6 +203,12 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 		Outdated:     pr.Outdated,
 		Description:  v.plain(pr.Description),
 		Comments:     make([]commentRow, len(pr.Comments)),
+	}
+
+	// Everyone who can read the page gets the link, because the sign-in at storage can
+	// select another account than this session. Storage decides who may approve.
+	if h.auth.StorageOrigin != "" && pr.Registered && !pr.Closed && !pr.Outdated {
+		v.Pull.Approve = approvalURL(h.auth.StorageOrigin, org, name, pr)
 	}
 	if !pr.DescriptionEditedAt.IsZero() {
 		v.Pull.Edited = date(pr.DescriptionEditedAt.Unix(), "")
@@ -342,6 +357,18 @@ func visible(s string) bool {
 	return strings.ContainsFunc(s, func(r rune) bool {
 		return unicode.IsGraphic(r) && !unicode.IsSpace(r) && !ignorable(r)
 	})
+}
+
+// approvalURL returns the page of storage that starts a sign-in to approve the
+// current version of pr.
+func approvalURL(origin, org, repo string, pr *PullDetails) string {
+	return origin + "/-/review/approve?" + url.Values{
+		"org":             {org},
+		"repo":            {repo},
+		"repository_id":   {pr.RepositoryID},
+		"pull_request_id": {pr.ID},
+		"version_id":      {pr.VersionID},
+	}.Encode()
 }
 
 // pullURL returns the page of a pull request, or of the list if id is "".

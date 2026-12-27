@@ -239,6 +239,9 @@
   {{- if .Pull.Reviewers}}
   <a href="{{.Pull.Reviewers}}">Reviewers</a>
   {{- end}}
+  {{- if .Pull.Approve}}
+  <a href="{{.Pull.Approve}}">Approve</a>
+  {{- end}}
 </p>
 {{template "bidi" .}}{{with .Pull}}{{if .Description}}<section class="description" aria-label="Description">
 {{if .DescriptionHTML}}<section class="md" dir="auto">{{.DescriptionHTML}}</section>{{else}}<div class="message" dir="auto">{{.Description}}</div>{{end}}

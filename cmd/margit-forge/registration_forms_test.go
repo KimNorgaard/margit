@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -328,7 +329,17 @@ func TestServeRegistrationForms(t *testing.T) {
 	}
 	srv := httptest.NewTLSServer(storage)
 	defer srv.Close()
-	base, stop := startForge(t, append(flags(authArgs(t, p.URL)), "-storage-url="+srv.URL, "-database-dsn-file="+file,
+
+	// Requests go only to -storage-url, so a link target elsewhere gets no connection.
+	public := httptest.NewUnstartedServer(http.NotFoundHandler())
+	public.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			t.Error("a connection to -storage-public-url")
+		}
+	}
+	public.StartTLS()
+	defer public.Close()
+	base, stop := startForge(t, append(flags(authArgs(t, p.URL)), "-storage-url="+srv.URL, "-storage-public-url="+public.URL, "-database-dsn-file="+file,
 		"-reviewer-secret-file="+writeFile(t, keyText(4)), "-browser-pull-requests",
 		"-forge-credential-file="+writeFile(t, "forge:"+keyText(5)+"\n")))
 	session := wantSignIn(t, p, base, "login-1", "kn@netic.dk")
@@ -375,6 +386,22 @@ func TestServeRegistrationForms(t *testing.T) {
 			t.Errorf("got %+v, %v, want a registered version at %s", pr, err, tip)
 		}
 	}
+	wantLink := func(name, id string, linked bool) {
+		t.Helper()
+		pr, err := pulls.Get(t.Context(), db, otherAccount, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := ""
+		if linked {
+			want = public.URL + "/-/review/approve?" + url.Values{
+				"org": {"acme"}, "repo": {"app"}, "repository_id": {otherAccount}, "pull_request_id": {id}, "version_id": {pr.Version.ID},
+			}.Encode()
+		}
+		if status, body := getPage(t, base, openPath+"/"+id, session); status != http.StatusOK || approvalLink(body) != want {
+			t.Errorf("%s: status %d, link %q, want 200 and %q", name, status, approvalLink(body), want)
+		}
+	}
 
 	refused("storage refuses", fillOpen(), http.StatusConflict, "Registration refused")
 	storage.wantSends("storage refuses", "pull-request")
@@ -393,9 +420,11 @@ func TestServeRegistrationForms(t *testing.T) {
 	}
 	storage.wantSends("open", "pull-request")
 	wantVersion(id, strings.Repeat("1", 40))
+	wantLink("opened", id, true)
 
 	recorded, moved := strings.Repeat("1", 40), strings.Repeat("4", 40)
 	storage.change(func() { storage.tip = moved })
+	wantLink("outdated", id, false)
 	form = fill(pull, pull+"/versions")
 
 	// The branch moves back after the page was made, which leaves the key unused.
@@ -440,6 +469,9 @@ func TestServeRegistrationForms(t *testing.T) {
 	storage.wantSends("canceled merge")
 	storage.wantLookups("canceled merge", 1)
 	wantVersion(id, moved)
+	wantLink("refreshed", id, true)
+	accepted(pull+"/close", fill(pull, pull+"/close"))
+	wantLink("closed", id, false)
 
 	log := stop()
 	wantCleanLog(t, log)

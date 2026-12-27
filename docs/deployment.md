@@ -2695,6 +2695,7 @@ If the page can't show the diff but knows the files, it links to a list of the c
 A link to that list keeps showing the same version after a refresh.
 Every change to a pull request needs the API, unless the [pull request forms](#pull-request-forms) for it are on.
 The pages need no flag, grant or secret besides those for the API.
+With one more flag, they [link to storage's approval page](#approval-links).
 
 | Status | Meaning |
 |---|---|
@@ -2714,6 +2715,38 @@ The pages need no flag, grant or secret besides those for the API.
   The diff of a file makes five.
 - These pages count toward the web UI's limit of 16 pages at once, apart from the 16 requests of the API.
 
+#### Approval links
+
+A person approves a version in the browser on a page that storage serves, after signing in to storage ([ADR 0091](adr/0091-browser-approval.md)).
+The forge can link to that page from the page of a pull request ([Spec 14](spec/14-forge-api.md#622-the-approval-link)).
+
+| Flag of `margit-forge serve` | Default | Meaning |
+|---|---|---|
+| `-storage-public-url` | none | Storage's `-public-url`, as `https://host[:port]`, which turns the links on. Needs `-reviewer-secret-file`, and another host than the forge's own `-public-url`, because cookies ignore ports |
+
+With this flag set, both URLs need a host name in ASCII, with `xn--` for other characters, or an IP address in its usual form.
+The forge then refuses to start with a spelling such as `3221225985` or `192.0.2.001`, which browsers both read as `192.0.2.1`.
+
+Set the flag last, when every storage pod serves the [approval page](#approval-page) on its public origin.
+A storage pod without the page answers 404 to the link.
+No release can enable review yet, so no version is registered and no pull request has the link.
+
+- The flag changes only the links.
+  The forge sends its own requests to `-storage-url`, which can be an internal origin or the same one.
+  The forge's sign-in and its registered callback URL stay as they are.
+- The flag doesn't need `-browser-pull-requests`.
+- An open pull request has the link if its current version was [registered in storage](#register-pull-requests-in-storage) and both branches now point at its commits.
+  Without a registration, or on a closed or outdated pull request, there is no link.
+- Storage refuses a version if either branch has moved since the registration, even if it has moved back.
+  The pull request has the link again in that case, but only a new version can be approved.
+  The refresh form refuses a version with the same commits, so add it [through the API](#pull-request-api).
+- Closing a pull request removes the link and doesn't tell storage.
+  Storage can still accept an approval from a person who opened the link before, or who has its URL.
+- Everyone who can read the pull request sees the link, because the sign-in at storage can select another account.
+  Storage decides who may approve, and can refuse a version that has a link.
+- To turn the links off, remove the flag from every forge pod.
+  Storage's page still works for anyone who has its URL.
+
 #### Pull request forms
 
 Signed-in users with an account and write access can comment on the current version of a pull request in the browser, reply to its comments and close it ([Spec 14](spec/14-forge-api.md#69-the-comment-form), [ADR 0090](adr/0090-browser-review-actions.md)).
@@ -2721,7 +2754,7 @@ Whoever opened the pull request can also edit its description ([ADR 0105](adr/01
 Nothing opens a closed pull request again.
 They can also [list themselves as reviewers](#reviewer-listing-page) and [find, assign and remove reviewers](#reviewers-page).
 With `-forge-credential-file` set as well as `-browser-pull-requests`, they can [open and refresh](#forms-to-open-and-refresh) pull requests too.
-The forge doesn't link to the [approval page](#approval-page) of storage yet.
+They approve on the [approval page](#approval-page) of storage, which the forge can [link to](#approval-links).
 
 | Flag of `margit-forge serve` | Default | Meaning |
 |---|---|---|
@@ -3032,7 +3065,7 @@ Follow the [restore steps in ADR 0087](adr/0087-review-storage.md#restore), whic
 `-review-forge-url` turns on the page of storage where a person approves a pull request version in the browser ([ADR 0091](adr/0091-browser-approval.md), [Spec 9](spec/09-auth.md#88-routes-of-the-approval-page)).
 The person signs in to storage for each approval, so the forge can't approve for them.
 The flag is off by default, and it doesn't enable review.
-No release can enable review yet, and the forge doesn't link to the page yet, so no deployment needs the flag.
+No release can enable review yet, so no deployment needs the flag.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -3057,13 +3090,14 @@ To turn the page on:
    The first holds the pull request and version IDs, also of a sign-in that the person abandons, and the second the login code.
 1. Set the flag on every pod.
    During the rollout, a sign-in that reaches a pod without the flag fails and gives no credential, and the person opens the link again.
+1. Set [`-storage-public-url`](#approval-links) on every forge pod, which turns on the links to the page.
 
 The page's Git commands count toward `-max-reads`, and a request that gets no slot within 30 seconds is 429.
 Each sign-in writes a `review_grant` event to the audit log.
 Its token ID is what [`margit-store token revoke`](#commands-in-a-pod) takes to end one confirmation, which otherwise lasts 30 minutes.
 Suspending the account ends it too.
 
-To turn the page off, remove the flag from every pod.
+To turn the page off, remove `-storage-public-url` from every forge pod first, and then `-review-forge-url` from every storage pod.
 A confirmation from before then works only on a pod that still has the flag.
 Recorded approvals stay.
 

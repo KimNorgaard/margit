@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -115,6 +116,68 @@ func TestPullPages(t *testing.T) {
 	s.list = nil
 	_, body = b.get(t, pod, "/acme/secret/pulls")
 	contains(t, body, "No pull requests found.")
+}
+
+// The link names exactly the version on the page, and exists only if the pull request
+// is open and that version is registered and not outdated.
+func TestApprovalLink(t *testing.T) {
+	const (
+		origin = "https://git.example.com:8443"
+		label  = ">Approve</a>"
+		path   = "/acme/secret/pulls/" + pullID
+	)
+	e, s := newAuthEnv(t), newPullStore()
+	e.auth.StorageOrigin = origin
+	pod, b := e.pullPod(s), browser{}
+	e.signIn(t, b)
+	s.details.RepositoryID, s.details.VersionID = testRepository, "01JV0000000000000000000000"
+	s.details.Registered = true
+
+	for _, query := range []string{"", "?cursor=" + s.details.VersionID} {
+		w, body := b.get(t, pod, path+query)
+		u, err := url.Parse(href(t, body, "Approve"))
+		if err != nil || w.Code != http.StatusOK {
+			t.Fatalf("status %d, %v", w.Code, err)
+		}
+		if got := u.Scheme + "://" + u.Host + u.Path; got != origin+"/-/review/approve" {
+			t.Errorf("the link goes to %q", got)
+		}
+		want := url.Values{
+			"org": {"acme"}, "repo": {"secret"}, "repository_id": {testRepository},
+			"pull_request_id": {pullID}, "version_id": {s.details.VersionID},
+		}
+		if u.RawQuery != want.Encode() {
+			t.Errorf("query %q, want %q", u.RawQuery, want.Encode())
+		}
+	}
+
+	eligible := *s.details
+	for name, change := range map[string]func(*webui.PullDetails){
+		"unregistered": func(p *webui.PullDetails) { p.Registered = false },
+		"closed":       func(p *webui.PullDetails) { p.Closed = true },
+		"outdated":     func(p *webui.PullDetails) { p.Outdated = true },
+	} {
+		details := eligible
+		change(&details)
+		s.details = &details
+		if w, body := b.get(t, pod, path); w.Code != http.StatusOK || strings.Contains(body, label) {
+			t.Errorf("%s: status %d, want 200 and no link:\n%s", name, w.Code, body)
+		}
+	}
+	s.details = &eligible
+
+	// Only storage serves the page.
+	if w, _ := b.get(t, pod, "/-/review/approve"); w.Code != http.StatusNotFound {
+		t.Errorf("the forge answers the path of storage with %d, want 404", w.Code)
+	}
+	if w, body := (browser{}).get(t, pod, path); w.Code != http.StatusUnauthorized || strings.Contains(body, label) {
+		t.Errorf("anonymous: status %d, want 401 and no link:\n%s", w.Code, body)
+	}
+
+	e.auth.StorageOrigin = ""
+	if w, body := b.get(t, e.pullPod(s), path); w.Code != http.StatusOK || strings.Contains(body, label) {
+		t.Errorf("without the origin: status %d, want 200 and no link:\n%s", w.Code, body)
+	}
 }
 
 func TestPullPaging(t *testing.T) {

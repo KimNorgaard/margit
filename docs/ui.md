@@ -132,8 +132,10 @@ ADR 0090 sets these limits:
   Comment and close need no registration.
 
 [ADR 0091](adr/0091-browser-approval.md) is the accepted design for approval in the browser.
-Storage serves its page, and the links of the forge are not built yet.
+Storage serves the page, and the forge links to it ([how the links work](deployment.md#approval-links)).
 
+- The page of an open pull request has an Approve link when its current version is registered in storage and both branches now point at its commits.
+  Storage can still refuse the version, because it also refuses one whose branch moved after the registration and then moved back.
 - The forge only links to a page on storage's public origin.
   Its sessions and credential gain no right to approve.
 - The person signs in to storage for each approval, and confirms it on a page that shows the exact version and its whole patch.

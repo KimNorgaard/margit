@@ -122,6 +122,11 @@ type Auth struct {
 	ListPulls func(ctx context.Context, c *client.Client, org, repo, cursor string) (prs []PullRequest, next string, err error)
 	ReadPull  func(ctx context.Context, c *client.Client, org, repo, id, cursor string) (pr *PullDetails, next string, err error)
 
+	// StorageOrigin is storage's public origin, as https://host[:port], and "" for no
+	// links to its approval page. It is only the target of links and never of the
+	// forge's requests. See docs/adr/0091-browser-approval.md.
+	StorageOrigin string
+
 	// ReadChanges and ReadFilePatch read the changes in the recorded version that
 	// r names, also when it isn't the current one. They and ReadReview are all set
 	// or all nil, and without them the changes pages don't exist. The rules for access and
