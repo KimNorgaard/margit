@@ -63,11 +63,20 @@ func receiptCalls() []receiptCall {
 			_, err := c.GetMergeReceipt(ctx, "acme", "app", cred, receipt(receiptOp).Binding)
 			return err
 		}, func(r string) string { return r }},
+		{"cancel", func(ctx context.Context, c *Client, cred string) error {
+			_, err := c.CancelMerge(ctx, "acme", "app", cred, receipt(receiptOp).Binding)
+			return err
+		}, func(r string) string { return r }},
 		{"list", func(ctx context.Context, c *Client, cred string) error {
 			_, err := c.ListMergeReceipts(ctx, "acme", "app", cred, ReceiptQuery{RepositoryID: activeRepo})
 			return err
 		}, func(r string) string { return `{"receipts":[` + r + `]}` }},
 	}
+}
+
+// boundCalls are the methods that take the whole binding and return its receipt.
+var boundCalls = map[string]func(*Client, context.Context, string, string, string, storageapiv1.MergeBinding) (*storageapiv1.MergeReceipt, error){
+	"get": (*Client).GetMergeReceipt, "cancel": (*Client).CancelMerge,
 }
 
 func checkReceiptError(t *testing.T, name string, err, want error) {
@@ -202,15 +211,19 @@ func TestMergeReceiptsNotSent(t *testing.T) {
 	for name, change := range badBindings() {
 		b := receipt(receiptOp).Binding
 		change(&b)
-		_, err := c.GetMergeReceipt(t.Context(), "acme", "app", regCredential, b)
-		checkReceiptError(t, name, err, ErrReceiptRequest)
+		for call, send := range boundCalls {
+			_, err := send(c, t.Context(), "acme", "app", regCredential, b)
+			checkReceiptError(t, call+" "+name, err, ErrReceiptRequest)
+		}
 	}
 	_, err := c.ListMergeReceipts(t.Context(), "acme", "app", regCredential, ReceiptQuery{RepositoryID: "../x"})
 	checkReceiptError(t, "repository", err, ErrReceiptRequest)
 	_, err = c.ListMergeReceipts(t.Context(), "acme", "..", regCredential, ReceiptQuery{RepositoryID: activeRepo})
 	checkReceiptError(t, "name", err, ErrName)
-	_, err = c.GetMergeReceipt(t.Context(), "acme", "..", regCredential, receipt(receiptOp).Binding)
-	checkReceiptError(t, "name", err, ErrName)
+	for call, send := range boundCalls {
+		_, err = send(c, t.Context(), "acme", "..", regCredential, receipt(receiptOp).Binding)
+		checkReceiptError(t, call+" name", err, ErrName)
+	}
 }
 
 // badBindings are changes that leave no binding of forge-1.
@@ -294,9 +307,11 @@ func TestMergeReceiptsMalformed(t *testing.T) {
 		checkReceiptError(t, "list "+name, err, errReceiptResponse)
 	}
 
-	c, _ := serveActive(t, http.StatusOK, later)
-	_, err := c.GetMergeReceipt(t.Context(), "acme", "app", regCredential, receipt(receiptOp).Binding)
-	checkReceiptError(t, "other operation", err, errReceiptResponse)
+	for call, send := range boundCalls {
+		c, _ := serveActive(t, http.StatusOK, later)
+		_, err := send(c, t.Context(), "acme", "app", regCredential, receipt(receiptOp).Binding)
+		checkReceiptError(t, call+" other operation", err, errReceiptResponse)
+	}
 }
 
 // The list stops at the first receipt over the limit, before it decodes the rest.
@@ -321,12 +336,14 @@ func TestMergeReceiptsCancelled(t *testing.T) {
 		want := receipt(receiptOp)
 		want.Outcome = receiptCanceled
 		change(&want.Binding)
-		c, _ := serveActive(t, http.StatusOK, receiptJSON(t, want))
-		got, err := c.GetMergeReceipt(t.Context(), "acme", "app", regCredential, want.Binding)
-		if err != nil || got.Outcome != receiptCanceled {
-			t.Errorf("get %s: %+v, %v", name, got, err)
+		for call, send := range boundCalls {
+			c, _ := serveActive(t, http.StatusOK, receiptJSON(t, want))
+			got, err := send(c, t.Context(), "acme", "app", regCredential, want.Binding)
+			if err != nil || got.Outcome != receiptCanceled {
+				t.Errorf("%s %s: %+v, %v", call, name, got, err)
+			}
 		}
-		c, _ = serveActive(t, http.StatusOK, `{"receipts":[`+receiptJSON(t, want)+`]}`)
+		c, _ := serveActive(t, http.StatusOK, `{"receipts":[`+receiptJSON(t, want)+`]}`)
 		page, err := c.ListMergeReceipts(t.Context(), "acme", "app", regCredential, ReceiptQuery{RepositoryID: activeRepo})
 		if err != nil || len(page.Receipts) != 1 || page.Receipts[0].Outcome != receiptCanceled {
 			t.Errorf("list %s: %+v, %v", name, page, err)
@@ -334,7 +351,7 @@ func TestMergeReceiptsCancelled(t *testing.T) {
 	}
 }
 
-// A get compares every value, because an operation ID alone doesn't identify a merge.
+// A get and a cancellation compare every value, because an operation ID alone doesn't identify a merge.
 // All but the first case keep the digest, which the client can't check against the
 // other values. The receipts are canceled, because a committed one with some of these
 // values is malformed.
@@ -355,9 +372,11 @@ func TestMergeReceiptMismatch(t *testing.T) {
 		r := receipt(receiptOp)
 		r.Outcome = receiptCanceled
 		change(&r.Binding)
-		c, _ := serveActive(t, http.StatusOK, receiptJSON(t, r))
-		_, err := c.GetMergeReceipt(t.Context(), "acme", "app", regCredential, receipt(receiptOp).Binding)
-		checkReceiptError(t, name, err, ErrReceiptMismatch)
+		for call, send := range boundCalls {
+			c, _ := serveActive(t, http.StatusOK, receiptJSON(t, r))
+			_, err := send(c, t.Context(), "acme", "app", regCredential, receipt(receiptOp).Binding)
+			checkReceiptError(t, call+" "+name, err, ErrReceiptMismatch)
+		}
 	}
 }
 
@@ -402,6 +421,54 @@ func TestListMergeReceiptsLink(t *testing.T) {
 	}
 }
 
+// A cancellation sends the whole binding once, and the result is the outcome in the
+// receipt, which can be that of the merge.
+func TestCancelMerge(t *testing.T) {
+	for _, outcome := range []storageapiv1.MergeReceiptOutcome{receiptCanceled, storageapiv1.Committed} {
+		want := receipt(receiptOp)
+		want.Outcome = outcome
+		c, reqs := serveActive(t, http.StatusOK, receiptJSON(t, want))
+		got, err := c.CancelMerge(t.Context(), "acme", "app", regCredential, want.Binding)
+		if err != nil || fmt.Sprintf("%+v", *got) != fmt.Sprintf("%+v", want) {
+			t.Errorf("%s: got %+v, %v, want %+v", outcome, got, err, want)
+		}
+		if len(*reqs) != 1 {
+			t.Fatalf("%s: %d requests, want 1", outcome, len(*reqs))
+		}
+		r := (*reqs)[0]
+		if r.Method != http.MethodPost || r.URL.RequestURI() != "/-/api/v1/repos/acme/app/review/merge-cancellations" || r.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("%s: %s %s with %v", outcome, r.Method, r.URL.RequestURI(), r.Header)
+		}
+		var sent storageapiv1.MergeBinding
+		if err := json.UnmarshalRead(r.Body, &sent, json.RejectUnknownMembers(true)); err != nil || fmt.Sprintf("%+v", sent) != fmt.Sprintf("%+v", want.Binding) {
+			t.Errorf("%s: sent %+v, %v, want %+v", outcome, sent, err, want.Binding)
+		}
+	}
+}
+
+// A refusal gives no receipt, and its code counts only with storage's own status.
+func TestCancelMergeRefused(t *testing.T) {
+	for code, status := range map[string]int{
+		CodeMergeRefused: 409, CodeOperationReused: 409, CodeMergeConflict: 409, CodeManifestTooLarge: 409, CodeOutcomeUnknown: 503,
+	} {
+		for _, sent := range []int{status, http.StatusBadGateway} {
+			want := code
+			if sent != status {
+				want = ""
+			}
+			c, reqs := serveActive(t, sent, regError(code))
+			got, err := c.CancelMerge(t.Context(), "acme", "app", regCredential, receipt(receiptOp).Binding)
+			checkReceiptError(t, code, err, err)
+			if e, ok := errors.AsType[*Error](err); !ok || got != nil || e.StatusCode != sent || e.Code != want {
+				t.Errorf("%s with %d: got %+v, %v, want the code %q", code, sent, got, err, want)
+			}
+			if len(*reqs) != 1 {
+				t.Errorf("%s with %d: %d requests, want 1", code, sent, len(*reqs))
+			}
+		}
+	}
+}
+
 // The client doesn't retry a failure, and a code counts only as storage sends it.
 func TestMergeReceiptsErrors(t *testing.T) {
 	for _, tt := range []struct {
@@ -422,8 +489,8 @@ func TestMergeReceiptsErrors(t *testing.T) {
 			err := call.send(t.Context(), c, regCredential)
 			checkReceiptError(t, call.name+" "+tt.name, err, err)
 			code := tt.code
-			if call.name == "list" {
-				code = "" // The list has no codes.
+			if call.name != "get" {
+				code = "" // The list has no codes, and a cancellation has others.
 			}
 			if e, ok := errors.AsType[*Error](err); !ok || e.StatusCode != tt.status || e.Code != code {
 				t.Errorf("%s, %s: err %v (%+v), want status %d with code %q", call.name, tt.name, err, e, tt.status, code)
@@ -513,6 +580,55 @@ func FuzzMergeReceipts(f *testing.F) {
 				t.Fatalf("accepted %+v after %q", r, last)
 			}
 			last = r.Binding.OperationId
+		}
+	})
+}
+
+// FuzzMergeReceipt checks that a get and a cancellation accept only a well-formed
+// receipt with the whole expected binding, and that a mismatch is a receipt of the
+// same operation with another binding.
+func FuzzMergeReceipt(f *testing.F) {
+	want := receipt(receiptOp).Binding
+	for _, change := range []func(*storageapiv1.MergeReceipt){
+		func(*storageapiv1.MergeReceipt) {},
+		func(r *storageapiv1.MergeReceipt) { r.Outcome = receiptCanceled },
+		func(r *storageapiv1.MergeReceipt) { r.Binding.RequestDigest = strings.Repeat("0", 96) },
+		func(r *storageapiv1.MergeReceipt) { r.Binding.ActorSubject = regBob },
+		func(r *storageapiv1.MergeReceipt) { r.Binding.OperationId = receiptLater },
+		func(r *storageapiv1.MergeReceipt) { r.Binding.ForgeClientId = "forge-2" },
+		func(r *storageapiv1.MergeReceipt) { r.Binding.MergeBase = strings.Repeat("d", 40) },
+		func(r *storageapiv1.MergeReceipt) { r.Seq = 8 },
+	} {
+		r := receipt(receiptOp)
+		change(&r)
+		f.Add([]byte(receiptJSON(f, r)))
+	}
+	f.Add([]byte(`{}`))
+	f.Add([]byte(`null`))
+	f.Add([]byte(`{"binding":`))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		got, err := matchReceipt(b, &want)
+		if err != nil && got != nil {
+			t.Fatalf("got %+v with %v", got, err)
+		}
+		switch {
+		case err == nil:
+			if fmt.Sprintf("%+v", got.Binding) != fmt.Sprintf("%+v", want) || got.Outcome != storageapiv1.Committed && got.Outcome != receiptCanceled ||
+				got.Seq == 0 || !strings.HasPrefix(got.EntryKey, fmt.Sprintf("repos/%s/wal/%020d-", activeRepo, got.Seq)) {
+				t.Fatalf("accepted %+v", got)
+			}
+		case errors.Is(err, ErrReceiptMismatch):
+			var other storageapiv1.MergeReceipt
+			if err := json.Unmarshal(b, &other); err != nil {
+				t.Fatalf("mismatch for a malformed answer: %v", err)
+			}
+			o := other.Binding
+			if o.OperationId != want.OperationId || o.RepositoryId != want.RepositoryId || o.ForgeClientId != want.ForgeClientId ||
+				!requestDigest.MatchString(o.RequestDigest) || fmt.Sprintf("%+v", o) == fmt.Sprintf("%+v", want) {
+				t.Fatalf("mismatch for %+v", other)
+			}
+		case !errors.Is(err, errReceiptResponse):
+			t.Fatalf("err %v", err)
 		}
 	})
 }

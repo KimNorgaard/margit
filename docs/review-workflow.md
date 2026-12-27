@@ -533,6 +533,11 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Built so far: `pkg/client` gets and lists merge receipts, and the forge doesn't use it yet.
       `TestMergeReceiptRequests`, `TestMergeReceiptsNoCallerCredentials`, `TestMergeReceiptsCustomTransport`, `TestMergeReceiptsNotSent`, `TestMergeReceiptsMalformed`, `TestMergeReceiptsDecodeLimit`, `TestMergeReceiptsCancelled`, `TestMergeReceiptMismatch`, `TestListMergeReceiptsLink`, `TestMergeReceiptsErrors`, `TestMergeReceiptsRequestID`, `TestMergeReceiptsMalformedLocation` and `FuzzMergeReceipts` in `pkg/client`.
       `TestClientMergeReceipts` in `internal/transport/storageapi` runs it against the real routes, over two pages and after a restore.
+    - Built so far: `CancelMerge` in `pkg/client`, which cancels a merge and returns the receipt that storage then holds.
+      `TestCancelMerge`, `TestCancelMergeRefused` and `FuzzMergeReceipt` in `pkg/client` cover it, with the tests above that also run it.
+      `TestClientCancelMerge` in `internal/transport/storageapi` runs it against the real route, with a lost reply, after a merge, after a restore and at the manifest cap.
+      Nothing calls it.
+      Its caller has to check the deadline and get no receipt first.
     - Built so far: schema version 12 of the forge database, with `merge_operations`, the key column that names an operation, and the states `merging` and `merged` (`TestUpgradeKeepsRegistrations`, `TestMergeOperationConstraints`, `TestMergeStates` and `TestMergeKeyConstraints` in `internal/forge/collabdb`).
       No role has a grant on the table yet.
     - Built so far: close, refresh and the publication of a pending refresh require `open` and say that a merge is pending or done.
