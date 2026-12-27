@@ -660,7 +660,7 @@ From version 8, `idempotency_keys` can also hold the result and the acting subje
 From version 9, it can also hold those of a request to assign or remove a reviewer.
 From version 10, `pull_requests` also has the description, its revision and the time of the last edit.
 From version 11, there is also the `pull_request_registrations` table, and `idempotency_keys` can name a registration, whose row then holds the result of that request.
-Nothing writes that table or the two columns that name a registration yet, but the pull request API already writes other keys to `idempotency_keys`.
+Nothing writes that table or the two columns that name a registration yet, but a retry through the pull request API can read them, and the API already writes other keys to `idempotency_keys`.
 [ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions, comments, reviewer listings and assignments.
 The forge writes profiles only with [handle assignment](deployment.md#profiles) on, and everything else only with the [pull request API](deployment.md#pull-request-api) on.
 Neither the bucket nor a projection rebuild can recreate them.

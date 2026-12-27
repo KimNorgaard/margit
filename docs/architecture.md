@@ -611,7 +611,7 @@ The code that registers works as follows.
   It doesn't show that no other request registered the same IDs.
 
 `pkg/client` has a method of `Client` for each of the three routes that take a token, and `RegisterPullRequest` and `RegisterVersion` of `Sessions` for the two that take a browser session.
-`internal/forge/pulls` calls those of `Client`, but no route of the forge does yet ([Forge pull requests](#forge-pull-requests)).
+`internal/forge/pulls` calls those of `Client` when it has the forge's own credential, which `margit-forge` can't be given yet ([Forge pull requests](#forge-pull-requests)).
 Nothing calls those of `Sessions` yet.
 
 - The caller passes the whole registration it expects, and a method succeeds only if storage answers with every value of it.
@@ -1126,7 +1126,7 @@ Version 8 adds `listing_operation`, `listing_expires_at` and `listing_subject` t
 Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_subject` to `idempotency_keys`, for [reviewer assignments](#forge-reviewer-assignments).
 Version 10 adds `description`, `description_revision` and `description_edited_at` to `pull_requests` ([ADR 0105](adr/0105-pull-request-description.md)).
 Version 11 adds `pull_request_registrations`, and `registration_pull_request_id` and `registration_version_id` to `idempotency_keys`, for [registration in storage](adr/0090-browser-review-actions.md#registration-and-retries).
-[Forge pull requests](#forge-pull-requests) describes the code for them, which no route calls yet.
+[Forge pull requests](#forge-pull-requests) describes the code for them, which `margit-forge` doesn't turn on yet.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -1202,6 +1202,12 @@ Version 11 adds `pull_request_registrations`, and `registration_pull_request_id`
   The role that writes them must get only `SELECT` and `INSERT` on those tables, and on `idempotency_keys` `SELECT` of only the columns that the code reads.
   On `pull_requests` it needs `UPDATE` of `state`, `current_version_id`, the closer columns and the description columns, and of no other column.
   It can't read the closer columns or insert into them or `state`.
+  On `pull_request_registrations` it needs only `SELECT` of `repository_id`, `pull_request_id`, `version_id` and `state`.
+  The columns that it reads in `idempotency_keys` include the two registration columns, because a retry finds a registration only through them, also in a forge without the credential to register.
+  They are enough to answer a retry with the published version, or with a 409 if the registration was refused or superseded.
+- Registering needs more privileges, which come with the flag for the forge's credential.
+  `UPDATE` on `idempotency_keys` must not be one of them.
+  Publication doesn't need it, and with it the role could make a retry return another pull request.
 - A listing and an assignment name the reviewer by account ID, with a foreign key to `profiles`, so a listed or assigned person always has a handle and a changed handle changes neither.
   An assigner may have no profile.
 - An assignment belongs to a pull request of the same repository, and to none of its versions, so a refresh keeps it.
@@ -1342,7 +1348,7 @@ The database code keeps these rules:
   It leaves out the OIDs, because a branch can move between a request and its retry.
 - A retry with the same digest returns the pull request as it was opened, with the OIDs recorded then but the current description.
   A different digest under the same key is a conflict and changes nothing.
-- The pull requests aren't registered in storage, so they never qualify for independent review.
+- A pull request that is opened this way isn't registered in storage, so it never qualifies for independent review.
 
 Closing has rules of its own:
 
@@ -1376,7 +1382,31 @@ Refreshing adds a version, with these rules:
 - The commits can be the same as before.
   The new version isn't registered in storage.
 
-Registering in storage has its code, but no route calls it yet ([ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome)):
+The routes to open and refresh register in storage only if the handler has the forge's own credential ([Spec 14](spec/14-forge-api.md#52-registering-in-storage)).
+`margit-forge` has no flag for it yet and passes none, so no deployment registers anything.
+With the credential, the routes differ in these ways:
+
+- The comparison asks for the review marker with `CompareForRegistration`.
+  A null marker leads to the rules above, without registration.
+  An answer without a well-formed marker is 503 and stores nothing, because it can come from a storage pod that predates the marker.
+- A refresh first reads whether the pull request was opened with a registration.
+  If it wasn't, the comparison doesn't ask for the marker and the version isn't registered.
+- With a marker, the handler starts a registration, looks the key up again and hands the request to `Dispatcher`.
+- Every lookup and write that finds an unpublished registration under the key goes to `Dispatcher` too, before any comparison, so no such request opens or refreshes without registration.
+- A handler without the credential also hands such a request to `Dispatcher`, which then only reads the outcome and changes nothing.
+  It answers 409 if the attempt was refused or superseded, and also if it is pending but a close or another refresh came first, because it can then never be published.
+  Any other pending attempt is 503, also for another login of the account.
+  One statement reads the state and the pull request, with only the columns that the role of a forge without the credential may read.
+- A first request makes eight calls to storage in place of six, because it also registers the version and then checks write access again.
+  It makes nine if another request with the same key has counted a send by then, because it looks the registration up before it sends.
+- An attempt that stays pending is 503, whatever status storage sent, and the log has that status and code.
+  A refresh is 409 instead if a close or another refresh committed before the send or lookup failed.
+  `Dispatcher` reads that after it has recorded what the failure proves, so an unresolved send stays counted and the attempt stays pending.
+- With the credential, a refused attempt is 409, and so is one that only another login can send.
+  Every 409 comes after the last check of read access.
+- Responses say `independent_review_eligible: false` for a registered pull request too.
+
+Registering keeps these rules ([ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome)):
 
 - One statement inserts the pending registration and its idempotency key, or nothing if the account already used the key in that repository.
   The digest is that of the same request without registration.
@@ -1399,8 +1429,17 @@ Registering in storage has its code, but no route calls it yet ([ADR 0102](adr/0
 `Dispatcher` in `internal/forge/pulls` sends a pending registration to storage and publishes it, for one request with that person's token:
 
 - It never starts a registration, and never opens or refreshes without one.
-- If a send is counted, it first asks storage for the registration by its exact IDs.
-  Otherwise nothing can have registered the version, and it sends at once.
+- It counts its own send first, and the same statement returns whether another send was unresolved by then.
+  If none was, nothing can have registered the version, and it sends at once.
+  Otherwise it first asks storage for the registration by its exact IDs, outside any transaction.
+- If the lookup finds the registration or fails, it subtracts its own send, which it never made.
+  If the pod dies before that, the send stays counted, and a refusal can't end the attempt.
+- For a refresh whose pull request is closed or has another current version, the statement counts nothing, and the request is a conflict.
+  If an earlier send is unresolved, `Dispatcher` still looks it up, and the state becomes `superseded` only if storage has the registration.
+  Otherwise the registration stays pending, and every retry gets the same conflict, also when the lookup fails.
+- It checks the pull request and the state again after a lookup that found nothing, also for a login that can't send.
+  That login is told to leave the attempt to the recorded one only if the attempt can still be published.
+  No check locks the pull request, so a close can still commit right before the send, and publication then finds it.
 - A lookup that finds every recorded value leads to publication without a send, for any login of the account.
   Only a complete `not_registered` leads to another send, with the recorded IDs and values.
   Any other answer to the lookup sends nothing and leaves the registration pending.

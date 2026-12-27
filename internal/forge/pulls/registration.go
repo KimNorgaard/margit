@@ -154,6 +154,9 @@ func LoadRefreshRegistration(ctx context.Context, db *sql.DB, r RefreshRequest) 
 type Send struct {
 	repositoryID, pullRequestID, versionID string
 
+	// earlier tells whether another send was unresolved when this one was counted.
+	earlier bool
+
 	// recorded is a pointer so that copies share it. Otherwise each copy could
 	// subtract the send once.
 	recorded *atomic.Bool
@@ -165,35 +168,62 @@ type Send struct {
 // was published, and ErrOtherLogin if sender isn't the author in the database,
 // whatever r says.
 //
+// It returns ErrSuperseded, and records nothing, if the pull request is closed or
+// has another current version than a refresh replaces. The registration stays
+// pending then, because storage can have it.
+//
 // After any other error the send may be recorded. The caller must not make it,
 // and it stays unresolved.
 func StartSend(ctx context.Context, db *sql.DB, r Registration, sender Actor) (*Send, error) {
+	s := &Send{repositoryID: r.RepositoryID, pullRequestID: r.PullRequestID, versionID: r.Version.ID, recorded: new(atomic.Bool)}
 	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
-		n, err := update(ctx, tx, addSend, r.RepositoryID, r.PullRequestID, r.Version.ID, sender.AccountID, []byte(sender.Subject))
-		if err != nil || n > 0 {
+		err := tx.QueryRowContext(ctx, addSend, r.RepositoryID, r.PullRequestID, r.Version.ID,
+			sender.AccountID, []byte(sender.Subject)).Scan(&s.earlier)
+		if !errors.Is(err, sql.ErrNoRows) {
+			if err != nil {
+				return fmt.Errorf("pulls: count a send: %w", err)
+			}
+			return nil
+		}
+		if err := sendable(ctx, tx, r, sender); err != nil {
 			return err
 		}
-		var other bool
-		err = tx.QueryRowContext(ctx, selectOtherAuthor, r.RepositoryID, r.PullRequestID, r.Version.ID,
-			sender.AccountID, []byte(sender.Subject)).Scan(&other)
-		if err != nil {
-			return fmt.Errorf("pulls: read the author of a registration: %w", err)
-		}
-		if other {
-			return ErrOtherLogin
-		}
-		return ErrNotPending
+		return errors.New("pulls: a send wasn't counted")
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &Send{repositoryID: r.RepositoryID, pullRequestID: r.PullRequestID, versionID: r.Version.ID, recorded: new(atomic.Bool)}, nil
+	return s, nil
+}
+
+// checkSend returns the error that StartSend would now, and counts nothing.
+func checkSend(ctx context.Context, db *sql.DB, r Registration, sender Actor) error {
+	return collabdb.Read(ctx, db, func(tx *sql.Tx) error { return sendable(ctx, tx, r, sender) })
+}
+
+func sendable(ctx context.Context, tx *sql.Tx, r Registration, sender Actor) error {
+	var pending, current, author bool
+	err := tx.QueryRowContext(ctx, selectSendable, r.RepositoryID, r.PullRequestID, r.Version.ID,
+		sender.AccountID, []byte(sender.Subject)).Scan(&pending, &current, &author)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrNotPending
+	case err != nil:
+		return fmt.Errorf("pulls: read whether a send is allowed: %w", err)
+	case !pending:
+		return ErrNotPending
+	case !current:
+		return ErrSuperseded
+	case !author:
+		return ErrOtherLogin
+	}
+	return nil
 }
 
 // RecordRefusal records that this send provably registered nothing. Only the
-// codes that Spec 13 lists for that prove it, or that the client refused the
-// request and sent nothing. For any other answer, or a success, the caller records
-// nothing, and the send keeps a refusal of another one from ending the attempt.
+// codes that Spec 13 lists for that prove it, or that nothing was sent. For any
+// other answer, or a success, the caller records nothing, and the send keeps a
+// refusal of another one from ending the attempt.
 //
 // final says that the refusal ends the attempt, as for a manifest that is too
 // large. It ends only if it is pending and no other send is unresolved or
@@ -327,21 +357,31 @@ WHERE k.repository_id = $1 AND k.account_id = $2 AND k.idempotency_key = $3`
 // addSend and resolveSend lock the row. PostgreSQL makes the second of two
 // concurrent updates wait and then evaluate the row that the first committed. So
 // either the send is counted before a refusal, which then can't end the attempt,
-// or the attempt has ended and the send isn't counted.
+// or the attempt has ended and the send isn't counted. Of two sends, the second one
+// sees that the first is unresolved.
 const (
 	addSend = `
-UPDATE margit_collaboration.pull_request_registrations
-SET unresolved_sends = unresolved_sends + 1
-WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3 AND state = 'pending'
-	AND author_account_id = $4 AND author_subject = $5`
+UPDATE margit_collaboration.pull_request_registrations r
+SET unresolved_sends = r.unresolved_sends + 1
+WHERE r.repository_id = $1 AND r.pull_request_id = $2 AND r.version_id = $3 AND r.state = 'pending'
+	AND r.author_account_id = $4 AND r.author_subject = $5 AND ` + publishable + `
+RETURNING r.unresolved_sends > 1`
 
-	// selectOtherAuthor tells why addSend changed nothing. The author never
-	// changes, so reading it afterwards is safe.
-	selectOtherAuthor = `
-SELECT EXISTS (
-	SELECT FROM margit_collaboration.pull_request_registrations
-	WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3
-		AND (author_account_id <> $4 OR author_subject <> $5))`
+	// publishable tells whether the pull request of the registration r still allows
+	// its publication. It takes no lock, so publishCurrent checks the same again.
+	publishable = `(r.expected_version_id IS NULL OR EXISTS (
+	SELECT FROM margit_collaboration.pull_requests p
+	WHERE p.repository_id = r.repository_id AND p.id = r.pull_request_id
+		AND p.current_version_id = r.expected_version_id AND p.state = 'open'))`
+
+	// selectSendable reads the conditions of addSend. The author never changes, an
+	// attempt that has ended stays so, a closed pull request never opens again and a
+	// replaced version never becomes current again. So reading why addSend changed
+	// nothing afterwards is safe.
+	selectSendable = `
+SELECT r.state = 'pending', ` + publishable + `, r.author_account_id = $4 AND r.author_subject = $5
+FROM margit_collaboration.pull_request_registrations r
+WHERE r.repository_id = $1 AND r.pull_request_id = $2 AND r.version_id = $3`
 
 	// A send that registered the version is never subtracted, so the count can't
 	// reach 0 after one.

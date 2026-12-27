@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
@@ -313,11 +314,10 @@ func TestCloseInvalid(t *testing.T) {
 	}
 }
 
-// The SQL block in docs/deployment.md is enough for every write, also for a role
-// with the grants of an earlier version. The role can't read a closer, or insert a pull request that has one.
-// Its UPDATE grant still lets it replace the closer of a closed pull request.
-func TestDocumentedGrants(t *testing.T) {
-	db, cfg := newDatabase(t)
+// documentedRole connects to the database of cfg as a role with the grants of an
+// earlier version and then those of docs/deployment.md. db is its owner.
+func documentedRole(t *testing.T, db *sql.DB, cfg *pgx.ConnConfig) *sql.DB {
+	t.Helper()
 	var super bool
 	if err := db.QueryRowContext(t.Context(), `SELECT rolsuper FROM pg_roles WHERE rolname = current_user`).Scan(&super); err != nil {
 		t.Fatal(err)
@@ -351,12 +351,37 @@ func TestDocumentedGrants(t *testing.T) {
 	exec(t, db, strings.ReplaceAll(block, "forge_serve", role))
 	limited := cfg.Copy()
 	limited.RuntimeParams["role"] = role
-	serve := connect(t, limited)
+	return connect(t, limited)
+}
+
+// The SQL block in docs/deployment.md is enough for every read and write of a forge
+// without the credential to register, also for a role with the grants of an earlier
+// version. The role can retry the requests that registered a version, but can't
+// register one or change a key. It can't read a closer or insert a pull request that
+// has one. Its UPDATE grant still lets it replace the closer of a closed pull request.
+func TestDocumentedGrants(t *testing.T) {
+	db, cfg := newDatabase(t)
+	serve := documentedRole(t, db, cfg)
 
 	pr := mustOpen(t, serve, request())
 	mustComment(t, serve, comment(pr))
 	mustClose(t, serve, closing(mustRefresh(t, serve, refreshing(pr))))
 	mustEdit(t, serve, editing(pr, "Why"))
+
+	// The owner of the tables registers two versions, because the role can't.
+	owner, _ := newRegistering(t, db)
+	id, first := owner.openAlice("registered-1")
+	_, second := idsOf(t, owner.want(owner.refresh(aliceToken, "registered-2", id, first), http.StatusCreated))
+
+	a := newAPI(t, serve)
+	open := a.request("mgt_alice", pullsPath, openBody)
+	open.Header.Set("Idempotency-Key", "registered-1")
+	for version, retry := range map[string]*http.Request{first: open, second: a.refresh("mgt_alice", "registered-2", id, first)} {
+		if gotID, got := idsOf(t, a.want(retry, http.StatusCreated)); gotID != id || got != version {
+			t.Errorf("retry: got the version %s of %s, want %s of %s", got, gotID, version, id)
+		}
+	}
+
 	for name, query := range map[string]string{
 		"read the closer":               `SELECT closer_subject FROM margit_collaboration.pull_requests`,
 		"insert a state":                `INSERT INTO margit_collaboration.pull_requests (state) VALUES ('closed')`,
@@ -364,6 +389,27 @@ func TestDocumentedGrants(t *testing.T) {
 		"insert a subject of a closer":  `INSERT INTO margit_collaboration.pull_requests (closer_subject) VALUES ('x')`,
 		"change a version":              `UPDATE margit_collaboration.pull_request_versions SET source_oid = target_oid`,
 		"change a title":                `UPDATE margit_collaboration.pull_requests SET title = 'x'`,
+		"insert a creation time":        `INSERT INTO margit_collaboration.pull_requests (created_at) VALUES (now())`,
+		"read a registration's author":  `SELECT author_subject FROM margit_collaboration.pull_request_registrations`,
+		"read a marker":                 `SELECT marker FROM margit_collaboration.pull_request_registrations`,
+		"insert a registration":         `INSERT INTO margit_collaboration.pull_request_registrations (version_id) VALUES ('x')`,
+		"publish a registration":        `UPDATE margit_collaboration.pull_request_registrations SET state = 'published'`,
+		"count a send":                  `UPDATE margit_collaboration.pull_request_registrations SET unresolved_sends = 0`,
+		"insert a registration's state": `INSERT INTO margit_collaboration.pull_request_registrations (state) VALUES ('published')`,
+		"insert a registration's sends": `INSERT INTO margit_collaboration.pull_request_registrations (unresolved_sends) VALUES (1)`,
+		"insert a registration's time":  `INSERT INTO margit_collaboration.pull_request_registrations (created_at) VALUES (now())`,
+		"change a registered commit":    `UPDATE margit_collaboration.pull_request_registrations SET source_oid = '` + strings.Repeat("4", 40) + `'`,
+		"change a registered author":    `UPDATE margit_collaboration.pull_request_registrations SET author_subject = 'x'`,
+		"change a marker":               `UPDATE margit_collaboration.pull_request_registrations SET marker = 'x'`,
+		"delete a registration":         `DELETE FROM margit_collaboration.pull_request_registrations`,
+		"read a key's operation":        `SELECT listing_operation FROM margit_collaboration.idempotency_keys`,
+		"read a key's assigner":         `SELECT assignment_subject FROM margit_collaboration.idempotency_keys`,
+		"change a key's pull request":   `UPDATE margit_collaboration.idempotency_keys SET pull_request_id = 'x'`,
+		"change a key's version":        `UPDATE margit_collaboration.idempotency_keys SET version_id = 'x'`,
+		"change a key's registration":   `UPDATE margit_collaboration.idempotency_keys SET registration_version_id = 'x'`,
+		"change a registration's pull":  `UPDATE margit_collaboration.idempotency_keys SET registration_pull_request_id = 'x'`,
+		"delete a key":                  `DELETE FROM margit_collaboration.idempotency_keys`,
+		"change a key's digest":         `UPDATE margit_collaboration.idempotency_keys SET request_digest = 'x'`,
 	} {
 		_, err := serve.ExecContext(t.Context(), query)
 		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != "42501" {

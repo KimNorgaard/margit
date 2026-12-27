@@ -148,7 +148,8 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	anonymous := client.New(*storage, nil, nil)
 	handler := webui.New(anonymous, auth, formatter(markup.NewRenderer(log, renderCommand)), log)
 	if reviewerSecret != "" {
-		pullAPI := pulls.NewHandler(store.db, anonymous, reviewerSecret, auth.CSRFKey, log)
+		// No flag gives the forge's own credential yet, so nothing is registered.
+		pullAPI := pulls.NewHandler(store.db, anonymous, reviewerSecret, "", auth.CSRFKey, log)
 		reviewerAPI := reviewers.NewHandler(store.db, anonymous, reviewerSecret, auth.CSRFKey, log)
 		handler = withAPI(pullAPI, reviewerAPI, handler)
 	}

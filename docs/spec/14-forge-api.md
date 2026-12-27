@@ -137,6 +137,55 @@ The client reads the description again and lets the person make a new edit with 
 
 - A client MUST NOT retry with a new intent value when the account ID or the repository ID differs from that of the first send or wasn't stored, because the key is unknown under other IDs and the server would make the change again.
 
+### 5.2. Registering in storage
+
+Approvals count only for a version that storage registered itself ([Spec 13, Storage API](13-storage-api.md), section 4.5).
+A forge with a forge client credential therefore registers a pull request and each later version, and shows them only afterwards.
+margit's forge has no setting for that credential yet, so it registers nothing and this section doesn't apply to it.
+
+The comparison of section 6.1 or 6.8 also asks for the repository's review marker ([Spec 13, Storage API](13-storage-api.md), section 8.6).
+A null marker means that storage can't register there, and the server then opens or refreshes without registration.
+It also refreshes without one, and without asking for the marker, if the pull request was opened without one, because storage refuses a version of a pull request that it doesn't know.
+In every other case it records the attempt under the key, registers the version with the caller's token and then publishes it.
+
+The reply to a registration can be lost, and a registration that storage has can't be taken back.
+So a key that has started one never leads to anything else.
+A retry continues the attempt without a comparison, and gets the commits that the first request recorded.
+
+- A server that registers MUST take the marker, both tips and the merge base from one comparison, because a registration is refused unless they fit together.
+- It MUST answer 503 and store nothing when the comparison doesn't say whether there is a marker, as from a storage pod of an older version, because a pull request that is opened without registration can never get one.
+- It MUST NOT open or refresh a pull request without registration under a key that has started one, also when the marker is null by then or the forge has no credential anymore, because storage can have the registration.
+- It MUST commit the key, the IDs and every value that it sends before it sends them, because it could otherwise not ask for them after a lost reply.
+- It MUST ask storage for the registration by its IDs before it sends one again whose outcome is unknown, and MUST send the recorded values and not those of the branches now.
+- It MUST record a send and read whether another one is unresolved in the same atomic step, before it asks storage, because another pod can otherwise send in between and lose the reply.
+  A send that it recorded and then didn't make counts as one that registered nothing.
+- It MUST NOT send the registration of a refresh once a close or another refresh has committed first, and MUST answer 409 to every retry from then on, because the forge can never publish that version.
+  The same goes for a request whose own send or lookup fails after the close or the other refresh has committed.
+  If the outcome of any send is unknown, the attempt still stays pending until storage answers with the registration ([Spec 13, Storage API](13-storage-api.md), section 4.5.1).
+  A close that commits after the last check and before the send can still leave the version in storage, unpublished.
+- It MUST NOT publish before storage has answered with every recorded value and the checks of write access and the repository ID have passed again after that answer, because registering can take long enough for the caller to lose access.
+- It MUST NOT end an attempt because of a refusal while another send of the same registration can still commit.
+- It MUST NOT show an unpublished registration or its IDs in any response, because the forge may never publish it.
+- It MUST resolve the repository again (section 4) before it sends a 409 of this section, because each one tells the caller about the repository.
+
+| Outcome | Answer | The same request again |
+| --- | --- | --- |
+| Storage has the registration, and the forge published it | 201 | Gets the same answer |
+| Storage gave no answer that proves an outcome, or a refusal that another try can overcome | 503 | Continues the attempt |
+| Storage refused the registration, and no other send can commit it | 409 | Gets 409. Only a new key starts another attempt |
+| Storage doesn't have it, and another login of the account started it | 409 | Can succeed with the first login, because storage records the subject |
+| A close or another refresh came before the publication | 409 | Gets 409 |
+
+The last row goes before the second and the fourth one, because no later answer of storage and no other login can make that version publishable.
+
+A forge without the credential can't ask storage or publish, so it gives these answers from its own records and changes none of them.
+It answers 503 for a registration that is still pending, also to another login of the account.
+The exception is a pending refresh when a close or another refresh has committed first, which is 409 here too.
+
+A 401, 403 or 429 from storage on the registration itself is a 503 here.
+It can follow the commit, and a 403 can mean that storage refused the forge's credential.
+A comparison near the client's size limit can be 422 only because it also carries the marker, and the server doesn't then fall back to opening without registration.
+
 ## 6. Pull requests
 
 | Method and path | Caller needs | Success |
@@ -248,9 +297,9 @@ It belongs to the pull request and not to a version.
 The server stores the text as sent and doesn't interpret it, so a client that shows it in a page has to escape it.
 
 `independent_review_eligible` says whether approvals of the pull request can ever count as independent review.
-For that, storage has to record who opened the pull request at the moment it is opened.
-Storage has routes for that ([Spec 13, Storage API](13-storage-api.md), sections 4.5.1 and 14.3), but the forge doesn't call them yet.
-Registering a pull request after it was opened would rest on the forge's word alone.
+For that, storage has to record who opened the pull request at the moment it is opened (section 5.2).
+Registering it later would rest on the forge's word alone.
+The field is false for every pull request for now, also for a registered one.
 
 - A server MUST set `independent_review_eligible` to false for a pull request that was opened without registration in storage.
 - A server MUST NOT put an account ID or a subject in a response.
@@ -417,7 +466,7 @@ The server answers so without a comparison if it is true before one.
 
 An earlier version stays readable under its ID, with its diff (section 6.5) and its comments (section 6.6).
 No route lists the versions of a pull request, so a client keeps the IDs it needs.
-A new version isn't registered in storage, so `independent_review_eligible` stays false.
+A new version is registered in storage only as section 5.2 says, and a refresh never makes a pull request eligible for independent review.
 
 - A server MUST look the expected version up by the repository ID, the pull request ID and the version ID together, and answer 404 unless all three belong together or section 5 requires 409, because a refresh could otherwise reach another repository.
 - A server MUST take both branch names from the expected version and never from the request, because a pull request that moves to other branches is another request.
@@ -895,7 +944,7 @@ If the forge knows that the commit was never sent, the page says that this attem
 | 401 | No Bearer token, or storage refused it. The response has `WWW-Authenticate: Bearer realm="margit"` |
 | 403 | Storage denied the caller, or the caller of a POST or of a route in section 5.1, 6.11, 6.12, 6.13 or 6.14 is not a person with an account, or didn't open the pull request whose description to edit |
 | 404 | Unknown path, repository, pull request, version or parent comment, or nobody with the handle to remove is assigned |
-| 409 | The key was used for another request, or the pull request to close or refresh is already closed or has another current version, or the pull request whose reviewers to change is closed, or the description to edit has another revision, or the intent value or the consent value is stale |
+| 409 | The key was used for another request, or the pull request to close or refresh is already closed or has another current version, or the registration of section 5.2 was refused or belongs to another login, or the pull request whose reviewers to change is closed, or the description to edit has another revision, or the intent value or the consent value is stale |
 | 413, 415 | The body is too large or has the wrong content type |
 | 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12, 6.13 or 6.18, the person can't be assigned, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
 | 429 | Storage is busy |
@@ -926,8 +975,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - Forms to open and refresh a pull request are not specified yet.
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
 - Comments on a line, changing or removing a comment, and naming its author are not specified yet.
-- How the forge registers pull requests and versions in storage, how it uses approvals, and merging are not specified yet.
-  [Spec 13, Storage API](13-storage-api.md), sections 4.5, 4.6 and 14.3, specifies storage's own routes for registrations and approvals.
+- An `independent_review_eligible` of true, approvals and merging are not specified yet.
 
 ## References
 
@@ -943,4 +991,5 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - [ADR 0095](../adr/0095-browser-reviewer-assignment.md).
 - [ADR 0097](../adr/0097-reviewer-consent-after-restore.md).
 - [ADR 0099](../adr/0099-forge-writes-after-restore.md).
+- [ADR 0102](../adr/0102-registration-manifest-cap.md).
 - [ADR 0105](../adr/0105-pull-request-description.md).
