@@ -54,16 +54,9 @@ type MergeApproval struct {
 // was decided, and is ErrBinding for an invalid b or one of another repository, or
 // as in CheckEligible. g must allow concurrent calls. A node can be read twice.
 func EvaluateMerge(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64, b *margitv1.MergeBinding, commits []string) (MergeReview, error) { //nolint:revive // argument-limit: the arguments of CountIntroducers with the binding for the limit
-	if err := checkMergeBinding(b); err != nil {
-		return MergeReview{}, fmt.Errorf("%w: %w", ErrBinding, err)
-	}
-	if b.GetRepoId() != repoID {
-		return MergeReview{}, fmt.Errorf("%w: another repository", ErrBinding)
-	}
-	c := comparison{
-		pullRequestID: b.GetPullRequestId(), versionID: b.GetVersionId(),
-		sourceRef: b.GetSourceRef(), targetRef: b.GetTargetRef(),
-		sourceOID: b.GetSourceOid(), targetOID: b.GetTargetOid(), mergeBase: b.GetMergeBase(),
+	c, err := mergeComparison(repoID, b)
+	if err != nil {
+		return MergeReview{}, err
 	}
 	f, err := readVersionFacts(ctx, g, repoID, root, throughSeq, ErrMergeRefused, c, commits)
 	if err != nil {
@@ -87,6 +80,46 @@ func EvaluateMerge(ctx context.Context, g objectstore.Getter, repoID string, roo
 		}
 	}
 	return review, nil
+}
+
+// CheckMergeVersion returns nil only if the index of repoID holds the version that b
+// names with the values in b, and neither of its refs has moved since. Every merge
+// needs that, also into a branch that requires no approvals. It reads at most four
+// paths, and no introducers or approvals.
+//
+// The errors are those of EvaluateMerge, and g must allow concurrent calls.
+func CheckMergeVersion(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64, b *margitv1.MergeBinding) error { //nolint:revive // argument-limit: the arguments of EvaluateMerge without the commits
+	c, err := mergeComparison(repoID, b)
+	if err != nil {
+		return err
+	}
+	keys, err := newVersionKeys(c)
+	if err != nil {
+		return err
+	}
+	exact := keys.exact()
+	slices.SortFunc(exact, bytes.Compare)
+	f := &versionFacts{refusal: ErrMergeRefused, records: map[string]Record{}}
+	if err := visitPrefixes(ctx, g, repoID, root, throughSeq, exact, f.add); err != nil {
+		return err
+	}
+	return f.checkVersion(keys, c)
+}
+
+// mergeComparison returns the version that b names, or ErrBinding for an invalid b or
+// one of another repository.
+func mergeComparison(repoID string, b *margitv1.MergeBinding) (comparison, error) {
+	if err := checkMergeBinding(b); err != nil {
+		return comparison{}, fmt.Errorf("%w: %w", ErrBinding, err)
+	}
+	if b.GetRepoId() != repoID {
+		return comparison{}, fmt.Errorf("%w: another repository", ErrBinding)
+	}
+	return comparison{
+		pullRequestID: b.GetPullRequestId(), versionID: b.GetVersionId(),
+		sourceRef: b.GetSourceRef(), targetRef: b.GetTargetRef(),
+		sourceOID: b.GetSourceOid(), targetOID: b.GetTargetOid(), mergeBase: b.GetMergeBase(),
+	}, nil
 }
 
 // readWithdrawals returns the sequence of the latest withdrawal for each of

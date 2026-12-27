@@ -2058,35 +2058,39 @@ func TestReviewReadsUpdateOverflow(t *testing.T) {
 	}
 	reads := &reviewReads{g: s, size: maxReviewReads}
 	reads.setLookingUp(true)
-	readObject(t, reads, "lookup")
+	reads.Keep("lookup", readObject(t, reads, "lookup"))
 	reads.setLookingUp(false)
-	readObject(t, reads, "update")
+	reads.Keep("update", readObject(t, reads, "update"))
 	if len(reads.nodes) != 0 || len(reads.overflow) != 1 || reads.overflow["lookup"] == nil {
 		t.Errorf("kept %d nodes and %d over the limit, want only the one of the lookup", len(reads.nodes), len(reads.overflow))
 	}
 }
 
-// Past the limit, and for an object too large for a node, every Get goes to the
-// store.
+// Past the limit, and for bytes that nothing has checked, every Get goes to the store.
 func TestReviewReadsLimit(t *testing.T) {
 	for name, tc := range map[string]struct {
-		size, used, gets int
+		used, gets int
+		unchecked  bool
 	}{
-		"last that fits": {maxReviewNode, maxReviewReads - maxReviewNode, 1},
-		"no room":        {maxReviewNode, maxReviewReads - maxReviewNode + 1, 2},
-		"too large":      {maxReviewNode + 1, 0, 2},
+		"last that fits": {maxReviewReads - maxReviewNode, 1, false},
+		"no room":        {maxReviewReads - maxReviewNode + 1, 2, false},
+		"unchecked":      {0, 2, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := fake.New(time.Now)
-			body := bytes.Repeat([]byte{1}, tc.size)
+			body := bytes.Repeat([]byte{1}, maxReviewNode)
 			if _, err := s.Put(t.Context(), "node", bytes.NewReader(body), int64(len(body)), objectstore.CreateOnly()); err != nil {
 				t.Fatal(err)
 			}
 			gets := &countedGets{Getter: s, gets: map[string]int{}}
 			reads := &reviewReads{g: gets, size: tc.used}
 			for range 2 {
-				if got := readObject(t, reads, "node"); !bytes.Equal(got, body) {
+				got := readObject(t, reads, "node")
+				if !bytes.Equal(got, body) {
 					t.Errorf("got %d other bytes, want %d", len(got), len(body))
+				}
+				if !tc.unchecked {
+					reads.Keep("node", got)
 				}
 			}
 			if n := gets.take()["node"]; n != tc.gets {

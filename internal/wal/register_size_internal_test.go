@@ -100,6 +100,7 @@ func sizedSnapshot(t *testing.T, size int) (*casStore, *Writer, manifest.Snapsho
 	if err != nil {
 		t.Fatal(err)
 	}
+	setRef(t, snap.Manifest, 1, newOID)
 	snap = commitRecords(t, s, w, snap, p, v, introducer(t, 3, newOID, carol))
 	s.puts, s.stored = map[string]int{}, nil
 	m := proto.CloneOf(snap.Manifest)

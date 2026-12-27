@@ -48,10 +48,11 @@ var (
 )
 
 // decisionSnapshot is indexedSnapshot at seq 4, with a version that alice registered
-// and bob may approve. Carol introduced its commit.
+// and bob may approve. Its source branch is at the commit that carol introduced.
 func decisionSnapshot(t *testing.T) (*slowStore, *Writer, manifest.Snapshot) {
 	t.Helper()
 	s, w, snap := indexedSnapshot(t)
+	setRef(t, snap.Manifest, 1, newOID)
 	snap = commitRecords(t, s, w, snap, introducer(t, 3, newOID, carol))
 	r := registration()
 	r.FirstVersion.SourceOid = newOID
@@ -61,6 +62,18 @@ func decisionSnapshot(t *testing.T) (*slowStore, *Writer, manifest.Snapshot) {
 	}
 	s.puts, s.stored = map[string]int{}, nil
 	return s, w, snap
+}
+
+// setRef moves one of the refs of indexedSnapshot in m.
+func setRef(t *testing.T, m *margitv1.Manifest, n int, oid string) {
+	t.Helper()
+	for _, r := range m.GetRefs() {
+		if bytes.Equal(r.GetName(), refName(n)) {
+			r.Oid = oid
+			return
+		}
+	}
+	t.Fatalf("no ref %s", refName(n))
 }
 
 func approval(id string, withdrawalSeq uint64) *margitv1.Approve {

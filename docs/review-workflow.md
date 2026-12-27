@@ -257,10 +257,14 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
       `CancelMerge` in `internal/wal` commits a cancellation and its receipt with one CAS, and answers a retry, or the cancellation of a merge that committed first, from the receipt (`TestCancelMerge`, `TestCancelMergeReplay`, `TestCancelMergeRefused` and `TestCancelMergeLostCAS`).
       A retry reuses the index nodes that an earlier attempt read (`TestCancelMergeReusesReads`).
       Cancellations that race each other and a withdrawal, with lost replies and a pod that dies at each kind of upload, are checked against a sequential model (`TestDecideLinearizable` and `TestDecideCrash`).
-      It stops at the manifest cap of [ADR 0107](adr/0107-merge-manifest-cap.md) before any upload (`TestCancelMergeManifestSize`, `TestCancelMergeManifestSizeAfterConflict`, `TestCancelMergeLostReply` and `TestCancelMergeUnknownOutcome`).
-      Nothing calls it yet, and the tests put the receipt of a merge in the index themselves.
-    - Left: the writer for a merge, the use case and the routes.
-      Of the tests in ADR 0107, those for credentials, for maintenance at the cap, and for a merge that races its cancellation are left too.
+      It stops at the manifest cap of [ADR 0107](adr/0107-merge-manifest-cap.md) before any upload (`TestMergeManifestSize`, `TestMergeManifestSizeAfterConflict`, `TestMergeLostReply` and `TestMergeUnknownOutcome`, which run for a merge and a cancellation).
+
+      `Merge` in `internal/wal` moves the target branch and commits the receipt with one CAS, for a registered version whose branches haven't moved (`TestMergeCommit`, `TestMergeReplay`, `TestMergeCommitRefused`, `TestMergeLostCAS` and `TestMergeReusesReads`).
+      A merge that races its cancellation gives one receipt, and the target moves only if the merge won (`TestMergeRacesCancelAfterCap`, `TestDecideLinearizable` and `TestDecideCrash`).
+      Nothing calls `CancelMerge` or `Merge` yet.
+    - Left: the use case, which makes every check that `Merge` leaves to its caller, and the routes.
+      Of the tests in ADR 0107, those for credentials and for maintenance at the cap are left too.
+      Also left are the `TestCrash` cases with real pods and a real store, and the formal model.
     - Done when a merge passes `Admit` and the ref policy on every attempt, merge and cancel can't both win, and the merge tests of ADRs 0076, 0086, 0087 and 0093 pass in storage.
       Other items own the merge tests for required checks (C3), for the forge's reservation (B5), and for restores and policy changes through PUT (R3).
       Until C3, a merge into a branch with required checks is refused.
