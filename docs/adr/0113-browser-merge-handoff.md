@@ -1,6 +1,6 @@
 # 0113. Handoff of a browser merge to storage
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-27
 - Feature: [Forge API #50](https://github.com/KimNorgaard/margit/issues/50), [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51) and [Web UI #53](https://github.com/KimNorgaard/margit/issues/53)
 - Supersedes, only for merges in the browser:
