@@ -625,7 +625,8 @@ Fields 6 to 10 name the pull request version that a person signs in to approve (
 They belong to schema version 2, and an ordinary login leaves them empty.
 The new version number makes a pod that knows only ordinary logins refuse such a sign-in.
 Otherwise it would show the person an access token that they never asked for.
-The callback can complete a version 2 sign-in (Section 7.4.1), but no route starts one yet and no setting turns that callback on (Section 12).
+Section 8.8 specifies the route that starts such a sign-in, and Section 7.4.1 the callback that completes it.
+No setting turns either on yet (Section 12).
 
 The cookie value is the unpadded base64url encoding of `SignedToken` with no `mgt_` prefix, where `SignedToken.token` is the serialized `LoginState`, `mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.LoginState" || 0x00 || SignedToken.token`.
 Because the domain prefixes `"margit.v1.AccessToken"` and `"margit.v1.LoginState"` differ, an access token never verifies as login state and a login cookie never verifies as an access token.
@@ -1217,7 +1218,7 @@ For a repository whose manifest has an unknown schema version, an anonymous call
 
 A person will approve in the browser on a page that storage serves ([ADR 0091](../adr/0091-browser-approval.md#access-check)).
 The page shows them their identity and a version of a repository that can be private, so storage checks all of their access before it reads either.
-The check exists, but no running pod makes it yet (Section 12).
+No setting turns on the routes that make the check yet (Section 12).
 
 The check runs at two points, and they start from different values.
 
@@ -1261,8 +1262,7 @@ A missing record means that there is no withdrawal only if the index is complete
 
 After the access check, storage collects what the person has to see before they approve.
 The forge can link to the wrong version or show a false diff, so nothing here comes from it.
-Section 8.7 specifies the page that shows it.
-The code exists, but no route serves the page yet (Section 12).
+Section 8.7 specifies the page that shows it, and Section 8.8 the route that serves it.
 
 The data is the account ID and subject from the access check, the review marker, both full refs, both tips, the merge base and the latest withdrawal that the confirmation names.
 The refs, tips and merge base are those of the registration ([Spec 4, Data formats](04-formats.md), section 3.5.8).
@@ -1314,7 +1314,7 @@ A new approval of the same version replaces the old one ([Spec 4, Data formats](
 The page puts the data of Section 8.6 in front of the person, with a form that approves the version.
 Storage serves it from the origin that also signs people in, and most of what it shows was written by somebody else.
 The names and the patch must therefore stay text, and must look like what they are.
-The code exists, but no route serves the page yet (Section 12).
+Section 8.8 specifies the route that serves it.
 
 The page is a single HTML document without a script and without another file.
 It shows the following.
@@ -1385,6 +1385,46 @@ The form token belongs to one confirmation, which names the subject.
 `<hash>` is the base64 SHA-256 of the page's only style sheet, which is part of the document.
 A browser then refuses any other style, and every script.
 The status is 200, also for a page without a form.
+
+### 8.8. Routes of the approval page
+
+One route starts the sign-in for a version, and another shows the page after it.
+Both are on storage's own origin, which holds the login cookie and the confirmation cookie.
+No setting turns them on yet (Section 12).
+
+`GET /-/review/approve` is where a link from the forge leads.
+Its query names the version, and the parameters are those of ADR 0091.
+
+| Parameter | Value |
+| --- | --- |
+| `org`, `repo` | The names of the repository, by the rules of [Spec 6, Names and repository creation](06-names.md) |
+| `repository_id`, `pull_request_id`, `version_id` | ULIDs of 26 uppercase characters |
+
+If the query is in order, the pod starts a sign-in with a version 2 login state (Section 7.4) and replies with HTTP 302 to the IdP.
+
+- A pod MUST refuse the query unless it holds each of the five parameters exactly once, in the form above, and nothing else.
+  Two values for one name would leave open which version the person asked for.
+- A pod MUST NOT look up the repository, the pull request or the version on this route, because nobody has signed in yet who may learn whether they exist.
+
+`GET /-/review/confirm` shows the page to the person whom the callback sent there.
+It takes no parameter.
+The confirmation cookie names the person, the version and the withdrawal, and the pod checks the cookie (Appendix A.2) before it does anything else with the request.
+It then checks access (Section 8.5), collects the data (Section 8.6) and replies with the page (Section 8.7).
+
+- A pod MUST take the version and the person from the confirmation cookie alone, and MUST refuse a request that has a query string or more than one such cookie.
+- A pod MUST NOT accept another credential on either route.
+  It ignores an `Authorization` header, a session and a login cookie, because none of them shows that the person signed in for this version.
+- A pod MUST take a read slot for the Git commands of the page ([Spec 8, Git over HTTP](08-git-http.md), section 8.3), and MUST wait no longer than 30 seconds for each slot.
+  The slots are the ones that fetches use, so the page can't start more Git processes than the pod allows.
+- An error page MUST NOT name the person, the repository or the version, or tell apart the cases for which Section 8.5 requires the same answer.
+
+An error page has the headers of the callback's pages (Section 7.4), and the redirect to the IdP adds `Referrer-Policy: no-referrer` to `Cache-Control: no-store`.
+Section 10 lists the statuses.
+
+The route that takes the form isn't specified yet.
+Until it is built, a pod replies to `POST /-/review/confirm` with HTTP 405.
+
+- A pod MUST NOT approve anything on that request, and MUST NOT wait for its body.
 
 ## 9. Admission
 
@@ -1545,6 +1585,25 @@ With a missing or refused cookie, the page has the link for both kinds.
 | `GET /-/auth/callback` of a sign-in for an approval, with no account directory or no decision from the access check | 500 | HTML error page with callback security headers (cookie cleared) |
 | `GET /-/auth/callback` valid sign-in for an approval | 303 | `Location: /-/review/confirm`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `Set-Cookie` for `__Host-margit-review` (login cookie cleared) |
 
+The routes under `/-/review/` (Section 8.8) ignore `Authorization` too.
+Every error page there has the callback's security headers.
+
+| Situation | Status | Headers and body |
+| --- | --- | --- |
+| `GET /-/review/approve` with a missing, repeated, unknown or malformed parameter | 400 | HTML error page |
+| `GET /-/review/approve` with an account pin mismatch or cookie sealing failure | 500 | HTML error page |
+| `GET /-/review/approve` normal redirect | 302 | `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `Set-Cookie` for `__Host-margit-login`, `Location` at IdP `authorization_endpoint` |
+| `GET /-/review/confirm` with a query string, or with a confirmation that is missing, repeated, invalid, expired or revoked | 400 | HTML error page that asks the person to open the link again |
+| `GET /-/review/confirm` with no account, one that doesn't accept the sign-in, or another account at the second access check | 403 | HTML error page |
+| `GET /-/review/confirm` without access to the repository, or with no such repository | 404 | HTML error page, the same for both |
+| `GET /-/review/confirm` for a version that isn't registered | 404 | HTML error page that says so, only after the access check has passed |
+| `GET /-/review/confirm` where review is off or has ended | 409 | HTML error page |
+| `GET /-/review/confirm` without a read slot in time | 429 | HTML error page, `Retry-After: 10`, `Connection: close` |
+| `GET /-/review/confirm` that takes longer than 60 seconds to prepare, or whose client has left | 503 | HTML error page |
+| `GET /-/review/confirm` with no decision, or a page that can't be shown whole | 500 | HTML error page |
+| `GET /-/review/confirm` | 200 | The page with the headers of Section 8.7 |
+| `POST /-/review/confirm` | 405 | HTML error page, `Allow: GET, HEAD` |
+
 ## 11. Security considerations
 
 Every access token is a bearer credential.
@@ -1597,14 +1656,14 @@ The items below are left for later specifications.
   Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
   A service account will report check results under a scope of its own.
 - Approval on a page that storage serves is not specified yet ([ADR 0091](../adr/0091-browser-approval.md)).
-  Section 7.4 specifies the login state and the callback of its sign-in, Section 8.5 its access check, Section 8.6 the data of the page, Section 8.7 the page, and Appendix A the value of its confirmation cookie.
-  The route that starts the sign-in, the routes of the page, the check of its form and the setting that turns them on will be specified when they are built.
+  Section 7.4 specifies the login state and the callback of its sign-in, Section 8.5 its access check, Section 8.6 the data of the page, Section 8.7 the page, Section 8.8 the routes that start the sign-in and show the page, and Appendix A the value of its confirmation cookie.
+  The route that takes the form, the check of the form and the setting that turns the routes on will be specified when they are built.
 
 ## Appendix A. ReviewConfirmation
 
 `ReviewConfirmation` is what storage will keep in a cookie of its own between a sign-in for an approval and the approval.
 Any pod can serve the next request, so the cookie holds everything that the approval needs from the sign-in.
-The callback of Section 7.4.1 writes it, and nothing reads it yet.
+The callback of Section 7.4.1 writes it, and the confirmation page of Section 8.8 reads it.
 
 ### A.1. Message
 

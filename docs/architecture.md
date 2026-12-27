@@ -771,7 +771,7 @@ The code that decides works as follows.
 - An unknown outcome ends the request, and the caller sends the same one again.
 
 `decide.BrowserAccess` is the access check of an approval in the browser ([Spec 9](spec/09-auth.md#85-access-check-of-an-approval-in-the-browser), [ADR 0091](adr/0091-browser-approval.md#access-check)).
-`main` doesn't wire it yet, so no route calls it.
+The routes below call `Check`, but `main` wires neither of them yet.
 
 - `LatestWithdrawal` is for the callback, which has a verified ID token and no token ID yet ([ADR 0109](adr/0109-review-grant-event.md#when-it-is-written)).
   It checks access with the ID token's issue time, and refuses a subject whose revocation cutoff is still ahead of the pod's clock.
@@ -782,7 +782,6 @@ The code that decides works as follows.
 - Both use the pod's revocation cache, credential checker, name cache, guard and authorizer, and keep no answer of their own.
 
 `Decider.ApprovalPage` collects what the page shows ([Spec 9](spec/09-auth.md#86-data-of-the-approval-page)).
-No route calls it yet.
 
 - It runs `BrowserAccess.Check` before it reads the manifest that it answers from, and again after Git and the index have answered, in the same 60 seconds as an attempt to approve.
 - `register.Registrar.Get` reads the registration, and `reviewindex.CheckEligible` applies the rules that the commit applies later.
@@ -800,7 +799,6 @@ No route calls it yet.
   `Decider.Approve` still takes one under a new operation ID, as the API does.
 
 `reviewpage.Write` in `internal/transport/reviewpage` renders that data as the page of [Spec 9](spec/09-auth.md#87-the-approval-page).
-No route calls it yet.
 
 - It takes the opened `ReviewConfirmation` too, for the name of the repository, the operation ID and the form token, and gives an error if the confirmation and the data differ.
 - The page is rendered in memory before anything is sent, so an error leaves the response untouched and the caller answers it.
@@ -811,6 +809,17 @@ No route calls it yet.
   Tabs, spaces at the end of a line and characters that a browser hides are escaped on the page, and `ApprovalPatch.Text` keeps them.
 - Each line of the patch is an element that the style sheet numbers, so the rest of a wrapped line has no number.
 - The style sheet is part of the page, and the security policy names its hash.
+
+`reviewpage.NewHandler` serves the routes under `/-/review/` ([Spec 9](spec/09-auth.md#88-routes-of-the-approval-page)).
+`main` doesn't wire it yet.
+
+- `GET /-/review/approve` checks the five parameters and calls `Config.Start`.
+  `GET /-/review/confirm` opens the cookie with `Config.Open`, and calls `Decider.ApprovalPage` and `Write`.
+- A transport can't import the packages that implement `authn`, so `main` will pass `oidc.StartApproval` as `Start` and `token.OpenConfirmation` as `Open`.
+- The version, the person and the scope come from the opened confirmation, and nothing else in the request reaches `ApprovalPage`.
+- `Config.ReadSlots` is the pod's channel of read slots, and the handler sets `Decider.Slot` to it.
+- The security headers are set before the request is routed, so error pages have them too.
+- `POST /-/review/confirm` answers 405 without opening the cookie or reading the body, because no code checks the form yet.
 
 `internal/authn/oidc` completes the sign-in for an approval in the callback of the ordinary login, and shares its checks up to admission ([Spec 9](spec/09-auth.md#741-callback-of-a-sign-in-for-an-approval)).
 
