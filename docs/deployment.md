@@ -2526,7 +2526,8 @@ Either the pull request was closed by another request or refreshed after the pag
 
 After the same answers to an edit of the description, the text may be stored, and the page links to the pull request, which shows it.
 It has no form, because an empty one would erase the text.
-If the visitor had already signed out, the page says that this attempt stored nothing.
+If the forge knows that the attempt ended before its commit was sent, for example because the visitor had signed out, storage refused write access or the time ran out, the page says that this attempt stored nothing.
+If the commit failed in any other way, the page says that the text may have been stored, even if the database rolled it back.
 A 409 means that the form stored nothing, usually because the description was edited in another tab.
 
 #### Reviewer listing page

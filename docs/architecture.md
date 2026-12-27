@@ -1054,7 +1054,8 @@ To open a pull request, the handler makes these calls to storage with the caller
   The [web UI](#web-ui) has pages of its own.
 - `pulls.PostComment`, `pulls.PostClose` and `pulls.PostDescription` are the routes to comment, to close and to edit a description for a caller in the forge's own process.
   They make the same checks, except that storage confirms write access through a session route and not through the active accounts route, and that the web UI checks its form token in place of an intent value.
-  `pulls.PostDescription` also reports whether a failed edit can have been stored, which is so only once its commit was sent.
+  `pulls.PostDescription` also reports whether a failed edit can have been stored.
+  It says no only if the edit failed before the commit or the error proves that the commit was never sent.
 - Responses hold no account ID or subject, so a comment doesn't say who wrote it, and they say that the pull request isn't eligible for independent review.
 - The log names the failed step and a status, without text from storage or the database.
 

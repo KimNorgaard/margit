@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/KimNorgaard/margit/internal/forge/collabdb"
 )
 
@@ -20,7 +22,8 @@ var (
 	// one that the caller edited.
 	ErrDescriptionChanged = errors.New("pulls: the description has changed")
 
-	// errUnconfirmed means the commit of an edit failed, so the text may be stored.
+	// errUnconfirmed means the commit of an edit failed and may have been sent, so
+	// the text may be stored.
 	errUnconfirmed = errors.New("pulls: commit not confirmed")
 )
 
@@ -88,13 +91,26 @@ func EditDescription(ctx context.Context, db *sql.DB, r EditRequest) (PullReques
 			return ErrDescriptionChanged
 		}
 	})
-	if err != nil && committing {
+	if err != nil && committing && !commitNotSent(err) {
 		return PullRequest{}, fmt.Errorf("%w: %w", errUnconfirmed, err)
 	}
 	if err != nil {
 		return PullRequest{}, err
 	}
 	return pr, nil
+}
+
+// commitNotSent reports whether err, from collabdb.Write after its function
+// returned nil, proves that no COMMIT reached PostgreSQL. False means that the
+// outcome is unknown.
+func commitNotSent(err error) bool {
+	// database/sql returns the context's own error if it ended before the commit.
+	// pgx wraps a deadline that passes while it waits for the reply, but not a
+	// cancellation, so context.Canceled proves nothing.
+	expired := errors.Unwrap(err) == context.DeadlineExceeded //nolint:errorlint // A wrapped one can follow the COMMIT.
+
+	// ErrTxDone means that database/sql had already rolled back for the context.
+	return expired || errors.Is(err, sql.ErrTxDone) || pgconn.SafeToRetry(err)
 }
 
 func (r EditRequest) check() error {
