@@ -1279,6 +1279,11 @@ Version 12 adds `merge_operations`, `merge_operation_id` to `idempotency_keys`, 
   The columns that it reads in `idempotency_keys` include the two registration columns, because a retry finds a registration only through them, also in a forge without the credential to register.
   Together they are enough to answer a retry with the published version, or with a 409 if the registration was refused or superseded.
 - The role needs no privilege on `merge_operations` yet, because nothing that `serve` runs reserves or settles a merge.
+  A forge that merges needs [grants of its own](deployment.md#grants-to-merge) besides those to register.
+  On `merge_operations` they are `SELECT` of every column except `created_at`, `INSERT` of the same columns except `state`, and `UPDATE` of only `state`, so the role can't change a binding or a deadline.
+  On `idempotency_keys` they add `SELECT` of `merge_operation_id`, through which a retry finds its operation.
+  The operator [takes them back](deployment.md#take-back-the-grants-to-merge) before the grants to register and the forge's credential, and `INSERT` first.
+  Without `INSERT` the role can reserve nothing, but still settles what is pending.
   Its `UPDATE` of `state` on `pull_requests` also covers `merging` and `merged`.
 - Registering needs more privileges, which come with the flag for the forge's credential.
   `UPDATE` on `idempotency_keys` must not be one of them.

@@ -934,6 +934,21 @@ Do it after a failover even if no migration was needed, because the standby has 
 1. If you use [profiles](deployment.md#database-role), run the SQL block there.
 1. If the [pull request API](deployment.md#pull-request-api) was ever on, run its whole SQL block, both `REVOKE` statements included, and then the query below it, which must return no rows.
    If the forge [registers pull requests in storage](deployment.md#register-pull-requests-in-storage), also run the block there before the query, and add the lines there to the query.
+   If the forge registers and its role is to have the [grants to merge](deployment.md#grants-to-merge), then do the same with the block and the lines there.
+
+   Decide this by what the forge does now, and not by the grants that the role had when the backup was made or that a promoted standby still has.
+   If you turned merging or registration off, don't run its block or add its lines.
+   A promoted standby can still have the grants from before, and the query then lists them.
+   Take back only the grants of what is off, and then run the query again:
+
+    - If merging is off and registration is on, [take back the grants to merge](deployment.md#take-back-the-grants-to-merge) and keep those to register.
+      Without them the forge can't register, and the query doesn't show that they are missing.
+      If you took them back by mistake, run the block to [register](deployment.md#register-pull-requests-in-storage) again.
+    - If registration is off, take back the grants to merge first, if the role has any, and then those to [register](deployment.md#register-pull-requests-in-storage).
+
+   The exception is a restored or promoted database with a pending merge, which the query in [those steps](deployment.md#take-back-the-grants-to-merge) finds.
+   Then give the role the grants to register and to merge, and only stop new merges again with the first step there.
+   Settling that merge also needs `-forge-credential-file` once the restore is done, even if registration was off.
 
 ### Reconcile with storage
 

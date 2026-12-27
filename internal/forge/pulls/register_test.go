@@ -798,6 +798,21 @@ WHERE pull_request_id = $1 AND expected_version_id = $2`, id, version).Scan(&sta
 func registeringRole(t *testing.T, db *sql.DB, cfg *pgx.ConnConfig) *sql.DB {
 	t.Helper()
 	serve := documentedRole(t, db, cfg)
+	grantDocumented(t, db, serve, "GRANT INSERT (created_at) ON ")
+	return serve
+}
+
+// grantDocumented runs the transaction in docs/deployment.md that begins with start
+// as db, for the role of serve.
+func grantDocumented(t *testing.T, db, serve *sql.DB, start string) {
+	t.Helper()
+	exec(t, db, documentedFor(t, serve, "BEGIN;\n"+start))
+}
+
+// documentedFor returns the SQL block in docs/deployment.md that begins with start,
+// for the role of serve. A block in a list is indented there.
+func documentedFor(t *testing.T, serve *sql.DB, start string) string {
+	t.Helper()
 	var role string
 	if err := serve.QueryRowContext(t.Context(), `SELECT current_user`).Scan(&role); err != nil {
 		t.Fatal(err)
@@ -806,14 +821,14 @@ func registeringRole(t *testing.T, db *sql.DB, cfg *pgx.ConnConfig) *sql.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const start = "```sql\nBEGIN;\nGRANT INSERT (created_at) ON "
-	_, block, _ := strings.Cut(string(doc), start)
-	block, _, ok := strings.Cut(block, "```\n")
-	if !ok {
-		t.Fatal("docs/deployment.md has no block with the grants to register")
+	for _, indent := range []string{"", "  ", "   "} {
+		_, block, _ := strings.Cut(string(doc), indent+"```sql\n"+indent+strings.ReplaceAll(start, "\n", "\n"+indent))
+		if block, _, ok := strings.Cut(block, "```\n"); ok {
+			return strings.ReplaceAll(start+block, "forge_serve", role)
+		}
 	}
-	exec(t, db, strings.ReplaceAll(strings.TrimPrefix(start, "```sql\n")+block, "forge_serve", role))
-	return serve
+	t.Fatalf("docs/deployment.md has no block that begins with %q", start)
+	return ""
 }
 
 // Without INSERT, nothing is recorded under the key, so a pod without the
