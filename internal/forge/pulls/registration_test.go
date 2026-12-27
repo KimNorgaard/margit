@@ -90,8 +90,17 @@ func mustSend(t *testing.T, db *sql.DB, a attempt, reg pulls.Registration) *pull
 
 func mustRefuse(t *testing.T, db *sql.DB, s *pulls.Send, final bool) {
 	t.Helper()
-	if err := s.RecordRefusal(t.Context(), db, final); err != nil {
+	if err := refusing(t, db, s, final)(); err != nil {
 		t.Fatalf("RecordRefusal: %v", err)
+	}
+}
+
+// refusing returns a call of RecordRefusal for inOrder.
+func refusing(t *testing.T, db *sql.DB, s *pulls.Send, final bool) func() error {
+	t.Helper()
+	return func() error {
+		_, err := s.RecordRefusal(t.Context(), db, final)
+		return err
 	}
 }
 
@@ -364,7 +373,7 @@ func TestSends(t *testing.T) {
 		first, second := mustSend(t, db, a, reg), mustSend(t, db, a, reg)
 		wantSends(t, db, "two sends", reg, "pending 2")
 		mustRefuse(t, db, second, true)
-		if err := second.RecordRefusal(t.Context(), db, true); err == nil {
+		if err := refusing(t, db, second, true)(); err == nil {
 			t.Error("a second result of one send was recorded")
 		}
 		wantSends(t, db, "first send unresolved", reg, "pending 1")
@@ -389,7 +398,7 @@ func TestCopiedSend(t *testing.T) {
 		other, original := mustSend(t, db, a, reg), mustSend(t, db, a, reg)
 		copied := *original
 		mustRefuse(t, db, original, true)
-		if err := copied.RecordRefusal(t.Context(), db, true); err == nil {
+		if err := refusing(t, db, &copied, true)(); err == nil {
 			t.Error("a copy recorded the result again")
 		}
 		wantSends(t, db, "other send unresolved", reg, "pending 1")
@@ -410,17 +419,13 @@ func TestSendRacesRefusal(t *testing.T) {
 			next, err = pulls.StartSend(t.Context(), db, reg, a.author)
 			return err
 		}
-		if sendErr, err := inOrder(t, db, reg, send, func() error {
-			return refused.RecordRefusal(t.Context(), db, true)
-		}); sendErr != nil || err != nil {
+		if sendErr, err := inOrder(t, db, reg, send, refusing(t, db, refused, true)); sendErr != nil || err != nil {
 			t.Fatalf("send first: StartSend got %v and RecordRefusal %v", sendErr, err)
 		}
 		wantSends(t, db, "send first", reg, "pending 1")
 
 		refused = next
-		if err, sendErr := inOrder(t, db, reg, func() error {
-			return refused.RecordRefusal(t.Context(), db, true)
-		}, send); err != nil || !errors.Is(sendErr, pulls.ErrNotPending) {
+		if err, sendErr := inOrder(t, db, reg, refusing(t, db, refused, true), send); err != nil || !errors.Is(sendErr, pulls.ErrNotPending) {
 			t.Fatalf("refusal first: RecordRefusal got %v and StartSend %v, want ErrNotPending", err, sendErr)
 		}
 		wantSends(t, db, "refusal first", reg, "refused 0")
@@ -437,7 +442,7 @@ func TestRefusalRacesPublication(t *testing.T) {
 				reg := a.mustStart(t)
 				refused := mustSend(t, db, a, reg)
 				mustSend(t, db, a, reg)
-				first := func() error { return refused.RecordRefusal(t.Context(), db, true) }
+				first := refusing(t, db, refused, true)
 				second := func() error {
 					_, err := a.publish(answer(reg))
 					return err
@@ -543,10 +548,10 @@ func TestRegistrationLostReplies(t *testing.T) {
 	// A second try to record the refusal would subtract the other send.
 	s := mustSend(t, db, a, reg)
 	faulty, lost = losingCommits(t, cfg)
-	if err := s.RecordRefusal(t.Context(), faulty, true); err == nil || !lost.Load() {
+	if err := refusing(t, faulty, s, true)(); err == nil || !lost.Load() {
 		t.Fatalf("RecordRefusal: got %v, want a lost reply", err)
 	}
-	if err := s.RecordRefusal(t.Context(), db, true); err == nil {
+	if err := refusing(t, db, s, true)(); err == nil {
 		t.Error("a result was recorded again after a lost reply")
 	}
 	wantSends(t, db, "lost reply to a refusal", reg, "pending 1")

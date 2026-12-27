@@ -375,7 +375,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 - [ ] **B1. Registration in the Forge API.** Open and refresh commit a pending registration, register in storage and then publish.
   [#50], [#51], ADRs [0076], [0090] and [0102](adr/0102-registration-manifest-cap.md).
     - Needs S12.
-    - Built so far: `pkg/client` calls the three registration routes, and the forge doesn't use it yet.
+    - Built so far: `pkg/client` calls the three registration routes.
       `TestRegistrationRequests`, `TestRegistrationNotSent`, `TestRegistrationLongestToken`, `TestTokenSourceErrorRedacted`, `TestTokenNotSent`, `TestRegistrationRefsCopied`, `TestRegistrationLongValues`, `TestRegistrationUnlistedCode`, `TestRegisterOutcomes`, `TestRegistrationExactMatch`, `TestGetRegistrationErrors`, `TestRegistrationLostReply`, `TestRegistrationTimeout`, `TestRegistrationMalformedLocation`, `TestRegisterNoHTTP2Replay`, `FuzzRegistrationError` and `FuzzMatchRegistration` in `pkg/client`.
       `TestClientRegistrationReplacedAnswer` and `TestClientRegistrationRefused` in `internal/transport/storageapi` run it against the real routes, and `TestClientRegistrationForms` there compares its checks with those of storage.
     - Done when `independent_review_eligible` is true only for registered pull requests, the API works as before where storage can't register, and the forge handles the outcome of each send as [ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome) requires.
@@ -406,7 +406,11 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestPublish`, `TestPublishMismatch`, `TestPublishKeyBinding`, `TestPublishUnregisteredPullRequest` and `TestPublishRefusesOtherRefs` cover the exact match.
       `TestPublishRollsBack`, `TestPublishHiddenUntilCommit`, `TestConcurrentPublish`, `TestPublishRacesChange`, `TestPublishRacesSameKey`, `TestPublishReplay`, `TestPublishRefused` and `TestPublishLostReply` cover the transaction, races and retries on PostgreSQL.
       `TestPublishDelayed` covers the creation times and the order of the list, and `TestRefreshedSuperseded` the last access check before a 409.
-    - Left: the requests to storage, the lookup after an unknown outcome, the grants of the database role and `independent_review_eligible`.
+    - Built so far: `Dispatcher` in `internal/forge/pulls` sends a pending registration, looks it up after an unknown outcome and publishes it, but no route calls it yet.
+      `TestSendRefused` covers what each answer of storage proves, with the real client.
+      `TestDispatch`, `TestDispatchOutcomes`, `TestDispatchNotSent`, `TestDispatchLostReply`, `TestDispatchLookupFails`, `TestDispatchRefusedAfterUnknown`, `TestDispatchOverlap`, `TestDispatchRefusedBeforeAnswer`, `TestDispatchEndedByOther`, `TestDispatchEndedBeforeSend`, `TestDispatchAccessLost`, `TestDispatchOtherLogin`, `TestDispatchSuperseded`, `TestDispatchUnregisteredPullRequest`, `TestDispatchNotStarted` and `TestDispatchInvalid` cover the forge's side of the ADR 0102 tests on PostgreSQL, against a fake of storage's routes.
+      The fake counts entries and has no WAL or manifest, so the same tests against storage's own code are left.
+    - Left: the routes that start a registration and dispatch it, the ADR 0102 tests against storage's own code, the grants of the database role and `independent_review_eligible`.
       The grants have to include `INSERT` on `pull_requests.created_at`, which publication sets, `SELECT` on `pull_request_registrations`, and `SELECT` on the registration columns of `idempotency_keys`.
       On `pull_request_registrations`, `INSERT` covers only `repository_id`, `pull_request_id`, `version_id`, `author_account_id`, `author_subject`, `source_ref`, `target_ref`, `source_oid`, `target_oid`, `merge_base_oid`, `expected_version_id` and `marker`, and `UPDATE` only `state` and `unresolved_sends`.
       With `UPDATE` on the whole table, the role could change `expected_version_id` of a pending refresh, and publication would replace a version that the request never named.
