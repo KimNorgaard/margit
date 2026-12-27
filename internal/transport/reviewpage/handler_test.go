@@ -1,16 +1,15 @@
 package reviewpage_test
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"html"
 	"io"
 	"log/slog"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -66,6 +65,12 @@ type pod struct {
 
 func newPod(t *testing.T) *pod {
 	t.Helper()
+	return newPodWith(t, "hello\n")
+}
+
+// newPodWith is newPod with content as the file that the version adds.
+func newPodWith(t *testing.T, content string) *pod {
+	t.Helper()
 	key, err := token.NewKey(bytes.Repeat([]byte{7}, 48))
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +78,7 @@ func newPod(t *testing.T) *pod {
 	p := &pod{t: t, s: fake.New(nil), key: key, denied: map[authz.Action]bool{}}
 	guard := wal.NewGuard(p.s, signingtest.Verifier(t, fake.New(time.Now)))
 	w := wal.NewWriter(p.s, guard, signingtest.Signer(), time.Now).WithReviewMarkers(map[string]string{repoID: marker})
-	p.fill(guard, w)
+	p.fill(guard, w, content)
 	p.cfg = reviewpage.Config{
 		Start: func(http.ResponseWriter, *http.Request, decide.BrowserVersion) error {
 			t.Error("the handler started a sign-in")
@@ -97,14 +102,14 @@ func newPod(t *testing.T) *pod {
 		Decider: decide.Decider{
 			Guard: guard, WAL: w, Cache: cache.New(t.TempDir(), p.s, guard, cache.Options{}), Git: gitexectest.Runner(),
 		},
-		ReadSlots: make(chan struct{}, 1), ForgeURL: forgeURL, Log: slog.New(slog.NewTextHandler(&p.log, nil)),
+		ReadSlots: make(chan struct{}, 1), Origin: publicURL, ForgeURL: forgeURL, Log: slog.New(slog.NewTextHandler(&p.log, nil)),
 	}
 	return p
 }
 
 // fill stores the repository acme/web.app and registers alice's pull request, whose one
 // commit carol pushed.
-func (p *pod) fill(guard *wal.Guard, w *wal.Writer) {
+func (p *pod) fill(guard *wal.Guard, w *wal.Writer, content string) {
 	t := p.t
 	t.Helper()
 	must := func(err error) {
@@ -153,7 +158,7 @@ func (p *pod) fill(guard *wal.Guard, w *wal.Writer) {
 	}
 	git("", "init", "-q")
 	const by = "committer t <t@example.com> 1700000000 +0000\ndata 0\n"
-	git("commit refs/heads/main\n"+by+"\ncommit refs/heads/dev\n"+by+"from refs/heads/main\nM 100644 inline hello.txt\ndata 6\nhello\n\n", "fast-import", "--quiet")
+	git("commit refs/heads/main\n"+by+"\ncommit refs/heads/dev\n"+by+"from refs/heads/main\nM 100644 inline hello.txt\n"+fmt.Sprintf("data %d\n%s\n", len(content), content), "fast-import", "--quiet")
 	p.base, p.source = git("", "rev-parse", "main"), git("", "rev-parse", "dev")
 	push(wal.Actor{}, "refs/heads/main", p.base)
 	waltest.EnableReview(t, p.s, signingtest.Signer(), repoID, marker)
@@ -198,9 +203,9 @@ func (p *pod) confirmation(age time.Duration, edit func(*margitv1.ReviewConfirma
 	return v
 }
 
-func (p *pod) send(method, target string, cookies ...string) *httptest.ResponseRecorder {
+func (p *pod) send(target string, cookies ...string) *httptest.ResponseRecorder {
 	p.t.Helper()
-	r := httptest.NewRequestWithContext(p.t.Context(), method, target, nil)
+	r := httptest.NewRequestWithContext(p.t.Context(), http.MethodGet, target, nil)
 	r.Header.Set("Authorization", "Bearer "+token.Prefix+"ignored")
 	for _, c := range cookies {
 		r.Header.Add("Cookie", c)
@@ -273,9 +278,9 @@ func TestApprove(t *testing.T) {
 		Start: func(w http.ResponseWriter, r *http.Request, v decide.BrowserVersion) error {
 			return oidc.StartApproval(client, w, r, oidc.Approval{Org: v.Org, Repo: v.Repo, RepoID: v.RepositoryID, PullRequestID: v.PullRequestID, VersionID: v.VersionID})
 		},
-		ReadSlots: make(chan struct{}, 1), Log: log,
+		ReadSlots: make(chan struct{}, 1), Origin: publicURL, Log: log,
 	}
-	w := p.send(http.MethodGet, "/-/review/approve?"+query().Encode(), cookie+"="+p.confirmation(0, nil))
+	w := p.send("/-/review/approve?"+query().Encode(), cookie+"="+p.confirmation(0, nil))
 	loc, err := w.Result().Location()
 	if err != nil || w.Code != http.StatusFound || loc.Host != "idp.example" || loc.Query().Get("redirect_uri") != publicURL+"/-/auth/callback" {
 		t.Fatalf("status %d to %v, %v, want a redirect to the IdP", w.Code, loc, err)
@@ -303,7 +308,7 @@ func TestApproveRefused(t *testing.T) {
 			started++
 			return errors.New("boom")
 		},
-		ReadSlots: make(chan struct{}, 1), Log: slog.New(slog.DiscardHandler),
+		ReadSlots: make(chan struct{}, 1), Origin: publicURL, Log: slog.New(slog.DiscardHandler),
 	}}
 	queries := map[string]string{
 		"none": "", "unknown parameter": query().Encode() + "&next=x", "malformed": query().Encode() + "&%zz", "semicolon": query().Encode() + ";",
@@ -325,19 +330,19 @@ func TestApproveRefused(t *testing.T) {
 	queries["lower case ID"] = q.Encode()
 	for name, query := range queries {
 		t.Run(name, func(t *testing.T) {
-			refused(t, p.send(http.MethodGet, "/-/review/approve?"+query), http.StatusBadRequest, "one version")
+			refused(t, p.send("/-/review/approve?"+query), http.StatusBadRequest, "one version")
 		})
 	}
 	if started != 0 {
 		t.Errorf("%d sign-ins started", started)
 	}
-	refused(t, p.send(http.MethodGet, "/-/review/approve?"+query().Encode()), http.StatusInternalServerError, "can't start")
+	refused(t, p.send("/-/review/approve?"+query().Encode()), http.StatusInternalServerError, "can't start")
 }
 
 // The page shows what the cookie names, and gives its read slot back.
 func TestConfirm(t *testing.T) {
 	p := newPod(t)
-	w := p.send(http.MethodGet, "/-/review/confirm", "__Host-margit-login=x; "+cookie+"="+p.confirmation(0, nil))
+	w := p.send("/-/review/confirm", "__Host-margit-login=x; "+cookie+"="+p.confirmation(0, nil))
 	body := w.Body.String()
 	if w.Code != http.StatusOK || len(p.cfg.ReadSlots) != 0 || len(w.Result().Cookies()) != 0 {
 		t.Fatalf("status %d, %d slots taken, cookies %v\n%s\n%s", w.Code, len(p.cfg.ReadSlots), w.Result().Cookies(), body, &p.log)
@@ -384,7 +389,7 @@ func TestConfirmCookie(t *testing.T) {
 		"empty query":  {"/-/review/confirm?", cookie + "=" + valid},
 	} {
 		t.Run(name, func(t *testing.T) {
-			refused(t, p.send(http.MethodGet, tc.target, tc.cookies), http.StatusBadRequest, "no valid sign-in")
+			refused(t, p.send(tc.target, tc.cookies), http.StatusBadRequest, "no valid sign-in")
 		})
 	}
 }
@@ -426,7 +431,7 @@ func TestConfirmRefused(t *testing.T) {
 		}, nil, http.StatusForbidden, "Your account"},
 		"no decision": {func(p *pod) {
 			p.cfg.Access.Revoked = func(context.Context, *margitv1.AccessToken) (bool, error) { return false, boom }
-		}, nil, http.StatusInternalServerError, "can't be shown"},
+		}, nil, http.StatusInternalServerError, "couldn't complete"},
 		"timeout": {func(p *pod) {
 			p.cfg.Access.Revoked = func(context.Context, *margitv1.AccessToken) (bool, error) { return false, context.DeadlineExceeded }
 		}, nil, http.StatusServiceUnavailable, "too long"},
@@ -439,7 +444,7 @@ func TestConfirmRefused(t *testing.T) {
 			if tc.change != nil {
 				tc.change(p)
 			}
-			w := p.send(http.MethodGet, "/-/review/confirm", cookie+"="+p.confirmation(0, tc.edit))
+			w := p.send("/-/review/confirm", cookie+"="+p.confirmation(0, tc.edit))
 			refused(t, w, tc.status, tc.text)
 			if len(p.cfg.ReadSlots) != 0 {
 				t.Error("a read slot is still taken")
@@ -451,11 +456,11 @@ func TestConfirmRefused(t *testing.T) {
 // Every answer for a repository without access is the same, headers included.
 func TestConfirmNoAccessSame(t *testing.T) {
 	p := newPod(t)
-	missing := p.send(http.MethodGet, "/-/review/confirm", cookie+"="+p.confirmation(0, func(rc *margitv1.ReviewConfirmation) {
+	missing := p.send("/-/review/confirm", cookie+"="+p.confirmation(0, func(rc *margitv1.ReviewConfirmation) {
 		rc.Repo, rc.Scope = "gone", "acme/gone:write"
 	}))
 	p.denied[authz.Write] = true
-	denied := p.send(http.MethodGet, "/-/review/confirm", cookie+"="+p.confirmation(0, nil))
+	denied := p.send("/-/review/confirm", cookie+"="+p.confirmation(0, nil))
 	if missing.Code != denied.Code || missing.Body.String() != denied.Body.String() || !maps.EqualFunc(missing.Header(), denied.Header(), func(a, b []string) bool {
 		return strings.Join(a, "\n") == strings.Join(b, "\n")
 	}) {
@@ -468,7 +473,7 @@ func TestConfirmBusy(t *testing.T) {
 	defer reviewpage.SetReadWait(10 * time.Millisecond)()
 	p := newPod(t)
 	p.cfg.ReadSlots <- struct{}{}
-	w := p.send(http.MethodGet, "/-/review/confirm", cookie+"="+p.confirmation(0, nil))
+	w := p.send("/-/review/confirm", cookie+"="+p.confirmation(0, nil))
 	refused(t, w, http.StatusTooManyRequests, "busy")
 	if w.Header().Get("Retry-After") != "10" || w.Header().Get("Connection") != "close" || len(p.cfg.ReadSlots) != 1 {
 		t.Errorf("headers %v, %d slots taken", w.Header(), len(p.cfg.ReadSlots))
@@ -489,57 +494,18 @@ func TestConfirmClientLeft(t *testing.T) {
 	refused(t, w, http.StatusServiceUnavailable, "Reload")
 }
 
-// A valid cookie approves nothing yet, and the answer doesn't wait for the form.
-func TestPostDisabled(t *testing.T) {
-	p := newPod(t)
-	p.cfg.Open = func(string) (*margitv1.ReviewConfirmation, error) {
-		t.Error("the handler opened the confirmation")
-		return nil, errors.New("opened")
+func TestNewHandlerPanics(t *testing.T) {
+	for name, cfg := range map[string]reviewpage.Config{
+		"no read slots": {Origin: publicURL},
+		"no origin":     {ReadSlots: make(chan struct{}, 1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Error("no panic")
+				}
+			}()
+			reviewpage.NewHandler(cfg)
+		})
 	}
-	before, err := p.cfg.Access.Guard.Read(t.Context(), repoID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	valid := cookie + "=" + p.confirmation(0, nil)
-	w := p.send(http.MethodPost, "/-/review/confirm", valid)
-	refused(t, w, http.StatusMethodNotAllowed, "nothing was approved")
-	if got := w.Header().Get("Allow"); got != "GET, HEAD" {
-		t.Errorf("Allow %q", got)
-	}
-
-	// The client announces a body and never sends it.
-	srv := httptest.NewServer(reviewpage.NewHandler(p.cfg))
-	defer srv.Close()
-	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", srv.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close() }()
-	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.WriteString(conn, "POST /-/review/confirm HTTP/1.1\r\nHost: x\r\nCookie: "+valid+"\r\nContent-Length: 5\r\n\r\n"); err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
-	if err != nil {
-		t.Fatalf("no answer before the body: %v", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusMethodNotAllowed {
-		t.Errorf("status %d", resp.StatusCode)
-	}
-	after, err := p.cfg.Access.Guard.Read(t.Context(), repoID)
-	if err != nil || after.Version != before.Version {
-		t.Errorf("the manifest changed, or %v", err)
-	}
-}
-
-func TestNewHandlerNoSlots(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Error("no panic without read slots")
-		}
-	}()
-	reviewpage.NewHandler(reviewpage.Config{})
 }

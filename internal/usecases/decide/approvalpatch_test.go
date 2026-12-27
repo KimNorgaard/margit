@@ -3,14 +3,21 @@ package decide_test
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/usecases/decide"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -230,5 +237,98 @@ func TestApprovalPatchFails(t *testing.T) {
 				t.Errorf("page %+v, %v, want only an error", page, err)
 			}
 		})
+	}
+}
+
+// With RequirePatch, Approve refuses what the page can't show, on every attempt. A
+// receipt comes first, and the merge base is the registered one before git uses it.
+func TestApproveRequirePatch(t *testing.T) {
+	b := newBrowser(t)
+	tip := b.commit(b.base, file("bad", "\xff"))
+	b.propose(b.base, b.base, tip)
+	cas := 0
+	d := b.pod(func() { cas++ })
+	r := &margitv1.Approve{
+		OperationId: op1, PullRequestId: pr2, VersionId: v2,
+		SourceRef: []byte(devRef), TargetRef: []byte(sideRef), SourceOid: tip, TargetOid: b.base, MergeBase: b.base,
+	}
+	d.RequirePatch = true
+	if _, err := d.Approve(t.Context(), b.caller(), repoID, here, r); !errors.Is(err, decide.ErrPatchNotShown) || cas != 0 {
+		t.Errorf("%v after %d CASes, want ErrPatchNotShown and none", err, cas)
+	}
+	r.MergeBase = strings.Repeat("a", 40)
+	if _, err := d.Approve(t.Context(), b.caller(), repoID, here, r); !errors.Is(err, reviewindex.ErrApprovalRefused) || cas != 0 {
+		t.Errorf("%v after %d CASes, want ErrApprovalRefused for another merge base", err, cas)
+	}
+	r.MergeBase = b.base
+
+	d.RequirePatch = false
+	first := b.must(d.Approve(t.Context(), b.caller(), repoID, here, r))
+	d.RequirePatch = true
+	if again := b.must(d.Approve(t.Context(), b.caller(), repoID, here, r)); !equal(again, first) || cas != 1 {
+		t.Errorf("receipt %v after %d CASes, want the first one, %v", again, cas, first)
+	}
+}
+
+// The check of the patch reads the paths to the receipt and the approval, which the
+// commit changes, once for the whole attempt, even with no room to keep more nodes.
+func TestApproveRequirePatchReadsOnce(t *testing.T) {
+	e := newEnv(t)
+
+	// Withdrawals and alice's receipts sort between bob's approval and his receipt, so
+	// the two are in different leaves.
+	for range 80 {
+		e.must(e.withdraw(e.pod(nil), alice, withdrawal(ulid.New(time.Now()), person("other", ulid.New(time.Now())))))
+	}
+	gets := &countedGets{Getter: e.s, gets: map[string]int{}}
+	d := e.pod(nil)
+	d.RequirePatch = true
+	d.Guard = wal.NewGuard(gets, signingtest.Verifier(t, fake.New(time.Now)))
+	d.WAL = wal.NewWriter(e.s, d.Guard, signingtest.Signer(), time.Now).WithReviewMarkers(map[string]string{repoID: marker})
+	snap := e.snapshot()
+
+	approvalKey, err := reviewindex.ApprovalKey(pr1, v1, bob.AccountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiptKey, err := reviewindex.AccountOperationKey(bob.AccountID, op1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := func(key []byte) map[string]int {
+		clear(gets.gets)
+		if _, found, err := d.WAL.ReviewReads().Lookup(t.Context(), repoID, snap.Manifest, key); err != nil || found {
+			t.Fatalf("Lookup = %v, %v, want no record", found, err)
+		}
+		return maps.Clone(gets.gets)
+	}
+	paths, receipt := path(approvalKey), path(receiptKey)
+	if maps.Equal(paths, receipt) {
+		t.Fatal("the approval and the receipt are in one leaf")
+	}
+	maps.Copy(paths, receipt)
+
+	// Nodes of 16 KiB fill the 16 MiB to the last byte.
+	reads := d.WAL.ReviewReads()
+	full := make([]byte, 16<<10)
+	for i := range 1024 {
+		reads.Keep(fmt.Sprintf("full/%d", i), full)
+	}
+	reads.Keep("one more", []byte("x"))
+	if _, err := reads.Get(t.Context(), "one more", ""); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Fatalf("Get = %v, want no room for another node", err)
+	}
+
+	clear(gets.gets)
+	r := e.approval(op1, 0)
+	commits, err := decide.Proposed(d, t.Context(), bob.AccountID, repoID, marker, snap, r, reads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.must(d.WAL.ApproveWithReads(t.Context(), bob, repoID, snap, marker, r, commits, reads))
+	for key := range paths {
+		if n := gets.gets[key]; n != 1 {
+			t.Errorf("read %s %d times, want once", key, n)
+		}
 	}
 }

@@ -1,9 +1,11 @@
 package reviewpage
 
 import (
+	"encoding/base64"
 	"net/url"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -75,6 +77,94 @@ func FuzzParseVersion(f *testing.F) {
 		}
 		if got, ok := parseVersion(query); ok != wantOK || got != want {
 			t.Fatalf("%q: %+v, %v, want %+v, %v", query, got, ok, want, wantOK)
+		}
+	})
+}
+
+// FuzzParseForm checks that a body is accepted only if it holds each field of the form
+// once and nothing else, with the refs and the sequence written as the page writes them,
+// and that every value arrives unchanged.
+func FuzzParseForm(f *testing.F) {
+	const valid = "form_token=t&operation_id=01JGPP00000000000000000000&account_id=01JGACC0000000000000000000&marker=initial-01JGMRK0000000000000000000" +
+		"&repository_id=01JGREP0000000000000000000&pull_request_id=01JGPVV0000000000000000000&version_id=01JGVER0000000000000000000" +
+		"&source_ref_raw=cmVmcy9oZWFkcy9kZXY%3D&target_ref_raw=cmVmcy9oZWFkcy9tYWlu" +
+		"&source_oid=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&target_oid=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" +
+		"&merge_base=cccccccccccccccccccccccccccccccccccccccc&latest_withdrawal_seq=7"
+	without := func(name string) string {
+		q, err := url.ParseQuery(valid)
+		if err != nil {
+			f.Fatal(err)
+		}
+		q.Del(name)
+		return q.Encode()
+	}
+	for _, seed := range []string{
+		valid,
+		"&" + valid + "&&",
+		strings.Replace(valid, "form_token", "%66orm_token", 1),
+		without("latest_withdrawal_seq") + "&latest_withdrawal_seq=0",
+		without("latest_withdrawal_seq") + "&latest_withdrawal_seq=18446744073709551615",
+		without("source_ref_raw") + "&source_ref_raw=%2F%2F8%3D",
+
+		"",
+		without("form_token"),
+		without("marker") + "&x=y",
+		without("marker") + "&marker=",
+		valid + "&x=y",
+		valid + "&form_token=t",
+		valid + "&%66orm_token=t",
+		valid + "&%zz",
+		valid + ";",
+		without("latest_withdrawal_seq") + "&latest_withdrawal_seq=07",
+		without("latest_withdrawal_seq") + "&latest_withdrawal_seq=%2B7",
+		without("latest_withdrawal_seq") + "&latest_withdrawal_seq=-1",
+		without("latest_withdrawal_seq") + "&latest_withdrawal_seq=18446744073709551616",
+		without("source_ref_raw") + "&source_ref_raw=cmVmcy9oZWFkcy9kZXY",
+		without("source_ref_raw") + "&source_ref_raw=cmVmcy9oZWFkcy9kZXZ%3D",
+		without("source_ref_raw") + "&source_ref_raw=cmVm%0Acy9oZWFkcy9kZXY%3D",
+		without("target_ref_raw") + "&target_ref_raw=__8%3D",
+	} {
+		f.Add(seed)
+	}
+
+	names := []string{
+		"form_token", "operation_id", "account_id", "marker", "repository_id", "pull_request_id", "version_id",
+		"source_ref_raw", "target_ref_raw", "source_oid", "target_oid", "merge_base", "latest_withdrawal_seq",
+	}
+	number := regexp.MustCompile(`\A(0|[1-9][0-9]*)\z`)
+	f.Fuzz(func(t *testing.T, body string) {
+		q, err := url.ParseQuery(body)
+		want := err == nil && len(q) == len(names)
+		for _, name := range names {
+			want = want && len(q[name]) == 1 && q.Get(name) != ""
+		}
+		_, seqErr := strconv.ParseUint(q.Get("latest_withdrawal_seq"), 10, 64)
+		want = want && seqErr == nil && number.MatchString(q.Get("latest_withdrawal_seq"))
+		for _, name := range []string{"source_ref_raw", "target_ref_raw"} {
+			_, err := base64.StdEncoding.Strict().DecodeString(q.Get(name))
+			want = want && err == nil && !strings.ContainsAny(q.Get(name), "\r\n")
+		}
+
+		got, ok := parseForm(body)
+		if ok != want {
+			t.Fatalf("%q: %v, want %v", body, ok, want)
+		}
+		if !ok {
+			if got != (submission{}) {
+				t.Fatalf("%q: refused with %+v", body, got)
+			}
+			return
+		}
+		a := got.approval
+		back := url.Values{
+			"form_token": {got.formToken}, "operation_id": {a.GetOperationId()}, "account_id": {got.accountID}, "marker": {got.marker},
+			"repository_id": {got.repositoryID}, "pull_request_id": {a.GetPullRequestId()}, "version_id": {a.GetVersionId()},
+			"source_ref_raw": {base64.StdEncoding.EncodeToString(a.GetSourceRef())}, "target_ref_raw": {base64.StdEncoding.EncodeToString(a.GetTargetRef())},
+			"source_oid": {a.GetSourceOid()}, "target_oid": {a.GetTargetOid()}, "merge_base": {a.GetMergeBase()},
+			"latest_withdrawal_seq": {strconv.FormatUint(a.GetLatestWithdrawalSeq(), 10)},
+		}
+		if !reflect.DeepEqual(q, back) {
+			t.Fatalf("%q: %v, want %v", body, back, q)
 		}
 	})
 }

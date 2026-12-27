@@ -997,6 +997,10 @@ func TestReadsNodesOnce(t *testing.T) {
 		"approve": func(e *env, d decide.Decider) (wal.ReviewReceipt, error) {
 			return e.approve(d, bob, e.approval(op1, 0))
 		},
+		"approve with the patch": func(e *env, d decide.Decider) (wal.ReviewReceipt, error) {
+			d.RequirePatch = true
+			return e.approve(d, bob, e.approval(op1, 0))
+		},
 		"withdraw": func(e *env, d decide.Decider) (wal.ReviewReceipt, error) {
 			return e.withdraw(d, bob, withdrawal(op1, bob))
 		},
