@@ -31,8 +31,9 @@ type pullConfig struct {
 	forms               bool
 	recoverMerges       bool
 
-	// storagePublicURL is only the target of links. Requests go to -storage-url, which
-	// can be the same origin. check replaces it with the origin as a browser writes it.
+	// storagePublicURL is only the target of links and the default of -clone-url.
+	// Requests go to -storage-url, which can be the same origin. check replaces it with
+	// the origin as a browser writes it.
 	storagePublicURL string
 }
 

@@ -383,7 +383,7 @@ func start(t *testing.T, s *storage) http.Handler {
 	t.Helper()
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
-	return webui.New(client.New(srv.URL, nil, srv.Client()), nil, nil, slog.New(slog.DiscardHandler))
+	return webui.New(client.New(srv.URL, nil, srv.Client()), nil, nil, "", slog.New(slog.DiscardHandler))
 }
 
 // do sends one request, and checks the headers that every response has.
@@ -402,9 +402,9 @@ func do(t *testing.T, h http.Handler, r *http.Request) (*httptest.ResponseRecord
 		}
 	}
 
-	// The menu of refs has the only script, once and in exactly this form, so
-	// the tests can refuse any other.
-	return w, strings.Replace(w.Body.String(), `<script src="/-/assets/refs.js" defer></script>`, "", 1)
+	// The menus have the only script, once and in exactly this form, so the tests
+	// can refuse any other.
+	return w, strings.Replace(w.Body.String(), `<script src="/-/assets/menus.js" defer></script>`, "", 1)
 }
 
 func get(t *testing.T, h http.Handler, target string) (*httptest.ResponseRecorder, string) {
@@ -1405,7 +1405,7 @@ func TestStorageErrors(t *testing.T) {
 
 func TestStorageDown(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
-	h := webui.New(client.New(srv.URL, nil, srv.Client()), nil, nil, slog.New(slog.DiscardHandler))
+	h := webui.New(client.New(srv.URL, nil, srv.Client()), nil, nil, "", slog.New(slog.DiscardHandler))
 	srv.Close()
 	w, body := get(t, h, "/acme")
 	if w.Code != http.StatusBadGateway || strings.Contains(body, srv.URL) {
@@ -1447,7 +1447,7 @@ func TestAssets(t *testing.T) {
 	h := start(t, newStorage())
 	for name, want := range map[string]string{
 		"style.css":                 "text/css; charset=utf-8",
-		"refs.js":                   "text/javascript; charset=utf-8",
+		"menus.js":                  "text/javascript; charset=utf-8",
 		"margit-wordmark-navy.svg":  "image/svg+xml",
 		"margit-wordmark-light.svg": "image/svg+xml",
 	} {

@@ -83,7 +83,7 @@ var templateText string
 
 var templates = template.Must(template.New("webui").Parse(templateText))
 
-//go:embed assets/style.css assets/refs.js assets/favicon.svg assets/margit-wordmark-navy.svg assets/margit-wordmark-light.svg
+//go:embed assets/style.css assets/menus.js assets/favicon.svg assets/margit-wordmark-navy.svg assets/margit-wordmark-light.svg
 var assets embed.FS
 
 const svgType = "image/svg+xml"
@@ -91,7 +91,7 @@ const svgType = "image/svg+xml"
 // assetTypes has the content type of each file the handler serves.
 var assetTypes = map[string]string{
 	"style.css":                 "text/css; charset=utf-8",
-	"refs.js":                   "text/javascript; charset=utf-8",
+	"menus.js":                  "text/javascript; charset=utf-8",
 	"favicon.svg":               svgType,
 	"margit-wordmark-navy.svg":  svgType,
 	"margit-wordmark-light.svg": svgType,
@@ -127,6 +127,9 @@ type handler struct {
 
 	// formatter is nil if texts are shown as they are.
 	formatter Formatter
+
+	// cloneOrigin is that of New.
+	cloneOrigin string
 
 	log   *slog.Logger
 	pages chan struct{}
@@ -235,6 +238,10 @@ type view struct {
 	// Menu switches to another ref, on the pages of a directory, a file and a
 	// history. It is nil if the refs can't be read.
 	Menu *refMenu
+
+	// CloneURL is what git clones the repository from, on the page of its root
+	// directory. It is empty if the forge doesn't know that address.
+	CloneURL string
 
 	// Heading, Refs, Path and Current belong to a branch or tag page. Path is
 	// the path its links keep, and Current the URL the visitor came from. It is
@@ -387,10 +394,11 @@ type entry struct {
 
 // New returns the browser's handler. c must be anonymous, because every
 // visitor without a session sees what it can read. A nil auth turns sign-in
-// off, and with a nil format all text is shown as it is.
-func New(c *client.Client, auth *Auth, format Formatter, log *slog.Logger) http.Handler {
+// off, and with a nil format all text is shown as it is. cloneOrigin is the origin that
+// git clones from, without a slash at the end, and "" for no clone URLs.
+func New(c *client.Client, auth *Auth, format Formatter, cloneOrigin string, log *slog.Logger) http.Handler {
 	h := &handler{
-		client: c, auth: auth, formatter: format, log: log,
+		client: c, auth: auth, formatter: format, cloneOrigin: cloneOrigin, log: log,
 		pages: make(chan struct{}, 16), registrations: make(chan struct{}, maxRegistrations),
 	}
 	mux := http.NewServeMux()
@@ -859,6 +867,9 @@ func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
 	}
 	v.Template = "repo"
 	path := r.PathValue("path")
+	if path == "" && h.cloneOrigin != "" {
+		v.CloneURL = h.cloneOrigin + "/" + repo.Org + "/" + repo.Name + ".git"
+	}
 	v.linkRefs(repo, "", ref, path)
 	tree, err := h.client.GetTree(ctx, repo.Org, repo.Name, ref, path)
 	if unborn(r, err) {

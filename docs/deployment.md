@@ -1875,6 +1875,7 @@ Releases don't include it, so build it with `just build`.
 |---|---|---|
 | `-listen` | `:8090` | Listen address, plain HTTP |
 | `-storage-url` | none, required | URL of `margit-store`, `https://host[:port]` |
+| `-clone-url` | `-storage-public-url` | Storage's `-public-url`, as `https://host[:port]`, from which users clone. The page of a repository's root directory shows it, and has no Clone control without either flag. `-storage-public-url` also turns on [approval links](#approval-links) and needs the pull request API |
 
 - Give it a host name of its own, apart from the one of `margit-store`, and terminate TLS at the ingress.
 - It needs no bucket access, signing keys or token keys, and a database only for [profiles](#profiles) and the [pull request API](#pull-request-api).
