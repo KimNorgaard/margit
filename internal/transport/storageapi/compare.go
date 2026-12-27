@@ -34,6 +34,12 @@ const (
 	maxFileList = 8 << 20
 )
 
+// The headers of a patch name the commits it starts and ends at.
+const (
+	mergeBaseHeader = "Margit-Merge-Base"
+	headOIDHeader   = "Margit-Head-Oid"
+)
+
 // compare answers what head adds to base since their merge base, as JSON or,
 // for Accept: text/plain, as a patch. With review=true, the JSON for a signed-in
 // caller has the review marker too.
@@ -62,17 +68,16 @@ func (h *handler) compare(w http.ResponseWriter, r *http.Request, c *call) {
 	var cmp *storageapiv1.Comparison
 	var objects map[string][]byte
 	var diff *capped
+	var mb, hd string
 	ok := h.browse(w, r, c, func(ctx context.Context, g *git) error {
 		b, err := g.commit(ctx, base)
 		if err != nil {
 			return err
 		}
-		hd, err := g.commit(ctx, head)
-		if err != nil {
+		if hd, err = g.commit(ctx, head); err != nil {
 			return err
 		}
-		mb, err := g.mergeBase(ctx, b, hd)
-		if err != nil {
+		if mb, err = g.mergeBase(ctx, b, hd); err != nil {
 			return err
 		}
 		if patch {
@@ -101,13 +106,21 @@ func (h *handler) compare(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	if patch {
-		h.send(w, r, http.StatusOK, "text/plain; charset=utf-8", diff.buf)
+		h.sendPatch(w, r, mb, hd, diff)
 		return
 	}
 	if signed {
 		s.addSignatures(cmp.Commits, objects)
 	}
 	h.write(w, r, http.StatusOK, cmp)
+}
+
+// sendPatch answers with the patch from the merge base mb to the commit head, and
+// names both, which the patch itself doesn't.
+func (h *handler) sendPatch(w http.ResponseWriter, r *http.Request, mb, head string, diff *capped) {
+	w.Header().Set(mergeBaseHeader, mb)
+	w.Header().Set(headOIDHeader, head)
+	h.send(w, r, http.StatusOK, "text/plain; charset=utf-8", diff.buf)
 }
 
 // optIn reports whether q asks for an optional part of the answer with name=true. Its
@@ -144,6 +157,7 @@ func (h *handler) compareFile(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	var diff *capped
+	var mb string
 	ok := h.browse(w, r, c, func(ctx context.Context, g *git) error {
 		for _, oid := range []string{q.base, q.head} {
 			commit, err := g.commit(ctx, oid)
@@ -154,15 +168,15 @@ func (h *handler) compareFile(w http.ResponseWriter, r *http.Request, c *call) {
 				return notFound("commit not found")
 			}
 		}
-		mb, err := g.mergeBase(ctx, q.base, q.head)
-		if err != nil {
+		var err error
+		if mb, err = g.mergeBase(ctx, q.base, q.head); err != nil {
 			return err
 		}
 		diff, err = g.filePatch(ctx, mb, q)
 		return err
 	})
 	if ok {
-		h.send(w, r, http.StatusOK, "text/plain; charset=utf-8", diff.buf)
+		h.sendPatch(w, r, mb, q.head, diff)
 	}
 }
 

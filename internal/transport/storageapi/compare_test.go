@@ -116,6 +116,14 @@ func TestComparePatch(t *testing.T) {
 	if want := c.src.git(nil, "diff", "--find-renames", c.mb, c.h2); strings.TrimSpace(string(r.body)) != want {
 		t.Errorf("patch differs from git diff")
 	}
+	c.wantPatchCommits(t, r, c.mb, c.h2)
+
+	// The ID of a tag is not that of the commit the patch ends at.
+	c.src.git(nil, "tag", "-a", "-m", "v1", "v1", c.h2)
+	tag := c.src.git(nil, "rev-parse", "v1")
+	c.src.push("refs/tags/v1", tag)
+	c.wantPatchCommits(t, c.get(t, "/-/api/v1/repos/acme/app/compare?base="+c.mb+"&head="+tag, "text/plain"), c.mb, c.h2)
+
 	// A second Accept header counts as much as the first.
 	two, err := http.NewRequestWithContext(t.Context(), "GET", c.srv.URL+req, nil)
 	if err != nil {
@@ -129,6 +137,8 @@ func TestComparePatch(t *testing.T) {
 	for _, accept := range []string{"application/json, text/plain;q=0", "text/plainx", ""} {
 		if r := c.get(t, req, accept); r.header.Get("Content-Type") != "application/json" {
 			t.Errorf("Accept %q: Content-Type %q, want JSON", accept, r.header.Get("Content-Type"))
+		} else {
+			c.wantPatchCommits(t, r)
 		}
 	}
 
@@ -136,12 +146,29 @@ func TestComparePatch(t *testing.T) {
 	c.src.push("refs/heads/big", c.src.commit(c.src.tree("100644 blob "+big+"\tbig", "100644 blob "+c.src.blob("b\n")+"\tbase-only", "100644 blob "+c.src.blob("x\n")+"\tmod"), c.b1))
 	if r := c.get(t, "/-/api/v1/repos/acme/app/compare?head=refs/heads/big", "text/plain"); r.status != http.StatusUnprocessableEntity {
 		t.Errorf("patch over 10 MiB: status %d, want 422", r.status)
+	} else {
+		c.wantPatchCommits(t, r)
 	}
 	// JSON has no such bound.
 	var cmp storageapiv1.Comparison
 	c.do("GET", "/-/api/v1/repos/acme/app/compare?head=refs/heads/big", "appreader", "").decode(t, http.StatusOK, &cmp)
 	if len(cmp.Files) != 1 || cmp.Files[0].Additions != 11<<20/17 {
 		t.Errorf("files %v", cmp.Files)
+	}
+}
+
+// wantPatchCommits checks that r names want, the merge base and the head of a patch,
+// or neither if want is empty.
+func (c *comparison) wantPatchCommits(t *testing.T, r response, want ...string) {
+	t.Helper()
+	for i, name := range []string{"Margit-Merge-Base", "Margit-Head-Oid"} {
+		var one []string
+		if len(want) > 0 {
+			one = want[i : i+1]
+		}
+		if got := r.header.Values(name); !slices.Equal(got, one) {
+			t.Errorf("status %d: %s %q, want %q", r.status, name, got, one)
+		}
 	}
 }
 

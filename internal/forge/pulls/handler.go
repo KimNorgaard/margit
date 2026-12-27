@@ -487,9 +487,7 @@ func (c call) refreshed(ctx context.Context, repositoryID string, pr PullRequest
 }
 
 // getDiff compares the recorded commits of a version, as JSON or, for Accept:
-// text/plain, as a patch. It doesn't check the repository ID again after the
-// comparison, because storage authorizes that call too, and the commit IDs
-// pin what it compares.
+// text/plain, as a patch.
 func (h *handler) getDiff(r *http.Request, c call) (int, any, error) {
 	ctx := r.Context()
 	pr, err := c.version(ctx, h.db, r.PathValue("id"), r.PathValue("version"))
@@ -498,10 +496,10 @@ func (h *handler) getDiff(r *http.Request, c call) (int, any, error) {
 	}
 	if acceptsText(r) {
 		patch, err := c.patch(ctx, pr.Version)
-		return http.StatusOK, patch, err
+		return c.answerDiff(ctx, pr, patch, err)
 	}
 	cmp, err := c.changes(ctx, pr.Version, c.client.Compare)
-	return http.StatusOK, cmp, err
+	return c.answerDiff(ctx, pr, cmp, err)
 }
 
 func (h *handler) addComment(r *http.Request, c call) (int, any, error) {

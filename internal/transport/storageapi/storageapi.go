@@ -600,6 +600,8 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request, status int, conte
 			h.waiting.Add(-n)
 			h.Log.WarnContext(r.Context(), "storage api: response refused, too many wait for their clients", "route", r.Pattern, "bytes", n)
 			w.Header().Del("Link")
+			w.Header().Del(mergeBaseHeader)
+			w.Header().Del(headOIDHeader)
 			h.busy(w, r, "too many large responses on this server, try again later")
 			return
 		}

@@ -295,6 +295,8 @@ func pullStorage(t *testing.T, p *fakeIdP) *httptest.Server {
 					return
 				}
 				w.Header().Set("Content-Type", "text/plain")
+				w.Header().Set("Margit-Merge-Base", oid("3"))
+				w.Header().Set("Margit-Head-Oid", oid("1"))
 				_, _ = io.WriteString(w, "diff --git a/old.go b/new.go\nrename from old.go\nrename to new.go\n@@ -0,0 +1 @@\n+package search\n")
 				return
 			}
@@ -313,6 +315,8 @@ func pullStorage(t *testing.T, p *fakeIdP) *httptest.Server {
 				return
 			}
 			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("Margit-Merge-Base", oid("3"))
+			w.Header().Set("Margit-Head-Oid", oid("1"))
 			_, _ = io.WriteString(w, "@@ -0,0 +1 @@\n+package search\n")
 		default:
 			sessions.Config.Handler.ServeHTTP(w, r)

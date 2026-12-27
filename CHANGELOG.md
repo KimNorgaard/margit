@@ -84,6 +84,13 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 - If the pull request API is on, upgrade every `margit-store` pod before `margit-forge`.
   The API has a new route for the [patch of one changed file](https://github.com/KimNorgaard/margit/blob/main/docs/spec/14-forge-api.md#651-one-file), which needs a new route in storage.
   An older storage pod answers 404 there, and the forge then answers 422 even for a file that has a patch.
+  The forge also refuses a patch unless storage names its commits in the new headers `Margit-Merge-Base` and `Margit-Head-Oid`, so with an older storage pod every patch in the API is 503, and pull request pages show a notice in place of the diff of a whole version.
+- If the pull request API is on, check every proxy before you upgrade `margit-forge`.
+    - A proxy in front of the forge must pass on the five new `Margit-*` response headers of a [diff](https://github.com/KimNorgaard/margit/blob/main/docs/spec/14-forge-api.md#65-diff), which name its branches and commits.
+      A proxy that drops them hides from API clients what an approval must repeat.
+    - The same proxy must accept at least 4 KiB of response headers.
+      The new ones can be almost 3 KiB long together, so a lower limit can make diffs fail that worked before.
+    - A proxy between the forge and storage must pass on `Margit-Merge-Base` and `Margit-Head-Oid`.
 - **Breaking:** API clients must send the new header `Margit-Write-Intent` to open, refresh, comment on or close a pull request, and get 400 without it ([ADR 0099](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0099-forge-writes-after-restore.md)).
   They get the value from the new route `GET /-/forge/v1/repos/{org}/{repo}/write-intent` before they decide on a change, and one value serves all changes of an account in a repository.
   Reads and the forms of the web UI need no change.

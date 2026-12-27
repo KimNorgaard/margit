@@ -48,6 +48,7 @@ func TestCompareFile(t *testing.T) {
 			r.header.Get("X-Content-Type-Options") != "nosniff" || r.header.Get("Content-Security-Policy") != "sandbox" {
 			t.Fatalf("%q: status %d, headers %v: %s", f, r.status, r.header, r.body)
 		}
+		c.wantPatchCommits(t, r, c.mb, c.h2)
 		if n := bytes.Count(r.body, []byte("diff --git ")); n != 1 {
 			t.Errorf("%q: %d files in the patch, want 1:\n%s", f, n, r.body)
 		}

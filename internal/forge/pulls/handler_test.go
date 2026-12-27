@@ -49,6 +49,9 @@ const (
 // A restore replaces csrfKey with newKey.
 var csrfKey, newKey = [32]byte{1}, [32]byte{2}
 
+// comparisonHeaders are on every successful diff and on nothing else.
+var comparisonHeaders = []string{"Margit-Source-Ref-Raw", "Margit-Target-Ref-Raw", "Margit-Source-Oid", "Margit-Target-Oid", "Margit-Merge-Base"}
+
 // readPaths has one path of each route that reads.
 var readPaths = []string{pullsPath, pullsPath + "/" + repo, noDiff, noFile, noComments}
 
@@ -303,13 +306,22 @@ func (a *api) request(tok, path, body string) *http.Request {
 	return r
 }
 
+// sentHeader returns the header as the client gets it. w.Header() also has what the
+// handler changed after it sent the status.
+func sentHeader(w *httptest.ResponseRecorder) http.Header {
+	resp := w.Result()
+	_ = resp.Body.Close()
+	return resp.Header
+}
+
 // want sends r, checks the status and the headers, and returns the body. An
 // error body has only a message, and no body identifies a person.
 func (a *api) want(r *http.Request, status int) map[string]any {
 	a.t.Helper()
 	w := httptest.NewRecorder()
 	a.handler.ServeHTTP(w, r)
-	a.link = w.Header().Get("Link")
+	header := sentHeader(w)
+	a.link = header.Get("Link")
 	text := w.Body.String()
 	var got map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
@@ -330,13 +342,19 @@ func (a *api) want(r *http.Request, status int) map[string]any {
 		"Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
 		"Content-Security-Policy": "sandbox", "Location": "", "Access-Control-Allow-Origin": "", "Set-Cookie": "",
 	} {
-		if w.Header().Get(name) != v {
-			a.t.Errorf("%s %s: %s is %q, want %q", r.Method, r.URL.Path, name, w.Header().Get(name), v)
+		if header.Get(name) != v {
+			a.t.Errorf("%s %s: %s is %q, want %q", r.Method, r.URL.Path, name, header.Get(name), v)
+		}
+	}
+	diff := strings.HasSuffix(r.URL.Path, "/diff") || strings.HasSuffix(r.URL.Path, "/diff/file")
+	for _, name := range comparisonHeaders {
+		if n := len(header.Values(name)); (n == 1) != (diff && w.Code == http.StatusOK) || n > 1 {
+			a.t.Errorf("%s %s: status %d with %d headers %s", r.Method, r.URL.Path, w.Code, n, name)
 		}
 	}
 	retry := status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable
-	if (w.Header().Get("Retry-After") != "") != retry || (w.Header().Get("WWW-Authenticate") != "") != (status == http.StatusUnauthorized) {
-		a.t.Errorf("%s %s: status %d with headers %v", r.Method, r.URL.Path, status, w.Header())
+	if (header.Get("Retry-After") != "") != retry || (header.Get("WWW-Authenticate") != "") != (status == http.StatusUnauthorized) {
+		a.t.Errorf("%s %s: status %d with headers %v", r.Method, r.URL.Path, status, header)
 	}
 	return got
 }
@@ -1167,8 +1185,7 @@ func TestHandlerDiffPatch(t *testing.T) {
 			if q := r.URL.Query(); q.Get("base") != mergeBase || q.Get("head") != source || r.Header.Get("Accept") != "text/plain" {
 				t.Errorf("compared %s as %q, want a patch from the recorded merge base to the source", r.URL.RawQuery, r.Header.Get("Accept"))
 			}
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			_, _ = w.Write([]byte(patch))
+			sendPatch(w, patch, mergeBase, source)
 		}
 	}
 
@@ -1192,6 +1209,12 @@ func TestHandlerDiffPatch(t *testing.T) {
 		_, _ = w.Write([]byte(patch))
 	}
 	a.want(get("text/plain"), http.StatusServiceUnavailable)
+	for name, header := range unconfirmedPatches {
+		t.Run(name, func(t *testing.T) {
+			a.answers["compare"] = sendUnconfirmed(header)
+			a.want(get("text/plain"), http.StatusServiceUnavailable)
+		})
+	}
 
 	a.answers["compare"] = func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Accept"); got != "application/json" {

@@ -37,7 +37,7 @@ var ErrLink = errors.New("client: invalid next link")
 var ErrTooLarge = errors.New("client: response too large")
 
 // Error is a non-2xx response, with the body of Spec 13 section 3.2. From
-// VerifiedCaller, ComparePatch and CompareFilePatch it can also be a 2xx
+// VerifiedCaller and the methods that read a patch it can also be a 2xx
 // response other than 200. From SuspendAccount and ReactivateAccount it can be
 // any response, together with ErrOutcomeUnknown when the response doesn't settle
 // the outcome, and so it can from RegisterPullRequest, RegisterVersion and
@@ -731,6 +731,18 @@ func (c *Client) ComparePatch(ctx context.Context, org, repo, base, head string)
 	return c.getPatch(ctx, p+"?"+compareParams(base, head).Encode())
 }
 
+// ComparePatchBetween is ComparePatch for the patch from mergeBase to head, two full
+// commit IDs of which the first is an ancestor of the second. It refuses a patch
+// unless the server names exactly these two as the commits it made the patch from.
+// A server that predates the headers for them names none.
+func (c *Client) ComparePatchBetween(ctx context.Context, org, repo, mergeBase, head string) ([]byte, error) {
+	p, err := repoPath(org, repo, "/compare")
+	if err != nil {
+		return nil, err
+	}
+	return c.getPatchBetween(ctx, p+"?"+compareParams(mergeBase, head).Encode(), mergeBase, head)
+}
+
 func compareParams(base, head string) url.Values {
 	return url.Values{"base": {base}, "head": {head}}
 }
@@ -754,22 +766,41 @@ type FilePatchQuery struct {
 // *Error. A 404 *Error means that the comparison has no such change, that a
 // commit or the repository is missing, or that the server predates the route.
 func (c *Client) CompareFilePatch(ctx context.Context, org, repo string, q FilePatchQuery) ([]byte, error) {
-	p, err := repoPath(org, repo, "/compare/file")
+	p, err := filePatchPath(org, repo, q)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkPath(q.Path); err != nil {
+	return c.getPatch(ctx, p)
+}
+
+// CompareFilePatchBetween is CompareFilePatch with the check of
+// ComparePatchBetween, where q.Base is the merge base.
+func (c *Client) CompareFilePatchBetween(ctx context.Context, org, repo string, q FilePatchQuery) ([]byte, error) {
+	p, err := filePatchPath(org, repo, q)
+	if err != nil {
 		return nil, err
+	}
+	return c.getPatchBetween(ctx, p, q.Base, q.Head)
+}
+
+// filePatchPath returns the path and query that ask for the patch q selects.
+func filePatchPath(org, repo string, q FilePatchQuery) (string, error) {
+	p, err := repoPath(org, repo, "/compare/file")
+	if err != nil {
+		return "", err
+	}
+	if err := checkPath(q.Path); err != nil {
+		return "", err
 	}
 	params := compareParams(q.Base, q.Head)
 	params.Set("path", q.Path)
 	if q.OldPath != "" {
 		if err := checkPath(q.OldPath); err != nil {
-			return nil, err
+			return "", err
 		}
 		params.Set("old_path", q.OldPath)
 	}
-	return c.getPatch(ctx, p+"?"+params.Encode())
+	return p + "?" + params.Encode(), nil
 }
 
 // checkPath refuses a path for a query parameter that is empty, starts or ends
@@ -785,27 +816,47 @@ func checkPath(path string) error {
 
 // getPatch reads the patch at p within the limits of ComparePatch.
 func (c *Client) getPatch(ctx context.Context, p string) ([]byte, error) {
-	resp, err := c.send(ctx, http.MethodGet, p, "text/plain", nil)
+	patch, _, err := c.readPatch(ctx, p)
+	return patch, err
+}
+
+// getPatchBetween is getPatch with the check of ComparePatchBetween.
+func (c *Client) getPatchBetween(ctx context.Context, p, mergeBase, head string) ([]byte, error) {
+	patch, header, err := c.readPatch(ctx, p)
 	if err != nil {
 		return nil, err
 	}
+	for _, want := range []struct{ name, oid string }{{"Margit-Merge-Base", mergeBase}, {"Margit-Head-Oid", head}} {
+		if got := header.Values(want.name); len(got) != 1 || got[0] != want.oid {
+			return nil, fmt.Errorf("client: GET %s: %s is %q, want only %s", p, want.name, got, want.oid)
+		}
+	}
+	return patch, nil
+}
+
+// readPatch is getPatch with the header of the response.
+func (c *Client) readPatch(ctx context.Context, p string) ([]byte, http.Header, error) {
+	resp, err := c.send(ctx, http.MethodGet, p, "text/plain", nil)
+	if err != nil {
+		return nil, nil, err
+	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, responseError(resp)
+		return nil, nil, responseError(resp)
 	}
 
 	// Compare answers with JSON unless it honors the Accept header.
 	if ct := resp.Header.Get("Content-Type"); !isPlainText(ct) {
-		return nil, fmt.Errorf("client: GET %s: content type %q, want text/plain", p, ct)
+		return nil, nil, fmt.Errorf("client: GET %s: content type %q, want text/plain", p, ct)
 	}
 	patch, err := readPreview(resp, p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if patch.TooLarge {
-		return nil, ErrTooLarge
+		return nil, nil, ErrTooLarge
 	}
-	return patch.Data, nil
+	return patch.Data, resp.Header, nil
 }
 
 func isPlainText(contentType string) bool {
