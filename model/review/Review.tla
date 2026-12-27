@@ -1,17 +1,21 @@
 ------------------------------- MODULE Review -------------------------------
 (***************************************************************************)
-(* Garbage collection of the nodes of one repository's review index. The   *)
-(* rules are in docs/adr/0094-review-node-retention.md. Margit.tla models  *)
-(* the commit protocol, so a commit here has only the steps that decide    *)
-(* which nodes a manifest names and when.                                  *)
+(* Garbage collection of the nodes of one repository's review index, and   *)
+(* the race of a merge with its cancellation. The rules are in             *)
+(* docs/adr/0094-review-node-retention.md and                              *)
+(* docs/adr/0087-review-storage.md. Margit.tla models the commit protocol, *)
+(* so a commit here has only the steps that decide what a manifest names   *)
+(* and when.                                                               *)
 (***************************************************************************)
-EXTENDS Integers, TLC
+EXTENDS Integers, Sequences, TLC
 
 CONSTANTS
   Commits,    \* commits, each of which changes the index if there is one
   Enables,    \* the commits that turn review on. Without any, it starts on
   GCs,
-  MaxRebase,  \* retries of a commit on a newer manifest
+  Merges,     \* requests to merge one version, all with the same operation ID
+  Cancels,    \* requests to cancel that merge
+  MaxRebase,  \* retries of a commit or a request on a newer manifest
   MaxTime,    \* last tick of the store's clock
 
   \* Ticks. GC retains for R. A commit sends no CAS more than D after its first
@@ -26,16 +30,19 @@ CONSTANTS
 VARIABLES
   now,        \* the store's clock
   obj,        \* node -> LastModified, for each node in the bucket
-  man,        \* the manifest: the commit that wrote it and the nodes of its tree
+  man,        \* the manifest: the commit that wrote it, the nodes of its tree, the
+              \* two branches of the version, the receipt of the merge or its
+              \* cancellation, and the log of the entries of both
   net,        \* the manifest CASes that the store may still apply
   commit,
+  req,        \* the merge and cancel requests
   obs,        \* the observations in the bucket
   rec,        \* GC run -> the observation it is about to write
   gc,         \* GC run -> its pass over the nodes
   named,      \* node -> when the last manifest that names it was replaced, for B
   viol        \* names of violated step properties
 
-vars == <<now, obj, man, net, commit, obs, rec, gc, named, viol>>
+vars == <<now, obj, man, net, commit, req, obs, rec, gc, named, viol>>
 
 \* A tree is a root and one leaf. A commit always replaces the root, and keeps
 \* the leaf unless its records are in it. Every upload has a fresh key.
@@ -47,17 +54,25 @@ FirstTree == {Node("init", 0, "root"), Node("init", 0, "leaf")}
 \* The first nodes are old enough to delete as soon as they are unreferenced.
 FirstUpload == 0 - 2 * R - 1
 
+\* moved says that the index has a ref record later than the version.
+FirstRefs == [source |-> [at |-> "head", moved |-> FALSE],
+              target |-> [at |-> "base", moved |-> FALSE]]
+NoReceipt == <<>>
+M0 == [by |-> <<"init", 0>>, tree |-> {}, refs |-> FirstRefs, receipt |-> NoReceipt, log |-> <<>>]
+
 NoObs == [at |-> 0, time |-> 0, tree |-> {}]
-C0 == [pc |-> "idle", snap |-> [by |-> <<"init", 0>>, tree |-> {}], start |-> -1, rebases |-> 0,
+C0 == [pc |-> "idle", snap |-> M0, start |-> -1, rebases |-> 0,
        tree |-> {}]
+Q0 == [pc |-> "idle", snap |-> M0, tries |-> 0, res |-> <<"none">>]
 G0 == [pc |-> "idle", seen |-> NoObs, tree |-> {}, limit |-> 0, del |-> {}]
 
 Init ==
   /\ now = 0
-  /\ man = [by |-> <<"init", 0>>, tree |-> IF Enables = {} THEN FirstTree ELSE NoReview]
+  /\ man = [M0 EXCEPT !.tree = IF Enables = {} THEN FirstTree ELSE NoReview]
   /\ obj = [k \in man.tree |-> FirstUpload]
   /\ net = {} /\ obs = {} /\ viol = {}
   /\ commit = [x \in Commits |-> C0]
+  /\ req = [x \in Merges \cup Cancels |-> Q0]
   /\ rec = [x \in GCs |-> NoObs]
   /\ gc = [x \in GCs |-> G0]
   /\ named = [k \in {} |-> 0]
@@ -92,15 +107,33 @@ CommitUpload(x) ==
                           ![x].start = IF @ = -1 THEN now ELSE @]
   /\ UNCHANGED <<now, man, net, obs, rec, gc, named, viol>>
 
+\* The branches after a push, which moves one of them or some other branch. It never
+\* moves a branch to where it already is, so away and back takes two pushes. Without
+\* a merge, no property depends on them.
+Pushed(refs) ==
+  IF Merges = {} THEN {refs}
+  ELSE {refs} \cup UNION {{[refs EXCEPT ![b] = [at |-> c, moved |-> TRUE]] :
+                             c \in {"head", "base", "other"} \ {refs[b].at}} :
+                            b \in {"source", "target"}}
+
 \* No manifest comes back, so a CAS on a replaced one can never apply.
 CommitSend(x) ==
   /\ commit[x].pc = "send"
   /\ now - commit[x].start <= D \/ Broken = "noCommitBound"
-  /\ net' = IF man # commit[x].snap THEN net
-            ELSE net \cup {[from |-> x, at |-> now,
-                            next |-> [by |-> <<x, commit[x].rebases>>, tree |-> commit[x].tree]]}
+  /\ \E refs \in Pushed(commit[x].snap.refs) :
+       net' = IF man # commit[x].snap THEN net
+              ELSE net \cup {[from |-> x, at |-> now,
+                              next |-> [commit[x].snap EXCEPT !.by = <<x, commit[x].rebases>>,
+                                          !.tree = commit[x].tree, !.refs = refs]]}
   /\ commit' = [commit EXCEPT ![x].pc = "wait"]
   /\ UNCHANGED <<now, obj, man, obs, rec, gc, named, viol>>
+
+\* The branches that the CAS of a request has to leave. A merge moves the target to the
+\* reviewed head and nothing else, and a cancellation moves nothing.
+RefsAfter(x) ==
+  IF x \in Merges
+  THEN [man.refs EXCEPT !.target = [at |-> FirstRefs.source.at, moved |-> TRUE]]
+  ELSE man.refs
 
 \* Every CAS in net expects the current manifest, so the others fail.
 Apply(r) ==
@@ -108,8 +141,93 @@ Apply(r) ==
   /\ net' = {}
   /\ named' = [k \in DOMAIN named \cup (man.tree \ r.next.tree) |->
                  IF k \in man.tree THEN now ELSE named[k]]
-  /\ commit' = [commit EXCEPT ![r.from] = [C0 EXCEPT !.pc = "done"]]
-  /\ UNCHANGED <<now, obj, obs, rec, gc, viol>>
+  /\ commit' = IF r.from \in Commits THEN [commit EXCEPT ![r.from] = [C0 EXCEPT !.pc = "done"]]
+               ELSE commit
+  /\ viol' = viol
+       \cup (IF r.from \in Merges /\ man.refs # FirstRefs THEN {"stale"} ELSE {})
+       \cup (IF r.from \in Merges \cup Cancels /\ r.next.refs # RefsAfter(r.from)
+             THEN {"refs"} ELSE {})
+  /\ UNCHANGED <<now, obj, obs, rec, gc>>
+
+-----------------------------------------------------------------------------
+\* Merges and cancellations, Spec 5 section 3.6 and ADR 0087. A retry by the forge
+\* is another request. Its receipt has the same key, whichever kind it is. No
+\* configuration has GC and requests, so a request leaves the tree as it is.
+
+SetReq(x, record) == req' = [req EXCEPT ![x] = record]
+
+Outcome(x) == IF x \in Merges THEN "merged" ELSE "cancelled"
+ReqEntry(x) == <<Outcome(x), x, req[x].tries>>
+
+\* What the forge concludes from a request that gave it no receipt. The broken rule
+\* takes a missing receipt as proof that the merge never commits. That is wrong only
+\* if a CAS lands later, and with one merge request that has to be its own.
+NoAnswer(x) ==
+  IF Broken = "noAnswerEnds" /\ x \in Merges /\ man.log = <<>> THEN <<"refused">>
+  ELSE <<"none">>
+
+Mergeable(refs) ==
+  \A b \in (IF Broken = "targetOnly" THEN {"target"} ELSE {"source", "target"}) :
+    /\ refs[b].at = FirstRefs[b].at
+    /\ ~refs[b].moved \/ Broken = "tipsOnly"
+
+\* The receipt that a request finds, whole, so the forge learns which entry committed.
+Found(x) ==
+  IF Broken = "ownReceipt" THEN <<man.receipt[1], x, req[x].tries>> ELSE man.receipt
+
+SkipsLookup(x) ==
+  \/ Broken = "noLookup"
+  \/ Broken = "noCancelReplay" /\ x \in Cancels /\ man.receipt[1] = "cancelled"
+
+\* Reads the manifest and decides on it. A request whose CAS lost starts over on the
+\* newer manifest, unless that has its own entry. The order of the checks matters. A
+\* receipt comes before the branches, because the merge itself moved the target.
+ReqRead(x) ==
+  /\ \/ req[x].pc = "idle"
+     \/ req[x].pc = "wait" /\ man # req[x].snap
+  /\ LET again == req[x].pc = "wait"
+         stale == x \in Merges /\ ~Mergeable(man.refs)
+         Done(res) == SetReq(x, [Q0 EXCEPT !.pc = "done", !.res = res])
+         Commit == SetReq(x, [req[x] EXCEPT !.pc = "send", !.snap = man,
+                                           !.tries = IF again THEN @ + 1 ELSE @])
+     IN IF again /\ \E i \in 1..Len(man.log) : man.log[i] = ReqEntry(x)
+        THEN Done(ReqEntry(x))
+        ELSE IF again /\ req[x].tries = MaxRebase THEN Done(NoAnswer(x))
+        ELSE IF again /\ Broken = "noRecheck" THEN Commit
+        ELSE IF stale /\ Broken = "refsFirst" THEN Done(<<"refused">>)
+        ELSE IF man.receipt # NoReceipt /\ ~SkipsLookup(x) THEN Done(Found(x))
+        ELSE IF stale THEN Done(<<"refused">>)
+        ELSE Commit
+  /\ UNCHANGED <<now, obj, man, net, commit, obs, rec, gc, named, viol>>
+
+\* The branches that a request writes. RefsAfter says what they have to be.
+ReqRefs(x, refs) ==
+  LET merged == [refs EXCEPT !.target = [at |-> "head", moved |-> TRUE]]
+  IN IF x \in Merges
+     THEN IF Broken = "noTargetMove" THEN refs
+          ELSE IF Broken = "sourceMoves"
+          THEN [merged EXCEPT !.source = [at |-> "base", moved |-> TRUE]]
+          ELSE merged
+     ELSE IF Broken = "cancelMoves" THEN merged ELSE refs
+
+\* One CAS moves the target, if this is a merge, and writes the entry and the receipt.
+ReqSend(x) ==
+  /\ req[x].pc = "send"
+  /\ LET s == req[x].snap
+         next == [s EXCEPT !.by = <<x, req[x].tries>>,
+                    !.refs = ReqRefs(x, @),
+                    !.receipt = IF Broken = "noReceipt" THEN @ ELSE ReqEntry(x),
+                    !.log = Append(@, ReqEntry(x))]
+     IN net' = IF man # s THEN net ELSE net \cup {[from |-> x, at |-> now, next |-> next]}
+  /\ SetReq(x, [req[x] EXCEPT !.pc = "wait"])
+  /\ UNCHANGED <<now, obj, man, commit, obs, rec, gc, named, viol>>
+
+\* The forge gets no receipt, because the pod died, the reply was lost, the outcome
+\* stayed unknown or storage refused the request for its size. The CAS stays in net.
+ReqEnd(x) ==
+  /\ req[x].pc \in {"send", "wait"}
+  /\ SetReq(x, [Q0 EXCEPT !.pc = "done", !.res = NoAnswer(x)])
+  /\ UNCHANGED <<now, obj, man, net, commit, obs, rec, gc, named, viol>>
 
 -----------------------------------------------------------------------------
 \* Garbage collection. A run first writes an observation if that is due, and then
@@ -232,12 +350,14 @@ Forge ==
   /\ UNCHANGED <<now, obj, man, net, commit, rec, gc, named, viol>>
 
 Next ==
-  \/ \E x \in Commits : CommitRead(x) \/ CommitUpload(x) \/ CommitSend(x)
-  \/ \E r \in net : Apply(r)
-  \/ \E x \in GCs : \/ Observe(x) \/ ObservePut(x) \/ GCRead(x) \/ GCList(x)
-                    \/ GCDelete(x) \/ GCForget(x) \/ GCEnd(x)
-  \/ Tick
-  \/ Forge
+  \/ /\ \/ \E x \in Commits : CommitRead(x) \/ CommitUpload(x) \/ CommitSend(x)
+        \/ \E r \in net : Apply(r)
+        \/ \E x \in GCs : \/ Observe(x) \/ ObservePut(x) \/ GCRead(x) \/ GCList(x)
+                          \/ GCDelete(x) \/ GCForget(x) \/ GCEnd(x)
+        \/ Tick
+        \/ Forge
+     /\ UNCHANGED req
+  \/ \E x \in Merges \cup Cancels : ReqRead(x) \/ ReqSend(x) \/ ReqEnd(x)
 
 Spec == Init /\ [][Next]_vars
 
@@ -254,6 +374,35 @@ BackupKept == "backup" \notin viol
 
 \* GC retains every node after its upload, also one that no manifest ever named.
 UploadKept == "young" \notin viol
+
+\* The merge commits or is cancelled, once, and the receipt is that of its entry.
+OneOutcome == Len(man.log) <= 1
+ReceiptMatches == man.receipt = IF man.log = <<>> THEN NoReceipt ELSE man.log[Len(man.log)]
+
+\* Every receipt that the forge got names the entry that committed, from then on, also
+\* after a late CAS.
+AnswerKept ==
+  \A x \in DOMAIN req : req[x].res[1] \in {"merged", "cancelled"} =>
+    /\ man.log # <<>>
+    /\ \A i \in 1..Len(man.log) : man.log[i] = req[x].res
+
+\* A merge that is refused because a branch moved has not committed and never will.
+RefusalKept ==
+  (\E x \in DOMAIN req : req[x].res = <<"refused">>) =>
+    \A i \in 1..Len(man.log) : man.log[i][1] # "merged"
+
+\* A merge commits only if neither branch has moved since the version, not even away
+\* and back.
+MergeCurrent == "stale" \notin viol
+
+\* The CAS that commits a merge moves the target to the reviewed head and leaves the
+\* source, and the one that commits a cancellation leaves both.
+RefsAtomic == "refs" \notin viol
+
+\* Not properties of the protocol. broken.txt expects both to fail, which shows that
+\* a merge and a cancellation can commit.
+NeverMerged == man.receipt = NoReceipt \/ man.receipt[1] # "merged"
+NeverCancelled == man.receipt = NoReceipt \/ man.receipt[1] # "cancelled"
 
 \* Not properties of the protocol. broken.txt expects both to fail, which shows that
 \* GC deletes a replaced node and a node of an abandoned enable. Only GCDelete removes
