@@ -149,6 +149,12 @@ type view struct {
 	Org      string
 	Repo     string
 
+	// Theme is "light", "dark" or "" for the browser's setting. ReturnTo is the path
+	// that the form to change it leads back to, and empty on the answer to a form,
+	// which has no page to go back to.
+	Theme    string
+	ReturnTo string
+
 	// SignIn shows the sign-in link in the header. CSRF is the token of the
 	// sign-out form, and is empty unless the request has a session cookie.
 	// OfferSignIn adds a sign-in link to an error page.
@@ -406,6 +412,7 @@ func New(c *client.Client, auth *Auth, format Formatter, cloneOrigin string, log
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", h.home)
+	mux.HandleFunc("POST /-/theme", h.postTheme)
 	mux.HandleFunc("GET /{org}", h.page((*handler).repos))
 	mux.HandleFunc("GET /{org}/{repo}", h.page((*handler).tree))
 	mux.HandleFunc("GET /{org}/{repo}/tree/{path...}", h.page((*handler).tree))
@@ -1644,6 +1651,13 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 // change the status. It sets the header's account controls from the request's
 // cookie. A session that storage refuses keeps its sign-out form.
 func (h *handler) render(w http.ResponseWriter, r *http.Request, status int, v *view) {
+	v.Theme = theme(r)
+	if r.Method != http.MethodPost {
+		v.ReturnTo = returnPath(r)
+		if v.Template == errorPage {
+			v.ReturnTo = "/" // An error page repeats nothing of the request.
+		}
+	}
 	if h.auth != nil {
 		v.PullsLink = h.auth.ListPulls != nil
 		if s, _ := h.session(r); s != nil {

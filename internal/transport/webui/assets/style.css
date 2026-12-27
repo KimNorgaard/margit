@@ -13,6 +13,8 @@
   --add:light-dark(#d9f2e0,#143d26);
   --del:light-dark(#fce0e3,#4d1f2a);
 }
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/20px system-ui,sans-serif}
 a:where(:not(.md *)){color:var(--link);text-decoration:none}
@@ -267,6 +269,7 @@ main>.summary{max-width:none}
 }
 @media(max-width:600px){
   header,main{padding-inline:16px}
+  header{column-gap:12px}
   .tabs{padding-inline:6px}
   .files th:nth-child(2){width:96px}
   .files th:last-child{width:84px}
@@ -275,3 +278,10 @@ main>.summary{max-width:none}
   .menu,.menu summary,.menu>div{width:100%;max-width:none}
   .files th.age{width:116px}
 }
+
+.theme{position:relative;width:auto;margin-left:auto}
+.theme~.account{margin-left:0}
+.theme>summary{width:auto;padding:7px;border-color:transparent}
+.theme>form{position:absolute;z-index:2;top:calc(100% + 4px);right:0;width:120px;padding:4px;background:var(--bg);border:1px solid var(--control);border-radius:5px;box-shadow:0 8px 24px #0003}
+.theme button{display:block;width:100%;height:32px;font-size:14px;text-align:left;border-color:transparent}
+.theme button[aria-pressed=true]{box-shadow:inset 2px 0 var(--accent)}

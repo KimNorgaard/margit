@@ -3,7 +3,6 @@ package webui_test
 import (
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -104,7 +103,7 @@ func TestRefMenuFailure(t *testing.T) {
 	s := newStorage()
 	s.link = `<https://evil.example/>; rel="next"`
 	w, body := get(t, start(t, s), "/acme/app")
-	if w.Code != http.StatusOK || menuOf(body) != "" || strings.Contains(w.Body.String(), "<script") {
+	if w.Code != http.StatusOK || menuOf(body) != "" || strings.Contains(body, "<script") {
 		t.Errorf("status %d:\n%s", w.Code, body)
 	}
 	contains(t, body, "<title>Branch</title>", "</svg> <bdi>main</bdi>", "</svg> Branches</a>", "</svg> Tags</a>", "<bdi>README.md</bdi>")
@@ -181,10 +180,8 @@ func TestRefSearch(t *testing.T) {
 func TestRefMenuNotOnRefPages(t *testing.T) {
 	h := start(t, newStorage())
 	for _, target := range []string{"/", "/acme", "/acme/app/branches/", "/acme/app/tags/", "/acme/app/commit/" + oid(1), "/acme/nope"} {
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil))
-		if strings.Contains(w.Body.String(), "<script") {
-			t.Errorf("%s has a script", target)
+		if _, body := get(t, h, target); strings.Contains(body, `class="menu"`) || strings.Contains(body, "<script") {
+			t.Errorf("%s has a menu of refs or another script", target)
 		}
 	}
 }

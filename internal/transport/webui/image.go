@@ -53,7 +53,7 @@ func (h *handler) image(w http.ResponseWriter, r *http.Request) {
 
 	// Other sites get nothing, so their pages can't use up the slots.
 	for _, site := range r.Header.Values("Sec-Fetch-Site") {
-		if site != "same-origin" && site != "none" {
+		if site != sameOriginSite && site != "none" {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}

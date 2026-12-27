@@ -40,6 +40,10 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 - History, commit and pull request pages and the list of tags have a label on each signed commit or tag ([ADR 0104](adr/0104-ssh-commit-signatures.md#web-ui)).
   It says "Verified" with the signer's handle, "Signed" where the visitor can't see a handle, or "Unverified".
   It opens a popover with the result, the key's fingerprint and type, and a note that the author isn't checked.
+- A menu in the top bar switches between the system's theme, light and dark.
+  A cookie keeps the choice in that browser for a year, also for visitors who aren't signed in.
+  Images with a dark and a light version follow it.
+  Without JavaScript the page loads again, which loses a comment that isn't sent.
 - An organization page marks private repositories.
 - A repository the visitor can't read gives the same page as a missing one.
 - The session cookie expires with the session after 8 hours, and the user then browses anonymously.

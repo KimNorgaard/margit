@@ -1,17 +1,21 @@
 {{define "head"}}<!doctype html>
-<html lang="en">
+<html lang="en"{{if .Theme}} data-theme="{{.Theme}}"{{end}}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.Title}} · margit</title>
 <link rel="icon" href="/-/assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/-/assets/style.css">
+<script src="/-/assets/menus.js" defer></script>
 </head>
 <body>
 <header>
-  <a class="logo" href="/"><picture><source srcset="/-/assets/margit-wordmark-light.svg" media="(prefers-color-scheme:dark)"><img src="/-/assets/margit-wordmark-navy.svg" alt="margit" width="54" height="20"></picture></a>
+  <a class="logo" href="/"><picture><source srcset="/-/assets/margit-wordmark-light.svg" media="{{if eq .Theme "dark"}}all{{else if .Theme}}not all{{else}}(prefers-color-scheme: dark){{end}}"><img src="/-/assets/margit-wordmark-navy.svg" alt="margit" width="54" height="20"></picture></a>
   {{- if .Org}}
   <span><a href="/{{.Org}}">{{.Org}}</a>{{if .Repo}} <span class="muted">/</span> <a href="/{{.Org}}/{{.Repo}}"><strong>{{.Repo}}</strong></a>{{end}}</span>
+  {{- end}}
+  {{- if .ReturnTo}}
+  {{template "theme" .}}
   {{- end}}
   {{- if .ProfileLink}}
   <a class="account" href="/-/profile"{{if .Handle}} aria-current="page"{{end}}>Profile</a>
@@ -24,6 +28,14 @@
 </header>
 {{template "tabs" .}}<main>
 {{end}}
+
+{{define "theme"}}<details class="menu theme">
+<summary aria-label="Theme" title="Theme">{{template "icon" "Theme"}}</summary>
+<form action="/-/theme" method="post"><input type="hidden" name="to" value="{{.ReturnTo}}">
+  <button type="submit" name="theme" value="system" aria-pressed="{{not .Theme}}">System</button>
+  <button type="submit" name="theme" value="light" aria-pressed="{{eq .Theme "light"}}">Light</button>
+  <button type="submit" name="theme" value="dark" aria-pressed="{{eq .Theme "dark"}}">Dark</button>
+</form></details>{{end}}
 
 {{define "tabs"}}{{if and .Repo .PullsLink (ne .Template "error")}}<nav class="tabs" aria-label="Repository">
   <a href="{{template "files-url" .}}"{{if eq .Template "repo" "file"}} aria-current="page"{{else if eq .Template "history" "commit" "refs"}} aria-current="true"{{end}}>Files</a>
@@ -41,6 +53,7 @@
 {{- else if eq . "Commit"}}<circle cx="8" cy="8" r="2.5"/><path d="M1 8h4.5M10.5 8H15"/>
 {{- else if eq . "Clone"}}<path d="M8 2v7.5M5 6.7l3 3 3-3M2.5 11v3h11v-3"/>
 {{- else if eq . "Copy"}}<path d="M5.5 5.5h8v8h-8Z"/><path d="M10.5 5.5v-3h-8v8h3"/>
+{{- else if eq . "Theme"}}<circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12Z" fill="currentColor"/>
 {{- else if eq . "History"}}<path d="M2.5 3v3h3M2.8 6A5.7 5.7 0 1 1 2.3 8.5M8 5v3.3l2.3 1.4"/>
 {{- else}}<circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="5" r="1.5"/><path d="M4 5v6M12 6.5C12 9 4 8 4 11"/>{{end}}{{end}}
 
@@ -76,8 +89,7 @@
   {{template "clone" .}}
 {{- end}}
 </div>
-{{if or .Menu .CloneURL}}<script src="/-/assets/menus.js" defer></script>
-{{end}}{{template "bidi" .}}{{end}}
+{{template "bidi" .}}{{end}}
 
 {{define "latest"}}<div class="latest">
 {{- with .Latest}}<bdi>{{.Author.Name}}</bdi> <a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a> <span class="muted"><code>{{.ShortOID}}</code><i> · </i><span title="{{.Author.Date}}">{{or $.LatestAge .Author.Date}}</span></span>{{end}} {{template "history-link" .}}</div>

@@ -402,9 +402,15 @@ func do(t *testing.T, h http.Handler, r *http.Request) (*httptest.ResponseRecord
 		}
 	}
 
-	// The menus have the only script, once and in exactly this form, so the tests
-	// can refuse any other.
-	return w, strings.Replace(w.Body.String(), `<script src="/-/assets/menus.js" defer></script>`, "", 1)
+	// Every page has this script and the form for the theme once, so the tests can
+	// refuse any other script and look for the forms of a page. TestThemePage checks the
+	// form.
+	body := strings.Replace(w.Body.String(), `<script src="/-/assets/menus.js" defer></script>`, "", 1)
+	if before, rest, ok := strings.Cut(body, `<details class="menu theme">`); ok {
+		_, after, _ := strings.Cut(rest, "</details>")
+		body = before + after
+	}
+	return w, body
 }
 
 func get(t *testing.T, h http.Handler, target string) (*httptest.ResponseRecorder, string) {

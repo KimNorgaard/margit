@@ -541,6 +541,9 @@ func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
 	redirect(w, "/")
 }
 
+// sameOriginSite is the Sec-Fetch-Site header of a request from the forge's own page.
+const sameOriginSite = "same-origin"
+
 // sameOrigin reports whether a page of the forge sent r. The pages' referrer
 // policy makes browsers send a null Origin with their own forms, which counts
 // only together with Fetch Metadata.
@@ -552,7 +555,7 @@ func (a *Auth) sameOrigin(r *http.Request) bool {
 		}
 	}
 	if site := r.Header.Values("Sec-Fetch-Site"); len(site) > 0 {
-		return len(site) == 1 && site[0] == "same-origin"
+		return len(site) == 1 && site[0] == sameOriginSite
 	}
 	return len(origins) == 1 && origins[0] == a.Origin
 }

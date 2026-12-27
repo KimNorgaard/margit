@@ -57,7 +57,7 @@ func (h *handler) format(r *http.Request, v *view) {
 			v.HasBidi = v.HasBidi || f.Bidi
 			v.Unformatted = v.Unformatted || f.Failed
 			if f.HTML != "" {
-				v.pending[i].set(template.HTML(f.HTML)) // #nosec G203 -- The formatter returns only safe HTML (ADR 0103).
+				v.pending[i].set(template.HTML(themeMedia(theme(r), f.HTML))) // #nosec G203 -- The formatter returns only safe HTML (ADR 0103).
 			}
 		}
 	}

@@ -168,7 +168,7 @@ var (
 	cssRule    = regexp.MustCompile(`([^{};]+)\{`)
 
 	// Formatted text is never inside an element with one of these classes.
-	outside = regexp.MustCompile(`^\.(tabs|repos|files|commits|patch|choice|tree|select|code|unified|split|menu|popover|links|latest|clone)(\[[^]]*\])?[ >]`)
+	outside = regexp.MustCompile(`^\.(tabs|repos|files|commits|patch|choice|tree|select|code|unified|split|menu|popover|links|latest|clone|theme)(\[[^]]*\])?[ >]`)
 
 	// anyOf matches :is and :where with their selectors.
 	anyOf  = regexp.MustCompile(`:(?:is|where)\(((?:[^()]|\([^()]*\))*)\)`)
@@ -180,7 +180,7 @@ var (
 // harmless are the selectors that the test can't clear by itself. They match
 // everything on purpose, or only elements that aren't inside formatted text.
 var harmless = []string{
-	":root", "*", ":focus-visible", "[aria-current]", ".k", ".s", ".m", ".f", ".c",
+	":root", ":root[data-theme=light]", ":root[data-theme=dark]", "*", ":focus-visible", "[aria-current]", ".k", ".s", ".m", ".f", ".c",
 	".bar+h2", "main>p", ".message+dl", ".files+:is(p,pre)",
 	".readme>h2", ".readme>:is(p,pre)", ".readme>pre",
 	".comments>li", ".comments>li:target", ".comments>li>p", ".comments>li>details",
