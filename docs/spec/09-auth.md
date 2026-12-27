@@ -622,9 +622,10 @@ message LoginState {
 ```
 
 Fields 6 to 10 name the pull request version that a person signs in to approve ([ADR 0091](../adr/0091-browser-approval.md)).
-They belong to schema version 2, which no pod writes or accepts yet, and an ordinary login leaves them empty.
+They belong to schema version 2, and an ordinary login leaves them empty.
 The new version number makes a pod that knows only ordinary logins refuse such a sign-in.
 Otherwise it would show the person an access token that they never asked for.
+No route starts or completes a version 2 sign-in yet (Section 12).
 
 The cookie value is the unpadded base64url encoding of `SignedToken` with no `mgt_` prefix, where `SignedToken.token` is the serialized `LoginState`, `mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.LoginState" || 0x00 || SignedToken.token`.
 Because the domain prefixes `"margit.v1.AccessToken"` and `"margit.v1.LoginState"` differ, an access token never verifies as login state and a login cookie never verifies as an access token.
@@ -652,9 +653,24 @@ When verifying the cookie, the pod runs these checks in order.
 1. Decode `LoginState`.
 1. Reject if `schema_version` is not `1`.
 1. Reject if `state`, `nonce`, or `code_verifier` is empty.
+1. Reject if `org`, `repo`, `repo_id`, `pull_request_id`, or `version_id` is not empty.
 1. Reject if the current time is greater than or equal to `expires_at`.
 1. Reject if `expires_at` is strictly greater than the current time plus 11 minutes.
    The extra minute allows the starting pod's clock to run up to 1 minute ahead of the verifying pod's, as for access tokens.
+
+A sign-in for an approval uses the same cookie, MAC, lifetime and request to the IdP.
+Its checks differ in two places.
+
+- `schema_version` is `2`.
+- `org` and `repo` follow the name rules of [Spec 6, Names and repository creation](06-names.md), and `repo_id`, `pull_request_id` and `version_id` are ULIDs of 26 uppercase characters.
+  A pod checks only their form, because nobody has signed in yet who may learn whether they exist.
+
+These requirements keep the two kinds of sign-in apart.
+
+- A pod MUST NOT seal or accept a version 1 login state that sets any of the five values, because an ordinary login approves nothing.
+- A pod MUST NOT seal or accept a version 2 login state whose five values break these rules, because the approval takes them from there.
+- A pod MUST NOT issue an access token for a version 2 login state.
+  The person asked to approve one version, and a token would give them every scope they have for 8 hours.
 
 On `GET /-/auth/callback`, the pod runs the following steps in order.
 
@@ -1340,7 +1356,7 @@ The items below are left for later specifications.
   Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
   A service account will report check results under a scope of its own.
 - Approval on a page that storage serves is not specified yet ([ADR 0091](../adr/0091-browser-approval.md)).
-  Appendix A specifies the value of its confirmation cookie.
+  Section 7.4 specifies the login state of its sign-in, and Appendix A the value of its confirmation cookie.
   The routes, the cookie's attributes and the audit event of the sign-in will be specified when they are built.
 
 ## Appendix A. ReviewConfirmation

@@ -62,8 +62,11 @@ type HandlerConfig struct {
 	// SealLogin and OpenLogin MAC the browser login state and check it.
 	SealLogin func(*margitv1.LoginState) (string, error)
 	OpenLogin func(string) (*margitv1.LoginState, error)
-	Now       func() time.Time
-	Log       *slog.Logger
+	// SealApprovalLogin MACs the state of a sign-in for an approval. Only
+	// StartApproval calls it, and the callback refuses its result.
+	SealApprovalLogin func(*margitv1.LoginState) (string, error)
+	Now               func() time.Time
+	Log               *slog.Logger
 }
 
 type handler struct{ HandlerConfig }
