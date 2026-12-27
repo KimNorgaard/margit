@@ -378,9 +378,9 @@ func TestServePullPages(t *testing.T) {
 				t.Errorf("%s: no %q in:\n%s", path, s, body)
 			}
 		}
-		for _, s := range []string{testAccount, "sentinel", "mgt_"} {
+		for _, s := range []string{testAccount, "sentinel", registerToken} {
 			if strings.Contains(body, s) {
-				t.Errorf("%s shows %q:\n%s", path, s, body)
+				t.Errorf("%s shows %q", path, s)
 			}
 		}
 		if link := approvalLink(body); link != "" {
@@ -439,9 +439,9 @@ func TestServePullPages(t *testing.T) {
 				t.Errorf("%s: no %q in:\n%s", path, s, body)
 			}
 		}
-		for _, s := range []string{testAccount, "sentinel", "mgt_"} {
+		for _, s := range []string{testAccount, "sentinel", registerToken} {
 			if strings.Contains(body, s) {
-				t.Errorf("%s shows %q:\n%s", path, s, body)
+				t.Errorf("%s shows %q", path, s)
 			}
 		}
 	}

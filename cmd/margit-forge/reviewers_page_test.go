@@ -61,6 +61,9 @@ VALUES ($1, $2, $3, $4, $5)`, otherAccount, pr, id, testAccount, []byte(subject)
 	want := func(path string, status int, handles ...string) {
 		t.Helper()
 		got, body := getPage(t, base, path, session)
+
+		// Compare whole values, because random form values can contain "zz_" or
+		// "mgt_".
 		var found []string
 		for _, handle := range []string{"zz_assigned", "zz_expired", "zz_listed", "zz_suspended"} {
 			if strings.Contains(body, handle) {
@@ -68,16 +71,16 @@ VALUES ($1, $2, $3, $4, $5)`, otherAccount, pr, id, testAccount, []byte(subject)
 			}
 		}
 		if got != status || !slices.Equal(found, handles) {
-			t.Errorf("%s: status %d and %q, want %d and %q:\n%s", path, got, found, status, handles, body)
+			t.Errorf("%s: status %d and %q, want %d and %q", path, got, found, status, handles)
 		}
-		for _, private := range []string{testAccount, assigned, listed, suspendedAccount, "sentinel", "mgt_"} {
+		for _, private := range []string{testAccount, assigned, listed, expired, suspendedAccount, "sentinel", registerToken} {
 			if strings.Contains(body, private) {
-				t.Errorf("%s shows %q:\n%s", path, private, body)
+				t.Errorf("%s shows %q", path, private)
 			}
 		}
 	}
 	if _, body := getPage(t, base, path, session); !strings.Contains(body, `<a href="`+path+`/reviewers">Reviewers</a>`) {
-		t.Errorf("no link to the reviewers in:\n%s", body)
+		t.Errorf("%s: no link to the reviewers", path)
 	}
 	want(path, http.StatusOK)
 
@@ -91,10 +94,7 @@ VALUES ($1, $2, $3, $4, $5)`, otherAccount, pr, id, testAccount, []byte(subject)
 	want(path+"/reviewers?q=ZZ", http.StatusUnprocessableEntity)
 	want(path+"/reviewers?q=zz&cursor=ZZ", http.StatusNotFound)
 	for _, id := range []string{foreign, otherAccount} {
-		status, body := getPage(t, base, "/acme/app/pulls/"+id+"/reviewers?q=", session)
-		if status != http.StatusNotFound || strings.Contains(body, "zz_") {
-			t.Errorf("another pull request: status %d, want 404 and no handle:\n%s", status, body)
-		}
+		want("/acme/app/pulls/"+id+"/reviewers?q=", http.StatusNotFound)
 	}
 	for _, query := range []string{"", "?q="} {
 		want("/acme/unreadable/pulls/"+pr+"/reviewers"+query, http.StatusNotFound)
