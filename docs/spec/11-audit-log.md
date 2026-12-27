@@ -230,7 +230,8 @@ The actor of the event is whoever asked, who isn't the owner when an administrat
 
 `ReviewGrant` records that storage authorized a sign-in to confirm one approval or one merge in the browser ([ADR 0109](../adr/0109-review-grant-event.md)).
 The person gets a cookie that can confirm only that action, and the event lets an operator find the cookie's ID and revoke it.
-The sign-in and its cookie are not specified yet, and nothing writes this event yet.
+The callback of a sign-in for an approval writes it ([Spec 9, Authentication and authorization](09-auth.md), section 7.4.1), but no setting turns that callback on yet.
+The sign-in for a merge is not specified yet.
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -297,6 +298,7 @@ Key publication is the exception, because its event is signed with the key it re
 | Issuing a service-account token with the operator tool | `TokenIssued` | `operator` | Before the token is printed. |
 | Issuing a service-account token through the Storage API | `TokenIssued` | The caller | Before the token is sent. |
 | Issuing a human token in a token exchange or storage's browser login | `TokenIssued` | The login's subject, with `request_id` | Before the token is sent. A failed write fails the login with HTTP 500 ([Spec 9, Authentication and authorization](09-auth.md)). |
+| Completing a sign-in for an approval in the browser | `ReviewGrant` | The login's subject, with `request_id` | After the access check, and before the account is confirmed and the cookie is set. A failed write fails the sign-in with HTTP 500 ([Spec 9, Authentication and authorization](09-auth.md), section 7.4.1). |
 | Creating a browser session | `SessionGrant` | The session's subject, with `request_id` | Before `sessions/<id>/record` is written. A failed write fails the login with HTTP 503 ([Spec 13, Storage API](13-storage-api.md)). |
 | Ending a browser session | `SessionEndRequested` | The session's subject, with `request_id` | After a GET finds no logout marker, and before `sessions/<id>/ended` is written. A failed write fails the logout with HTTP 503. |
 | Revoking a token ID or a subject with the operator tool | `TokenRevoked` | `operator` | Before `auth/revocations` changes. |

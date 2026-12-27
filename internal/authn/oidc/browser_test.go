@@ -315,15 +315,17 @@ func TestBrowserNoRedeem(t *testing.T) {
 	for _, query := range []string{
 		"error=access_denied&code=c1&state=", "error=&code=c1&state=", "error&code=c1&state=", "code=&state=",
 	} {
-		e := newBrowser(t, nil)
-		c, q := e.login(t)
-		w := e.callback(t, c, query+q.Get("state"))
-		if w.Code != http.StatusBadRequest || !cleared(w) {
-			t.Errorf("%s: %d, cleared %v, want 400 and cleared", query, w.Code, cleared(w))
-		}
-		if e.posts.Load() != 0 || e.issued != 0 {
-			t.Errorf("%s: %d token requests and %d issued tokens, want none", query, e.posts.Load(), e.issued)
-		}
+		eachSignIn(t, func(t *testing.T, e *browserEnv, c *http.Cookie, q url.Values) *httptest.ResponseRecorder {
+			t.Helper()
+			w := e.callback(t, c, query+q.Get("state"))
+			if w.Code != http.StatusBadRequest || !cleared(w) {
+				t.Errorf("%s: %d, cleared %v, want 400 and cleared", query, w.Code, cleared(w))
+			}
+			if e.posts.Load() != 0 || e.issued != 0 {
+				t.Errorf("%s: %d token requests and %d issued tokens, want none", query, e.posts.Load(), e.issued)
+			}
+			return w
+		})
 	}
 }
 
@@ -342,20 +344,22 @@ func TestBrowserMalformedQuery(t *testing.T) {
 		"other state":       {"code=c1&state=other&x=SENTINEL%zz", false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e := newBrowser(t, nil)
-			c, q := e.login(t)
-			w := e.callback(t, c, strings.Replace(tc.query, "STATE", q.Get("state"), 1))
-			if w.Code != http.StatusBadRequest || cleared(w) != tc.cleared {
-				t.Errorf("%d, cleared %v, want 400, %v", w.Code, cleared(w), tc.cleared)
-			}
-			if e.posts.Load() != 0 || e.issued != 0 {
-				t.Errorf("%d token requests and %d issued tokens, want none", e.posts.Load(), e.issued)
-			}
-			for where, text := range map[string]string{"log": e.log.String(), "page": w.Body.String()} {
-				if strings.Contains(text, "SENTINEL") || strings.Contains(text, "%zz") || strings.Contains(text, "invalid URL escape") {
-					t.Errorf("%s shows query text\n%s", where, text)
+			eachSignIn(t, func(t *testing.T, e *browserEnv, c *http.Cookie, q url.Values) *httptest.ResponseRecorder {
+				t.Helper()
+				w := e.callback(t, c, strings.Replace(tc.query, "STATE", q.Get("state"), 1))
+				if w.Code != http.StatusBadRequest || cleared(w) != tc.cleared {
+					t.Errorf("%d, cleared %v, want 400, %v", w.Code, cleared(w), tc.cleared)
 				}
-			}
+				if e.posts.Load() != 0 || e.issued != 0 {
+					t.Errorf("%d token requests and %d issued tokens, want none", e.posts.Load(), e.issued)
+				}
+				for where, text := range map[string]string{"log": e.log.String(), "page": w.Body.String()} {
+					if strings.Contains(text, "SENTINEL") || strings.Contains(text, "%zz") || strings.Contains(text, "invalid URL escape") {
+						t.Errorf("%s shows query text\n%s", where, text)
+					}
+				}
+				return w
+			})
 		})
 	}
 }
@@ -382,29 +386,31 @@ func TestBrowserExchangeNoLeaks(t *testing.T) {
 		"server error":       {503, "text/plain", "SENTINEL", ErrUnavailable.Error()},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e := newBrowser(t, nil)
-			c, q := e.login(t)
-			e.is.token = func(w http.ResponseWriter, _ *http.Request) {
-				if tc.status == http.StatusFound {
-					w.Header().Set("Location", "/"+sentinel)
+			eachSignIn(t, func(t *testing.T, e *browserEnv, c *http.Cookie, q url.Values) *httptest.ResponseRecorder {
+				t.Helper()
+				e.is.token = func(w http.ResponseWriter, _ *http.Request) {
+					if tc.status == http.StatusFound {
+						w.Header().Set("Location", "/"+sentinel)
+					}
+					if name == "truncated body" {
+						w.Header().Set("Content-Length", "1000")
+					}
+					w.Header().Set("Content-Type", tc.contentType)
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
 				}
-				if name == "truncated body" {
-					w.Header().Set("Content-Length", "1000")
+				w := e.callback(t, c, "code=c1&state="+q.Get("state"))
+				if w.Code != http.StatusBadRequest || !cleared(w) || e.issued != 0 {
+					t.Errorf("%d, cleared %v, %d issued tokens, want 400, cleared and none", w.Code, cleared(w), e.issued)
 				}
-				w.Header().Set("Content-Type", tc.contentType)
-				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(tc.body))
-			}
-			w := e.callback(t, c, "code=c1&state="+q.Get("state"))
-			if w.Code != http.StatusBadRequest || !cleared(w) || e.issued != 0 {
-				t.Errorf("%d, cleared %v, %d issued tokens, want 400, cleared and none", w.Code, cleared(w), e.issued)
-			}
-			if log := e.log.String(); strings.Contains(log, sentinel) || !strings.Contains(log, `reason="`+tc.reason+`"`) {
-				t.Errorf("log %q, want reason %q and no upstream text", log, tc.reason)
-			}
-			if strings.Contains(w.Body.String(), sentinel) {
-				t.Errorf("page shows upstream text\n%s", w.Body)
-			}
+				if log := e.log.String(); strings.Contains(log, sentinel) || !strings.Contains(log, `reason="`+tc.reason+`"`) {
+					t.Errorf("log %q, want reason %q and no upstream text", log, tc.reason)
+				}
+				if strings.Contains(w.Body.String(), sentinel) {
+					t.Errorf("page shows upstream text\n%s", w.Body)
+				}
+				return w
+			})
 		})
 	}
 }
@@ -417,23 +423,26 @@ func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { retur
 // A token endpoint that sends no headers before the client's timeout is
 // unavailable, although http.Client drops the transport's error then.
 func TestBrowserExchangeTimeout(t *testing.T) {
-	e := newBrowser(t, nil)
-	c, q := e.login(t)
-	synctest.Test(t, func(t *testing.T) {
-		e.provider.cfg.HTTPClient = clientFor(roundTripper(func(r *http.Request) (*http.Response, error) {
-			<-r.Context().Done()
-			// The client's timer fires at the same instant as the context. Let it
-			// run first, so the client always sees its own timeout.
-			synctest.Wait()
-			return nil, r.Context().Err()
-		}))
-		w := e.callback(t, c, "code=c1&state="+q.Get("state"))
-		if w.Code != http.StatusBadRequest || !cleared(w) || e.issued != 0 {
-			t.Errorf("%d, cleared %v, %d issued tokens, want 400, cleared and none", w.Code, cleared(w), e.issued)
-		}
-		if log := e.log.String(); !strings.Contains(log, `reason="`+ErrUnavailable.Error()+`"`) {
-			t.Errorf("log %q, want reason %q", log, ErrUnavailable)
-		}
+	eachSignIn(t, func(t *testing.T, e *browserEnv, c *http.Cookie, q url.Values) *httptest.ResponseRecorder {
+		t.Helper()
+		var w *httptest.ResponseRecorder
+		synctest.Test(t, func(t *testing.T) {
+			e.provider.cfg.HTTPClient = clientFor(roundTripper(func(r *http.Request) (*http.Response, error) {
+				<-r.Context().Done()
+				// The client's timer fires at the same instant as the context. Let it
+				// run first, so the client always sees its own timeout.
+				synctest.Wait()
+				return nil, r.Context().Err()
+			}))
+			w = e.callback(t, c, "code=c1&state="+q.Get("state"))
+			if w.Code != http.StatusBadRequest || !cleared(w) || e.issued != 0 {
+				t.Errorf("%d, cleared %v, %d issued tokens, want 400, cleared and none", w.Code, cleared(w), e.issued)
+			}
+			if log := e.log.String(); !strings.Contains(log, `reason="`+ErrUnavailable.Error()+`"`) {
+				t.Errorf("log %q, want reason %q", log, ErrUnavailable)
+			}
+		})
+		return w
 	})
 }
 
@@ -520,7 +529,7 @@ func TestStartApprovalRefused(t *testing.T) {
 	}
 }
 
-// The callback has no approvals yet, so a sign-in for one redeems no code and
+// Without HandlerConfig.Approvals, a sign-in for an approval redeems no code and
 // issues no token. An ordinary login still writes version 1.
 func TestBrowserApprovalState(t *testing.T) {
 	e := newBrowser(t, nil)

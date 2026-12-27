@@ -22,6 +22,12 @@ import (
 // the person. The error doesn't say which, and neither may the answer.
 var ErrNoAccess = errors.New("decide: no such repository, or no access to it")
 
+// ErrAccountRefused means that the person's account is suspended, or that their
+// sign-in is older than its cutoff. It wraps authn.ErrUnauthenticated, which alone
+// means a revoked or expired credential. The callback answers the two differently, so
+// test for this one first.
+var ErrAccountRefused = fmt.Errorf("decide: refused by the account: %w", authn.ErrUnauthenticated)
+
 // BrowserVersion is the pull request version that a person signs in to approve. The
 // caller has checked the form of the names.
 type BrowserVersion struct {
@@ -59,10 +65,10 @@ type BrowserAccess struct {
 // accepted. Check keeps no answer, so every request and every Caller.Authorize calls it
 // again, before anything reads a registration or a diff.
 //
-// A confirmation that has expired since, is revoked or is refused by its account gives
-// authn.ErrUnauthenticated, and a person without an account ErrNoAccount. ErrNoAccess
-// covers the repository and all three actions. Any other error means that nothing was
-// decided, and it denies access too.
+// A confirmation that has expired since or is revoked gives authn.ErrUnauthenticated,
+// one that its account refuses ErrAccountRefused, and a person without an account
+// ErrNoAccount. ErrNoAccess covers the repository and all three actions. Any other error
+// means that nothing was decided, and it denies access too.
 func (b BrowserAccess) Check(ctx context.Context, p authn.Principal, v BrowserVersion) (wal.Actor, manifest.Snapshot, error) {
 	if !ulid.Valid(p.TokenID) {
 		return wal.Actor{}, manifest.Snapshot{}, ErrNoIssueTime
@@ -72,14 +78,14 @@ func (b BrowserAccess) Check(ctx context.Context, p authn.Principal, v BrowserVe
 	// The issuing pod's clock can be ahead, so the comparison alone would let a
 	// confirmation through without a lifetime.
 	if b.Lifetime <= 0 || !b.Now().Before(issued.Add(b.Lifetime)) {
-		return wal.Actor{}, manifest.Snapshot{}, refused(p, "is expired")
+		return wal.Actor{}, manifest.Snapshot{}, refused(authn.ErrUnauthenticated, p, "is expired")
 	}
 	revoked, err := b.Revoked(ctx, &margitv1.AccessToken{Id: p.TokenID, Subject: p.Subject})
 	if err != nil {
 		return wal.Actor{}, manifest.Snapshot{}, fmt.Errorf("decide: check revocations: %w", err)
 	}
 	if revoked {
-		return wal.Actor{}, manifest.Snapshot{}, refused(p, "is revoked")
+		return wal.Actor{}, manifest.Snapshot{}, refused(authn.ErrUnauthenticated, p, "is revoked")
 	}
 	accountID, snap, err := b.access(ctx, p, issued, v)
 	if err != nil {
@@ -109,7 +115,7 @@ func (b BrowserAccess) LatestWithdrawal(ctx context.Context, p authn.Principal, 
 	// The iat can be ahead of this pod's clock, which gives the token ID its time. A
 	// cutoff between the two would yield a confirmation revoked from the start.
 	if ok && (before.After(idTokenIssued) || before.After(b.Now())) {
-		return 0, refused(p, "is revoked")
+		return 0, refused(authn.ErrUnauthenticated, p, "is revoked")
 	}
 	accountID, snap, err := b.access(ctx, p, idTokenIssued, v)
 	if err != nil {
@@ -148,7 +154,7 @@ func (b BrowserAccess) access(ctx context.Context, p authn.Principal, issued tim
 	case err != nil:
 		return "", manifest.Snapshot{}, fmt.Errorf("decide: check account: %w", err)
 	case !accepted:
-		return "", manifest.Snapshot{}, refused(p, "is refused by its account")
+		return "", manifest.Snapshot{}, refused(ErrAccountRefused, p, "is refused by its account")
 	case accountID == "":
 		return "", manifest.Snapshot{}, ErrNoAccount
 	}
@@ -163,8 +169,10 @@ func (b BrowserAccess) access(ctx context.Context, p authn.Principal, issued tim
 	return accountID, snap, nil
 }
 
-func refused(p authn.Principal, reason string) error {
-	return fmt.Errorf("%w: %w", authn.ErrUnauthenticated, &authn.RefusedError{Subject: p.Subject, TokenID: p.TokenID, Reason: reason})
+// refused joins kind, which is or wraps authn.ErrUnauthenticated, to the reason for the
+// log.
+func refused(kind error, p authn.Principal, reason string) error {
+	return fmt.Errorf("%w: %w", kind, &authn.RefusedError{Subject: p.Subject, TokenID: p.TokenID, Reason: reason})
 }
 
 // repository returns the manifest of v's repository if p has Read and Write on it and

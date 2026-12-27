@@ -770,7 +770,7 @@ The code that decides works as follows.
 - An unknown outcome ends the request, and the caller sends the same one again.
 
 `decide.BrowserAccess` is the access check of an approval in the browser ([Spec 9](spec/09-auth.md#85-access-check-of-an-approval-in-the-browser), [ADR 0091](adr/0091-browser-approval.md#access-check)).
-No route calls it yet.
+`main` doesn't wire it yet, so no route calls it.
 
 - `LatestWithdrawal` is for the callback, which has a verified ID token and no token ID yet ([ADR 0109](adr/0109-review-grant-event.md#when-it-is-written)).
   It checks access with the ID token's issue time, and refuses a subject whose revocation cutoff is still ahead of the pod's clock.
@@ -779,6 +779,19 @@ No route calls it yet.
   It also refuses a confirmation that has expired since the request began, and returns the actor for the `Caller`.
   `main` has to pass it `token.ConfirmationLifetime`, because a use case can't import that package, and without a lifetime it refuses every confirmation.
 - Both use the pod's revocation cache, credential checker, name cache, guard and authorizer, and keep no answer of their own.
+
+`internal/authn/oidc` completes the sign-in for an approval in the callback of the ordinary login, and shares its checks up to admission ([Spec 9](spec/09-auth.md#741-callback-of-a-sign-in-for-an-approval)).
+
+- `HandlerConfig.Approvals` turns this on.
+  `main` leaves it nil, so the callback refuses every such sign-in.
+- The callback asks `LatestWithdrawal`, then `token.IssueConfirmation`, which seals the confirmation and writes the `ReviewGrant` event, and then the account policy.
+  Only after all three does it set the `__Host-margit-review` cookie.
+- The package can't import `decide`, so `main` will have to translate the errors of the access check, in this order:
+    1. `decide.ErrNoAccess` to `oidc.ErrNoAccess` (404).
+    1. `decide.ErrAccountRefused` and `decide.ErrNoAccount` to `oidc.ErrRefused` (403).
+    1. Any other `authn.ErrUnauthenticated`, which here means a revoked subject, to `oidc.ErrInvalid` (400).
+       `decide.ErrAccountRefused` wraps it too, so it has to come first.
+    1. Every other error stays as it is, because there is no decision (500).
 
 `internal/usecases/decide` also merges a version and cancels a merge ([Spec 5](spec/05-wal.md#371-who-may-merge)).
 The Storage API has a route for each, `merge` and `cancelMerge` in `internal/transport/storageapi/merge.go`.
@@ -1031,7 +1044,8 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
   An intent to suspend or reactivate an account names that account, and is refused without the administrator's token ID.
   The event alone cannot establish that the binding took effect.
 - A `ReviewGrant` event names the token ID, subject, scope, expiry and purpose of a sign-in to confirm one approval or merge ([ADR 0109](adr/0109-review-grant-event.md)).
-  The Storage API can return it, but nothing writes it until those sign-ins are built.
+  The Storage API can return it.
+  `token.IssueConfirmation` writes it for an approval, but no pod does until `main` turns those sign-ins on.
 - A bucket attacker can't forge an event, but can delete one undetected.
   A deployment that needs more stores `audit/` with versioning or S3 Object Lock.
   Object Lock needs a retention on each object, not a default one on the bucket ([recovery.md](recovery.md#versioning)).

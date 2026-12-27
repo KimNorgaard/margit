@@ -625,7 +625,7 @@ Fields 6 to 10 name the pull request version that a person signs in to approve (
 They belong to schema version 2, and an ordinary login leaves them empty.
 The new version number makes a pod that knows only ordinary logins refuse such a sign-in.
 Otherwise it would show the person an access token that they never asked for.
-No route starts or completes a version 2 sign-in yet (Section 12).
+The callback can complete a version 2 sign-in (Section 7.4.1), but no route starts one yet and no setting turns that callback on (Section 12).
 
 The cookie value is the unpadded base64url encoding of `SignedToken` with no `mgt_` prefix, where `SignedToken.token` is the serialized `LoginState`, `mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.LoginState" || 0x00 || SignedToken.token`.
 Because the domain prefixes `"margit.v1.AccessToken"` and `"margit.v1.LoginState"` differ, an access token never verifies as login state and a login cookie never verifies as an access token.
@@ -673,6 +673,7 @@ These requirements keep the two kinds of sign-in apart.
   The person asked to approve one version, and a token would give them every scope they have for 8 hours.
 
 On `GET /-/auth/callback`, the pod runs the following steps in order.
+For a version 2 login state, Section 7.4.1 replaces the last three.
 
 1. If the `__Host-margit-login` cookie is absent, reply with a 400 HTML error page.
 1. If the cookie fails verification, log the failure and reply with a 400 HTML error page.
@@ -700,7 +701,7 @@ On `GET /-/auth/callback`, the pod runs the following steps in order.
 1. Reply with a 200 HTML page displaying the access token once.
 
 Every HTML page from `GET /-/auth/callback`, and the error page from `GET /-/auth/login`, MUST set all six headers below.
-The login redirect sets only `Cache-Control: no-store`.
+The login redirect sets only `Cache-Control: no-store`, and the redirect of Section 7.4.1 adds `Referrer-Policy: no-referrer`.
 
 - `Content-Type: text/html; charset=utf-8`
 - `Cache-Control: no-store`
@@ -710,7 +711,51 @@ The login redirect sets only `Cache-Control: no-store`.
 - `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`
 
 No HTML page displays text returned by the IdP.
-Every error page includes a link back to `/-/auth/login`.
+An error page includes a link back to `/-/auth/login`, unless the callback has accepted the cookie as a version 2 login state.
+From then on, every error page asks the person to open the approval link again and has no link to that login, because it ends in an access token.
+A callback without an accepted cookie can't tell which kind of sign-in it ends.
+An approval sign-in whose cookie is missing, expired or otherwise refused therefore gets the page with the link, and no credential.
+
+#### 7.4.1. Callback of a sign-in for an approval
+
+A sign-in for an approval ends in a cookie that can confirm one approval, and in no access token or session ([ADR 0091](../adr/0091-browser-approval.md), [ADR 0109](../adr/0109-review-grant-event.md)).
+It is off by default.
+A pod that has it off refuses a version 2 login state as a cookie that fails verification, so it neither clears the cookie nor redeems the code, and its error page links to `/-/auth/login`.
+
+The callback takes every step of Section 7.4 up to and including the verification of the ID token, and then admission (Section 7.7).
+It then continues in this order.
+
+1. Check access and look up the latest withdrawal (Section 8.5).
+   If the person has no access to the repository, or it doesn't exist, reply with a 404 HTML error page that doesn't say which.
+   If their subject is revoked, reply with 400.
+   If they have no account, or it doesn't accept the ID token's `iat` (Section 6.3), reply with 403.
+   If there is no decision, reply with 500.
+1. Create the token ID, the operation ID and the form token, and seal the `ReviewConfirmation` (Appendix A).
+   If a value can't go into one, reply with a 400 HTML error page.
+   A `<sub>` of more than 255 bytes doesn't get this far, because admission never passes it (Section 7.8).
+1. Write a `ReviewGrant` audit event ([Spec 11, Audit log](11-audit-log.md)).
+   If the write fails, reply with a 500 HTML error page.
+1. Ask for confirmation of the account with the time in the token ID (Section 7.7).
+1. Set the confirmation cookie and reply with HTTP 303 to `/-/review/confirm`.
+
+The confirmation cookie uses the attributes below.
+`SameSite` is `Lax` and not `Strict`, because the redirect that sets the cookie comes from the IdP, and a browser may leave a strict cookie out of the request that follows.
+
+| Attribute | Value |
+| --- | --- |
+| Name | `__Host-margit-review` |
+| `Path` | `/` |
+| `Max-Age` | `1800` |
+| `Secure` | Present |
+| `HttpOnly` | Present |
+| `SameSite` | `Lax` |
+| `Domain` | Omitted |
+
+- A pod MUST refuse every sign-in for an approval when it has no account directory, because nothing would then check the person's account.
+- A pod MUST NOT create a token ID or write a `ReviewGrant` for a person whom admission or the access check refused, or for whom either had no decision.
+  Audit events are never deleted, and one for a refused person would name a credential that nobody could have had.
+- A pod MUST write exactly one `ReviewGrant` audit event for a confirmation, before it sets the cookie and before it asks for confirmation of the account, because an operator finds the ID to revoke there.
+  A refused account confirmation therefore leaves an event for a cookie that nobody got.
 
 ### 7.5. CLI login and refresh
 
@@ -967,12 +1012,12 @@ They are optional, and off unless the pod has an account directory (Section 7.8)
 Without them, a valid ID token is enough to sign in.
 
 Both checks get the configured issuer, the `sub` claim verbatim, the request ID and the ID token's `iat` without its fraction (Section 7.2).
-Confirmation also gets the issue time in the ULID of the new token or session, because later checks of the credential use that time.
+Confirmation also gets the issue time in the ULID of the new token, session or approval confirmation, because later checks of the credential use that time.
 Admission alone is not enough, because an administrator can suspend the person while the pod creates the credential.
 Confirmation reads the account state again, without a cache, so it sees every suspension that was committed before that read.
 
-- A pod MUST run both checks with the same policy in the token exchange (Section 7.3), storage's browser login (Section 7.4) and session creation (Section 7.6), because a person refused by one could otherwise sign in through another.
-- A pod MUST ask for admission after the ID token passes every check in Section 7.2 and before it creates a token or a session.
+- A pod MUST run both checks with the same policy in the token exchange (Section 7.3), storage's browser login and sign-in for an approval (Section 7.4) and session creation (Section 7.6), because a person refused by one could otherwise sign in through another.
+- A pod MUST ask for admission after the ID token passes every check in Section 7.2 and before it creates a token, a session or a confirmation.
 - A pod MUST ask for confirmation after it has created the credential and MUST NOT return the credential until it is confirmed.
 - A pod MUST NOT return a credential when either check can't reach a decision.
 - A pod MUST NOT log the subject or the email of a login that a check refused.
@@ -982,7 +1027,7 @@ Confirmation reads the account state again, without a cache, so it sees every su
 | Refused | 403 with `access_denied` | 403 HTML error page | 403 |
 | No decision | 500 with `server_error` | 500 HTML error page | 503 |
 
-A failed confirmation leaves the `TokenIssued` or `SessionGrant` audit event in place, and the session record too.
+A failed confirmation leaves the `TokenIssued`, `SessionGrant` or `ReviewGrant` audit event in place, and the session record too.
 Such an event shows that a credential was created, and does not prove that anyone received it.
 
 Exchanging a session for a token and ending a session are not sign-ins and run neither check.
@@ -1006,6 +1051,10 @@ The provisioning mode decides what admission does with a `<sub>` that has no bin
 | `restricted`, the default | Admitted | Refused |
 | `automatic` | Admitted | Bound to a new account and admitted |
 | `disabled` | Admitted | Refused |
+
+The directory holds no `<sub>` of more than 255 bytes ([Spec 4, Data formats](04-formats.md), section 5.9), which is also the limit of OpenID Connect.
+Such a person is therefore refused in `restricted` and `disabled` mode.
+In `automatic` mode the binding fails before anything is written, and that counts as no decision.
 
 An operator can also bind a subject before sign-in in `restricted` or `automatic` mode ([Spec 3, Bucket layout](03-bucket-layout.md), section 4.4).
 Admission does not look at suspensions, so confirmation refuses a suspended account in every mode.
@@ -1168,7 +1217,7 @@ For a repository whose manifest has an unknown schema version, an anonymous call
 
 A person will approve in the browser on a page that storage serves ([ADR 0091](../adr/0091-browser-approval.md#access-check)).
 The page shows them their identity and a version of a repository that can be private, so storage checks all of their access before it reads either.
-The check exists, but no route makes it yet (Section 12).
+The check exists, but no running pod makes it yet (Section 12).
 
 The check runs at two points, and they start from different values.
 
@@ -1341,6 +1390,9 @@ The table below lists Smart HTTP outcomes in evaluation order.
 
 OIDC endpoints under `/-/auth/` ignore `Authorization` and return JSON or HTML depending on the endpoint.
 The session routes under `/-/sessions` take the forge's secret there and have their own statuses ([Spec 13, Storage API](13-storage-api.md), section 14).
+The callback rows that don't name a kind of sign-in apply to both kinds.
+Once the callback has accepted the cookie of a sign-in for an approval, its error page asks the person to open the approval link again, in place of the link to `/-/auth/login` in those rows (Section 7.4).
+With a missing or refused cookie, the page has the link for both kinds.
 
 | Situation | Status | Headers and body |
 | --- | --- | --- |
@@ -1354,10 +1406,15 @@ The session routes under `/-/sessions` take the forge's secret there and have th
 | `POST /-/auth/token` valid exchange | 200 | `Content-Type: application/json`, `Cache-Control: no-store`, RFC 8693 JSON token response |
 | `GET /-/auth/login` normal redirect | 302 | `Cache-Control: no-store`, `Set-Cookie` for `__Host-margit-login`, `Location` at IdP `authorization_endpoint` |
 | `GET /-/auth/login` with an account pin mismatch or cookie sealing failure | 500 | HTML error page with callback security headers |
-| `GET /-/auth/callback` with missing or invalid cookie, mismatched `state`, IdP `error` or empty `code`, code-exchange failure, missing `id_token`, invalid ID token, or issuing failure | 400 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared once `state` matches) |
+| `GET /-/auth/callback` with missing or invalid cookie, mismatched `state`, malformed query string, `error` parameter (even an empty one), empty `code`, code-exchange failure, missing `id_token`, invalid ID token, or issuing failure | 400 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared once `state` matches) |
 | `GET /-/auth/callback` refused by an account check (Section 7.7) | 403 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared) |
 | `GET /-/auth/callback` with an account pin mismatch before code exchange, JWKS unavailable, revocations error, audit write failure, no decision from an account check, or aborted request | 500 | HTML error page with callback security headers and link to `/-/auth/login` (cookie cleared) |
-| `GET /-/auth/callback` valid login | 200 | HTML page displaying the token once with callback security headers (cookie cleared) |
+| `GET /-/auth/callback` valid ordinary login | 200 | HTML page displaying the token once with callback security headers (cookie cleared) |
+| `GET /-/auth/callback` of a sign-in for an approval, with a subject that the access check (Section 8.5) finds revoked, or a value that can't go into the confirmation | 400 | HTML error page with callback security headers (cookie cleared) |
+| `GET /-/auth/callback` of a sign-in for an approval, with no account at the access check, or one that doesn't accept the sign-in | 403 | HTML error page with callback security headers (cookie cleared) |
+| `GET /-/auth/callback` of a sign-in for an approval, without access to the repository, or with no such repository | 404 | HTML error page with callback security headers, the same for both (cookie cleared) |
+| `GET /-/auth/callback` of a sign-in for an approval, with no account directory or no decision from the access check | 500 | HTML error page with callback security headers (cookie cleared) |
+| `GET /-/auth/callback` valid sign-in for an approval | 303 | `Location: /-/review/confirm`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `Set-Cookie` for `__Host-margit-review` (login cookie cleared) |
 
 ## 11. Security considerations
 
@@ -1411,14 +1468,14 @@ The items below are left for later specifications.
   Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
   A service account will report check results under a scope of its own.
 - Approval on a page that storage serves is not specified yet ([ADR 0091](../adr/0091-browser-approval.md)).
-  Section 7.4 specifies the login state of its sign-in, Section 8.5 its access check, and Appendix A the value of its confirmation cookie.
-  The routes, the cookie's attributes and the audit event of the sign-in will be specified when they are built.
+  Section 7.4 specifies the login state and the callback of its sign-in, Section 8.5 its access check, and Appendix A the value of its confirmation cookie.
+  The route that starts the sign-in, the page and the setting that turns them on will be specified when they are built.
 
 ## Appendix A. ReviewConfirmation
 
 `ReviewConfirmation` is what storage will keep in a cookie of its own between a sign-in for an approval and the approval.
 Any pod can serve the next request, so the cookie holds everything that the approval needs from the sign-in.
-No pod writes or reads it yet.
+The callback of Section 7.4.1 writes it, and nothing reads it yet.
 
 ### A.1. Message
 
