@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha512"
@@ -690,7 +691,7 @@ func (e *crashEnv) verify(want string) {
 		log[i] = entry
 	}
 	e.checkPolicy(m, log)
-	e.checkIndex(m, log)
+	e.checkIndex(m, entries, log)
 	for _, p := range m.GetPacks() {
 		for _, ref := range []*margitv1.ObjectRef{p.GetData(), p.GetIndex()} {
 			b := getObject(e.T, e.store, ref.GetKey())
@@ -728,8 +729,9 @@ func (e *crashEnv) checkPolicy(m *margitv1.Manifest, log []*margitv1.Entry) {
 
 // checkIndex checks that m has version 3, or 4 with a ref policy, and a review
 // index that is complete and holds the records that the entries of the log imply,
-// and no others. Without review state in the seed, m must have version 2 and none.
-func (e *crashEnv) checkIndex(m *margitv1.Manifest, log []*margitv1.Entry) {
+// and no others. refs names the entries. Without review state in the seed, m must have
+// version 2 and none.
+func (e *crashEnv) checkIndex(m *margitv1.Manifest, refs []*margitv1.ObjectRef, log []*margitv1.Entry) {
 	e.Helper()
 	r := m.GetReview()
 	if !e.seed.reviewed() {
@@ -754,18 +756,44 @@ func (e *crashEnv) checkIndex(m *margitv1.Manifest, log []*margitv1.Entry) {
 	}
 
 	// No push deletes a ref, so only the first one that reaches a commit
-	// introduces it. The token has no account.
+	// introduces it.
 	reaches := map[string][]string{e.seed.next: {e.seed.next}, e.seed.last: {e.seed.next, e.seed.last}}
-	want, refs, enabled := map[string]uint64{}, map[string]bool{}, false
-	registered := map[string]proto.Message{}
+	want, moved, introduced, enabled := map[string]uint64{}, map[string]bool{}, map[string]bool{}, false
+	values := map[string]proto.Message{}
 	register := func(k string, seq uint64, value proto.Message) {
 		e.Helper()
 		if _, ok := want[k]; ok {
-			e.Fatalf("the log registers %q twice", k)
+			e.Fatalf("the log records %q twice", k)
 		}
-		want[k], registered[k] = seq, value
+		want[k], values[k] = seq, value
 	}
-	for _, entry := range log {
+	for i, entry := range log {
+		account := entry.GetActorAccountId()
+
+		// A later approval or withdrawal replaces the record of an earlier one, but
+		// every operation has a receipt of its own.
+		if a := entry.GetApprove(); a != nil {
+			k := key(reviewindex.ApprovalKey(a.GetPullRequestId(), a.GetVersionId(), account))
+			want[k], values[k] = entry.GetSeq(), a.GetApproval()
+			register(key(reviewindex.AccountOperationKey(account, a.GetOperationId())), entry.GetSeq(), &margitv1.ReviewOperation{
+				Outcome: margitv1.ReviewOutcome_REVIEW_OUTCOME_COMMITTED, EntryKey: refs[i].GetKey(),
+				Approve: &margitv1.ApproveOperation{
+					RequestDigest: a.GetRequestDigest(), PullRequestId: a.GetPullRequestId(), VersionId: a.GetVersionId(), Approval: a.GetApproval(),
+				},
+			})
+		}
+		if w := entry.GetWithdraw(); w != nil {
+			k := key(reviewindex.WithdrawalKey(w.GetPullRequestId(), w.GetVersionId(), w.GetReviewerAccountId()))
+			want[k], values[k] = entry.GetSeq(), w.GetWithdrawal()
+			register(key(reviewindex.AccountOperationKey(account, w.GetOperationId())), entry.GetSeq(), &margitv1.ReviewOperation{
+				Outcome: margitv1.ReviewOutcome_REVIEW_OUTCOME_COMMITTED, EntryKey: refs[i].GetKey(),
+				Withdraw: &margitv1.WithdrawOperation{
+					RequestDigest: w.GetRequestDigest(), PullRequestId: w.GetPullRequestId(), VersionId: w.GetVersionId(),
+					ReviewerAccountId: w.GetReviewerAccountId(), Withdrawal: w.GetWithdrawal(),
+				},
+			})
+		}
+
 		// The record of a pull request has no seq.
 		if r := entry.GetRegisterPullRequest(); r != nil {
 			register(key(reviewindex.PullRequestKey(r.GetPullRequestId())), 0, r.GetPullRequest())
@@ -776,21 +804,21 @@ func (e *crashEnv) checkIndex(m *margitv1.Manifest, log []*margitv1.Entry) {
 		}
 		for _, u := range entry.GetPush().GetUpdates() {
 			ref := key(reviewindex.RefKey(u.GetRef()))
-			refs[ref] = true
+			moved[ref] = true
 			if !enabled {
 				continue
 			}
 			want[ref] = entry.GetSeq()
 			for _, c := range reaches[u.GetNewOid()] {
-				k := key(reviewindex.IntroducerKey(c, reviewindex.Unattributed))
-				if want[k] == 0 {
-					want[k] = entry.GetSeq()
+				if !introduced[c] {
+					introduced[c] = true
+					want[key(reviewindex.IntroducerKey(c, cmp.Or(account, reviewindex.Unattributed)))] = entry.GetSeq()
 				}
 			}
 		}
 		if entry.GetEnableReview() != nil {
 			enabled = true
-			for ref := range refs {
+			for ref := range moved {
 				want[ref] = entry.GetSeq()
 			}
 		}
@@ -817,13 +845,20 @@ func (e *crashEnv) checkIndex(m *margitv1.Manifest, log []*margitv1.Entry) {
 	if !maps.Equal(got, want) {
 		e.Fatalf("the review index has %d records that differ from the %d that the log implies", len(got), len(want))
 	}
-	for k, value := range registered {
+	for k, value := range values {
 		var rec proto.Message
 		var err error
-		if _, ok := value.(*margitv1.ReviewPullRequest); ok {
+		switch value.(type) {
+		case *margitv1.ReviewPullRequest:
 			rec, err = reviewindex.DecodePullRequest(records[k])
-		} else {
+		case *margitv1.ReviewVersion:
 			rec, err = reviewindex.DecodeVersion(records[k])
+		case *margitv1.ReviewApproval:
+			rec, err = reviewindex.DecodeApproval(records[k])
+		case *margitv1.ReviewWithdrawal:
+			rec, err = reviewindex.DecodeWithdrawal(records[k])
+		default:
+			rec, err = reviewindex.DecodeOperation(e.seed.repoID, records[k])
 		}
 		if err != nil || !proto.Equal(rec, value) {
 			e.Fatalf("the review index has %v for %q, %v, and the signed entry has %v", rec, k, err, value)
@@ -975,8 +1010,8 @@ func (e *crashEnv) rival(oid string) faultproxy.Rule {
 }
 
 // TestCrash kills a process at every point of docs/adr/0059-crash-failpoints.md,
-// and around the writes of a settings change and a registration, and checks that
-// readers see a whole state and that a restart recovers.
+// and around the writes of a settings change, a registration, an approval and a
+// withdrawal, and checks that readers see a whole state and that a restart recovers.
 func TestCrash(t *testing.T) {
 	isolate(t)
 	seed := newCrashSeed(t)
@@ -987,7 +1022,8 @@ func TestCrash(t *testing.T) {
 	crashAbandoned(t, seed)
 
 	reviewed := seed.review(t)
-	for _, s := range []*crashSeed{reviewed, reviewed.withPolicy(t)} {
+	protected := reviewed.withPolicy(t)
+	for _, s := range []*crashSeed{reviewed, protected} {
 		crashPush(t, s)
 		crashLostReply(t, s)
 		crashSettings(t, s)
@@ -999,6 +1035,9 @@ func TestCrash(t *testing.T) {
 		crashReviewRestore(t, s)
 		crashRegister(t, s)
 	}
+
+	// A decision doesn't read the ref policy, so one seed keeps the suite short.
+	crashDecide(t, protected)
 }
 
 // crashPush kills a pod around every store request of a push, and at each step
