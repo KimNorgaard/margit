@@ -32,7 +32,7 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.3;stroke
 
 header{display:flex;flex-wrap:wrap;align-items:center;column-gap:24px;min-height:48px;padding:0 24px;border-bottom:1px solid var(--line);background:var(--soft);overflow-wrap:anywhere}
 .logo{display:flex;align-items:center;height:48px}
-.logo img{display:block;height:20px;width:auto}
+.logo img{display:block;height:20px;width:auto;margin-top:2px}
 header:has(+.tabs){border-bottom:0}
 .account{margin-left:auto}
 .account+.account{margin-left:0}
