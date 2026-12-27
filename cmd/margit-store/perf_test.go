@@ -7,9 +7,11 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"math/rand/v2"
 	"net/http"
+	"net/http/cgi"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
@@ -114,6 +116,15 @@ func (p *latencyProxy) counts() map[string]int64 {
 	return c
 }
 
+// total returns how many requests the pods have sent.
+func (p *latencyProxy) total() int64 {
+	var n int64
+	for _, v := range p.counts() {
+		n += v
+	}
+	return n
+}
+
 // firstBurst returns how long the manifest GETs after since kept arriving
 // without a pause of gap. A sweep reads every manifest in one such burst.
 func (p *latencyProxy) firstBurst(since time.Time, gap time.Duration) time.Duration {
@@ -186,6 +197,9 @@ type perfEnv struct {
 	purl   string
 	pods   []*perfPod
 	token  string
+
+	// env is the extra environment of every pod.
+	env []string
 }
 
 func newPerfEnv(t *testing.T, pods int, extra ...string) *perfEnv {
@@ -236,7 +250,7 @@ func (e *perfEnv) spawnPod(extra ...string) int {
 		"serve", "-admin-listen=" + p.admin, "-listen=" + p.addr, "-store=s3", "-bucket=" + e.bucket, "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir,
 		"-cache-dir=" + shortDir(e.t), "-cache-max-bytes=" + strconv.Itoa(20<<30), "-trusted-key-ids=" + strings.Join(trustedIDs(e.t), ","), "-s3-endpoint=" + e.purl, "-s3-path-style",
 	}, extra...)...)
-	cmd.Env = append(os.Environ(), "GOMEMLIMIT=2GiB", statsEnv+"="+p.stats,
+	cmd.Env = append(slices.Concat(os.Environ(), e.env), "GOMEMLIMIT=2GiB", statsEnv+"="+p.stats,
 		profilesEnv+"="+filepath.Join(e.t.ArtifactDir(), fmt.Sprintf("pod-%d", podSeq.Add(1)-1)))
 	cmd.Stderr = log
 	if err := cmd.Start(); err != nil {
@@ -403,7 +417,8 @@ func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(
 var keptClone atomic.Bool
 
 // keepClone logs what git finds wrong in a bot's clone, and copies the first
-// such clone to the test's artifacts, which go test -artifacts keeps.
+// such clone to the test's artifacts, which go test -artifacts keeps. It removes
+// the bot's token from the clone first, so the bot can't use the clone again.
 func keepClone(t *testing.T, dir string) {
 	t.Helper()
 	out, err := git(t, dir, "fsck", "--full", "--no-dangling")
@@ -411,8 +426,58 @@ func keepClone(t *testing.T, dir string) {
 	if keptClone.Swap(true) {
 		return
 	}
+	config := filepath.Join(dir, ".git", "config")
+	b, err := os.ReadFile(config)
+	if err == nil {
+		err = os.WriteFile(config, []byte(redact(string(b))), 0o600)
+	}
+	if err != nil {
+		t.Logf("remove the token from the clone: %v", err)
+		return
+	}
 	if err := os.CopyFS(filepath.Join(t.ArtifactDir(), "clone"), os.DirFS(dir)); err != nil {
 		t.Logf("keep the clone: %v", err)
+	}
+}
+
+// A bot fetches before the step that fails, so the clone also has what git
+// writes about a fetch.
+func TestKeepCloneRemovesToken(t *testing.T) {
+	const token = "secret-token"
+	backend, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	mustGit(t, root, "init", "-q", "-b", "main", "repo")
+	mustGit(t, filepath.Join(root, "repo"), "commit", "-q", "--allow-empty", "-m", "seed")
+	srv := httptest.NewServer(&cgi.Handler{Path: backend, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"}})
+	defer srv.Close()
+
+	dir := t.TempDir()
+	mustGit(t, dir, "init", "-q")
+	mustGit(t, dir, "remote", "add", "origin", strings.Replace(srv.URL, "://", "://ci:"+token+"@", 1)+"/repo/.git")
+	mustGit(t, dir, "fetch", "-q", "origin", "main")
+	mustGit(t, dir, "reset", "-q", "--hard", "FETCH_HEAD")
+
+	defer keptClone.Store(keptClone.Swap(false))
+	keepClone(t, dir)
+
+	kept := filepath.Join(t.ArtifactDir(), "clone")
+	if b, err := os.ReadFile(filepath.Join(kept, ".git", "config")); err != nil || !strings.Contains(string(b), "://redacted@") {
+		t.Errorf("config of the kept clone: %v\n%s", err, b)
+	}
+	if err := filepath.WalkDir(kept, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if strings.Contains(string(b), token) {
+			t.Errorf("%s has the token", path)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -431,8 +496,7 @@ func TestPerfPush(t *testing.T) {
 	}
 	writers := []int{1, 2, 5, 10, 20}
 	t.Logf("store delay %s, %s per row", storeDelay(t), dur)
-	t.Logf("| Scenario | Bots | Updates/s | Attempts per update | p50 ms | p95 ms | max ms | Gave up | 429 | CAS conflicts | Store requests per update |")
-	t.Logf("|---|---|---|---|---|---|---|---|---|---|---|")
+	logBurstHeader(t)
 	for _, sc := range scenarios {
 		for _, w := range writers {
 			// A fresh bucket per row, so maintenance of earlier rows'
@@ -452,51 +516,85 @@ func TestPerfPush(t *testing.T) {
 			}
 			mustGit(t, seed, append([]string{"push", "-q", e.url(0, repo)}, refs...)...)
 
-			conflicts0 := e.metric("margit_pushes_total", `result="conflict"`)
-			req0 := e.proxy.counts()
-			deadline := time.Now().Add(dur)
-			results := make([]botResult, w)
-
-			// Updates/s counts only updates done by the deadline, because the
-			// last bots can retry alone for up to a minute after it.
-			var inTime atomic.Int64
-			each := func(_ time.Duration, ok bool) {
-				if ok && !time.Now().After(deadline) {
-					inTime.Add(1)
-				}
-			}
-			var wg sync.WaitGroup
-			for i := range w {
-				branch := "main"
-				if sc.ownRefs {
-					branch = fmt.Sprintf("bot-%d", i)
-				}
-				wg.Go(func() {
-					results[i] = runBot(t, e.url(i%sc.pods, repo), branch, fmt.Sprintf("bot-%d.yaml", i), until(deadline), each)
-				})
-			}
-			wg.Wait()
-
-			var all []time.Duration
-			var attempts, busy, gaveUp int
-			for _, r := range results {
-				all = append(all, r.latency...)
-				attempts += r.attempts
-				busy += r.busy
-				gaveUp += r.gaveUp
-			}
-			slices.Sort(all)
-			var reqs int64
-			for k, v := range e.proxy.counts() {
-				reqs += v - req0[k]
-			}
-			updates := len(all)
-			t.Logf("| %s | %d | %.2f | %.2f | %s | %s | %s | %d | %d | %.0f | %.1f |",
-				sc.name, w, float64(inTime.Load())/dur.Seconds(), float64(attempts)/float64(max(updates, 1)),
-				ms(pct(all, 0.5)), ms(pct(all, 0.95)), ms(pct(all, 1)), gaveUp, busy,
-				e.metric("margit_pushes_total", `result="conflict"`)-conflicts0, float64(reqs)/float64(max(updates, 1)))
+			e.burst(sc.name, repo, w, sc.ownRefs, dur)
 			e.stopPods()
 		}
+	}
+}
+
+// logBurstHeader logs the header of the rows that burst logs.
+func logBurstHeader(t *testing.T) {
+	t.Helper()
+	t.Logf("| Scenario | Bots | Updates/s | Attempts per update | p50 ms | p95 ms | max ms | Gave up | 429 | CAS conflicts | Store requests per update |")
+	t.Logf("|---|---|---|---|---|---|---|---|---|---|---|")
+}
+
+// burst runs w bots on repo for dur, spread over the pods, and logs one row. They
+// push to main, or each to its own branch bot-<i>. The branches must exist.
+func (e *perfEnv) burst(scenario, repo string, w int, ownRefs bool, dur time.Duration) {
+	e.t.Helper()
+	conflicts0 := e.metric("margit_pushes_total", `result="conflict"`)
+	req0 := e.proxy.total()
+	deadline := time.Now().Add(dur)
+	results := make([]botResult, w)
+
+	// Updates/s counts only updates done by the deadline, because the
+	// last bots can retry alone for up to a minute after it.
+	var inTime atomic.Int64
+	each := func(_ time.Duration, ok bool) {
+		if ok && !time.Now().After(deadline) {
+			inTime.Add(1)
+		}
+	}
+	var wg sync.WaitGroup
+	for i := range w {
+		branch := "main"
+		if ownRefs {
+			branch = fmt.Sprintf("bot-%d", i)
+		}
+		wg.Go(func() {
+			results[i] = runBot(e.t, e.url(i%len(e.pods), repo), branch, fmt.Sprintf("bot-%d.yaml", i), until(deadline), each)
+		})
+	}
+	wg.Wait()
+
+	sum, err := sumBots(results)
+	if err != nil {
+		e.t.Errorf("%s, %d bots: %v", scenario, w, err)
+		return
+	}
+	reqs := e.proxy.total() - req0
+	updates := float64(len(sum.latency))
+	e.t.Logf("| %s | %d | %.2f | %.2f | %s | %s | %s | %d | %d | %.0f | %.1f |",
+		scenario, w, float64(inTime.Load())/dur.Seconds(), float64(sum.attempts)/updates,
+		ms(pct(sum.latency, 0.5)), ms(pct(sum.latency, 0.95)), ms(pct(sum.latency, 1)), sum.gaveUp, sum.busy,
+		e.metric("margit_pushes_total", `result="conflict"`)-conflicts0, float64(reqs)/updates)
+}
+
+// sumBots adds up results and sorts the latencies. It returns an error if no
+// update succeeded, because the percentiles would then be 0.
+func sumBots(results []botResult) (botResult, error) {
+	var sum botResult
+	for _, r := range results {
+		sum.latency = append(sum.latency, r.latency...)
+		sum.attempts += r.attempts
+		sum.busy += r.busy
+		sum.gaveUp += r.gaveUp
+	}
+	if len(sum.latency) == 0 {
+		return sum, fmt.Errorf("no update succeeded in %d attempts, %d gave up, %d got a 429", sum.attempts, sum.gaveUp, sum.busy)
+	}
+	slices.Sort(sum.latency)
+	return sum, nil
+}
+
+func TestSumBots(t *testing.T) {
+	if _, err := sumBots([]botResult{{attempts: 10, gaveUp: 1}, {}}); err == nil {
+		t.Error("no error without a successful update")
+	}
+	sum, err := sumBots([]botResult{{latency: []time.Duration{3, 1}, attempts: 4, busy: 1}, {latency: []time.Duration{2}, attempts: 11, gaveUp: 1}})
+	if err != nil || !slices.Equal(sum.latency, []time.Duration{1, 2, 3}) || sum.attempts != 15 || sum.busy != 1 || sum.gaveUp != 1 {
+		t.Errorf("sumBots = %+v, %v", sum, err)
 	}
 }
 

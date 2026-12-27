@@ -41,6 +41,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing"
@@ -75,9 +76,9 @@ type crashSeed struct {
 	// state has one.
 	policy *margitv1.RefPolicy
 
-	// target is the target branch of the pull request that a test registers, or empty
-	// for main.
-	target string
+	// pullRequest is the ID of the pull request that a test registers, or empty for
+	// crashPullRequest. source and target are its branches, or empty for dev and main.
+	pullRequest, source, target string
 
 	// flags are extra flags of every pod, and env the extra environment of every
 	// child process.
@@ -299,9 +300,10 @@ func getObject(t *testing.T, g objectstore.Getter, key string) []byte {
 	return b
 }
 
-// holdMaintenance holds the maintenance lease until the test ends, so no pod
-// sweeps, compacts or runs GC.
-func holdMaintenance(t *testing.T, store *s3.Store) {
+// holdMaintenance holds the maintenance lease until the test ends or calls
+// release, so no pod sweeps, compacts or runs GC. After release, a pod can take
+// the lease at once.
+func holdMaintenance(t *testing.T, store waltest.Store) (release func()) {
 	t.Helper()
 	holder := make([]byte, 16)
 	_, _ = rand.Read(holder)
@@ -323,7 +325,28 @@ func holdMaintenance(t *testing.T, store *s3.Store) {
 			}
 		}
 	})
-	t.Cleanup(func() { cancel(); wg.Wait() })
+	stop := func() { cancel(); wg.Wait() }
+	t.Cleanup(stop)
+	return func() {
+		t.Helper()
+		stop()
+		if err := l.Release(t.Context()); err != nil {
+			t.Fatalf("release the maintenance lease: %v", err)
+		}
+	}
+}
+
+func TestHoldMaintenance(t *testing.T) {
+	s := fake.New(nil)
+	release := holdMaintenance(t, s)
+	pod := lease.New(s, maintenance.LeaseKey, bytes.Repeat([]byte{1}, 16), time.Now)
+	if ok, err := pod.TryAcquire(t.Context()); ok || err != nil {
+		t.Fatalf("a pod took the held lease: %v, %v", ok, err)
+	}
+	release()
+	if ok, err := pod.TryAcquire(t.Context()); !ok || err != nil {
+		t.Fatalf("a pod didn't get the released lease: %v, %v", ok, err)
+	}
 }
 
 // crashEnv is one crash test's bucket, the child process to kill and a second

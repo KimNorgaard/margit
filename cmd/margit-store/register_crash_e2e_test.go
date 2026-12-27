@@ -165,12 +165,11 @@ type registration struct {
 	want storageapiv1.Registration
 }
 
-// first returns the registration of a pull request from dev, at next, to the target of
-// the seed.
+// first returns the registration of the seed's pull request, with its source at next.
 func (by registrant) first(s *crashSeed) registration {
-	source, target := "refs/heads/dev", cmp.Or(s.target, "refs/heads/main")
+	source, target := cmp.Or(s.source, "refs/heads/dev"), cmp.Or(s.target, "refs/heads/main")
 	want := storageapiv1.Registration{
-		RepositoryId: s.repoID, Marker: crashMarker, PullRequestId: crashPullRequest,
+		RepositoryId: s.repoID, Marker: crashMarker, PullRequestId: cmp.Or(s.pullRequest, crashPullRequest),
 		VersionId: "01JF00000000000000000000V1", FirstVersionId: "01JF00000000000000000000V1",
 		OpenerAccountId: by.accountID, OpenerSubject: by.subject, AuthorAccountId: by.accountID, AuthorSubject: by.subject,
 		SourceRef: source, SourceRefRaw: []byte(source), TargetRef: target, TargetRefRaw: []byte(target),
