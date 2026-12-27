@@ -1,0 +1,157 @@
+package token
+
+import (
+	"crypto/hmac"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/names"
+	"github.com/KimNorgaard/margit/internal/ulid"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+const (
+	// ConfirmationLifetime is how long a person has to confirm an approval after
+	// signing in for it.
+	ConfirmationLifetime = 30 * time.Minute
+	// ConfirmationSchemaVersion is the only ReviewConfirmation schema version.
+	ConfirmationSchemaVersion = 1
+
+	confirmationPrefix = "margit.v1.ReviewConfirmation\x00"
+
+	// maxConfirmation caps a confirmation cookie, so a large one fails before
+	// decoding. Every field has a fixed or bounded size, so a valid one is
+	// smaller.
+	maxConfirmation = 2048
+
+	// formTokenSize is the number of random bytes in a form token.
+	formTokenSize = 32
+
+	// maxHumanSubject is the size of oidc-<issuer key>:<sub> with the longest sub
+	// that an approval record can hold.
+	maxHumanSubject = 5 + 32 + 1 + 255
+)
+
+// SealConfirmation returns rc and its MAC by k as a cookie value. It fails with
+// ErrInvalid if OpenConfirmation would refuse the result at the issue time. The
+// caller has signed the person in and checked their access. See
+// docs/adr/0091-browser-approval.md.
+func SealConfirmation(k Key, rc *margitv1.ReviewConfirmation) (string, error) {
+	if !k.valid() {
+		return "", fmt.Errorf("%w: key not made by NewKey", ErrInvalid)
+	}
+	if err := checkConfirmation(rc); err != nil {
+		return "", err
+	}
+	body, err := proto.Marshal(rc)
+	if err != nil {
+		return "", fmt.Errorf("token: encode confirmation: %w", err)
+	}
+	b, err := proto.Marshal(&margitv1.SignedToken{
+		Token: body,
+		Mac:   &margitv1.Signature{Algorithm: Algorithm, KeyId: k.ID, Value: k.macWith(confirmationPrefix, body)},
+	})
+	if err != nil {
+		return "", fmt.Errorf("token: encode confirmation: %w", err)
+	}
+	return encoding.EncodeToString(b), nil
+}
+
+// OpenConfirmation checks a cookie value from SealConfirmation with one of keys
+// and its issue time against now, and returns the confirmation. It checks
+// neither revocation, the account nor access, and it doesn't compare the form
+// token with the one in a form. Every failure wraps ErrInvalid.
+func OpenConfirmation(keys Keys, s string, now time.Time) (*margitv1.ReviewConfirmation, error) {
+	// The decoder skips CR and LF, so only a refusal here keeps a confirmation to
+	// one canonical string.
+	if len(s) > maxConfirmation || strings.ContainsAny(s, "\r\n") {
+		return nil, fmt.Errorf("%w: confirmation over %d bytes or with a line break", ErrInvalid, maxConfirmation)
+	}
+	raw, err := encoding.DecodeString(s)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	var signed margitv1.SignedToken
+	if err := proto.Unmarshal(raw, &signed); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	mac := signed.GetMac()
+	k, ok := keys[mac.GetKeyId()]
+	switch {
+	case len(signed.ProtoReflect().GetUnknown())+len(mac.ProtoReflect().GetUnknown()) > 0:
+		return nil, fmt.Errorf("%w: unknown field", ErrInvalid)
+	case mac.GetAlgorithm() != Algorithm:
+		return nil, fmt.Errorf("%w: algorithm %q", ErrInvalid, mac.GetAlgorithm())
+	case !ok || !k.valid():
+		return nil, fmt.Errorf("%w: unknown key ID", ErrInvalid)
+	case !hmac.Equal(k.macWith(confirmationPrefix, signed.GetToken()), mac.GetValue()):
+		return nil, fmt.Errorf("%w: MAC", ErrInvalid)
+	}
+
+	rc := &margitv1.ReviewConfirmation{}
+	if err := proto.Unmarshal(signed.GetToken(), rc); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if err := checkConfirmation(rc); err != nil {
+		return nil, err
+	}
+	issued := rc.GetIssuedAt().AsTime()
+	switch {
+	case !now.Before(issued.Add(ConfirmationLifetime)):
+		return nil, fmt.Errorf("%w: confirmation expired", ErrInvalid)
+	// The issuing pod's clock may run up to MaxSkew ahead of this one.
+	case issued.After(now.Add(MaxSkew)):
+		return nil, fmt.Errorf("%w: confirmation issued in the future", ErrInvalid)
+	}
+	return rc, nil
+}
+
+// checkConfirmation returns an error that wraps ErrInvalid unless every field
+// of rc is well formed. It compares the issue time with no clock.
+func checkConfirmation(rc *margitv1.ReviewConfirmation) error {
+	issued := rc.GetIssuedAt()
+	formToken, formErr := encoding.DecodeString(rc.GetFormToken())
+	err := errors.Join(names.CheckOrg(rc.GetOrg()), names.CheckRepo(rc.GetRepo()))
+	switch {
+	case rc.GetSchemaVersion() != ConfirmationSchemaVersion:
+		err = fmt.Errorf("schema version %d", rc.GetSchemaVersion())
+	case len(rc.ProtoReflect().GetUnknown())+len(issued.ProtoReflect().GetUnknown()) > 0:
+		err = errors.New("unknown field")
+	case err != nil:
+	case !ulid.Valid(rc.GetRepoId()):
+		err = errors.New("invalid repository ID")
+	case !ulid.Valid(rc.GetPullRequestId()):
+		err = errors.New("invalid pull request ID")
+	case !ulid.Valid(rc.GetVersionId()):
+		err = errors.New("invalid version ID")
+	case !ulid.Valid(rc.GetOperationId()):
+		err = errors.New("invalid operation ID")
+	case rc.GetLatestWithdrawalSeq() == 1:
+		// The entry at seq 1 always creates the repository.
+		err = errors.New("no withdrawal has seq 1")
+	case len(rc.GetSubject()) > maxHumanSubject || !utf8.ValidString(rc.GetSubject()) || !authn.IsHuman(rc.GetSubject()):
+		err = errors.New("invalid subject")
+	case !ulid.Valid(rc.GetTokenId()):
+		err = errors.New("invalid token ID")
+	case !issued.IsValid() || !issued.AsTime().Equal(ulid.Time(rc.GetTokenId())):
+		// An approval record has the same rule for its credential.
+		err = errors.New("issue time isn't the one in the token ID")
+
+	// The decoder skips CR and LF, so the length check keeps a form token to one
+	// string.
+	case formErr != nil || len(formToken) != formTokenSize || len(rc.GetFormToken()) != encoding.EncodedLen(formTokenSize):
+		err = errors.New("invalid form token")
+	case rc.GetScope() != rc.GetOrg()+"/"+rc.GetRepo()+":write":
+		err = errors.New("scope isn't write on the repository")
+	}
+	if err != nil {
+		return fmt.Errorf("%w: confirmation: %w", ErrInvalid, err)
+	}
+	return nil
+}

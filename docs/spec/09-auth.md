@@ -1311,8 +1311,8 @@ That covers a rollback to an earlier public state, a losing writer's entry whose
 Operators MUST limit bucket write permissions to margit pods and authorized administrative hosts.
 
 Read access to any file in the token-key directory lets an attacker forge valid `AccessToken`, `BrowserSession` and `LoginState` payloads for any subject and any scope.
-It also lets an attacker forge `ReviewObservation` payloads ([Spec 4, Data formats](04-formats.md), section 3.5.7).
-Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.BrowserSession"`, `"margit.v1.LoginState"`, `"margit.v1.ReviewObservation"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
+It also lets an attacker forge `ReviewObservation` payloads ([Spec 4, Data formats](04-formats.md), section 3.5.7) and `ReviewConfirmation` payloads (Appendix A).
+Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.BrowserSession"`, `"margit.v1.LoginState"`, `"margit.v1.ReviewConfirmation"`, `"margit.v1.ReviewObservation"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
 
 Clock skew affects both token acceptance and revocation cutoffs.
 Access token verification permits up to 1 minute of forward skew on the ULID issue time, and OIDC ID token verification accepts `iat` between 10 minutes in the past and 1 minute in the future while enforcing `exp` and `nbf` strictly with no leeway.
@@ -1345,13 +1345,16 @@ The items below are left for later specifications.
   Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
   A service account will report check results under a scope of its own.
 - Approval on a page that storage serves is not specified yet ([ADR 0091](../adr/0091-browser-approval.md)).
-  Appendix A holds the message of its confirmation cookie.
-  The routes, the cookie's MAC and checks, and the audit event of the sign-in will be specified when they are built.
+  Appendix A specifies the value of its confirmation cookie.
+  The routes, the cookie's attributes and the audit event of the sign-in will be specified when they are built.
 
 ## Appendix A. ReviewConfirmation
 
 `ReviewConfirmation` is what storage will keep in a cookie of its own between a sign-in for an approval and the approval.
+Any pod can serve the next request, so the cookie holds everything that the approval needs from the sign-in.
 No pod writes or reads it yet.
+
+### A.1. Message
 
 ```protobuf
 message ReviewConfirmation {
@@ -1380,8 +1383,48 @@ message ReviewConfirmation {
 | `subject` | The person who signed in |
 | `token_id` | A ULID that the approval records as the ID of its credential |
 | `issued_at` | When storage issued the confirmation, which lasts 30 minutes |
-| `form_token` | A value that the page's form repeats |
+| `form_token` | A value that the page's form repeats, 32 random bytes in unpadded base64url (43 characters) |
 | `scope` | The only scope, `<org>/<repo>:write` |
+
+These rules apply to the fields.
+
+- `org` and `repo` follow the name rules of [Spec 6, Names and repository creation](06-names.md).
+- Every ID is a ULID of 26 uppercase characters.
+- `latest_withdrawal_seq` isn't `1`, because the entry at that `seq` always creates the repository.
+- `subject` is that of a human, `oidc-<issuer-key>:<sub>` (Section 3), with a `<sub>` of 1 to 255 bytes.
+  Only a person can approve, and an approval record holds no longer subject ([Spec 4, Data formats](04-formats.md), section 3.5.9).
+- `issued_at` is a valid `Timestamp` and equals the millisecond time in `token_id`.
+  The approval record has the same rule for its credential, so a confirmation that broke it could never become an approval.
+- `scope` names the same `org` and `repo` as the other fields, so the confirmation can't carry access to another repository.
+- No message in the cookie has an unknown field.
+
+- A pod MUST NOT seal a confirmation that breaks these rules.
+  The person would otherwise find out only when they submit the page.
+
+### A.2. Cookie value
+
+The value is encoded as that of the login cookie (Section 7.4), the unpadded base64url encoding of a `SignedToken` whose `token` is the serialized `ReviewConfirmation`.
+`mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.ReviewConfirmation" || 0x00 || SignedToken.token`.
+The prefix is its own, so a login cookie or an access token never verifies as a confirmation, and a confirmation never verifies as either of them.
+
+A pod checks the value in this order.
+
+1. It is at most 2048 bytes and contains no CR or LF.
+1. It decodes as strict unpadded base64url, and the result as a `SignedToken`.
+1. `mac.algorithm` is `"HMAC-SHA-384"`, and `mac.key_id` names a key in the token-key directory.
+1. The MAC matches, compared in constant time.
+1. `SignedToken.token` decodes as a `ReviewConfirmation` that follows the rules of Appendix A.1.
+1. The current time is before `issued_at` plus 30 minutes.
+1. `issued_at` is at most 1 minute after the current time.
+   That minute allows for the clock of the issuing pod, as for access tokens.
+
+- A pod MUST refuse a confirmation cookie that fails any of these checks.
+  Nothing in the message can be trusted before the MAC has matched, and an old confirmation could approve a version that the person looked at long ago.
+
+A valid value shows that storage issued it for this person and this version, and that less than 30 minutes have passed since `issued_at` by the verifying pod's clock.
+If the issuing pod's clock runs 1 minute ahead of the verifying pod's, the value passes for up to 31 minutes after storage issued it.
+It doesn't show that the person still has access, that their account is active, that the subject isn't revoked or that the version can still be approved.
+It doesn't show either that the form carried the right `form_token`, which the route must compare.
 
 ## References
 
@@ -1403,6 +1446,7 @@ This document relies on the specifications and companion documents below.
 - [Spec 1, Overview and terminology](01-overview.md).
 - [Spec 3, Bucket layout](03-bucket-layout.md).
 - [Spec 4, Data formats](04-formats.md).
+- [Spec 6, Names and repository creation](06-names.md).
 - [Spec 7, Signatures](07-signatures.md).
 - [Spec 8, Git over HTTP](08-git-http.md).
 - [Spec 11, Audit log](11-audit-log.md).
