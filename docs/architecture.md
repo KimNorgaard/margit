@@ -879,7 +879,7 @@ The flag enables review nowhere, so the page and its form refuse a repository wi
 `GET /-/review/merge` starts the sign-in for a merge in the browser ([Spec 9](spec/09-auth.md#89-starting-a-sign-in-for-a-merge), [ADR 0092](adr/0092-browser-merge.md#confirmation)).
 
 - `NewHandler` serves it only with `Config.Merge`.
-  `serve` leaves that nil, because no page confirms the merge yet.
+  `serve` leaves that nil, because no route serves the page that confirms the merge yet.
 - `MergeConfig.Open` is `token.OpenMergeTicket` and `MergeConfig.Start` is `oidc.StartMerge`, which needs `HandlerConfig.SealMergeLogin`.
   The code that sets them has to pass the pod's token keys and clock.
 - The handler checks the method itself, because a `GET` pattern of `ServeMux` also matches HEAD.
@@ -929,6 +929,13 @@ No route calls it yet.
   `ErrOtherMerge` there means that the ticket has another digest.
   `ErrMergeEnded` means a receipt with the same digest, and `wal.ErrOperationReused` one with another digest.
 - It writes nothing and doesn't check the manifest size cap.
+
+`reviewpage.WriteMerge` renders that data as the page of [Spec 9](spec/09-auth.md#811-the-merge-page), with the template, the escapes and the headers of `Write`.
+No route calls it yet.
+
+- `action` holds the words and the form's path, which are all that differ between the two pages apart from three fields of the form.
+- It takes the opened `MergeConfirmation` too, and gives an error if the IDs, the forge client, the digest or the person differ from the data.
+- Before it renders a form, `decide.CheckBinding` compares the digest with the values on the page once more.
 
 `internal/usecases/decide` also merges a version and cancels a merge ([Spec 5](spec/05-wal.md#371-who-may-merge)).
 The Storage API has a route for each, `merge` and `cancelMerge` in `internal/transport/storageapi/merge.go`.

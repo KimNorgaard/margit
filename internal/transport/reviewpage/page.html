@@ -1,25 +1,25 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Approve a pull request version - margit</title><style>{{template "style"}}</style></head><body>
-<h1>Approve a pull request version</h1>
-<p>You are signed in to margit's storage with this account. The approval will be in its name.</p>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{{.Title}} - margit</title><style>{{template "style"}}</style></head><body>
+<h1>{{.Title}}</h1>
+<p>You are signed in to margit's storage with this account. {{.Note}}</p>
 <table>
-<tr><th scope="row">Account ID</th><td><code>{{.Reviewer.AccountID}}</code></td></tr>
-<tr><th scope="row">Subject</th><td><code>{{template "text" escape .Reviewer.Subject}}</code></td></tr>
+<tr><th scope="row">Account ID</th><td><code>{{.AccountID}}</code></td></tr>
+<tr><th scope="row">Subject</th><td><code>{{template "text" escape .Subject}}</code></td></tr>
 </table>
 <h2>Version</h2>
 <table>
-<tr><th scope="row">Repository</th><td><code>{{.Confirmation.GetOrg}}/{{.Confirmation.GetRepo}}</code></td></tr>
-<tr><th scope="row">Repository ID</th><td><code>{{.Confirmation.GetRepoId}}</code></td></tr>
-<tr><th scope="row">Pull request ID</th><td><code>{{.Approval.GetPullRequestId}}</code></td></tr>
-<tr><th scope="row">Version ID</th><td><code>{{.Approval.GetVersionId}}</code></td></tr>
+<tr><th scope="row">Repository</th><td><code>{{.Org}}/{{.Repo}}</code></td></tr>
+<tr><th scope="row">Repository ID</th><td><code>{{.RepoID}}</code></td></tr>
+<tr><th scope="row">Pull request ID</th><td><code>{{.PullRequestID}}</code></td></tr>
+<tr><th scope="row">Version ID</th><td><code>{{.VersionID}}</code></td></tr>
 <tr><th scope="row">Source branch</th><td><code>{{template "text" escape .SourceRef}}</code></td></tr>
-<tr><th scope="row">Source commit</th><td><code>{{.Approval.GetSourceOid}}</code></td></tr>
+<tr><th scope="row">Source commit</th><td><code>{{.SourceOID}}</code></td></tr>
 <tr><th scope="row">Target branch</th><td><code>{{template "text" escape .TargetRef}}</code></td></tr>
-<tr><th scope="row">Target commit</th><td><code>{{.Approval.GetTargetOid}}</code></td></tr>
-<tr><th scope="row">Merge base</th><td><code>{{.Approval.GetMergeBase}}</code></td></tr>
+<tr><th scope="row">Target commit</th><td><code>{{.TargetOID}}</code></td></tr>
+<tr><th scope="row">Merge base</th><td><code>{{.MergeBase}}</code></td></tr>
 </table>
-{{if .Refusal}}<p><strong>You can't approve this version on this page.</strong> Reason: {{template "text" escape .Refusal.Error}}.</p>
-{{if .UseAPI}}<p>Read the patch with git, and approve the version through the Storage API.</p>
+{{if .Refusal}}<p><strong>You can't {{.Verb}} this version on this page.</strong> Reason: {{template "text" escape (reason .Refusal)}}.</p>
+{{if .UseAPI}}<p>{{.Instead}}</p>
 {{end}}{{end}}{{with .Patch}}{{if .Binary}}<h2>Binary files</h2>
 <p>The patch doesn't show what changed in these files.</p>
 <ul>
@@ -31,9 +31,9 @@
 {{end}}{{if .Text}}<pre>
 {{range lines .Text}}<span>{{template "text" escapePatch .}}</span>{{end}}</pre>
 {{else}}<p>This version changes no files.</p>
-{{end}}{{end}}{{if not .Refusal}}<form action="/-/review/confirm" method="post" autocomplete="off">
+{{end}}{{end}}{{if not .Refusal}}<form action="{{.Path}}" method="post" autocomplete="off">
 {{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
-{{end}}<button type="submit">Approve this version</button>
+{{end}}<button type="submit">{{.Button}}</button>
 </form>
 {{end}}<p><a href="{{.PullURL}}">Back to the pull request</a></p>
 </body></html>

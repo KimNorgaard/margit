@@ -728,7 +728,8 @@ A pod of an older version answers 404 without the code, so the code marks an ans
 
 A browser session can't merge, because a compromised forge could then merge as any visitor.
 For a merge in the browser, the forge reserves the merge in its own database and asks storage for a ticket, and a person later confirms the merge on a page that storage serves ([ADR 0092](../adr/0092-browser-merge.md), [ADR 0110](../adr/0110-merge-ticket-credential.md)).
-That page is not specified yet, and no release can turn browser merges on.
+[Spec 9, Authentication and authorization](09-auth.md), section 8.11, specifies that page.
+The route that serves it and the request that commits the merge are not specified yet, and no release can turn browser merges on.
 
 | Method and path | Action | Success |
 | --- | --- | --- |
@@ -1916,7 +1917,7 @@ The source ref ends in the byte `0xe9` and isn't valid UTF-8.
 
 ## 18. Not specified yet
 
-- Rename, transfer, deletion, membership, the page that confirms a merge in the browser, status checks and user-managed webhooks are not specified yet.
+- Rename, transfer, deletion, membership, the routes that show the page for a merge in the browser and commit that merge, status checks and user-managed webhooks are not specified yet.
 
 ## References
 

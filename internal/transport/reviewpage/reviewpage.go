@@ -1,5 +1,5 @@
-// Package reviewpage renders the page on which a person confirms an approval in the
-// browser. See docs/adr/0091-browser-approval.md.
+// Package reviewpage renders the pages on which a person confirms an approval or a merge
+// in the browser. See docs/adr/0091-browser-approval.md and docs/adr/0092-browser-merge.md.
 package reviewpage
 
 import (
@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
@@ -19,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/KimNorgaard/margit/internal/usecases/decide"
+	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -40,6 +42,7 @@ var (
 		"escape":      func(s string) iter.Seq2[string, string] { return escape(s, plainInName) },
 		"escapePatch": escapeLine,
 		"lines":       strings.Lines,
+		"reason":      reason,
 	}).Parse(pageHTML)).New("style").Parse(style)).Lookup("page")
 
 	policy = func() string {
@@ -51,6 +54,59 @@ var (
 
 // field is a hidden input of the form.
 type field struct{ Name, Value string }
+
+// action is what the form of a page does, in the words of the page.
+type action struct {
+	Title, Note, Verb, Button string
+
+	// Instead says what to do if the page can't show the patch.
+	Instead string
+
+	// Path is where the form goes.
+	Path string
+}
+
+var (
+	approveAction = action{
+		Title:   "Approve a pull request version",
+		Note:    "The approval will be in its name.",
+		Verb:    "approve",
+		Button:  "Approve this version",
+		Instead: "Read the patch with git, and approve the version through the Storage API.",
+		Path:    "/-/review/confirm",
+	}
+	mergeAction = action{
+		Title:   "Merge a pull request version",
+		Note:    "If you confirm the merge, it will be in this account's name and move the target branch to the source commit.",
+		Verb:    "merge",
+		Button:  "Merge this version",
+		Instead: "Read the patch with git. Once this merge has ended, you can merge the version through the Forge API if your forge offers that.",
+		Path:    "/-/review/merge/confirm",
+	}
+)
+
+// view is the data of page.html.
+type view struct {
+	action
+
+	AccountID, Subject              string
+	Org, Repo, RepoID               string
+	PullRequestID, VersionID        string
+	SourceRef, TargetRef            string
+	SourceOID, TargetOID, MergeBase string
+
+	Patch   *decide.ApprovalPatch
+	Refusal error
+	PullURL string
+
+	// Only the form holds these. Fields has those that the other page's form lacks, and
+	// render adds the rest.
+	FormToken, OperationID, Marker string
+	Fields                         []field
+}
+
+// UseAPI reports whether the page has to say what to do without the patch.
+func (v view) UseAPI() bool { return errors.Is(v.Refusal, decide.ErrPatchNotShown) }
 
 // Write replies with the page for p, which decide.Decider.ApprovalPage returned for the
 // confirmation rc. forgeURL is the forge's origin without a trailing slash, and the link
@@ -65,50 +121,86 @@ func Write(w http.ResponseWriter, forgeURL string, rc *margitv1.ReviewConfirmati
 		p.Reviewer.Subject != rc.GetSubject() || p.Reviewer.TokenID != rc.GetTokenId() {
 		return errors.New("reviewpage: the data and the confirmation differ")
 	}
-	if p.Refusal == nil && p.Patch == nil {
+	return render(w, view{
+		action:    approveAction,
+		AccountID: p.Reviewer.AccountID, Subject: p.Reviewer.Subject,
+		Org: rc.GetOrg(), Repo: rc.GetRepo(), RepoID: rc.GetRepoId(),
+		PullRequestID: a.GetPullRequestId(), VersionID: a.GetVersionId(),
+		SourceRef: string(a.GetSourceRef()), TargetRef: string(a.GetTargetRef()),
+		SourceOID: a.GetSourceOid(), TargetOID: a.GetTargetOid(), MergeBase: a.GetMergeBase(),
+		Patch: p.Patch, Refusal: p.Refusal,
+		FormToken: rc.GetFormToken(), OperationID: rc.GetOperationId(), Marker: p.Marker,
+		Fields: []field{
+			{"latest_withdrawal_seq", strconv.FormatUint(a.GetLatestWithdrawalSeq(), 10)},
+		},
+		PullURL: pullURL(forgeURL, rc.GetOrg(), rc.GetRepo(), rc.GetPullRequestId()),
+	})
+}
+
+// WriteMerge is Write for the merge that mc confirms, with the page that
+// decide.Merger.MergePage returned for it. It has a form only if p has no Refusal and the
+// digest in the ticket is that of the values on the page.
+func WriteMerge(w http.ResponseWriter, forgeURL string, mc *margitv1.MergeConfirmation, p decide.MergePage) error {
+	b, t := p.Binding, mc.GetMergeTicket()
+	if b.GetRepoId() != t.GetRepoId() || b.GetPullRequestId() != t.GetPullRequestId() || b.GetVersionId() != t.GetVersionId() ||
+		b.GetOperationId() != t.GetOperationId() || b.GetForgeClientId() != t.GetForgeClientId() ||
+		!bytes.Equal(b.GetRequestDigest(), t.GetRequestDigest()) ||
+		b.GetActorAccountId() != p.By.AccountID || b.GetActorSubject() != p.By.Subject ||
+		p.By.Subject != mc.GetSubject() || p.By.TokenID != mc.GetTokenId() {
+		return errors.New("reviewpage: the data and the merge confirmation differ")
+	}
+	if p.Refusal == nil {
+		if err := decide.CheckBinding(b, t.GetForgeClientId(), t.GetRepoId()); err != nil {
+			return fmt.Errorf("reviewpage: %w", err)
+		}
+	}
+	return render(w, view{
+		action:    mergeAction,
+		AccountID: p.By.AccountID, Subject: p.By.Subject,
+		Org: t.GetOrg(), Repo: t.GetRepo(), RepoID: b.GetRepoId(),
+		PullRequestID: b.GetPullRequestId(), VersionID: b.GetVersionId(),
+		SourceRef: string(b.GetSourceRef()), TargetRef: string(b.GetTargetRef()),
+		SourceOID: b.GetSourceOid(), TargetOID: b.GetTargetOid(), MergeBase: b.GetMergeBase(),
+		Patch: p.Patch, Refusal: p.Refusal,
+		FormToken: mc.GetFormToken(), OperationID: b.GetOperationId(), Marker: b.GetMarker(),
+		Fields: []field{
+			{"forge_client_id", b.GetForgeClientId()},
+			{"request_digest", hex.EncodeToString(b.GetRequestDigest())},
+		},
+		PullURL: pullURL(forgeURL, t.GetOrg(), t.GetRepo(), t.GetPullRequestId()),
+	})
+}
+
+// render replies with the page for v, and adds the values that the page shows to the
+// fields of its form. After an error it has written nothing to w.
+func render(w http.ResponseWriter, v view) error {
+	if v.Refusal == nil && v.Patch == nil {
 		return errors.New("reviewpage: no patch and no reason for it")
 	}
 
 	// A ref can hold bytes that aren't UTF-8, which a form can't send.
-	fields := []field{
-		{"form_token", rc.GetFormToken()},
-		{"operation_id", rc.GetOperationId()},
-		{"account_id", p.Reviewer.AccountID},
-		{"marker", p.Marker},
-		{repositoryIDName, rc.GetRepoId()},
-		{pullRequestIDName, a.GetPullRequestId()},
-		{versionIDName, a.GetVersionId()},
-		{"source_ref_raw", base64.StdEncoding.EncodeToString(a.GetSourceRef())},
-		{"target_ref_raw", base64.StdEncoding.EncodeToString(a.GetTargetRef())},
-		{"source_oid", a.GetSourceOid()},
-		{"target_oid", a.GetTargetOid()},
-		{"merge_base", a.GetMergeBase()},
-		{"latest_withdrawal_seq", strconv.FormatUint(a.GetLatestWithdrawalSeq(), 10)},
-	}
-	for _, f := range fields {
+	v.Fields = append(v.Fields,
+		field{"form_token", v.FormToken},
+		field{"operation_id", v.OperationID},
+		field{"marker", v.Marker},
+		field{"account_id", v.AccountID},
+		field{repositoryIDName, v.RepoID},
+		field{pullRequestIDName, v.PullRequestID},
+		field{versionIDName, v.VersionID},
+		field{"source_ref_raw", base64.StdEncoding.EncodeToString([]byte(v.SourceRef))},
+		field{"target_ref_raw", base64.StdEncoding.EncodeToString([]byte(v.TargetRef))},
+		field{"source_oid", v.SourceOID},
+		field{"target_oid", v.TargetOID},
+		field{"merge_base", v.MergeBase},
+	)
+	for _, f := range v.Fields {
 		if f.Value == "" {
 			return fmt.Errorf("reviewpage: no value for %s", f.Name)
 		}
 	}
 
 	var b bytes.Buffer
-	err := page.Execute(&b, struct {
-		decide.ApprovalPage
-		Confirmation         *margitv1.ReviewConfirmation
-		SourceRef, TargetRef string
-		Fields               []field
-		UseAPI               bool
-		PullURL              string
-	}{
-		ApprovalPage: p,
-		Confirmation: rc,
-		SourceRef:    string(a.GetSourceRef()),
-		TargetRef:    string(a.GetTargetRef()),
-		Fields:       fields,
-		UseAPI:       errors.Is(p.Refusal, decide.ErrPatchNotShown),
-		PullURL:      pullURL(forgeURL, rc),
-	})
-	if err != nil {
+	if err := page.Execute(&b, v); err != nil {
 		return fmt.Errorf("reviewpage: render: %w", err)
 	}
 
@@ -124,10 +216,18 @@ func Write(w http.ResponseWriter, forgeURL string, rc *margitv1.ReviewConfirmati
 	return nil
 }
 
-// pullURL returns the forge's page of the pull request that rc names.
-func pullURL(forgeURL string, rc *margitv1.ReviewConfirmation) string {
-	return forgeURL + "/" + url.PathEscape(rc.GetOrg()) + "/" + url.PathEscape(rc.GetRepo()) +
-		"/pulls/" + url.PathEscape(rc.GetPullRequestId())
+// reason returns the message of a refusal without the names of the packages it can start
+// with.
+func reason(err error) string {
+	if errors.Is(err, wal.ErrOperationReused) {
+		return "the operation ID was used for another merge"
+	}
+	return strings.TrimPrefix(strings.TrimPrefix(err.Error(), "decide: "), "admission: ")
+}
+
+// pullURL returns the forge's page of the pull request id.
+func pullURL(forgeURL, org, repo, id string) string {
+	return forgeURL + "/" + url.PathEscape(org) + "/" + url.PathEscape(repo) + "/pulls/" + url.PathEscape(id)
 }
 
 // plainInName reports whether r is shown as it is in a ref or another name. Only ASCII

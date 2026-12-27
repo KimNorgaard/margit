@@ -103,7 +103,7 @@ func (h *handler) submit(w http.ResponseWriter, r *http.Request) {
 	_ = approvedPage.Execute(w, struct {
 		Seq     uint64
 		PullURL string
-	}{got.Seq, pullURL(h.ForgeURL, rc)})
+	}{got.Seq, pullURL(h.ForgeURL, rc.GetOrg(), rc.GetRepo(), rc.GetPullRequestId())})
 }
 
 // The receipt of a repeated request can be of an approval that no longer counts.

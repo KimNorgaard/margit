@@ -783,7 +783,7 @@ The confirmation cookie uses the attributes below.
 #### 7.4.2. Callback of a sign-in for a merge
 
 A sign-in for a merge ends in a cookie that can confirm that one merge, and in no access token or session ([ADR 0092](../adr/0092-browser-merge.md#confirmation), [ADR 0109](../adr/0109-review-grant-event.md)).
-It is off, and no setting turns it on, because the page that reads the cookie is not specified yet.
+It is off, and no setting turns it on, because the route that reads the cookie is not specified yet.
 A pod that has it off refuses a version 3 login state as Section 7.4.1 describes for version 2.
 
 The forge starts to cancel the merge at the ticket's deadline, so the callback compares the deadline with the current time three times, each time with a new reading of the clock.
@@ -1576,8 +1576,8 @@ If the account pin disagrees with the OIDC settings (Section 7.8), the pod start
 A merge in the browser begins with a ticket that the forge got from storage (Appendix B).
 The forge sends the person to storage with it, and storage has them sign in for that one merge ([ADR 0092](../adr/0092-browser-merge.md#confirmation)).
 This route only starts the sign-in.
-The callback of Section 7.4.2 completes it, and the page that confirms the merge is not specified yet.
-The route is therefore off, no setting turns it on, and a pod answers 404.
+The callback of Section 7.4.2 completes it, and Section 8.11 specifies the page that asks the person to confirm the merge.
+The route that serves that page is not specified yet, so this one is off, no setting turns it on, and a pod answers 404.
 
 `GET /-/review/merge` takes one parameter, `ticket`, which holds the ticket as Appendix B.2 encodes it.
 The pod checks the ticket and starts a sign-in with a version 3 login state (Section 7.4), which holds the ticket's values.
@@ -1605,7 +1605,8 @@ Section 10 lists the statuses.
 After the sign-in for a merge, storage decides whether the person may confirm it, and collects what they have to see first ([ADR 0092](../adr/0092-browser-merge.md#confirmation)).
 The ticket shows only that the forge asked for a merge.
 It leaves out the refs, the commits and the person, and covers them with the request digest.
-The route and the page that show the data, and the request that commits the merge, are not specified yet.
+Section 8.11 specifies the page that shows the data.
+The route that serves it and the request that commits the merge are not specified yet.
 
 A pod first checks that the forge client in the ticket may still act on the repository ID.
 It then makes the access check of Section 8.5 with the names and the repository ID of the ticket, and last compares the ticket's deadline with the current time.
@@ -1645,6 +1646,46 @@ The opener, whoever introduced the commits and a reviewer can all merge.
 The answer is only advice.
 The merge has to make every check again on the manifest that it replaces.
 The data doesn't say whether the receipt would fit the manifest ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.3), which only the commit can tell.
+
+### 8.11. The merge page
+
+The merge page puts the data of Section 8.10 in front of the person, with a form that merges the version.
+It is the page of Section 8.7 with other words, so a person who knows one can read the other.
+The route that serves the page and the request that its form sends are not specified yet.
+
+The page shows the same account, repository, IDs, refs, commits and patch as the approval page, and links only to the pull request.
+A merge moves a branch and an approval doesn't, so the title, the heading and the button name the merge.
+The page also says that the merge, if the person confirms it, will be in the name of the account and move the target branch to the source commit.
+The condition matters on a page without a form, where the person signed in may not be the one who asked for the merge.
+
+If the person may not merge, the page gives the reason and the values that storage has registered.
+If the patch can't be shown, it points to git for the patch and to the Forge API for another merge.
+The forge has reserved the pull request for this merge by then, so the page says that another one has to wait until this one has ended.
+A forge may not serve the route for merges ([Spec 14, Forge API](14-forge-api.md), section 6.23), so the page names the Forge API only as a possibility.
+
+- A pod MUST follow the rules of Section 8.7 on escapes, line numbers and headers for this page too.
+- A pod MUST NOT put a form on the page if the data says that the person may not merge.
+- A pod MUST NOT put a form on the page unless the request digest of the values on the page equals the one in the ticket.
+  The data already says whether the person may merge, and this check keeps a mistake there from offering a merge that the forge didn't ask for.
+- A pod MUST NOT send any of the page if it can't render all of it, if a value of the form is missing, or if the IDs, the forge client, the digest, the person or the credential in the data differ from those of the confirmation.
+
+The form sends a POST to `/-/review/merge/confirm` with these hidden fields.
+
+| Field | Value |
+| --- | --- |
+| `form_token` | `form_token` of the confirmation |
+| `operation_id`, `forge_client_id` | The IDs in the ticket |
+| `request_digest` | The digest in the ticket as 96 lowercase hex digits, as in the Storage API |
+| `account_id` | The account ID that the page shows |
+| `marker` | The review marker in the data |
+| `repository_id`, `pull_request_id`, `version_id` | The IDs that the page shows |
+| `source_ref_raw`, `target_ref_raw` | The bytes of the full refs in padded base64 |
+| `source_oid`, `target_oid`, `merge_base` | The commits that the page shows |
+
+- The merge form MUST repeat every field of this table, so that storage can compare what the page showed with the cookie and the registration.
+
+These are all the values of the merge binding except the subject, which the form token and the digest cover.
+The status is 200, also for a page without a form.
 
 ## 9. Admission
 
