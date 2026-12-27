@@ -339,6 +339,9 @@ func (g *golden) checkSeen() {
 		"margit.v1.SignerKeysSigned":      previousRelease == "v0.1.0-rc.1",
 		"margit.v1.SignerKeysRestored":    previousRelease == "v0.1.0-rc.1",
 
+		// No release writes it before the browser review sign-in exists.
+		"margit.v1.ReviewGrant": true,
+
 		// No release writes it before `margit-store review enable` exists.
 		"margit.v1.EnableReview": true,
 

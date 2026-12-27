@@ -257,6 +257,9 @@ type AuditEvent struct {
 	OrganizationCreated *AuditOrganizationCreated `json:"organization_created,omitempty"`
 	RequestId           string                    `json:"request_id"`
 
+	// ReviewGrant A sign-in to confirm one approval or merge, before the confirmation cookie is set. It doesn't prove that the person confirmed anything.
+	ReviewGrant *AuditReviewGrant `json:"review_grant,omitempty"`
+
 	// SessionEndRequested An authenticated logout request before the marker is written.
 	SessionEndRequested *AuditSessionEndRequested `json:"session_end_requested,omitempty"`
 
@@ -303,6 +306,20 @@ type AuditEventList struct {
 type AuditOrganizationCreated struct {
 	Name  string `json:"name"`
 	OrgId string `json:"org_id"`
+}
+
+// AuditReviewGrant A sign-in to confirm one approval or merge, before the confirmation cookie is set. It doesn't prove that the person confirmed anything.
+type AuditReviewGrant struct {
+	// Expires The time from which storage refuses the cookie. RFC 3339 in UTC, or null.
+	Expires *time.Time `json:"expires"`
+
+	// Purpose The ReviewGrantPurpose enum name, or a string holding the decimal number of a value this server doesn't know, such as "3".
+	Purpose string   `json:"purpose"`
+	Scopes  []string `json:"scopes"`
+	Subject string   `json:"subject"`
+
+	// TokenId The token ID in the cookie, which is the ID to revoke.
+	TokenId string `json:"token_id"`
 }
 
 // AuditSessionEndRequested An authenticated logout request before the marker is written.

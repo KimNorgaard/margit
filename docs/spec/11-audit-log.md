@@ -98,6 +98,7 @@ Like `SignedEntry`, it keeps the encoded event as raw bytes and puts the signatu
 | 26 | `signer_keys_initialized` | `SignerKeysInitialized` | Proposed first write of `auth/signer-keys`. |
 | 27 | `signer_keys_signed` | `SignerKeysSigned` | Proposed new signature on `auth/signer-keys`. |
 | 28 | `signer_keys_restored` | `SignerKeysRestored` | Proposed replacement of `auth/signer-keys` by a copy. |
+| 29 | `review_grant` | `ReviewGrant` | `oneof body` case for a sign-in to confirm one approval or merge. |
 
 `id` is inside the signed bytes for the same reason `Entry` carries `repo_id` and `seq`.
 Without it, anyone with bucket write access could copy a validly signed event to a second key and make one action appear twice.
@@ -227,6 +228,32 @@ The actor of the event is whoever asked, who isn't the owner when an administrat
 | 3 | `copy_sha256` | `bytes` | The SHA-256 digest of the copy. |
 | 4 | `removed_fingerprints` | `repeated bytes` | The keys that the operator named as removed since the copy. |
 
+`ReviewGrant` records that storage authorized a sign-in to confirm one approval or one merge in the browser ([ADR 0109](../adr/0109-review-grant-event.md)).
+The person gets a cookie that can confirm only that action, and the event lets an operator find the cookie's ID and revoke it.
+The sign-in and its cookie are not specified yet, and nothing writes this event yet.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `token_id` | `string` | The token ID in the cookie. It is the ID to revoke, and the `actor_token_id` of the WAL entry made with the cookie. |
+| 2 | `subject` | `string` | The verified, issuer-qualified subject in the cookie. |
+| 3 | `scopes` | `repeated string` | Exactly one scope, the cookie's `<org>/<repo>:write`. |
+| 4 | `expires` | `google.protobuf.Timestamp` | The time from which storage refuses the cookie. |
+| 5 | `purpose` | `ReviewGrantPurpose` | What the cookie can confirm. |
+
+`ReviewGrantPurpose` has these values.
+
+| Value | Name | Meaning |
+| --- | --- | --- |
+| 0 | `REVIEW_GRANT_PURPOSE_UNSPECIFIED` | Never written. |
+| 1 | `REVIEW_GRANT_PURPOSE_APPROVAL` | The cookie can confirm an approval. It expires 30 minutes after its issue time, which is the time in `token_id`. |
+| 2 | `REVIEW_GRANT_PURPOSE_MERGE` | The cookie can confirm a merge. It expires at the deadline of the merge ticket, however late the person signs in. |
+
+The header's `actor` is the subject, and `actor_token_id` is empty because the person used no margit token.
+The event doesn't prove that the browser got the cookie, or that the person saw the page or confirmed anything.
+It names no pull request, because events are never deleted and would otherwise keep a record of every review a person opened and abandoned.
+The WAL entry of the approval or merge holds what was confirmed.
+The scope names the repository as it was called at sign-in, so after a rename the event alone doesn't identify it.
+
 New kinds of host action add body cases.
 A reader that decodes an event whose body carries a field number it does not recognize gets no body, and MUST skip the body rather than fail.
 The event's other fields still hold, so the Storage API lists such an event without a body ([Spec 13, Storage API](13-storage-api.md)).
@@ -351,3 +378,4 @@ This specification relies on the BCP 14 requirement keywords and the companion s
 - [ADR 0026, Audit log](../adr/0026-audit-log.md).
 - [ADR 0075, Browser sessions for the web UI](../adr/0075-browser-sessions.md).
 - [ADR 0101, Actor of a merge cancellation](../adr/0101-forge-cancellation-actor.md).
+- [ADR 0109, Audit event for a review sign-in](../adr/0109-review-grant-event.md).

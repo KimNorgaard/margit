@@ -412,8 +412,9 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Needs S13 and B1.
     - Built so far: the messages `LoginState` version 2 and `ReviewConfirmation`, which nothing writes or accepts yet, and the sealing and opening of the confirmation cookie's value in `internal/authn/token`, which no route calls yet.
       `TestOpenLoginApproval` in `internal/authn/token` and `TestBrowserApprovalState` in `internal/authn/oidc` check that today's login refuses version 2.
-    - Open: ADR 0091 names the `ReviewGrant` audit event but not its fields.
-      Audit events are signed and never deleted, so decide the fields before anything writes one.
+    - Built so far: the `ReviewGrant` audit event of [ADR 0109](adr/0109-review-grant-event.md) and its body in the Storage API.
+      `TestReviewGrantAudit` in `internal/transport/storageapi` covers it.
+      Nothing writes the event yet, and B4 and B6 own the ADR's tests of their sign-ins.
     - Done when the tests of ADR 0091 pass, including a forge that holds all its secrets and still can't approve.
       The changed forge database test of ADR 0086 passes too.
 - [x] **B10. Intent value for Forge API writes.** GET `{repo}/write-intent`, and the `Margit-Write-Intent` header on the open, refresh, comment and close routes.

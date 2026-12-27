@@ -4787,6 +4787,9 @@
           "session_grant": {
             "$ref": "#/components/schemas/AuditSessionGrant"
           },
+          "review_grant": {
+            "$ref": "#/components/schemas/AuditReviewGrant"
+          },
           "account_directory_intent": {
             "$ref": "#/components/schemas/AuditAccountDirectoryIntent"
           },
@@ -4873,6 +4876,44 @@
           "scopes",
           "writable",
           "expires"
+        ]
+      },
+      "AuditReviewGrant": {
+        "type": "object",
+        "description": "A sign-in to confirm one approval or merge, before the confirmation cookie is set. It doesn't prove that the person confirmed anything.",
+        "properties": {
+          "token_id": {
+            "type": "string",
+            "description": "The token ID in the cookie, which is the ID to revoke."
+          },
+          "subject": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expires": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The time from which storage refuses the cookie. RFC 3339 in UTC, or null."
+          },
+          "purpose": {
+            "type": "string",
+            "description": "The ReviewGrantPurpose enum name, or a string holding the decimal number of a value this server doesn't know, such as \"3\"."
+          }
+        },
+        "required": [
+          "token_id",
+          "subject",
+          "scopes",
+          "expires",
+          "purpose"
         ]
       },
       "AuditAccountDirectoryIntent": {
