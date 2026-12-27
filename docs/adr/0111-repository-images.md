@@ -1,6 +1,6 @@
 # 0111. Images from the repository in rendered Markdown
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-27
 - Feature: [Rendered Markdown and code highlighting #1003](https://github.com/KimNorgaard/margit/issues/1003) and [Web UI #53](https://github.com/KimNorgaard/margit/issues/53)
 - Supersedes, only for the image route and the tags below:
