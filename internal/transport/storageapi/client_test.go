@@ -3,7 +3,9 @@ package storageapi_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -41,6 +43,7 @@ func clientOf(t *testing.T, e *env, status int, body string) *client.Client {
 			_, _ = io.WriteString(w, body)
 			return
 		}
+		maps.Copy(w.Header(), res.Header)
 		w.WriteHeader(res.StatusCode)
 		_, _ = io.Copy(w, res.Body)
 	}))
@@ -84,6 +87,74 @@ func TestClientRegistrationReplacedAnswer(t *testing.T) {
 			}
 			checkClientRefusal(t, w.name, register(direct, t.Context(), "acme", "app", forgeCredential, other), client.CodeRegistrationMismatch)
 		})
+	}
+}
+
+// The client gets its forge's receipts by their bindings and lists them over two
+// pages, also after a restore. The routes refuse every request with an Authorization
+// header, so it sends none although it has a token.
+func TestClientMergeReceipts(t *testing.T) {
+	m := newMergeEnv(t)
+	e := m.merging(nil)
+	want := make([]storageapiv1.MergeReceipt, 0, 101)
+	for op := range cap(want) {
+		send, outcome := doCancel, outcomeCanceled
+		if op == 0 {
+			send, outcome = doMerge, "committed"
+		}
+		body := m.binding(op)
+		want = append(want, m.settled(send.name, send.send(e, body), body, outcome))
+	}
+	check := func(name string, c *client.Client) {
+		t.Helper()
+		for _, w := range []storageapiv1.MergeReceipt{want[0], want[100]} {
+			got, err := c.GetMergeReceipt(t.Context(), "acme", "app", mergeCredential, w.Binding)
+			if err != nil || fmt.Sprintf("%+v", *got) != fmt.Sprintf("%+v", w) {
+				t.Errorf("%s: got %+v, %v, want %+v", name, got, err, w)
+			}
+		}
+		list := make([]storageapiv1.MergeReceipt, 0, len(want))
+		q := client.ReceiptQuery{RepositoryID: m.repoID}
+		for _, n := range []int{100, 1} {
+			page, err := c.ListMergeReceipts(t.Context(), "acme", "app", mergeCredential, q)
+			if err != nil || len(page.Receipts) != n || (page.Next != "") != (n == 100) {
+				t.Fatalf("%s: page %+v, %v, want %d receipts", name, page, err, n)
+			}
+			list, q.Cursor = append(list, page.Receipts...), page.Next
+		}
+		if fmt.Sprintf("%+v", list) != fmt.Sprintf("%+v", want) {
+			t.Errorf("%s: list %+v, want %+v", name, list, want)
+		}
+	}
+	c := clientOf(t, e, 0, "")
+	m.unchanged("reads", func() {
+		check("before", c)
+		check("restored", clientOf(t, m.restoredPod(), 0, ""))
+
+		other := m.binding(0).with("version_id", unknownID).signed()
+		mismatch := want[0].Binding
+		mismatch.VersionId, mismatch.RequestDigest = unknownID, fmt.Sprint(other["request_digest"])
+		if _, err := c.GetMergeReceipt(t.Context(), "acme", "app", mergeCredential, mismatch); !errors.Is(err, client.ErrReceiptMismatch) {
+			t.Errorf("another binding: err %v, want ErrReceiptMismatch", err)
+		}
+		missing := want[0].Binding
+		missing.OperationId, missing.RequestDigest = unknownID, fmt.Sprint(m.binding(0).with("operation_id", unknownID).signed()["request_digest"])
+		_, err := c.GetMergeReceipt(t.Context(), "acme", "app", mergeCredential, missing)
+		checkClientRefusal(t, "no receipt", err, client.CodeReceiptNotFound)
+	})
+	for name, tt := range map[string]struct {
+		credential, repo, repoID string
+		status                   int
+	}{
+		"wrong secret":     {mergeClient + ":" + secret(3), "app", m.repoID, http.StatusUnauthorized},
+		"another client":   {elsewhereCredential, "app", m.repoID, http.StatusForbidden},
+		"never enabled":    {mergeCredential, "other", m.other, http.StatusConflict},
+		"other repository": {mergeCredential, "app", m.other, http.StatusConflict},
+	} {
+		_, err := c.ListMergeReceipts(t.Context(), "acme", tt.repo, tt.credential, client.ReceiptQuery{RepositoryID: tt.repoID})
+		if e, ok := errors.AsType[*client.Error](err); !ok || e.StatusCode != tt.status || e.Code != "" {
+			t.Errorf("%s: err %v, want status %d", name, err, tt.status)
+		}
 	}
 }
 

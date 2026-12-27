@@ -109,7 +109,7 @@ func (c *Client) GetRegistration(ctx context.Context, org, repo, credential stri
 	if err != nil {
 		return err
 	}
-	path += "?" + url.Values{"repository_id": {want.RepositoryId}, "marker": {want.Marker}}.Encode()
+	path += "?" + url.Values{repositoryIDParam: {want.RepositoryId}, "marker": {want.Marker}}.Encode()
 	resp, err := one.roundTrip(ctx, http.MethodGet, path, "application/json", nil)
 	if err != nil {
 		return noAnswer(ctx, errRegistrationFailed, err)
@@ -306,6 +306,11 @@ func matchRegistration(b []byte, want *storageapiv1.Registration) error {
 // Code only if b is a whole error body from storage and the status is the one
 // that storage sends the code with, because a proxy can replace either.
 func registrationError(status int, h http.Header, b []byte) *Error {
+	return codedError(status, h, b, registrationStatus)
+}
+
+// codedError is registrationError for a route with other codes.
+func codedError(status int, h http.Header, b []byte, codes map[string]int) *Error {
 	e := statusError(status, h)
 	var body storageapiv1.Error
 	if len(b) > errorBodyLimit || json.Unmarshal(b, &body) != nil || body.Message == "" || !ulidForm.MatchString(body.RequestId) {
@@ -315,7 +320,7 @@ func registrationError(status int, h http.Header, b []byte) *Error {
 	if body.Code != nil {
 		// A custom transport can return a status of 0, which is also what the map
 		// gives for an unknown code.
-		if want, ok := registrationStatus[*body.Code]; ok && want == status {
+		if want, ok := codes[*body.Code]; ok && want == status {
 			e.Code = *body.Code
 		}
 	}
