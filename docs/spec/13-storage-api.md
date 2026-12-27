@@ -1,7 +1,7 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2026-12-27
+- Updated: 2026-12-28
 
 ## Abstract
 
@@ -1059,9 +1059,9 @@ The paths follow the rules for ref names in section 7.
 
 A registration names the repository's review marker (section 4.5), so a forge has to learn it before it registers a pull request.
 It also has to know when storage can't register at all, because a pull request can then still be opened without independent review.
-With the query parameter `review=true`, `Comparison` therefore also has `review` for a signed-in caller, an object with the field `marker`.
+With the query parameter `review=true`, `Comparison` therefore also has `review` for a signed-in caller, an object with the fields `marker`, `source_seq` and `target_seq`.
 The parameter has no effect on a patch, which has no field for it.
-The marker isn't secret, and the write-ahead log shows it to the same callers (section 9).
+None of the three is secret, and the write-ahead log shows them to the same callers (section 9).
 
 | Repository in the manifest that `base` and `head` were resolved in | `marker` |
 | --- | --- |
@@ -1085,6 +1085,21 @@ A pull request opened without registration in the meantime could never get indep
 - It MUST also refuse a comparison in which `review` isn't an object, or in which `marker` is missing or is neither null nor `initial-` and a ULID, because it would otherwise take a damaged answer for one that says review is off.
 - A client that asks for `review` MUST NOT take a comparison over its size limit for a sign that a branch moved, because `review` counts toward the limit and can push an unchanged comparison over it.
   margit's client reads at most 16 MiB, `review` included.
+
+Two equal tips don't show that a branch stayed where it was, because it can move away and back.
+`source_seq` is therefore the `seq` of the last update of the ref that `head` names, and `target_seq` that of the ref that `base` names.
+They come from the ref records of the review index ([Spec 4, Data formats](04-formats.md), section 3.5.1).
+For a ref that hasn't moved since review was enabled, the value is the `seq` at which it was enabled.
+An empty `base` or `head` names the default branch.
+
+A value is null when the server doesn't know it, which is the case when `marker` is null, when the revision is an object ID, or when the server can't read the record.
+The last case is no error, because a client that opens a pull request needs only the marker, and storage checks the index again when it registers.
+A server older than the two fields leaves them out.
+
+- A server MUST take `source_seq` and `target_seq` from the review index that the manifest in which it resolved `base` and `head` names, because a value from another manifest can belong to another tip.
+- A server MUST send null for a value that it doesn't know, and MUST NOT refuse the comparison or change `marker` because of it.
+- A client MUST take a value that is null or missing as unknown, and MUST NOT take it for a branch that hasn't moved.
+- A client that asks for `review` MUST refuse a comparison in which `source_seq` or `target_seq` is present and is neither null nor an integer from 1 to 2^64 - 1, because it would otherwise take a damaged answer for one from a server that doesn't know the value.
 
 A marker in the answer doesn't promise that a registration succeeds.
 Storage checks it again in every attempt.

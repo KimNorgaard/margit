@@ -6,13 +6,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 // FuzzCompareForRegistration checks that a comparison gives a marker only if its
-// review has exactly that one, null included, that a refusal holds no text from the
-// response, and that Compare never depends on the review.
+// review has exactly that one, null included, and a seq only if it has that one, that a
+// refusal holds no text from the response, and that Compare never depends on the review.
 func FuzzCompareForRegistration(f *testing.F) {
 	const id = "01ARYZ6S41TSV4RRFFQ69G5FAV"
 	for _, member := range []string{
@@ -31,6 +32,10 @@ func FuzzCompareForRegistration(f *testing.F) {
 		`,"review":{"marker":null},"review":{"marker":null}`,
 		`,"review":{"marker":null,"other":[{}]}`,
 		`,"review":{"marker":nul`,
+		`,"review":{"marker":"initial-` + id + `","source_seq":7,"target_seq":3}`,
+		`,"review":{"marker":"initial-` + id + `","source_seq":null}`,
+		`,"review":{"marker":null,"source_seq":0}`,
+		`,"review":{"marker":null,"target_seq":"3"}`,
 	} {
 		f.Add(member)
 	}
@@ -70,6 +75,17 @@ func FuzzCompareForRegistration(f *testing.F) {
 		raw, ok := sent.Review["marker"]
 		if !ok || got.Review == nil {
 			t.Fatalf("%q without a marker gave %+v", body, got.Review)
+		}
+		for name, seq := range map[string]*uint64{"source_seq": got.Review.SourceSeq, "target_seq": got.Review.TargetSeq} {
+			want, ok := sent.Review[name]
+			switch {
+			case !ok || string(want) == "null":
+				if seq != nil {
+					t.Fatalf("%q without a %s gave %d", body, name, *seq)
+				}
+			case seq == nil || *seq == 0 || strconv.FormatUint(*seq, 10) != string(want):
+				t.Fatalf("%q gave another %s", body, name)
+			}
 		}
 		var marker *string
 		if err := json.Unmarshal(raw, &marker); err != nil {

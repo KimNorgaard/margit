@@ -1206,8 +1206,11 @@ The session routes accept only the forge's client secret, which gives no access 
 Browse and compare need git objects, so they run git against the local cache as a fetch does.
 Compare returns the two commits it resolved from one manifest, so a client can pin a later request to them ([Spec 13](spec/13-storage-api.md#86-compare)).
 With `review=true` it also returns the review marker in that manifest to a signed-in caller, or null where review is off or has ended after a restore.
+It adds the `seq` of the last update of each compared ref, from the review index of that manifest, because equal tips don't show that a branch never moved ([ADR 0112](adr/0112-automatic-pull-request-versions.md)).
+Either `seq` is null when it is unknown, also when the index can't be read, which is logged and doesn't refuse the comparison.
 A pod with a missing or wrong `initial-` marker still returns the manifest's, so that a mistake in its marker file doesn't look like the end of review.
 Only a client that registers a pull request asks for it, and it refuses an answer without a well-formed one.
+It also refuses a malformed `seq`, but takes a missing one as unknown, because an older server sends none.
 The marker counts toward the client's 16 MiB limit, so a comparison near the limit can be refused for registration and still fit without it.
 Every patch comes with the commits it starts and ends at in the headers `Margit-Merge-Base` and `Margit-Head-Oid`, because the patch doesn't name them.
 A client can also get the patch of one changed file, at most 1 MiB, between two commit IDs.

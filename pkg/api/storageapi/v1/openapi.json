@@ -4416,7 +4416,7 @@
       },
       "ComparisonReview": {
         "type": "object",
-        "description": "Whether pull requests can be registered in the repository, in the same manifest as the commits. Absent unless the request has review=true and a signed-in caller, and from an older server.",
+        "description": "Whether pull requests can be registered in the repository and when the compared refs last moved, in the same manifest as the commits. Absent unless the request has review=true and a signed-in caller, and from an older server.",
         "properties": {
           "marker": {
             "type": [
@@ -4424,10 +4424,30 @@
               "null"
             ],
             "description": "The review marker in the manifest, which a registration names. Null where review is off or has ended after a restore."
+          },
+          "source_seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 1,
+            "description": "The seq of the last update of the ref that head names, in the same manifest as head_oid. Null where it is unknown: marker is null, head is an object ID, or the server can't read it. Absent from an older server."
+          },
+          "target_seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 1,
+            "description": "As source_seq, for base and base_oid."
           }
         },
         "required": [
-          "marker"
+          "marker",
+          "source_seq",
+          "target_seq"
         ]
       },
       "RegisterPullRequestRequest": {
