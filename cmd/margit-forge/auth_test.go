@@ -135,6 +135,34 @@ func TestOrigin(t *testing.T) {
 	}
 }
 
+// The identity provider compares the redirect URL as text, so a registered one must
+// not change its spelling.
+func TestRedirectURLSpelling(t *testing.T) {
+	p := newIdP(t)
+	for in, want := range map[string]string{
+		"https://Forge.Example.com:443/": "https://forge.example.com",
+		"https://[0:0:0:0:0:0:0:1]:8443": "https://[0:0:0:0:0:0:0:1]:8443",
+		"https://bücher.example":         "https://bücher.example",
+	} {
+		args := authArgs(t, p.URL)
+		args["public-url"] = in
+		auth, err := readAuth(t, config(args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if auth.Origin != want {
+			t.Errorf("%s: origin %q, want %q", in, auth.Origin, want)
+		}
+		u, err := url.Parse(auth.AuthCodeURL("state", "nonce", "verifier"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := u.Query().Get("redirect_uri"); got != want+"/-/callback" {
+			t.Errorf("%s: redirect URL %q", in, got)
+		}
+	}
+}
+
 func TestReadKey(t *testing.T) {
 	good := keyText(7)
 	for _, content := range []string{good, good + "\n", good + "\r\n"} {

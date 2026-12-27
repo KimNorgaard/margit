@@ -27,18 +27,26 @@ type pullConfig struct {
 	reviewerSecretFile  string
 	forgeCredentialFile string
 	forms               bool
+
+	// storagePublicURL is only the target of links. Requests go to -storage-url, which
+	// can be the same origin. check replaces it with the origin as a browser writes it.
+	storagePublicURL string
 }
 
 func addPullFlags(flags *flag.FlagSet, c *pullConfig) {
 	flags.StringVar(&c.reviewerSecretFile, "reviewer-secret-file", "", "`file` with the store's reviewer secret, which turns on the pull request API and needs -database-dsn-file")
 	flags.StringVar(&c.forgeCredentialFile, "forge-credential-file", "", "`file` with <client ID>:<secret> of this forge from the store's -forge-clients-file, which registers pull requests in storage, also from the forms of -browser-pull-requests, and needs -reviewer-secret-file")
 	flags.BoolVar(&c.forms, "browser-pull-requests", false, "let signed-in users comment on and close pull requests, list themselves as reviewers, and find, assign and remove reviewers in the web UI, and with -forge-credential-file also open and refresh pull requests; needs sign-in, -reviewer-secret-file and storage pods with the session routes for each of these")
+	flags.StringVar(&c.storagePublicURL, "storage-public-url", "", "the store's -public-url, a `URL` https://host[:port] with another host than -public-url, which links registered pull requests to the store's approval page; needs -reviewer-secret-file and a store that serves the page")
 }
 
 // check returns what is wrong with the flags, or "".
-func (c pullConfig) check(flags *flag.FlagSet, dsnFile string) string {
-	credentialSet := false
-	flags.Visit(func(f *flag.Flag) { credentialSet = credentialSet || f.Name == "forge-credential-file" })
+func (c *pullConfig) check(flags *flag.FlagSet, dsnFile, publicURL string) string {
+	credentialSet, linksSet := false, false
+	flags.Visit(func(f *flag.Flag) {
+		credentialSet = credentialSet || f.Name == "forge-credential-file"
+		linksSet = linksSet || f.Name == "storage-public-url"
+	})
 	switch {
 	case c.forms && c.reviewerSecretFile == "":
 		return "-browser-pull-requests needs sign-in and -reviewer-secret-file"
@@ -49,6 +57,24 @@ func (c pullConfig) check(flags *flag.FlagSet, dsnFile string) string {
 		return "-forge-credential-file needs -reviewer-secret-file"
 	case c.reviewerSecretFile != "" && dsnFile == "":
 		return "-reviewer-secret-file needs -database-dsn-file"
+	case linksSet && c.reviewerSecretFile == "":
+		return "-storage-public-url needs -reviewer-secret-file"
+	case linksSet:
+		store, err := parseOrigin(c.storagePublicURL)
+		if err != nil {
+			return "-storage-public-url " + err.Error()
+		}
+
+		// Without the links, sign-in accepts more spellings of -public-url. This only
+		// compares the hosts, and sign-in keeps the URL as the operator wrote it.
+		self, err := parseOrigin(publicURL)
+		if err != nil {
+			return "with -storage-public-url, -public-url " + err.Error()
+		}
+		if store.sameHost(self) {
+			return "-storage-public-url and -public-url must have different hosts"
+		}
+		c.storagePublicURL = store.String()
 	}
 	return ""
 }
@@ -119,8 +145,10 @@ func readReviewerSecret(file string, s authSecrets) ([32]byte, error) {
 }
 
 // showPulls turns on the web UI's pull request pages, which read from db. They
-// get no account ID and no subject.
-func showPulls(auth *webui.Auth, db *sql.DB) {
+// get no account ID and no subject. They link to storage's approval page at
+// storagePublicURL, unless that is "".
+func showPulls(auth *webui.Auth, db *sql.DB, storagePublicURL string) {
+	auth.StorageOrigin = storagePublicURL
 	auth.ListPulls = func(ctx context.Context, c *client.Client, org, repo, cursor string) ([]webui.PullRequest, string, error) {
 		prs, next, err := pulls.ReadList(ctx, db, c, pulls.PageRequest{Org: org, Repo: repo, Cursor: cursor})
 		if err != nil {
@@ -139,9 +167,11 @@ func showPulls(auth *webui.Auth, db *sql.DB) {
 		}
 		v := got.PullRequest.Version
 		pr := &webui.PullDetails{
-			PullRequest: pullRequest(got.PullRequest),
-			VersionID:   v.ID,
-			SourceOID:   v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID,
+			PullRequest:  pullRequest(got.PullRequest),
+			RepositoryID: got.PullRequest.RepositoryID,
+			VersionID:    v.ID,
+			Registered:   got.PullRequest.Registered,
+			SourceOID:    v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID,
 			Outdated:            got.Outdated,
 			Description:         got.PullRequest.Description,
 			DescriptionRevision: got.PullRequest.DescriptionRevision,

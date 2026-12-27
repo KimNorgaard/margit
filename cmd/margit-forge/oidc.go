@@ -146,7 +146,7 @@ func newVerifier(ctx context.Context, c authConfig, hc *http.Client, now func() 
 
 func checkHTTPS(name, s string) error {
 	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
+	if err != nil || u.Scheme != httpsScheme || u.Host == "" {
 		return fmt.Errorf("oidc: %s %q isn't an https URL", name, s)
 	}
 	return nil

@@ -1045,6 +1045,40 @@ Every other answer is a page with the statuses of section 6.20, with these diffe
 - 422 without a form also means that neither branch has moved from the commits of the version.
   That page names the same route and links to the pull request.
 
+### 6.22. The approval link
+
+A person approves a version in the browser on a page of storage, after signing in there ([ADR 0091](../adr/0091-browser-approval.md)).
+A compromised forge could otherwise approve in the name of its visitors.
+The forge only links to that page, stores nothing about it and doesn't learn what the person did there.
+It has the link only if the operator configures storage's public origin.
+
+The link is on the page of the pull request, and it is a GET of `/-/review/approve` on that origin.
+The query names the version that the page shows.
+
+| Parameter | Value |
+| --- | --- |
+| `org`, `repo` | The names in the path of the page |
+| `repository_id` | The repository ID of the pull request |
+| `pull_request_id` | The ID of the pull request |
+| `version_id` | The ID of the current version |
+
+Everyone who can read the page gets the link, the opener included.
+The sign-in at storage can select another account than the forge session has, so the forge can't tell who will approve.
+Storage makes every decision itself, and can refuse a version that the forge links to.
+
+- A forge MUST NOT show the link unless the pull request is open and its current version is registered in storage and not `outdated`, because storage refuses a version that isn't registered or whose branches have moved, and a closed pull request needs no approval.
+  The missing link prevents nothing.
+  Closing changes only the forge's record, so storage can still accept an approval from a person who opened the link before the pull request was closed, or who has its URL.
+  The link also doesn't show that storage will accept the version.
+  `outdated` compares the current tips with the recorded commits, and storage refuses a version if either branch has moved since the registration, even if it has moved back.
+- A forge MUST take the origin of the link only from its configuration, and MUST refuse to start if that isn't an HTTPS origin or has the same host as its own, because cookies ignore ports and the cookies of the two servers would then share a host.
+- A forge that is configured to show the link MUST compare the two hosts as browsers write them, and MUST refuse to start if either is a host that browsers refuse, a name with characters outside ASCII or an IPv4 address in another form than four decimal numbers without leading zeros, because two spellings of one host would otherwise pass as two hosts.
+  Browsers read `3221225985` and `0300.0.2.1` as `192.0.2.1`, and one IPv6 address has many spellings.
+  A final dot in a name makes no other host.
+  The comparison changes neither the forge's own origin nor the redirect URI of its sign-in.
+- A forge MUST NOT choose the target of its own requests from the origin of the link, because they go to the configured storage origin and only the visitor's browser has a reason to open the page.
+  The operator can configure the same origin for both, and ordinary requests then reach it.
+
 ## 7. Failures
 
 | Status | Meaning |
@@ -1083,7 +1117,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
 - Comments on a line, changing or removing a comment, and naming its author are not specified yet.
-- Approvals and merging are not specified yet.
+- Merging, and approving through this API, are not specified yet.
 
 ## References
 
@@ -1097,6 +1131,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - [ADR 0084](../adr/0084-reviewer-search-and-assignment.md).
 - [ADR 0086](../adr/0086-approval-attestations.md).
 - [ADR 0090](../adr/0090-browser-review-actions.md).
+- [ADR 0091](../adr/0091-browser-approval.md).
 - [ADR 0095](../adr/0095-browser-reviewer-assignment.md).
 - [ADR 0097](../adr/0097-reviewer-consent-after-restore.md).
 - [ADR 0099](../adr/0099-forge-writes-after-restore.md).

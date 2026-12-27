@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"errors"
+	"flag"
 	"fmt"
+	"html"
 	"io"
 	"maps"
 	"net/http"
@@ -56,6 +58,122 @@ func TestReviewerSecretFlag(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStoragePublicURLFlag(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+
+	// Nothing listens at the issuer, so a valid flag fails only at discovery.
+	args := authArgs(t, "https://127.0.0.1:1")
+	args["storage-url"] = "https://storage.internal"
+	args["database-dsn-file"] = writeFile(t, "postgres://forge@127.0.0.1:1/forge?sslmode=disable")
+	secret := "-reviewer-secret-file=" + writeFile(t, keyText(4))
+	const form, host, hosts = "-storage-public-url must be https://", "-storage-public-url needs a host name", "must have different hosts"
+	for _, tt := range []struct {
+		value string
+		api   bool
+		want  string // of the usage error, or "" for none
+	}{
+		{"https://git.example.com", true, ""},
+		{"https://git.example.com:8443/", true, ""},
+		{"https://storage.internal", true, ""},
+		{"https://git.example.com", false, "-storage-public-url needs -reviewer-secret-file"},
+		{"", true, form},
+		{"http://git.example.com", true, form},
+		{"git.example.com", true, form},
+		{"https://user@git.example.com", true, form},
+		{"https://git.example.com/margit", true, form},
+		{"https://git.example.com?a=b", true, form},
+		{"https://git.example.com#", true, form},
+		{"https://git.example.com:0", true, form},
+		{"https://3221225985", true, host},
+		{"https://192.0.2.001", true, host},
+		{"https://bücher.example", true, host},
+		{"https://forge.example.com", true, hosts},
+		{"https://FORGE.example.com.:8443", true, hosts},
+	} {
+		list := append([]string{"serve", "-storage-public-url=" + tt.value}, flags(args)...)
+		if tt.api {
+			list = append(list, secret)
+		}
+		var out strings.Builder
+		err := run(t.Context(), list, io.Discard, &out)
+		if err == nil || errors.Is(err, errUsage) != (tt.want != "") || !strings.Contains(out.String(), tt.want) {
+			t.Errorf("%q, API %v: got %v and %q, want usage error %q", tt.value, tt.api, err, out.String(), tt.want)
+		}
+	}
+}
+
+// Only the links need a -public-url whose host can be compared.
+func TestStoragePublicURLNeedsComparableHost(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+	args := authArgs(t, "https://127.0.0.1:1")
+	args["storage-url"] = "https://storage.internal"
+	args["database-dsn-file"] = writeFile(t, "postgres://forge@127.0.0.1:1/forge?sslmode=disable")
+	args["reviewer-secret-file"] = writeFile(t, keyText(4))
+	for _, v := range []string{"https://bücher.example", "https://3221225985", "https://0300.0.2.1"} {
+		args["public-url"] = v
+		for _, links := range []bool{false, true} {
+			list := append([]string{"serve"}, flags(args)...)
+			if links {
+				list = append(list, "-storage-public-url=https://git.example.com")
+			}
+
+			// Nothing listens at the issuer, so valid flags fail only at discovery.
+			var out strings.Builder
+			err := run(t.Context(), list, io.Discard, &out)
+			if err == nil || errors.Is(err, errUsage) != links ||
+				strings.Contains(out.String(), "with -storage-public-url, -public-url needs a host name") != links {
+				t.Errorf("%s, links %v: got %v and %q", v, links, err, out.String())
+			}
+		}
+	}
+}
+
+func TestStoragePublicURL(t *testing.T) {
+	const sameHost = "-storage-public-url and -public-url must have different hosts"
+	for _, tt := range []struct {
+		storage, forge string
+		link           string // the origin of the links, or "" if the hosts are the same
+	}{
+		{"https://Git.Example.com:443/", "https://forge.example.com", "https://git.example.com"},
+		{"https://git.example.com:08443", "https://example.com", "https://git.example.com:8443"},
+		{"https://192.0.2.1", "https://192.0.2.10", "https://192.0.2.1"},
+		{"https://[2001:DB8:0::1]:443", "https://[2001:db8::2]", "https://[2001:db8::1]"},
+
+		{"https://forge.example.com:8443", "https://forge.example.com", ""},
+		{"https://FORGE.example.com.", "https://forge.example.com", ""},
+		{"https://192.0.2.1.:8443", "https://192.0.2.1", ""},
+		{"https://[0:0:0:0:0:0:0:1]:8443", "https://[::1]", ""},
+		{"https://[::ffff:192.0.2.1]", "https://[::ffff:c000:201]:8443", ""},
+	} {
+		fs := flag.NewFlagSet("", flag.ContinueOnError)
+		var c pullConfig
+		addPullFlags(fs, &c)
+		if err := fs.Parse([]string{"-reviewer-secret-file=x", "-storage-public-url=" + tt.storage}); err != nil {
+			t.Fatal(err)
+		}
+		want := ""
+		if tt.link == "" {
+			want = sameHost
+		}
+		msg := c.check(fs, "dsn", tt.forge)
+		if msg != want {
+			t.Errorf("%s and %s: %q, want %q", tt.storage, tt.forge, msg, want)
+		}
+		if msg == "" && c.storagePublicURL != tt.link {
+			t.Errorf("%s: links to %q, want %q", tt.storage, c.storagePublicURL, tt.link)
+		}
+	}
+}
+
+// approvalLink returns the target of the page's link to storage's approval page, or "".
+func approvalLink(body string) string {
+	before, _, ok := strings.Cut(body, `">Approve</a>`)
+	if !ok {
+		return ""
+	}
+	return html.UnescapeString(before[strings.LastIndex(before, `"`)+1:])
 }
 
 // Nothing listens on the DSN's port. The forge starts, the API answers 503 and
@@ -238,7 +356,7 @@ func TestServePullPages(t *testing.T) {
 	}))
 	defer storage.Close()
 	args := append(flags(authArgs(t, p.URL)), "-storage-url="+storage.URL, "-database-dsn-file="+file,
-		"-reviewer-secret-file="+writeFile(t, keyText(4)))
+		"-reviewer-secret-file="+writeFile(t, keyText(4)), "-storage-public-url=https://git.example.com")
 	base, stop := startForge(t, args)
 	session := wantSignIn(t, p, base, "login-1", "kn@netic.dk")
 	changes := "/acme/app/pulls/" + pr.ID + "/versions/" + pr.Version.ID + "/changes"
@@ -260,6 +378,9 @@ func TestServePullPages(t *testing.T) {
 			if strings.Contains(body, s) {
 				t.Errorf("%s shows %q:\n%s", path, s, body)
 			}
+		}
+		if link := approvalLink(body); link != "" {
+			t.Errorf("%s links an unregistered version to %s", path, link)
 		}
 	}
 	if status, _ := getPage(t, base, "/acme/app/pulls/"+testAccount, session); status != http.StatusNotFound {

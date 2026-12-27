@@ -1823,6 +1823,11 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - With the [pull request API](#forge-pull-requests) on, a signed-in visitor can list a repository's pull requests and open one.
   A page shows the title, the state, the description, both branches, the recorded commits, whether the version is outdated, and the comments on the current version.
   The pages show nobody's name, and change nothing unless the pull request forms are on.
+- With `-storage-public-url` set, the page of an open pull request links its current version to storage's approval page, if that version is registered and not outdated ([ADR 0091](adr/0091-browser-approval.md), [Spec 14](spec/14-forge-api.md#622-the-approval-link)).
+  The flag sets only the target of the link.
+  `parseOrigin` in `cmd/margit-forge/origin.go` reads it and `-public-url` as a browser does, and the forge refuses to start if they have the same host.
+  Storage applies the same rules to `-review-forge-url` with its own code in `internal/origin`, because the two share no internal package ([ADR 0001](adr/0001-project-layout.md)).
+  The forge's own requests still go to `-storage-url`, and it gains no right to approve.
 - With `-browser-pull-requests` on, the page of a pull request has a comment form, and each comment has a form to reply to it ([ADR 0090](adr/0090-browser-review-actions.md), [Spec 14](spec/14-forge-api.md#69-the-comment-form)).
   An open pull request also has a [close form](spec/14-forge-api.md#610-the-close-form).
   Its opener gets a [form for the description](spec/14-forge-api.md#619-the-description-form), which is the only place where a page holds raw bidirectional control characters.

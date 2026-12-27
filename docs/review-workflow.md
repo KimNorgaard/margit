@@ -16,6 +16,9 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   Two more routes approve a version and withdraw an approval, with the person's access token only.
   A route for merges takes the person's token and the forge's client credential, and one that cancels a merge takes the client credential alone.
   They all work only in a repository with review enabled, so none can use them yet.
+- Storage can serve a page on which a person approves a version in the browser, and the forge can link to it.
+  Each has its own flag, `-review-forge-url` and `-storage-public-url`, and both are off by default.
+  They need review enabled too, so nobody can approve this way yet.
 - The code that maintains the review index and the GC of its nodes are merged, and production code reads and writes manifests with review state.
   Nothing can enable review before S9, so no repository can use the index.
   `serve` turns on that GC for repositories in its marker file, but until S9 is done it can delete only the nodes of an abandoned enable.
@@ -500,10 +503,13 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestReviewForgeURLFlag`, `TestReviewOwnOrigin`, `TestWithReview`, `TestApprovalError`, `TestReviewSignIn`, `TestReviewSignInRefused`, `TestReviewSignInDeadline`, `TestReviewOff` and `TestReviewAccountsClosed` in `cmd/margit-store` cover the flag and the wiring, and the tests in `internal/origin` the form of the URLs.
       `TestReviewApproval` there takes one approval through storage's handlers on several pods, from the link to the entry in the log, with an outcome that the first pod doesn't learn and a revocation of the ID in the `ReviewGrant`.
       `TestReviewFirstSignIn` there covers the audit events of a first sign-in in `automatic` mode, also after a lost race and with an email address as `sub`.
-    - Left: a test with a forge that holds all its secrets and a visitor's session, and the forge's links behind `-storage-public-url`.
+    - Left: a test with a forge that holds all its secrets and a visitor's session.
     - Built so far: the `ReviewGrant` audit event of [ADR 0109](adr/0109-review-grant-event.md) and its body in the Storage API.
       `TestReviewGrantAudit` in `internal/transport/storageapi` covers it.
       The callback writes it for an approval, and B4 and B6 own the ADR's tests of their sign-ins.
+    - Built so far on the forge: `margit-forge serve -storage-public-url` links the current version of an open pull request to `/-/review/approve`, if that version is registered and not outdated.
+      `TestApprovalLink` in `internal/transport/webui`, and `TestParseOrigin`, `TestParseOriginRefused`, `FuzzParseOrigin`, `TestOriginSameHost`, `TestStoragePublicURLFlag`, `TestStoragePublicURLNeedsComparableHost`, `TestStoragePublicURL`, `TestServePullPages` and `TestServeRegistrationForms` in `cmd/margit-forge` cover the link, the flag and that it doesn't change where the forge sends requests.
+    - Left: a test of the whole flow, from the forge's link through storage's handlers to the approval.
     - Done when the tests of ADR 0091 pass, including a forge that holds all its secrets and still can't approve.
       The changed forge database test of ADR 0086 passes too.
 - [x] **B10. Intent value for Forge API writes.** GET `{repo}/write-intent`, and the `Margit-Write-Intent` header on the open, refresh, comment and close routes.
