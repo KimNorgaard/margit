@@ -216,7 +216,15 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
       `Approve` and `Withdraw` in `internal/wal` commit the entry, its record and its receipt with one CAS, and answer a retry from the receipt (`TestDecide`, `TestDecideReplay`, `TestDecideRefusedBeforeUpload`, `TestDecideLostCAS`, `TestDecideLostReply`, `TestDecideUnknownOutcome`, `TestDecideReceiptEntry` and `TestWithdrawUnlimited`).
       An approval reads each index node once (`TestApproveReadsOnce`) and stops at the manifest cap of [ADR 0106](adr/0106-approval-manifest-cap.md) (the `approval` cases of `TestRegisterManifestSize` and the other tests in its file, `TestApproveManifestSizeLast`, `TestApproveManifestSizeOverlap` and `TestApproveManifestSizeAfterWithdrawal`).
       `TestDecideLinearizable` and `TestDecideCrash` race both and kill a pod at each upload, against the fake store.
-      Nothing calls them yet, and no route takes an approval or a withdrawal.
+      `internal/usecases/decide` checks who may decide, lists the proposed commits and tries again after a lost CAS.
+        - Person and token: `TestDecide`, `TestApproveRefused`, `TestWithdrawRefused`, `TestAccess`, `TestReauthorized` and `TestReplayAuthorized`.
+        - Registered values, tips and stale versions: `TestApproveRefused`, `TestApproveStale` and `TestApproveTooManyCommits`.
+        - Races, replays and lost replies: `TestDecide`, `TestLostCAS`, `TestRetries`, `TestRetryWindow` and `TestUnknownOutcome`.
+        - Git, time limits and failures: `TestSlot`, `TestPrepareDeadline`, `TestReadsNodesOnce` and `TestUnreadableIndex`.
+
+      No route takes an approval or a withdrawal yet.
+    - Left: the routes, their OpenAPI description and Spec 13, and crash tests against a real store.
+      A route has to refuse an approval that leaves out the latest withdrawal, because the code below it reads `0` as a statement that there is none.
     - Done when every row and test of ADR 0086 passes, except reconciliation after a restore (D7), the cases that need a merge (S14) and the changed forge database (B4).
 - [ ] **S14. Merge, cancel, get and list.** One CAS moves the target ref and commits the receipt.
   ADRs [0076], [0086], [0087] and [0093].

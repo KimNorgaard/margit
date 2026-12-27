@@ -606,10 +606,10 @@ The code that registers works as follows.
 
 `reviewindex.CheckEligible` decides from the index whether an account may approve a registered version ([Spec 4](spec/04-formats.md#3513-checking-an-approval), [ADR 0086](adr/0086-approval-attestations.md)).
 It refuses if a record it needs is missing, and fails if a node can't be read or a record is invalid.
-`(*wal.Writer).Approve` calls it, and no route takes an approval yet.
+`(*wal.Writer).ApproveWithReads` calls it.
 
-`(*wal.Writer).Approve` and `(*wal.Writer).Withdraw` commit a decision, its record and its receipt with one CAS ([Spec 5](spec/05-wal.md#35-approvals-and-withdrawals), [ADR 0087](adr/0087-review-storage.md#operations)).
-Nothing calls them yet.
+`(*wal.Writer).ApproveWithReads` and `(*wal.Writer).WithdrawWithReads` commit a decision, its record and its receipt with one CAS ([Spec 5](spec/05-wal.md#35-approvals-and-withdrawals), [ADR 0087](adr/0087-review-storage.md#operations)).
+Only `internal/usecases/decide` calls them.
 
 - Each call makes one attempt on the snapshot it gets.
   It checks the marker and the index, then looks for a receipt.
@@ -623,6 +623,24 @@ Nothing calls them yet.
   This check comes last, after the uploads, so a request with a receipt still gets it at the cap.
   The refusal doesn't show that no other request with the same operation ID committed.
 - A withdrawal has no cap, and a stale version or a missing approval doesn't stop it.
+
+`internal/usecases/decide` approves a version and withdraws an approval for an authenticated person ([Spec 5](spec/05-wal.md#351-who-may-decide)).
+No route calls it yet.
+
+- The caller needs a human account.
+  An approval also needs a token whose ID is a ULID, because that ID holds the issue time that the approval records.
+- An approval and the withdrawal of one's own approval need `Write`, and the withdrawal of another person's approval needs `Admin`.
+- Each attempt asks its caller to authorize the request before it reads the manifest and again before it calls the writer.
+  It stops unless both answers name the same account, subject and token.
+  The writer reads the index for `CheckEligible` after the second answer, so an approval can commit although access was lost during that read.
+- For an approval, an attempt looks for the receipt first and then compares both branch tips with the request.
+  Only then does it list the proposed commits with git, in a slot if the pod limits them.
+  A request with a receipt, a request at other tips and a withdrawal run no git.
+- An attempt has 60 seconds until it calls the writer, whose limits come on top.
+- One `ReviewReads` serves the receipt lookup, the writer and every retry, so a request doesn't read a node again that was kept.
+- After a lost CAS, the next attempt repeats all of this on the newer manifest.
+  A request makes at most 6 attempts, and starts none more than 10 seconds after the first.
+- An unknown outcome ends the request, and the caller sends the same one again.
 
 `POST /-/api/v1/accounts/suspend` and `POST /-/api/v1/accounts/reactivate` let a signed-in host admin change the state of one account ([ADR 0083](adr/0083-account-suspension.md)).
 
