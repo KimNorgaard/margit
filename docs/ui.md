@@ -13,6 +13,9 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 - After sign-in the user lands on the home page.
 - Every page of a repository except an error page has the same tabs: Files, History, Branches, Tags and, with the pull request API on, Pull requests.
   They keep the branch, tag or commit of the page, and open the default branch from a pull request page.
+- Directory and file pages and the first page of a history have a menu of branches and tags that opens the same page at another one.
+  Typing in it filters the names, and Search finds names that aren't in the menu by how they start.
+  Without JavaScript, only the filter is missing.
 - A directory shows the subject and age of the last commit that changed each entry.
   Narrow screens show only the age.
 - The root directory of a repository shows its README below the files, as plain text.
