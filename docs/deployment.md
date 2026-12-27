@@ -2163,6 +2163,12 @@ Comments can't be changed or removed through the API, and responses don't name t
 A diff lists commits and changed files, or is a patch of at most 1 MiB for `Accept: text/plain`.
 The patch of a single changed file has a route of its own with the same limit ([Spec 14](spec/14-forge-api.md#651-one-file)).
 Upgrade every storage pod before the forge, because this route is 422 for every file while a storage pod doesn't know the request.
+Every patch is 503 while a storage pod doesn't send the headers `Margit-Merge-Base` and `Margit-Head-Oid`, and the page of a pull request then has a notice in place of the diff of a whole version.
+A proxy between the forge and storage has to pass both headers on.
+
+Every diff names its branches and commits in five response headers, which can be almost 3 KiB long together ([Spec 14](spec/14-forge-api.md#65-diff)).
+A proxy in front of the forge has to pass on every `Margit-*` response header and accept at least 4 KiB of response headers.
+With a lower limit it can refuse diffs between branches with long names.
 
 | Flag of `margit-forge serve` | Default | Meaning |
 |---|---|---|

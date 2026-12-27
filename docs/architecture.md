@@ -1151,6 +1151,7 @@ With `review=true` it also returns the review marker in that manifest to a signe
 A pod with a missing or wrong `initial-` marker still returns the manifest's, so that a mistake in its marker file doesn't look like the end of review.
 Only a client that registers a pull request asks for it, and it refuses an answer without a well-formed one.
 The marker counts toward the client's 16 MiB limit, so a comparison near the limit can be refused for registration and still fit without it.
+Every patch comes with the commits it starts and ends at in the headers `Margit-Merge-Base` and `Margit-Head-Oid`, because the patch doesn't name them.
 A client can also get the patch of one changed file, at most 1 MiB, between two commit IDs.
 Storage first checks that the path names that one change, so a directory never returns the files under it.
 It checks a rename against the whole change too, because git can pair two files differently when it sees only those two.
@@ -1413,11 +1414,15 @@ To open a pull request, the handler makes these calls to storage with the caller
 - A diff makes the first two calls and then compares the target and source commits that the version records.
   The answer is refused if its tips or merge base differ from the recorded ones, and it says whether storage truncated it.
 - With `Accept: text/plain` a diff is storage's patch from the recorded merge base to the recorded source commit, whole or refused with 422 over 1 MiB.
-  A patch doesn't name its merge base, and two tips can have several, so the handler sends the recorded one as `base`.
+  Two tips can have several merge bases, so the handler sends the recorded one as `base`.
+  Storage names the commits that the patch starts and ends at in `Margit-Merge-Base` and `Margit-Head-Oid`, and the handler answers 503 if they aren't the recorded ones.
+  This needs no second comparison.
 - The patch of one changed file has a route of its own, which passes the file's raw path, and the raw old path of a rename, to storage with the same two commits.
   If storage has no such change, the answer is 422, and the handler never sends the whole patch instead.
+- Every successful diff, a patch included, names the recorded branches, tips and merge base in `Margit-*` headers, in the form that an approval request takes ([ADR 0086](adr/0086-approval-attestations.md#approval)).
+  The branch names come from the database, so the handler asks for the repository again after the comparison and before it sends them.
 - `pulls.ReadChanges` and `pulls.ReadFilePatch` are the same two reads for a caller in the forge's own process.
-  They also ask for the repository again after the comparison, as `pulls.ReadPull` does.
+  They check the commits and ask for the repository again in the same way.
 - A repository ID that changes between the calls before the write ends the request before anything is stored.
 - Opening, refreshing, commenting, closing and editing a description need an intent value in the header `Margit-Write-Intent`, so that a request from before a restore can be refused ([ADR 0099](adr/0099-forge-writes-after-restore.md)).
   The value is HMAC-SHA-384 under the forge's CSRF key, in unpadded base64url, over `margit-write-intent-v1`, the account ID and the repository ID, separated by NUL.

@@ -54,11 +54,11 @@ It takes the caller's access token, asks storage what that token allows, and doe
 - A server MUST send the token only to the configured storage origin, over HTTPS, and MUST NOT follow a redirect from it.
 - A server MUST take the caller from the caller route of storage ([Spec 13, Storage API](13-storage-api.md), section 4.1) and never from the request, because a writer could otherwise open, refresh or close a pull request or comment in somebody else's name.
 - A server MUST resolve the repository in the path to its ID through storage for every request, with the caller's token, so that storage decides whether the caller may read it.
-- A server MUST resolve the repository again after the last database query, list of branches and comparison and before it sends a pull request, a comment, a list of either, a 409 because the pull request to close or refresh isn't open or has another current version, any answer of section 6.18 after the key was looked up, or a 422 because the branches of a pull request can't be compared, and MUST NOT send any of it if storage refuses the caller or returns another repository ID, because the repository can turn private in the meantime.
+- A server MUST resolve the repository again after the last database query, list of branches and comparison and before it sends a pull request, a comment, a list of either, a diff, a 409 because the pull request to close or refresh isn't open or has another current version, any answer of section 6.18 after the key was looked up, or a 422 because the branches or the recorded commits of a pull request can't be compared or their patch can't be sent, and MUST NOT send any of it if storage refuses the caller or returns another repository ID, because the repository can turn private in the meantime.
   This includes the response to a POST and to its retry.
 
-A diff needs no second check of the repository.
-Storage authorizes the comparison that the response consists of, and the recorded commit IDs fix what it compares.
+A diff needs the second check too, although storage authorizes the comparison itself.
+Its headers (section 6.5) hold the two branch names, which come from the forge's database and not from storage.
 
 A POST also needs a person with write access, and so does the GET of section 5.1.
 
@@ -389,14 +389,35 @@ Any other `Accept`, such as a list or a media type with parameters, gets the def
 The patch can hold bytes that aren't UTF-8, and storage can show a large file in it as binary.
 An error is JSON for these requests too.
 
-A patch doesn't name the commits it was made from, so the server can't check them as it does for a `Comparison`.
+A patch doesn't name the commits it was made from.
+If the recorded merge base weren't an ancestor of the source commit, for example because somebody changed the database, storage would start the patch at an older commit.
+If the recorded source commit were the ID of an annotated tag, storage would end the patch at the commit it tags.
+Storage names both commits, so the server can compare them with the record without a second comparison.
 Two branches that were merged into each other can have several merge bases, and storage picks one of them.
 The recorded merge base is an ancestor of the source commit, so it is the only merge base of those two, and storage has nothing to pick.
 
+An approval repeats the branches and commits that the reviewer saw ([Spec 13, Storage API](13-storage-api.md), section 4.6).
+A patch has no place for them and a `Comparison` doesn't name the branches, so every diff has them in its headers.
+
+| Header | Value | Field of the approval |
+| --- | --- | --- |
+| `Margit-Source-Ref-Raw` | The full name of the source branch, in standard base64 with padding | `source_ref_raw` |
+| `Margit-Target-Ref-Raw` | The full name of the target branch, in the same form | `target_ref_raw` |
+| `Margit-Source-Oid` | The recorded source commit | `source_oid` |
+| `Margit-Target-Oid` | The recorded target commit | `target_oid` |
+| `Margit-Merge-Base` | The recorded merge base | `merge_base` |
+
+A branch name need not be UTF-8, and a header can't hold every byte safely, so a name is always in base64, also when it is ASCII.
+A client can copy each value into the approval as it is.
+The headers name what the version records and say nothing about where the branches are now.
+
+- A server MUST send each of these headers exactly once with every successful diff, a patch and the patch of one file (section 6.5.1) included, because a reviewer could otherwise approve another comparison than the one they read.
+- A server MUST NOT send them with an error, because an error shows no comparison.
 - A server MUST look a version up by the repository ID, the pull request ID and the version ID together, and answer 404 unless all three belong together.
 - A server MUST ask storage to compare the recorded commit IDs and never the branches, because a branch can have moved since.
 - A server MUST ask for a patch with the recorded merge base as `base` and the recorded source commit as `head`, because a patch from another merge base would show another change without saying so.
 - A server MUST answer 503 when the comparison has other tips or another merge base than the version records, because it then shows another change than the one under review.
+- A server MUST answer 503 when storage doesn't confirm that a patch starts at the recorded merge base and ends at the recorded source commit ([Spec 13, Storage API](13-storage-api.md), section 8.6), because the headers would otherwise name another comparison than the patch shows.
 - A server MUST pass on `truncated`, which is true when commits or files are missing from the lists, because a reader would otherwise take part of a change for all of it.
 - A server MUST answer 422 when a patch is over its own limit or storage's, and MUST NOT send part of it, because a patch has no field that says it was cut.
   margit's limit in the forge is 1 MiB, below the 10 MiB of storage.
@@ -407,7 +428,7 @@ If storage doesn't have the recorded commits, or can't compare them, the answer 
 
 The patch of a whole version can be too large to send while the patch of each file in it is small.
 A client can therefore read the `Comparison` first and then ask for the patch of one file in it.
-The version lookup, the recorded commits and the limit of 1 MiB are those of the patch in section 6.5.
+The version lookup, the recorded commits, the headers and the limit of 1 MiB are those of the patch in section 6.5.
 
 | Query parameter | Value |
 | --- | --- |

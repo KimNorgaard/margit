@@ -2,6 +2,8 @@ package pulls_test
 
 import (
 	"bytes"
+	"encoding/base64"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +19,33 @@ import (
 // A patch holds the files' bytes, which need not be UTF-8.
 const filePatch = "diff --git a/x b/x\n+caf\xe9\n"
 
+// unconfirmedPatches are the headers of patches that don't confirm the recorded merge base,
+// 3333, and the recorded source, 1111.
+var unconfirmedPatches = map[string]http.Header{
+	"older storage":    {},
+	"other merge base": {"Margit-Merge-Base": {strings.Repeat("4", 40)}, "Margit-Head-Oid": {strings.Repeat("1", 40)}},
+
+	// The recorded source is an annotated tag, which storage resolves.
+	"other head": {"Margit-Merge-Base": {strings.Repeat("3", 40)}, "Margit-Head-Oid": {strings.Repeat("4", 40)}},
+}
+
+// sendUnconfirmed answers with a patch that has only the given headers.
+func sendUnconfirmed(header http.Header) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		maps.Copy(w.Header(), header)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte(filePatch))
+	}
+}
+
+// sendPatch answers as storage does, with the commits that the patch is between.
+func sendPatch(w http.ResponseWriter, patch, mergeBase, head string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Margit-Merge-Base", mergeBase)
+	w.Header().Set("Margit-Head-Oid", head)
+	_, _ = w.Write([]byte(patch))
+}
+
 // patchAnswer answers with a patch, and checks that storage was asked for want
 // between the recorded merge base and source.
 func patchAnswer(t *testing.T, patch string, want url.Values) http.HandlerFunc {
@@ -27,8 +56,7 @@ func patchAnswer(t *testing.T, patch string, want url.Values) http.HandlerFunc {
 		if r.URL.RawQuery != want.Encode() || r.Header.Get("Accept") != "text/plain" {
 			t.Errorf("asked for %s as %q, want %s", r.URL.RawQuery, r.Header.Get("Accept"), want.Encode())
 		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte(patch))
+		sendPatch(w, patch, strings.Repeat("3", 40), strings.Repeat("1", 40))
 	}
 }
 
@@ -79,6 +107,12 @@ func TestHandlerFilePatch(t *testing.T) {
 			a.want(a.request("mgt_bob", diff+"/file?path=a", ""), tt.status)
 		})
 	}
+	for name, header := range unconfirmedPatches {
+		t.Run(name, func(t *testing.T) {
+			a.answers["file"] = sendUnconfirmed(header)
+			a.want(a.request("mgt_bob", diff+"/file?path=a", ""), http.StatusServiceUnavailable)
+		})
+	}
 
 	before := a.calls["file"]
 	for _, path := range []string{
@@ -94,6 +128,119 @@ func TestHandlerFilePatch(t *testing.T) {
 	}
 	if a.calls["compare"] != compared {
 		t.Error("the route fell back to the whole diff")
+	}
+}
+
+// TestHandlerDiffNamesComparison reads each kind of diff of a version that isn't
+// current anymore, and expects the branches and commits that it records.
+func TestHandlerDiffNamesComparison(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newAPI(t, db)
+	source, target, mergeBase := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	long := "refs/heads/" + strings.Repeat("\xff", 988)
+
+	for name, refs := range map[string][2]string{
+		"ASCII":         {"refs/heads/topic", "refs/heads/main"},
+		"UTF-8":         {"refs/heads/caf\u00e9", "refs/heads/\u65e5\u672c"},
+		"not-UTF-8":     {"refs/heads/caf\xe9", "refs/heads/caf\uFFFD"},
+		"looks-encoded": {"refs/heads/a%0D%0Ab", "refs/heads/YQ=="},
+		"longest":       {long + "a", long + "b"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			open := request()
+			open.IdempotencyKey, open.SourceRef, open.TargetRef = name, refs[0], refs[1]
+			pr := mustOpen(t, db, open)
+			refresh := refreshing(pr)
+			refresh.IdempotencyKey = name
+			mustRefresh(t, db, refresh)
+
+			comparison := map[string]any{
+				"base_oid": target, "head_oid": source, "merge_base": mergeBase,
+				"ahead_by": 0, "behind_by": 0, "commits": []any{}, "files": []any{}, "truncated": false,
+			}
+			patch := func(w http.ResponseWriter, _ *http.Request) {
+				sendPatch(w, filePatch, mergeBase, source)
+			}
+			a.answers["file"] = patch
+			a.answers["compare"] = func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Accept") == "text/plain" {
+					patch(w, r)
+					return
+				}
+				reply(w, http.StatusOK, comparison)
+			}
+
+			diff := pullsPath + "/" + pr.ID + "/versions/" + pr.Version.ID + "/diff"
+			for _, tt := range []struct{ path, accept, contentType string }{
+				{diff, "", "application/json"},
+				{diff, "text/plain", "text/plain; charset=utf-8"},
+				{diff + "/file?path=a", "", "text/plain; charset=utf-8"},
+			} {
+				r := a.request("mgt_bob", tt.path, "")
+				r.Header.Set("Accept", tt.accept)
+				w := httptest.NewRecorder()
+				a.handler.ServeHTTP(w, r)
+				header := sentHeader(w)
+				if ct := header.Get("Content-Type"); w.Code != http.StatusOK || ct != tt.contentType {
+					t.Fatalf("%s as %q: status %d and %q, want 200 and %q", tt.path, tt.accept, w.Code, ct, tt.contentType)
+				}
+				for name, want := range map[string]string{
+					"Margit-Source-Ref-Raw": base64.StdEncoding.EncodeToString([]byte(refs[0])),
+					"Margit-Target-Ref-Raw": base64.StdEncoding.EncodeToString([]byte(refs[1])),
+					"Margit-Source-Oid":     source,
+					"Margit-Target-Oid":     target,
+					"Margit-Merge-Base":     mergeBase,
+				} {
+					if got := header.Values(name); !slices.Equal(got, []string{want}) {
+						t.Errorf("%s as %q: %s is %q, want %q", tt.path, tt.accept, name, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestHandlerDiffLosesAccess ends the caller's access while storage makes the diff
+// or refuses to. The headers would tell the caller the branch names, and a 422 that
+// the version exists.
+func TestHandlerDiffLosesAccess(t *testing.T) {
+	db, _ := newDatabase(t)
+	_, _, diff := newAPI(t, db).open(pullsPath, "key-1")
+	comparison := func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, http.StatusOK, map[string]any{
+			"base_oid": strings.Repeat("2", 40), "head_oid": strings.Repeat("1", 40), "merge_base": strings.Repeat("3", 40),
+			"ahead_by": 0, "behind_by": 0, "commits": []any{}, "files": []any{}, "truncated": false,
+		})
+	}
+	patch := func(w http.ResponseWriter, _ *http.Request) {
+		sendPatch(w, filePatch, strings.Repeat("3", 40), strings.Repeat("1", 40))
+	}
+
+	for kind, tt := range map[string]struct {
+		path, accept, step string
+		success            http.HandlerFunc
+	}{
+		"JSON":       {diff, "", "compare", comparison},
+		"patch":      {diff, "text/plain", "compare", patch},
+		"file patch": {diff + "/file?path=a", "", "file", patch},
+	} {
+		for name, lost := range lostAccess {
+			for result, answer := range map[string]http.HandlerFunc{"success": tt.success, "refusal": refuse(http.StatusNotFound, "")} {
+				t.Run(kind+"/"+name+" after "+result, func(t *testing.T) {
+					a := newAPI(t, db)
+					a.answers[tt.step] = func(w http.ResponseWriter, r *http.Request) {
+						answer(w, r)
+						lost.change(a)
+					}
+					r := a.request("mgt_bob", tt.path, "")
+					r.Header.Set("Accept", tt.accept)
+					a.want(r, lost.status)
+					if a.calls[tt.step] != 1 {
+						t.Errorf("%d diffs asked for, want 1", a.calls[tt.step])
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -300,8 +447,14 @@ func TestReadReview(t *testing.T) {
 	answer := func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if r.Header.Get("Accept") == "text/plain" {
+			// The patch of one commit needs no confirmation, so an older storage can serve it.
+			patch := q.Get("base") + " " + q.Get("head")
+			if q.Get("base") == mergeBase {
+				sendPatch(w, patch, mergeBase, q.Get("head"))
+				return
+			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			_, _ = w.Write([]byte(q.Get("base") + " " + q.Get("head")))
+			_, _ = w.Write([]byte(patch))
 			return
 		}
 		if q.Get("base") != target || q.Get("head") != source {
@@ -347,6 +500,24 @@ func TestReadReview(t *testing.T) {
 			tt.change(&r)
 			got, err := pulls.ReadReview(t.Context(), db, c.WithToken("mgt_bob"), r)
 			wantNothingShown(t, got.Changes != nil || got.Patch != nil, err, tt.status)
+		})
+	}
+
+	for name, header := range unconfirmedPatches {
+		t.Run(name, func(t *testing.T) {
+			f, c := newStorage(t)
+			f.answers["compare"] = func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Accept") == "text/plain" {
+					sendUnconfirmed(header)(w, r)
+					return
+				}
+				answer(w, r)
+			}
+			got, err := pulls.ReadReview(t.Context(), db, c.WithToken("mgt_bob"), valid)
+			if err != nil || got.Changes == nil {
+				t.Errorf("got %+v, %v, want the comparison without its patch", got, err)
+			}
+			wantNothingShown(t, got.Patch != nil, got.Err, http.StatusServiceUnavailable)
 		})
 	}
 

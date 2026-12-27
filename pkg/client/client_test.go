@@ -802,6 +802,69 @@ func TestComparePatchErrors(t *testing.T) {
 	}
 }
 
+// TestComparePatchBetween also reads each answer with the methods that check no
+// commits, which must keep working with a server that names none.
+func TestComparePatchBetween(t *testing.T) {
+	a, b, other := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	for name, tt := range map[string]struct {
+		mergeBase, head []string
+		ok              bool
+	}{
+		"confirmed":        {[]string{a}, []string{b}, true},
+		"older server":     {nil, nil, false},
+		"other merge base": {[]string{other}, []string{b}, false},
+		"no merge base":    {nil, []string{b}, false},
+		"two merge bases":  {[]string{a, a}, []string{b}, false},
+		"other head":       {[]string{a}, []string{other}, false},
+		"no head":          {[]string{a}, nil, false},
+		"two heads":        {[]string{a}, []string{b, b}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _, _ := serve(t, http.StatusOK, "abc", http.Header{"Content-Type": {"text/plain"}, "Margit-Merge-Base": tt.mergeBase, "Margit-Head-Oid": tt.head})
+			q := FilePatchQuery{Base: a, Head: b, Path: "f"}
+			whole, wholeErr := c.ComparePatchBetween(t.Context(), "acme", "app", a, b)
+			file, fileErr := c.CompareFilePatchBetween(t.Context(), "acme", "app", q)
+			for method, got := range map[string]struct {
+				patch []byte
+				err   error
+			}{"ComparePatchBetween": {whole, wholeErr}, "CompareFilePatchBetween": {file, fileErr}} {
+				if (got.err == nil) != tt.ok || (string(got.patch) == "abc") != tt.ok || !tt.ok && got.patch != nil {
+					t.Errorf("%s: patch %q, err %v, want success %v", method, got.patch, got.err, tt.ok)
+				}
+			}
+			if patch, err := c.ComparePatch(t.Context(), "acme", "app", a, b); err != nil || string(patch) != "abc" {
+				t.Errorf("ComparePatch: patch %q, err %v", patch, err)
+			}
+			if patch, err := c.CompareFilePatch(t.Context(), "acme", "app", q); err != nil || string(patch) != "abc" {
+				t.Errorf("CompareFilePatch: patch %q, err %v", patch, err)
+			}
+		})
+	}
+}
+
+func TestComparePatchBetweenErrors(t *testing.T) {
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	c, _, n := serve(t, http.StatusNotFound, `{"message":"no"}`, nil)
+	if _, err := c.ComparePatchBetween(t.Context(), "acme", "..", a, b); !errors.Is(err, ErrName) {
+		t.Errorf("ComparePatchBetween: repository ..: err %v, want ErrName", err)
+	}
+	if _, err := c.CompareFilePatchBetween(t.Context(), "acme", "app", FilePatchQuery{Base: a, Head: b, Path: "../a"}); !errors.Is(err, ErrName) {
+		t.Errorf("CompareFilePatchBetween: path ../a: err %v, want ErrName", err)
+	}
+	if n.Load() != 0 {
+		t.Errorf("%d requests with bad names, want none", n.Load())
+	}
+
+	_, whole := c.ComparePatchBetween(t.Context(), "acme", "app", a, b)
+	_, file := c.CompareFilePatchBetween(t.Context(), "acme", "app", FilePatchQuery{Base: a, Head: b, Path: "f"})
+	for _, err := range []error{whole, file} {
+		var e *Error
+		if !errors.As(err, &e) || e.StatusCode != http.StatusNotFound {
+			t.Errorf("err %v, want a 404 *Error", err)
+		}
+	}
+}
+
 func TestCompareFilePatch(t *testing.T) {
 	base, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	const patch = "diff --git a/x b/x\n+\xff\n"

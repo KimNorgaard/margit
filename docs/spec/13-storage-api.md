@@ -1038,6 +1038,17 @@ A patch over 10 MiB is 422.
 A server MAY treat a large file as binary, in the file list and in the patch, so that comparing it doesn't hold both versions in memory.
 The patch can hold bytes that aren't UTF-8, because it holds the files' bytes.
 
+A patch doesn't name the commits it starts and ends at.
+It starts at `base` only if `base` is an ancestor of `head`, and otherwise at an older commit.
+It ends at the commit that `head` resolves to, which for the ID of an annotated tag is the commit it tags.
+The response therefore names the first commit in the header `Margit-Merge-Base` and the last in `Margit-Head-Oid`, each as a 40-character lowercase hex commit ID.
+A server older than the headers leaves them out.
+
+- A server MUST send `Margit-Merge-Base` and `Margit-Head-Oid` exactly once each with every patch, the patch of one file (section 8.6.1) included, and MUST take their values from the comparison that made the patch, because a client can't tell from the patch that it is between other commits than `base` and `head`.
+- A server MUST NOT send either header with an error, because an error shows no patch.
+- A client that shows a patch as that of a pull request version MUST refuse it unless the response has exactly one `Margit-Merge-Base` with the version's merge base and exactly one `Margit-Head-Oid` with its source commit, because a reviewer could otherwise approve another change than the patch shows.
+  Other patches, such as that of one commit from its first parent, need no such check, because nobody approves them.
+
 Compare takes `signatures` (section 8.8), which has no effect on a patch.
 
 #### 8.6.1. The patch of one file
@@ -1068,6 +1079,7 @@ Ref names aren't accepted, because a branch that moves between two files would m
 
 The response is the patch from the merge base of `base` and `head` to `head`, as `text/plain; charset=utf-8`, whatever the `Accept` header lists.
 It has the format of the full patch, can hold bytes that aren't UTF-8, and can show a large file as binary.
+The headers `Margit-Merge-Base` and `Margit-Head-Oid` name the merge base and `head`, as in section 8.6.
 A client SHOULD send `Accept: text/plain`.
 
 A commit that doesn't exist, an ID that names another object, an annotated tag included, and commits with no common ancestor are 404.

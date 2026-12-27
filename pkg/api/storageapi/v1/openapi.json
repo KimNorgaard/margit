@@ -1169,6 +1169,20 @@
         "responses": {
           "200": {
             "description": "The comparison, or the patch when Accept lists text/plain.",
+            "headers": {
+              "Margit-Merge-Base": {
+                "description": "The commit that the patch starts at. Only a patch has it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Margit-Head-Oid": {
+                "description": "The commit that the patch ends at, which head resolved to. Only a patch has it.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1260,6 +1274,20 @@
         "responses": {
           "200": {
             "description": "The patch, at most 1 MiB.",
+            "headers": {
+              "Margit-Merge-Base": {
+                "description": "The commit that the patch starts at.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Margit-Head-Oid": {
+                "description": "The commit that the patch ends at, which is head.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "text/plain": {
                 "schema": {

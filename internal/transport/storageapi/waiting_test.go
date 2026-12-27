@@ -69,3 +69,19 @@ func TestWaitingResponsesBound(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// A patch past the bound is refused after its commits are known.
+func TestWaitingPatchRefused(t *testing.T) {
+	c := newComparison(t)
+	big := c.src.commit(c.src.tree("100644 blob "+c.src.blob(strings.Repeat("0123456789abcdef\n", 512<<10/17))+"\tbig"), c.mb)
+	c.src.push("refs/heads/big", big)
+	defer storageapi.SetMaxWaiting(0)()
+
+	for _, path := range []string{"/-/api/v1/repos/acme/app/compare?base=" + c.b1 + "&head=" + big, filePatchPath + fileQuery(c.b1, big, "big", "")} {
+		r := c.get(t, path, "text/plain")
+		if r.status != http.StatusTooManyRequests {
+			t.Errorf("%s: status %d, want 429", path, r.status)
+		}
+		c.wantPatchCommits(t, r)
+	}
+}

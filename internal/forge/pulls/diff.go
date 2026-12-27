@@ -3,6 +3,7 @@ package pulls
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/url"
@@ -147,7 +148,26 @@ func (h *handler) getFilePatch(r *http.Request, c call) (int, any, error) {
 		return 0, nil, err
 	}
 	patch, err := c.filePatch(ctx, pr.Version, path, oldPath)
-	return http.StatusOK, patch, err
+	return c.answerDiff(ctx, pr, patch, err)
+}
+
+// answerDiff returns the response to a request for a diff of pr.Version, which
+// ended with diffErr, after it has checked the caller's access again.
+//
+// The headers of a success name the branches and commits, which a reviewer
+// repeats in an approval. A branch name need not be UTF-8, so it is in base64, as
+// in the approval request of the Storage API.
+func (c call) answerDiff(ctx context.Context, pr PullRequest, diff any, diffErr error) (int, any, error) {
+	if err := c.recheck(ctx, pr.RepositoryID, diffErr); err != nil {
+		return 0, nil, err
+	}
+	v := pr.Version
+	c.header.Set("Margit-Source-Ref-Raw", base64.StdEncoding.EncodeToString([]byte(v.SourceRef)))
+	c.header.Set("Margit-Target-Ref-Raw", base64.StdEncoding.EncodeToString([]byte(v.TargetRef)))
+	c.header.Set("Margit-Source-Oid", v.SourceOID)
+	c.header.Set("Margit-Target-Oid", v.TargetOID)
+	c.header.Set("Margit-Merge-Base", v.MergeBaseOID)
+	return http.StatusOK, diff, nil
 }
 
 // readFileQuery reads the query of the route for one file's patch. oldPath is ""
@@ -226,17 +246,17 @@ func (c call) changes(ctx context.Context, v Version, compare compareFunc) (*sto
 
 // patch returns the patch of v.
 //
-// A patch doesn't name its merge base, and the two tips can have several. The
-// recorded one is an ancestor of the source, so as base it leaves storage no
-// choice.
+// Two tips can have several merge bases. The recorded one is an ancestor of the
+// source, so as base it leaves storage no choice. If the record is wrong, storage can
+// make the patch from other commits, and the client then refuses it.
 func (c call) patch(ctx context.Context, v Version) ([]byte, error) {
-	patch, err := c.client.ComparePatch(ctx, c.org, c.repo, v.MergeBaseOID, v.SourceOID)
+	patch, err := c.client.ComparePatchBetween(ctx, c.org, c.repo, v.MergeBaseOID, v.SourceOID)
 	return patch, diffError(err)
 }
 
 // filePatch is patch for one changed file. checkPaths has accepted the paths.
 func (c call) filePatch(ctx context.Context, v Version, path, oldPath string) ([]byte, error) {
-	patch, err := c.client.CompareFilePatch(ctx, c.org, c.repo, client.FilePatchQuery{
+	patch, err := c.client.CompareFilePatchBetween(ctx, c.org, c.repo, client.FilePatchQuery{
 		Base: v.MergeBaseOID, Head: v.SourceOID, Path: path, OldPath: oldPath,
 	})
 	if status(err) == http.StatusNotFound {
