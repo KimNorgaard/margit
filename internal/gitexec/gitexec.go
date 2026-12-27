@@ -207,6 +207,41 @@ func (b *Buffer) Bytes() []byte {
 	return b.buf.Bytes()
 }
 
+// Capture runs the git that command returns and keeps at most limit bytes of its
+// stdout. command must start git with the context it gets, because Capture ends
+// that context to stop git once the output passes limit. over is then true and err
+// is nil. With an error, out is the output before it.
+func Capture(ctx context.Context, limit int, command func(context.Context) *exec.Cmd) (out []byte, over bool, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	p := &prefix{max: limit, stop: cancel}
+	cmd := command(ctx)
+	cmd.Stdout = p
+	if err := Run(cmd); err != nil && !p.over {
+		return p.buf, false, err
+	}
+	return p.buf, p.over, nil
+}
+
+// prefix keeps the first max bytes written to it and discards the rest. It calls
+// stop once the rest begins.
+type prefix struct {
+	buf  []byte
+	max  int
+	over bool
+	stop func()
+}
+
+func (p *prefix) Write(b []byte) (int, error) {
+	n := min(len(b), p.max-len(p.buf))
+	p.buf = append(p.buf, b[:n]...)
+	if n < len(b) && !p.over {
+		p.over = true
+		p.stop()
+	}
+	return len(b), nil
+}
+
 // capped keeps the first maxStderr bytes written to it. It doesn't embed the
 // buffer, because io.Copy would then call the buffer's ReadFrom, not Write.
 type capped struct{ buf bytes.Buffer }
