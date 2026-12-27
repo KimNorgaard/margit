@@ -1070,8 +1070,21 @@ A version can have any number of withdrawal records, because a withdrawal needs 
 The reader therefore looks up only the withdrawals of reviewers whose approval could still count.
 
 The index doesn't know whether an account is suspended.
-Its answer therefore has two parts for a check against the account directory, the accounts that opened the pull request or introduced a proposed commit, and the reviewers left with the `credential_issued_at` of their approvals.
-How a merge makes that check, compares the number with the ref policy and commits is not specified yet.
+Its answer therefore has two parts for a check against the account directory (Section 5.9.5), the accounts that opened the pull request or introduced a proposed commit, and the reviewers left with the `credential_issued_at` of their approvals.
+The writer checks both parts in one copy of the directory, and checks them again for every attempt to commit the merge.
+
+- A writer MUST refuse the merge if the directory has no binding for the account that opened the pull request, or for an account with an introducer record for a proposed commit.
+  A suspended one stays excluded and doesn't block the merge.
+- A writer MUST NOT count an approval if the directory has no binding for the reviewer's account or the account is suspended.
+- A writer MUST NOT count an approval whose `credential_issued_at` is before the `not_before` of the reviewer's account.
+  A reactivation sets that time, so it doesn't bring back an approval from before the suspension.
+- A writer MUST NOT commit the merge if it can't decide from the directory.
+  [Spec 9, Authentication and authorization](09-auth.md), section 6.4, says which copy a pod may use, and the same rules apply here.
+
+A copy must be less than 10 seconds old.
+A merge can still count an approval if the reviewer was suspended after the copy was fetched.
+A reviewer who lost write access still counts, because storage can't look up another person's access.
+How a merge compares the number with the ref policy and commits is not specified yet.
 
 ### 3.6. Ref policy
 

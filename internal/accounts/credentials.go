@@ -102,13 +102,19 @@ func accountAccepts(d *margitv1.AccountDirectory, sub string, issued ...time.Tim
 		return "", false
 	}
 	accountID = d.GetBindings()[i].GetAccountId()
+	return accountID, stateAccepts(d, accountID, issued...)
+}
+
+// stateAccepts reports whether accountID, which d must bind, is active with every
+// time in issued at or after its cutoff. d must have passed checkHoldsStates.
+func stateAccepts(d *margitv1.AccountDirectory, accountID string, issued ...time.Time) bool {
 	s := FindState(d.GetStates(), accountID)
 
 	// Without a record or a not_before the cutoff is the Unix epoch, which only an
 	// unset time is before.
 	cutoff := s.GetNotBefore().AsTime()
 	early := slices.ContainsFunc(issued, func(t time.Time) bool { return t.Before(cutoff) })
-	return accountID, !s.GetSuspended() && !early
+	return !s.GetSuspended() && !early
 }
 
 // checkHoldsStates returns ErrSchemaVersion unless d can record a suspension.
