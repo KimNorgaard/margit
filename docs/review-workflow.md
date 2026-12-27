@@ -530,18 +530,22 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Built so far: close, refresh and the publication of a pending refresh require `open` and say that a merge is pending or done.
       A pending merge leaves a registration pending, and only a close, a finished merge or another refresh supersedes it.
       `TestMergeRacesChange`, `TestMergeCanceledBeforeReason`, `TestMergeCanceledSameKey`, `TestStartRefreshMergeCanceled`, `TestMergeStatesRefuse`, `TestDispatchMerging`, `TestDispatchMergingDuringSend`, `TestDispatchMergingDuringFailure`, `TestDispatchMergingDuringLookup` and `TestHandlerMergeStates` in `internal/forge/pulls` cover this.
-      They settle a merge in the database, because no code does that yet.
+      They settle a merge directly in the database, and `TestSettleMergeThenChange` repeats the changes after a receipt.
     - Built so far: `ReserveMerge` in `internal/forge/pulls`, the transaction that reserves a merge.
       `TestReserveMerge`, `TestReserveMergeReplay`, `TestReserveMergeRefused`, `TestReserveMergeKeyScope`, `TestReserveMergeInvalid`, `TestConcurrentReserveMerge`, `TestReserveMergeRetryDuringCancel`, `TestReserveMergeRacesKey`, `TestReserveMergeRacesFirstPublication`, `TestReserveMergeWithoutKey`, `TestReserveMergeLostReply`, `TestMergeDigest` and `TestCheckBinding` cover it, and `TestMergeRacesChange` races it against a close, a refresh and a publication.
       No route calls it.
       Its caller has to check the intent value and get the registration from storage again, and needs a lookup of the key to skip the latter on a retry.
+    - Built so far: `SettleMerge` in `internal/forge/pulls`, the transaction that ends a reserved merge with storage's receipt.
+      `TestSettleMerge`, `TestSettleMergeReplay`, `TestSettleMergeMismatch`, `TestSettleMergeInconsistent`, `TestSettleMergeRaces`, `TestSettleMergeThenChange`, `TestSettleMergeLostReply` and `TestSettleMergeStopped` cover it.
+      Nothing calls it.
+      Recovery still has to find the pending operations, get their receipts, and cancel after the deadline.
     - Built so far: the page after a refused close or refresh in the browser names a pending or finished merge.
       While the merge is pending, the page keeps the form and its key (`TestCloseMerging` and `TestRefreshMerging` in `internal/transport/webui`, `TestFormError`, `TestServeComment` and `TestServeRegistrationForms` in `cmd/margit-forge`).
     - Before a route reserves a merge:
         - The web UI shows `merging` and `merged` as such, because it shows every state except `open` as "Closed".
           The `state` in [Spec 14](spec/14-forge-api.md#63-the-pull-request-body) gets both values.
         - Assigning and removing reviewers say that a merge is pending or done, and not that the pull request is closed.
-        - The role of `serve` gets grants for `merge_operations` and `SELECT` on `merge_operation_id`, with the check query and the upgrade order in [deployment.md](deployment.md#pull-request-api).
+        - The role of `serve` gets grants for `merge_operations`, with `UPDATE` of only `state`, and `SELECT` on `merge_operation_id`, with the check query and the upgrade order in [deployment.md](deployment.md#pull-request-api).
         - The code keeps the rules that the tables don't ([architecture.md](architecture.md#forge-database-migrations)).
     - Gate: no production build serves the merge route of the Forge API without the [intent value and the registration check of ADR 0099](adr/0099-forge-writes-after-restore.md#merge).
     - Done when close, refresh and merge can't both win, and recovery finishes from the row alone after the forge stops at any step.

@@ -32,22 +32,11 @@ func mustReserveMerge(t *testing.T, db *sql.DB, r pulls.MergeRequest) pulls.Merg
 // state of the pull request as it is.
 func wantNotReserved(t *testing.T, db *sql.DB, name string, r pulls.MergeRequest, want error) {
 	t.Helper()
-	const stored = `
-SELECT concat_ws(' / ',
-	(SELECT string_agg(p::text, ', ' ORDER BY p.id) FROM margit_collaboration.pull_requests p),
-	(SELECT string_agg(m::text, ', ' ORDER BY m.operation_id) FROM margit_collaboration.merge_operations m),
-	(SELECT string_agg(k::text, ', ' ORDER BY k.idempotency_key) FROM margit_collaboration.idempotency_keys k))`
-	var before, after string
-	if err := db.QueryRowContext(t.Context(), stored).Scan(&before); err != nil {
-		t.Fatal(err)
-	}
+	before := mergeRows(t, db)
 	if got, err := pulls.ReserveMerge(t.Context(), db, r); !errors.Is(err, want) || !reflect.ValueOf(got).IsZero() {
 		t.Errorf("%s: got %+v, %v, want %v", name, got, err, want)
 	}
-	if err := db.QueryRowContext(t.Context(), stored).Scan(&after); err != nil {
-		t.Fatal(err)
-	}
-	if after != before {
+	if after := mergeRows(t, db); after != before {
 		t.Errorf("%s: the rows changed from %s to %s", name, before, after)
 	}
 }
