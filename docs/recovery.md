@@ -611,6 +611,7 @@ From version 6, `pull_request_comments` also has a column for the comment that a
 From version 7, there are also the `reviewer_listings` and `reviewer_assignments` tables.
 From version 8, `idempotency_keys` can also hold the result and the acting subject of a request to list or withdraw a reviewer.
 From version 9, it can also hold those of a request to assign or remove a reviewer.
+From version 10, `pull_requests` also has the description, its revision and the time of the last edit.
 [ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions, comments, reviewer listings and assignments.
 The forge writes profiles only with [handle assignment](deployment.md#profiles) on, and everything else only with the [pull request API](deployment.md#pull-request-api) on.
 Neither the bucket nor a projection rebuild can recreate them.
@@ -868,6 +869,7 @@ A restored database lacks the pull requests, versions and comments made after th
 Only a new CSRF key makes the forge refuse a delayed request with such a key.
 A pull request that was closed after the dump is open again, and one that was refreshed has its earlier version as the current one.
 A reviewer who was removed after the dump is assigned again, and one who was assigned after it isn't.
+A description that was edited after the dump has its earlier text and revision.
 A restored bucket can lack the commits or the account that these records name.
 margit has no tool that compares them, so keep the API off until you have checked those records against storage.
 
@@ -889,7 +891,7 @@ A failover to a standby that lacks commits counts as a restore of the database.
 Follow them even if the API is off now.
 Otherwise a delayed request from when it was on can take effect once you turn it on again with the same CSRF key.
 
-A request to open, refresh, comment, close, or assign or remove a reviewer from before the restore can still arrive after it, and so can one in which a person lists themselves as a reviewer or withdraws.
+A request to open, refresh, comment, close, edit a description, or assign or remove a reviewer from before the restore can still arrive after it, and so can one in which a person lists themselves as a reviewer or withdraws.
 The forge refuses such a request only if its CSRF key was replaced, because the intent value or the consent value in the request depends on that key.
 The forge can't detect a restore or an old CSRF key, so don't skip a step.
 
@@ -938,6 +940,7 @@ The forge can't detect a restore or an old CSRF key, so don't skip a step.
 A delayed API request then gets 409 with `intent value is stale`, or with `consent value is stale` if it lists or withdraws a reviewer, and a delayed form gets 403.
 Neither changes anything, whether or not the database holds its idempotency key.
 Clients get a new value and follow the retry rules of Spec 14 for the [intent value](spec/14-forge-api.md#51-the-intent-value) or the [consent value](spec/14-forge-api.md#611-listing-oneself-as-a-reviewer).
+They never send an edit of a description again, but read the text and make a new edit.
 The new CSRF key applies to every repository, also after a restore of one manifest.
 
 ### Delete reviewer listings

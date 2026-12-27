@@ -267,8 +267,9 @@ func newPullFormView(r *http.Request, route string, h retryHandle) *pullFormView
 }
 
 // offerForms adds a comment form to the page of pr, a reply form to each of its
-// comments, a link to its reviewers and, while pr is open, a close form, or a
-// note if the visitor can't write. An outage costs only these, but a session that
+// comments, a link to its reviewers, a form for its description if the visitor
+// opened pr and, while pr is open, a close form, or a note if the visitor can't
+// write. An outage costs only these, but a session that
 // storage refuses costs the page, so that error is returned. This check spares a
 // visitor from writing a comment in vain, and every submission repeats it.
 func (h *handler) offerForms(ctx context.Context, r *http.Request, v *view, pr *PullDetails) error {
@@ -310,6 +311,9 @@ func (h *handler) offerForms(ctx context.Context, r *http.Request, v *view, pr *
 		}
 		if !pr.Closed {
 			v.CloseForm = form(routeClose, actionClose)
+		}
+		if pr.OpenedBy != nil && pr.OpenedBy(*caller.AccountId) {
+			v.Pull.EditForm = newDescriptionForm(r, formUse{accountID: *caller.AccountId, repositoryID: repositoryID, pullRequestID: pr.ID}, pr)
 		}
 	}
 	return nil

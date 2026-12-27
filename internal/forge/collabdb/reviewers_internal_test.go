@@ -47,7 +47,7 @@ func TestUpgradeAddsReviewers(t *testing.T) {
 
 	const rows = `
 SELECT concat((SELECT p::text FROM margit_collaboration.profiles p),
-	(SELECT p::text FROM margit_collaboration.pull_requests p),
+	(SELECT (to_jsonb(p) - '{description,description_revision,description_edited_at}'::text[])::text FROM margit_collaboration.pull_requests p),
 	(SELECT v::text FROM margit_collaboration.pull_request_versions v))`
 	before := query[string](t, db, rows)
 	wantErr(t, "Read before", Read(ctx, db, noQuery), ErrOutdated)

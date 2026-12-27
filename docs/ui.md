@@ -18,7 +18,11 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
   Without JavaScript, only the filter is missing.
 - A directory shows the subject and age of the last commit that changed each entry.
   Narrow screens show only the age.
-- The root directory of a repository shows its README below the files, as plain text.
+- The root directory of a repository shows its README below the files.
+- Markdown files, comments and pull request descriptions are formatted, and other text files, diffs and code blocks have colors ([ADR 0103](adr/0103-rendered-repository-text.md)).
+  The page of a Markdown file has a link to its source.
+- Images in Markdown are shown as links, and Mermaid diagrams as code.
+- Text that can't be formatted in time is shown as it is, with a notice.
 - An organization page marks private repositories.
 - A repository the visitor can't read gives the same page as a missing one.
 - The session cookie expires with the session after 8 hours, and the user then browses anonymously.
@@ -57,6 +61,7 @@ Signed-in users can list pull requests, read the changes in the current version 
   The Changes page has the `git diff` command to run in a clone.
 
 With `-browser-pull-requests` on, the page of a pull request has a form to comment on its current version, and one to close it while it is open ([how they work](deployment.md#pull-request-forms)).
+Whoever opened it can edit the description there.
 
 - Each comment shows its ID and has a Reply control that opens a form under it, without JavaScript.
   A reply names the ID of the comment it answers, with a link if that comment is on the same page.

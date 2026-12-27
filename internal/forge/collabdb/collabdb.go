@@ -319,6 +319,17 @@ ALTER TABLE margit_collaboration.idempotency_keys
 				AND num_nonnulls(listing_expires_at, listing_subject) = 0
 		END);
 `},
+
+	// See docs/adr/0105-pull-request-description.md. An existing pull request gets
+	// an empty description at revision 1, as if it had been opened without one.
+	{name: "add pull request description", sql: `
+ALTER TABLE margit_collaboration.pull_requests
+	ADD COLUMN description text NOT NULL DEFAULT '',
+	ADD COLUMN description_revision bigint NOT NULL DEFAULT 1,
+	ADD COLUMN description_edited_at timestamptz,
+	ADD CONSTRAINT pull_requests_description_check
+		CHECK (description_revision >= 1 AND (description_revision = 1) = (description_edited_at IS NULL));
+`},
 }
 
 // Bootstrap creates the current schema in a database that has none, in one

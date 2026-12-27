@@ -411,6 +411,50 @@ func FuzzReadCloseForm(f *testing.F) {
 	})
 }
 
+// FuzzReadDescriptionForm is FuzzReadCloseForm for a form with a revision and a
+// text.
+func FuzzReadDescriptionForm(f *testing.F) {
+	h := newRetryHandle(testUse, "3")
+	form := url.Values{
+		"csrf": {"x"}, "idempotency_key": {h.key}, "context": {h.context},
+		"description_revision": {"3"}, "description": {"Why?\r\nReally."},
+	}
+	good := form.Encode()
+	for _, seed := range []string{
+		good, "", good + "&description=x", good + "&version_id=" + testVersion, good + "%00", good + "%ff", good + "%0d",
+		strings.Replace(good, "revision=3", "revision=0", 1),
+		strings.Replace(good, "revision=3", "revision=03", 1),
+		strings.Replace(good, "revision=3", "revision=12345678901", 1),
+		strings.Replace(good, "Why", "", 1),
+		good + strings.Repeat("%22", maxAPIBody/2),
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, sent string) {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(sent))
+		r.Header.Set("Content-Type", formType)
+		csrf, got, text, err := readDescriptionForm(httptest.NewRecorder(), r)
+		if err != nil {
+			if !errors.Is(err, errForm) && !errors.Is(err, errFormTooLarge) || csrf != "" || got != (retryHandle{}) || text != "" {
+				t.Fatalf("%q: got %q, %q, %q, %v", sent, csrf, got, text, err)
+			}
+			return
+		}
+		q, err := url.ParseQuery(sent)
+		if err != nil || len(sent) > maxFormBody || len(text) > maxAPIBody || !revisionNumber.MatchString(got.versionID) {
+			t.Fatalf("accepted %q: %v", sent, err)
+		}
+		want := url.Values{
+			"csrf": {csrf}, "idempotency_key": {got.key}, "context": {got.context},
+			"description_revision": {got.versionID}, "description": {text},
+		}
+		q.Set("description", strings.ReplaceAll(q.Get("description"), "\r\n", "\n"))
+		if q.Encode() != want.Encode() {
+			t.Fatalf("%q: got %q, %q, %q", sent, csrf, got, text)
+		}
+	})
+}
+
 // FuzzReadListingForm is FuzzReadCloseForm for a form without a version ID.
 func FuzzReadListingForm(f *testing.F) {
 	h := newRetryHandle(testUse, "")

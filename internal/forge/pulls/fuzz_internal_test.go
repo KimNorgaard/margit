@@ -111,13 +111,15 @@ func FuzzCommentCursor(f *testing.F) {
 }
 
 // FuzzReadOpen checks that a request is either refused with a status of the
-// client's own error, or holds exactly the three fields of the body.
+// client's own error, or holds exactly the fields of the body.
 func FuzzReadOpen(f *testing.F) {
 	const good = `{"title":"Add search","source_ref":"refs/heads/topic","target_ref":"refs/heads/main"}`
 	for _, body := range []string{
 		good, " \n" + good + "\n", good + "{}", "", "null", "[]", "{}", `{"title":null}`, good[:len(good)-1],
 		strings.Replace(good, "{", `{"title":"x",`, 1),
 		strings.Replace(good, "{", `{"opener":"x",`, 1),
+		strings.Replace(good, "{", `{"description":"Why",`, 1),
+		strings.Replace(good, "{", `{"description":"\u0000",`, 1),
 		strings.Replace(good, "topic", "main", 1),
 		strings.Replace(good, "topic", `\u0000`, 1),
 		strings.Replace(good, "topic", "caf\xe9", 1),
@@ -149,10 +151,14 @@ func FuzzReadOpen(f *testing.F) {
 		if err := json.Unmarshal(b, &sent); err != nil {
 			t.Fatalf("accepted %q: %v", b, err)
 		}
-		if got := map[string]string{"title": req.Title, "source_ref": req.SourceRef, "target_ref": req.TargetRef}; !maps.Equal(got, sent) {
+		got := map[string]string{"title": req.Title, "source_ref": req.SourceRef, "target_ref": req.TargetRef}
+		if _, ok := sent["description"]; ok || req.Description != "" {
+			got["description"] = req.Description
+		}
+		if !maps.Equal(got, sent) {
 			t.Fatalf("got %q, want %q", got, sent)
 		}
-		want := OpenRequest{IdempotencyKey: key, Title: req.Title, SourceRef: req.SourceRef, TargetRef: req.TargetRef}
+		want := OpenRequest{IdempotencyKey: key, Title: req.Title, Description: req.Description, SourceRef: req.SourceRef, TargetRef: req.TargetRef}
 		if req != want {
 			t.Fatalf("got %+v, want %+v", req, want)
 		}
@@ -259,6 +265,52 @@ func FuzzReadClose(f *testing.F) {
 		}
 		if len(b) > maxBody || !ulid.MatchString(req.Version.VersionID) {
 			t.Fatalf("accepted %+v from %d bytes", req, len(b))
+		}
+	})
+}
+
+// FuzzReadEdit is FuzzReadComment for the two fields of an edit.
+func FuzzReadEdit(f *testing.F) {
+	const good = `{"description":"Why","description_revision":1}`
+	for _, body := range []string{
+		good, good + "{}", "null", "{}", `{"description":""}`, `{"description_revision":1}`,
+		strings.Replace(good, `"Why"`, `""`, 1),
+		strings.Replace(good, `"Why"`, "null", 1),
+		strings.Replace(good, "Why", `\u0000`, 1),
+		strings.Replace(good, ":1}", ":2147483647}", 1),
+		strings.Replace(good, ":1}", ":2147483648}", 1),
+		strings.Replace(good, ":1}", ":0}", 1),
+		strings.Replace(good, ":1}", ":-1}", 1),
+		strings.Replace(good, ":1}", ":1.0}", 1),
+		strings.Replace(good, ":1}", ":1e2}", 1),
+		strings.Replace(good, ":1}", `:"1"}`, 1),
+		strings.Replace(good, ":1}", ":null}", 1),
+	} {
+		f.Add([]byte(body))
+	}
+	statuses := []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		req, err := readEdit(&http.Request{
+			Header: http.Header{"Idempotency-Key": {"key-1"}, "Content-Type": {"application/json"}},
+			Body:   io.NopCloser(bytes.NewReader(b)),
+		})
+		if err != nil {
+			ref, ok := errors.AsType[*refusal](err)
+			if !ok || !slices.Contains(statuses, ref.status) || !utf8.ValidString(ref.message) {
+				t.Fatalf("error %#v", err)
+			}
+			return
+		}
+		var sent struct {
+			Description *string `json:"description"`
+			Revision    *int32  `json:"description_revision"`
+		}
+		if err := json.Unmarshal(b, &sent, json.RejectUnknownMembers(true)); err != nil || sent.Description == nil || sent.Revision == nil {
+			t.Fatalf("accepted %q: %v", b, err)
+		}
+		want := EditRequest{Description: *sent.Description, Revision: int64(*sent.Revision), IdempotencyKey: "key-1"}
+		if req != want || req.Revision < 1 || len(b) > maxBody {
+			t.Fatalf("got %+v from %d bytes, want %+v", req, len(b), want)
 		}
 	})
 }

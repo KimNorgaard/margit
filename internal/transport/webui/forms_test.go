@@ -82,6 +82,7 @@ type formEnv struct {
 	*authEnv
 	comments *commentStore
 	closes   *closeStore
+	edits    *editStore
 	pulls    *pullStore
 	pod      http.Handler
 	b        browser
@@ -95,6 +96,8 @@ func newFormEnv(t *testing.T) *formEnv {
 	e.auth.AddComment = e.comments.add
 	e.closes = &closeStore{current: testVersionID, repository: testRepository}
 	e.auth.ClosePull = e.closes.close
+	e.edits = &editStore{repository: testRepository, pulls: map[string]webui.DescriptionPost{}}
+	e.auth.EditDescription = e.edits.edit
 	e.pods = [2]http.Handler{e.authEnv.pod(e.auth), e.authEnv.pod(e.auth)}
 	e.pulls = newPullStore()
 	e.pulls.details.VersionID = testVersionID

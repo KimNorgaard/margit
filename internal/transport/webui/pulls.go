@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html/template"
 	"net/http"
 	"net/url"
 	"slices"
@@ -54,6 +55,15 @@ type PullDetails struct {
 	// Outdated means that a branch has left the recorded commits.
 	Outdated bool
 
+	// Description can be empty. DescriptionEditedAt is zero before the first edit.
+	Description         string
+	DescriptionRevision int64
+	DescriptionEditedAt time.Time
+
+	// OpenedBy reports whether the account opened the pull request. It is a
+	// function, so that no page can show the opener by mistake.
+	OpenedBy func(accountID string) bool
+
 	Comments []PullComment
 }
 
@@ -79,6 +89,12 @@ type pullDetails struct {
 	pullRow
 	SourceCommit, TargetCommit, MergeBase crumb
 	Outdated                              bool
+
+	// Description is empty if there is none, and Edited before the first edit.
+	// EditForm is nil unless the visitor opened the pull request and can write.
+	Description, Edited string
+	DescriptionHTML     template.HTML
+	EditForm            *descriptionForm
 
 	// Changes is the URL of the list of changed files in the current version, and
 	// empty unless this page can't show the diff.
@@ -111,6 +127,7 @@ type reviewCommit struct {
 
 type commentRow struct {
 	ID, Text, Date string
+	HTML           template.HTML // Text as formatted Markdown, or empty
 
 	// Parent is the comment that this one replies to. Its name is empty if there is
 	// none, and its URL if the parent isn't on this page.
@@ -170,8 +187,13 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 		TargetCommit: commit(pr.TargetOID),
 		MergeBase:    commit(pr.MergeBaseOID),
 		Outdated:     pr.Outdated,
+		Description:  v.plain(pr.Description),
 		Comments:     make([]commentRow, len(pr.Comments)),
 	}
+	if !pr.DescriptionEditedAt.IsZero() {
+		v.Pull.Edited = date(pr.DescriptionEditedAt.Unix(), "")
+	}
+	v.later(Text{Kind: textComment, Text: v.Pull.Description}, func(out template.HTML) { v.Pull.DescriptionHTML = out })
 	for i, c := range pr.Comments {
 		row := commentRow{ID: c.ID, Text: v.plain(c.Body), Date: date(c.CreatedAt.Unix(), ""), Parent: crumb{Name: c.ParentID}}
 
@@ -180,6 +202,7 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 			row.Parent.URL = "#comment-" + c.ParentID
 		}
 		v.Pull.Comments[i] = row
+		v.later(Text{Kind: textComment, Text: row.Text}, func(out template.HTML) { v.Pull.Comments[i].HTML = out })
 	}
 	if h.auth.ReadReview != nil {
 		if err := h.review(ctx, r, v, pr); err != nil {
