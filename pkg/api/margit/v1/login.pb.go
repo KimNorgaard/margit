@@ -439,6 +439,108 @@ func (x *MergeTicket) GetRequestDigest() []byte {
 	return nil
 }
 
+// MergeConfirmation lets one signed-in person merge one version on storage's
+// confirmation page, until the deadline in merge_ticket. It lives in a MACed
+// cookie of its own. No release writes or reads it yet. See
+// docs/adr/0092-browser-merge.md.
+type MergeConfirmation struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 1 in this release. A reader refuses versions it doesn't know.
+	SchemaVersion uint32 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
+	// The ticket from the LoginState, without its own MAC.
+	MergeTicket *MergeTicket `protobuf:"bytes,2,opt,name=merge_ticket,json=mergeTicket,proto3" json:"merge_ticket,omitempty"`
+	// The person who signed in.
+	Subject string `protobuf:"bytes,3,opt,name=subject,proto3" json:"subject,omitempty"`
+	// A ULID. The merge records it as the ID of its credential.
+	TokenId  string                 `protobuf:"bytes,4,opt,name=token_id,json=tokenId,proto3" json:"token_id,omitempty"`
+	IssuedAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"`
+	// The page's form repeats it.
+	FormToken string `protobuf:"bytes,6,opt,name=form_token,json=formToken,proto3" json:"form_token,omitempty"`
+	// The only scope, <org>/<repo>:write.
+	Scope         string `protobuf:"bytes,7,opt,name=scope,proto3" json:"scope,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MergeConfirmation) Reset() {
+	*x = MergeConfirmation{}
+	mi := &file_margit_v1_login_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MergeConfirmation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MergeConfirmation) ProtoMessage() {}
+
+func (x *MergeConfirmation) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_login_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MergeConfirmation.ProtoReflect.Descriptor instead.
+func (*MergeConfirmation) Descriptor() ([]byte, []int) {
+	return file_margit_v1_login_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *MergeConfirmation) GetSchemaVersion() uint32 {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return 0
+}
+
+func (x *MergeConfirmation) GetMergeTicket() *MergeTicket {
+	if x != nil {
+		return x.MergeTicket
+	}
+	return nil
+}
+
+func (x *MergeConfirmation) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *MergeConfirmation) GetTokenId() string {
+	if x != nil {
+		return x.TokenId
+	}
+	return ""
+}
+
+func (x *MergeConfirmation) GetIssuedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.IssuedAt
+	}
+	return nil
+}
+
+func (x *MergeConfirmation) GetFormToken() string {
+	if x != nil {
+		return x.FormToken
+	}
+	return ""
+}
+
+func (x *MergeConfirmation) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
 var File_margit_v1_login_proto protoreflect.FileDescriptor
 
 const file_margit_v1_login_proto_rawDesc = "" +
@@ -489,7 +591,16 @@ const file_margit_v1_login_proto_rawDesc = "" +
 	"\x0fforge_client_id\x18\b \x01(\tR\rforgeClientId\x126\n" +
 	"\bdeadline\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\x12%\n" +
 	"\x0erequest_digest\x18\n" +
-	" \x01(\fR\rrequestDigestB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	" \x01(\fR\rrequestDigest\"\x98\x02\n" +
+	"\x11MergeConfirmation\x12%\n" +
+	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x129\n" +
+	"\fmerge_ticket\x18\x02 \x01(\v2\x16.margit.v1.MergeTicketR\vmergeTicket\x12\x18\n" +
+	"\asubject\x18\x03 \x01(\tR\asubject\x12\x19\n" +
+	"\btoken_id\x18\x04 \x01(\tR\atokenId\x127\n" +
+	"\tissued_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\bissuedAt\x12\x1d\n" +
+	"\n" +
+	"form_token\x18\x06 \x01(\tR\tformToken\x12\x14\n" +
+	"\x05scope\x18\a \x01(\tR\x05scopeB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_login_proto_rawDescOnce sync.Once
@@ -503,23 +614,26 @@ func file_margit_v1_login_proto_rawDescGZIP() []byte {
 	return file_margit_v1_login_proto_rawDescData
 }
 
-var file_margit_v1_login_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_margit_v1_login_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_margit_v1_login_proto_goTypes = []any{
 	(*LoginState)(nil),            // 0: margit.v1.LoginState
 	(*ReviewConfirmation)(nil),    // 1: margit.v1.ReviewConfirmation
 	(*MergeTicket)(nil),           // 2: margit.v1.MergeTicket
-	(*timestamppb.Timestamp)(nil), // 3: google.protobuf.Timestamp
+	(*MergeConfirmation)(nil),     // 3: margit.v1.MergeConfirmation
+	(*timestamppb.Timestamp)(nil), // 4: google.protobuf.Timestamp
 }
 var file_margit_v1_login_proto_depIdxs = []int32{
-	3, // 0: margit.v1.LoginState.expires_at:type_name -> google.protobuf.Timestamp
+	4, // 0: margit.v1.LoginState.expires_at:type_name -> google.protobuf.Timestamp
 	2, // 1: margit.v1.LoginState.merge_ticket:type_name -> margit.v1.MergeTicket
-	3, // 2: margit.v1.ReviewConfirmation.issued_at:type_name -> google.protobuf.Timestamp
-	3, // 3: margit.v1.MergeTicket.deadline:type_name -> google.protobuf.Timestamp
-	4, // [4:4] is the sub-list for method output_type
-	4, // [4:4] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	4, // 2: margit.v1.ReviewConfirmation.issued_at:type_name -> google.protobuf.Timestamp
+	4, // 3: margit.v1.MergeTicket.deadline:type_name -> google.protobuf.Timestamp
+	2, // 4: margit.v1.MergeConfirmation.merge_ticket:type_name -> margit.v1.MergeTicket
+	4, // 5: margit.v1.MergeConfirmation.issued_at:type_name -> google.protobuf.Timestamp
+	6, // [6:6] is the sub-list for method output_type
+	6, // [6:6] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_login_proto_init() }
@@ -533,7 +647,7 @@ func file_margit_v1_login_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_login_proto_rawDesc), len(file_margit_v1_login_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

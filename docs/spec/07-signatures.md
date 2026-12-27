@@ -75,7 +75,7 @@ Endorsements of messages signed by a revoked key use `margit.v1.Endorsement` (se
 The MACs and key IDs in [Spec 9, Authentication and authorization](09-auth.md) follow the same convention, using `margit.v1.AccessToken`, `margit.v1.LoginState`, and the key ID prefix `margit.v1.TokenKeyID`, each followed by `0x00`.
 So do the MACs of session records, with `margit.v1.BrowserSession`, and of review observations, with `margit.v1.ReviewObservation` ([Spec 4, Data formats](04-formats.md), sections 5.8 and 3.5.7).
 The MAC of an approval confirmation uses `margit.v1.ReviewConfirmation` ([Spec 9, Authentication and authorization](09-auth.md), appendix A).
-The MAC of a merge ticket uses `margit.v1.MergeTicket` (appendix B there).
+The MAC of a merge ticket uses `margit.v1.MergeTicket` (appendix B there), and that of a merge confirmation `margit.v1.MergeConfirmation` (appendix C there).
 We place the prefix in the signed message rather than in the ML-DSA context string because ECDSA has no context-string parameter, so one rule covers both algorithms ([ADR 0012](../adr/0012-signing.md)).
 
 Protobuf serialization is not canonical.

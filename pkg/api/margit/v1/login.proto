@@ -85,3 +85,23 @@ message MergeTicket {
   // ticket leaves out.
   bytes request_digest = 10;
 }
+
+// MergeConfirmation lets one signed-in person merge one version on storage's
+// confirmation page, until the deadline in merge_ticket. It lives in a MACed
+// cookie of its own. No release writes or reads it yet. See
+// docs/adr/0092-browser-merge.md.
+message MergeConfirmation {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // The ticket from the LoginState, without its own MAC.
+  MergeTicket merge_ticket = 2;
+  // The person who signed in.
+  string subject = 3;
+  // A ULID. The merge records it as the ID of its credential.
+  string token_id = 4;
+  google.protobuf.Timestamp issued_at = 5;
+  // The page's form repeats it.
+  string form_token = 6;
+  // The only scope, <org>/<repo>:write.
+  string scope = 7;
+}

@@ -29,6 +29,7 @@ It relies on TLS in transit and on the object store and the cache volume at rest
 | Review observations, only for repositories with review enabled, which no release can do yet ([Spec 4](spec/04-formats.md#357-observations)) | HMAC-SHA-384 with the token key | `internal/authn/token/observation.go` |
 | Approval confirmation cookie, only with `-review-forge-url` ([Spec 9](spec/09-auth.md#appendix-a-reviewconfirmation)) | HMAC-SHA-384 with the token key | `internal/authn/token/confirmation.go` |
 | Merge tickets, which no server issues yet ([Spec 9](spec/09-auth.md#appendix-b-mergeticket)) | HMAC-SHA-384 with the token key | `internal/authn/token/mergeticket.go` |
+| Merge confirmation cookie, which no server sets yet ([Spec 9](spec/09-auth.md#appendix-c-mergeconfirmation)) | HMAC-SHA-384 with the token key | `internal/authn/token/mergeconfirmation.go` |
 | Webhook deliveries | HMAC-SHA-256 ([Spec 10](spec/10-webhooks.md)) | `internal/eventbridge/event.go` |
 | ID tokens, verified only | RS256, RS384, RS512, PS256, PS384, PS512, ES384 and ES512. `-oidc-algorithms` can add ES256 and EdDSA. | `internal/authn/oidc`, with go-oidc and go-jose |
 | S3 requests | AWS Signature Version 4, which is HMAC-SHA-256 | AWS SDK |
@@ -36,7 +37,7 @@ It relies on TLS in transit and on the object store and the cache volume at rest
 
 - ML-DSA-87 signs with an empty context string and is randomized.
   ECDSA mixes the random source with the private key and the message, so a failed random source doesn't repeat a nonce.
-- Each signed or MACed message of margit's own formats starts with a domain prefix: `margit.v1.Entry`, `margit.v1.AuditEvent`, `margit.v1.Endorsement`, `margit.v1.AccountDirectory`, `margit.v1.SignerKeys`, `margit.v1.AccessToken`, `margit.v1.LoginState`, `margit.v1.BrowserSession`, `margit.v1.ReviewObservation`, `margit.v1.ReviewConfirmation` or `margit.v1.MergeTicket`, followed by a zero byte.
+- Each signed or MACed message of margit's own formats starts with a domain prefix: `margit.v1.Entry`, `margit.v1.AuditEvent`, `margit.v1.Endorsement`, `margit.v1.AccountDirectory`, `margit.v1.SignerKeys`, `margit.v1.AccessToken`, `margit.v1.LoginState`, `margit.v1.BrowserSession`, `margit.v1.ReviewObservation`, `margit.v1.ReviewConfirmation`, `margit.v1.MergeTicket` or `margit.v1.MergeConfirmation`, followed by a zero byte.
   A message of one kind therefore never verifies as another.
   Webhook MACs cover the body alone, because receivers expect GitHub's scheme.
 - Token and cookie MACs are compared with `hmac.Equal`, and the login `state` with `subtle.ConstantTimeCompare`.
