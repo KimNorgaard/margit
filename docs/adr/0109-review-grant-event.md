@@ -1,6 +1,6 @@
 # 0109. Audit event for a review sign-in
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-27
 - Feature: [Approval attestations #39](https://github.com/KimNorgaard/margit/issues/39), [Forge API #50](https://github.com/KimNorgaard/margit/issues/50), [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51) and [Web UI #53](https://github.com/KimNorgaard/margit/issues/53)
 
