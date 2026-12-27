@@ -702,7 +702,8 @@ Before a retry, the writer checks the push again on the read-back manifest:
 - The next manifest passes manifest validation.
 - If the retry has to advance the review index, the writer can find the commits that the push introduces on the read-back manifest, and prepare the new nodes ([Spec 4, Data formats](04-formats.md), section 3.5.6).
   The other write can have deleted the only branch that reached a commit, and an answer from an earlier attempt would then leave out an introducer.
-  A local copy that lacks a pack of the read-back manifest can't give this answer.
+  A local copy that lacks a pack of the read-back manifest can't give this answer, so the writer first downloads the packs that the other writes added ([Spec 8, Git over HTTP](08-git-http.md), section 4.3).
+  Most of these conflicts are lost to a push through another pod, whose pack this pod has never seen.
 
 If any check fails, the writer reports conflict and doesn't retry.
 The object checks of Spec 8, branch types and connectivity, aren't repeated, because a newer manifest keeps every object that the older one had.
@@ -713,10 +714,10 @@ The old entry stays unreferenced until garbage collection removes it.
 The retry then runs Sections 3.2 to 5 against the read-back manifest's version.
 The one-day bound of Section 4 still counts from the first upload, so it keeps covering the reused pack.
 
-A writer MUST NOT retry more than 5 times, and MUST NOT start a retry once 10 seconds have passed since its first compare-and-swap.
+A writer MUST NOT retry more than 5 times, and MUST NOT start a retry once 10 seconds have passed since it began its first entry upload.
 Other pushes to the repository on the pod wait behind this one for up to 30 seconds ([Spec 8, Git over HTTP](08-git-http.md)), and 10 seconds leaves them most of that.
-The checks above take time too, so the writer looks at the clock and at its deadline again after them, before it signs the new entry.
-If either has run out, it reports conflict.
+The checks above and the download take time too, so the writer stops them when the 10 seconds or its deadline run out.
+It looks at both again before it signs the new entry, and reports conflict if either has run out.
 A push whose retries run out reports conflict.
 Two pushes to the same ref still conflict, as they must.
 

@@ -73,8 +73,10 @@ type env struct {
 	// retried, if set, is the pushes' Retried.
 	retried func()
 
-	// account is the account ID of pushes through pushOn.
-	account string
+	// account is the account ID of pushes through pushOn, and addPacks their
+	// AddPacks.
+	account  string
+	addPacks func(context.Context, *margitv1.Manifest) error
 
 	// git, if set, runs git in place of the sandbox.
 	git *gitexec.Runner
@@ -603,10 +605,14 @@ func TestPushRecordsActor(t *testing.T) {
 const reviewMarker = "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"
 
 // pushOn runs Commit for lines on snap, which may be older than the manifest,
-// so the push's CAS loses to the writes made since.
+// so the push's CAS loses to the writes made since. A zero snap stands for the one
+// that the cache was reconciled to.
 func (e *env) pushOn(snap manifest.Snapshot, lines string, revs []string) error {
 	e.t.Helper()
-	return e.c.Write(e.t.Context(), e.id, func(gitDir string, _ manifest.Snapshot) error {
+	return e.c.Write(e.t.Context(), e.id, func(gitDir string, cached manifest.Snapshot) error {
+		if snap.Manifest == nil {
+			snap = cached
+		}
 		q := filepath.Join(gitDir, "objects", "tmp_objdir-incoming-test")
 		if err := os.MkdirAll(filepath.Join(q, "pack"), 0o700); err != nil {
 			return err
@@ -620,7 +626,7 @@ func (e *env) pushOn(snap manifest.Snapshot, lines string, revs []string) error 
 			WAL: e.w.WithReviewMarkers(map[string]string{e.id: reviewMarker}), Admit: e.admit, Refs: policy.RefChecker{}, Principal: alice,
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
-			Retried: e.retried, AccountID: e.account,
+			Retried: e.retried, AccountID: e.account, AddPacks: e.addPacks,
 		})
 	})
 }

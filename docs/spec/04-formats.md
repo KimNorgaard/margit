@@ -620,6 +620,7 @@ Git reads the quarantine and the local copy of the repository, as in the checks 
   The local copy still has the deleted branch and would hide this.
 - A writer that raises `through_seq` for a push MUST refuse the attempt if its local copy lacks a pack of that manifest, or if Git can't read a commit it needs for the answer.
   The local copy has a pack only if the pack and its index are regular files of the sizes in the manifest.
+  A push that retries downloads the packs it lacks before this check ([Spec 8, Git over HTTP](08-git-http.md), section 4.3), and the check doesn't rely on that download.
   This holds for a push that only deletes too.
   Git reports a missing ref target, but it ignores a missing ancestor of an excluded one.
   It would then list commits that an old ref reaches.

@@ -164,6 +164,24 @@ For a push, the pod acquires the exclusive lock, reconciles, runs `git receive-p
 That removes the quarantine directory of a killed `git receive-pack`, which can be as large as the push.
 Forgetting the snapshot after every push forces the next request to reconcile away the loose refs and migrated objects that `git receive-pack` wrote into the cache.
 
+A push that has to advance the review index and lost its compare-and-swap needs the packs of the newer manifest to find the commits it introduces ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 6.1).
+The pod downloads the packs that the newer manifest adds under the exclusive lock that the push already holds, with the key, size and digest checks and the order of renames of Section 4.2.
+It doesn't reconcile, because `git receive-pack` is still running and waits for the hook.
+
+- While it adds packs for a retry, the pod MUST NOT change the refs, `HEAD` or `config` of the cached repository, or delete a pack that was there before.
+- The pod MUST NOT add packs for a retry if the newer manifest lacks a pack that the cached repository holds, or records other values for it.
+  This happens when compaction replaced the pack, which can also be one that an earlier retry of the same push added.
+  A manifest that lists the pack twice, once with other values, is refused too.
+  The old packs must stay while `git receive-pack` runs, and the cache never holds them next to their replacement ([ADR 0037](../adr/0037-cache-eviction.md)).
+- The pod MUST NOT add packs for a retry if the missing packs and indexes add up to more than 64 MiB.
+  The push holds the lock during the download, and a cache without a budget has no other limit.
+- The pod MUST NOT add packs for a retry if they would exceed the cache's size budget, and MUST NOT evict a repository to make room for them.
+  It checks the budget and reserves the space in one step, so two pushes can't take the same room.
+- After it adds packs for a retry, the pod MUST include them in the checks of Section 4.4.
+
+If the pod can't add every missing pack, it removes the ones it added in this retry and the push reports conflict.
+The next request reconciles, which can replace packs and evict.
+
 A waiting exclusive lock holds back later shared ones, as it must, or a steady stream of fetches would keep a push out forever.
 The cost is that one slow reader can stall every request for the repository on that pod after a push, and a client that has gone away should not keep anyone waiting ([ADR 0065](../adr/0065-cache-lock-waits.md)).
 
@@ -206,7 +224,7 @@ A file can change on the pod's disk after its download was verified.
 Git does not hash objects when it reads them, so a changed pack index can make it return another object without an error.
 Each pod therefore checks its cache in the background, starting a pass one hour after the last one ended ([ADR 0061](../adr/0061-cache-checks.md)).
 
-- A pass MUST compare every cached pack and index with the size and SHA-384 in the manifest that the cache was last reconciled to.
+- A pass MUST compare every cached pack and index with the size and SHA-384 in the manifest that the cache was last reconciled to or that a retry last added packs from.
 - A pass MUST compare `config`, `packed-refs` and `HEAD` with what reconciliation writes for the cached snapshot, unless the snapshot was forgotten.
 - A pod MUST NOT serve from a file that failed this check, so it deletes a pack that differs together with its index, and forgets the snapshot.
 
@@ -439,7 +457,7 @@ That two-hook split fails in three ways:
 - Without `receive.unpackLimit=1`, pushes with fewer than 100 objects arrive as loose objects rather than one packfile.
 
 Running the entire commit inside `pre-receive` prevents all three bugs.
-Objects stay isolated in quarantine until the manifest CAS lands, every ref update commits atomically in one WAL entry, and a rejected push leaves the local cache untouched.
+Objects stay isolated in quarantine until the manifest CAS lands, every ref update commits atomically in one WAL entry, and a rejected push leaves none of its objects in the local cache.
 
 ## 7. Outcomes a client sees
 

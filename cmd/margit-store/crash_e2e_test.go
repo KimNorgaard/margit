@@ -1036,8 +1036,8 @@ func skip(r faultproxy.Rule, n int) faultproxy.Rule {
 }
 
 // rival pushes another ref at oid through the second pod while the child's first
-// CAS waits, so the child loses that CAS. The push has a pack unless oid is
-// base.
+// CAS waits, so the child loses that CAS. The child's cache lacks the pack of that
+// push.
 func (e *crashEnv) rival(oid string) faultproxy.Rule {
 	r := manifestCAS
 	r.Times, r.Fault = 1, faultproxy.Delay(0)
@@ -1109,12 +1109,6 @@ func crashPush(t *testing.T, seed *crashSeed) {
 		orphans int
 	}
 
-	// With review state, a push that loses its CAS to one with a pack isn't
-	// retried, because the pod's cache lacks that pack.
-	rivalAt := seed.last
-	if seed.reviewed() {
-		rivalAt = seed.base
-	}
 	writes := map[string]faultproxy.Rule{"pack": packPut, "index": idxPut, "entry": entryPut, "manifest": manifestCAS}
 	points := []point{
 		{name: "read-back", landed: true, rules: func(e *crashEnv) []faultproxy.Rule {
@@ -1148,10 +1142,10 @@ func crashPush(t *testing.T, seed *crashSeed) {
 				return []faultproxy.Rule{throttled, e.hold(manifestCAS, applied)}
 			}},
 			point{name: when + "retried entry", rival: true, rules: func(e *crashEnv) []faultproxy.Rule {
-				return []faultproxy.Rule{e.rival(rivalAt), e.hold(skip(entryPut, 1), applied)}
+				return []faultproxy.Rule{e.rival(seed.last), e.hold(skip(entryPut, 1), applied)}
 			}},
 			point{name: when + "retried manifest", landed: applied, rival: true, rules: func(e *crashEnv) []faultproxy.Rule {
-				return []faultproxy.Rule{e.rival(rivalAt), e.hold(manifestCAS, applied)}
+				return []faultproxy.Rule{e.rival(seed.last), e.hold(manifestCAS, applied)}
 			}},
 		)
 		if seed.reviewed() {
@@ -1174,7 +1168,7 @@ func crashPush(t *testing.T, seed *crashSeed) {
 					// The hold starts once the rival has won, so it skips the nodes of
 					// the first attempt.
 					point{name: when + "retried " + node, nodes: retried, orphans: 1, rival: true, rules: func(e *crashEnv) []faultproxy.Rule {
-						r := e.rival(rivalAt)
+						r := e.rival(seed.last)
 						push := r.Held
 						r.Held = func() { push(); e.proxy.Add(hold(e)) }
 						return []faultproxy.Rule{r}
@@ -1208,7 +1202,7 @@ func crashPush(t *testing.T, seed *crashSeed) {
 			}
 			if p.rival {
 				seq++
-				e.checkRival(rivalAt)
+				e.checkRival(seed.last)
 			}
 			after := e.manifest()
 			if got := after.Manifest.GetSeq(); got != seq {
@@ -1234,7 +1228,7 @@ func crashPush(t *testing.T, seed *crashSeed) {
 			e.checkCache(want)
 			e.recover(want)
 			if p.rival {
-				e.checkRival(rivalAt)
+				e.checkRival(seed.last)
 			}
 		})
 	}

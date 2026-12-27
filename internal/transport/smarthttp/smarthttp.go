@@ -35,6 +35,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/usecases/push"
 	"github.com/KimNorgaard/margit/internal/wal"
 	"github.com/KimNorgaard/margit/internal/writedeadline"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 const (
@@ -525,6 +526,7 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 				Org: org, Repo: repo, RepoID: repoID,
 				Snapshot: snap, GitDir: gitDir, Quarantine: quarantine, Lines: updates,
 				Atomic: atomic, Retried: func() { h.Retries.Inc() },
+				AddPacks: func(ctx context.Context, m *margitv1.Manifest) error { return h.Cache.AddPacks(ctx, repoID, m) },
 			})
 		})
 		err := h.git(r.WithContext(ctx), gitDir, spool, out, receivePack, false, env)

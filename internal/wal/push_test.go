@@ -832,6 +832,10 @@ func TestCommitDelay(t *testing.T) {
 				{wal.MaxCommitDelay - time.Nanosecond, true},
 				{wal.MaxCommitDelay, false},
 			} {
+				// A push also reads the clock before its entry upload.
+				if name == "push" {
+					tc.step /= 2
+				}
 				s := fake.New(nil)
 				snap := setup(t, s)
 				m := proto.CloneOf(snap.Manifest)
@@ -909,7 +913,9 @@ func TestCommitDelayOnResend(t *testing.T) {
 	s := fake.New(nil)
 	snap := setup(t, s)
 	s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
-	_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), stepClock(wal.MaxCommitDelay/2)).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, nil)
+
+	// The clock steps before the entry upload, the CAS and the resend.
+	_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), stepClock(wal.MaxCommitDelay/3)).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil, nil)
 	if !errors.Is(err, wal.ErrUnknownOutcome) || !errors.Is(err, wal.ErrCommitDelay) {
 		t.Fatalf("got %v, want ErrUnknownOutcome and ErrCommitDelay", err)
 	}
