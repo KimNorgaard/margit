@@ -1818,6 +1818,12 @@ Releases don't include it, so build it with `just build`.
   A list of pull requests makes four, the session's included, and reads the forge database.
   The [pull request pages](#pull-request-pages) of one pull request make five to eleven, or up to thirteen with the [forms](#pull-request-forms) on, and read it too.
   Storage sees them all coming from the forge.
+  Opening the file page of a directory makes one more.
+- Leave room for 512 MiB of memory and 2 more processes with their threads in each pod.
+  The forge starts its own binary to format Markdown and color code, at most twice at a time.
+  Without that room the kernel can stop the whole container.
+- A `render text` line in the log means that a page shows some text unformatted, and gives the reason and the route.
+  `all children are busy` on many pages means that slow files keep both processes occupied.
 - `GET /` answers without calling storage, so it works as a probe.
 
 To try it locally without sign-in, point the forge at the HTTPS origin of your store and open <http://localhost:8090>.

@@ -1,11 +1,13 @@
 // Package webui serves the forge's repository browser and its pull request
 // pages. It reads everything but profiles and pull requests through the Storage
-// API, and escapes all repository text. Its forms comment on and close pull
+// API. A Formatter formats Markdown and code, and all other repository text is
+// escaped. Its forms comment on and close pull
 // requests, and list the visitor as a reviewer or withdraw the listing. Writers
 // can also see and search reviewers. See
 // docs/adr/0074-web-ui-architecture.md, docs/adr/0075-browser-sessions.md,
-// docs/adr/0082-forge-profiles.md, docs/adr/0090-browser-review-actions.md and
-// docs/adr/0095-browser-reviewer-assignment.md.
+// docs/adr/0082-forge-profiles.md, docs/adr/0090-browser-review-actions.md,
+// docs/adr/0095-browser-reviewer-assignment.md and
+// docs/adr/0103-rendered-repository-text.md.
 package webui
 
 import (
@@ -111,7 +113,11 @@ type handler struct {
 	signedIn bool
 
 	// auth is nil when sign-in is off.
-	auth  *Auth
+	auth *Auth
+
+	// formatter is nil if texts are shown as they are.
+	formatter Formatter
+
 	log   *slog.Logger
 	pages chan struct{}
 }
@@ -229,8 +235,22 @@ type view struct {
 	Text  string
 	Lines string
 
+	// Markdown is Text as formatted Markdown, and Code as highlighted code. At
+	// most one is set. SourceURL is the page with the Markdown's source, and
+	// FormattedURL the way back from there.
+	Markdown, Code          template.HTML
+	SourceURL, FormattedURL string
+
 	// HasBidi is set when direction controls were replaced on the page.
 	HasBidi bool
+
+	// Unformatted is set when a text could not be formatted. pending are the texts
+	// to format.
+	Unformatted bool
+	pending     []pendingText
+
+	// Redirect is the page to send the browser to in place of this one.
+	Redirect string
 
 	Commits []commitRow
 
@@ -308,9 +328,9 @@ type entry struct {
 
 // New returns the browser's handler. c must be anonymous, because every
 // visitor without a session sees what it can read. A nil auth turns sign-in
-// off.
-func New(c *client.Client, auth *Auth, log *slog.Logger) http.Handler {
-	h := &handler{client: c, auth: auth, log: log, pages: make(chan struct{}, 16)}
+// off, and with a nil format all text is shown as it is.
+func New(c *client.Client, auth *Auth, format Formatter, log *slog.Logger) http.Handler {
+	h := &handler{client: c, auth: auth, formatter: format, log: log, pages: make(chan struct{}, 16)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", h.home)
 	mux.HandleFunc("GET /{org}", h.page((*handler).repos))
@@ -407,6 +427,11 @@ func (h *handler) page(fn func(*handler, context.Context, *http.Request) (*view,
 			h.fail(w, r, err)
 			return
 		}
+		if v.Redirect != "" {
+			http.Redirect(w, r, v.Redirect, http.StatusFound)
+			return
+		}
+		h.format(r, v)
 		h.render(w, r, http.StatusOK, v)
 	}
 }
@@ -698,7 +723,7 @@ func (v *view) addLast(repo *storageapiv1.Repository, last *storageapiv1.LastCom
 // readmeNames are the names of a README in lowercase, the preferred one first.
 var readmeNames = []string{"readme.md", "readme", "readme.txt", "readme.rst", "readme.adoc"}
 
-// readme adds the README of the root directory to v, as escaped text. The
+// readme adds the README of the root directory to v. The
 // directory is useful without it, so a failure only leaves a message.
 func (h *handler) readme(ctx context.Context, v *view, repo *storageapiv1.Repository, ref string, tree *storageapiv1.Tree) {
 	best, name := len(readmeNames), ""
@@ -727,6 +752,9 @@ func (h *handler) readme(ctx context.Context, v *view, repo *storageapiv1.Reposi
 		return
 	}
 	v.setText(blob)
+	if isMarkdown(name) {
+		v.formatFile(repo, ref, name)
+	}
 }
 
 // unborn reports whether err, from reading what r asks for, means that the
@@ -1112,11 +1140,26 @@ func (h *handler) file(ctx context.Context, r *http.Request) (*view, error) {
 	path := r.PathValue("path")
 	v.linkRefs(repo, viewFile, ref, path)
 	blob, err := h.client.GetBlobPreview(ctx, repo.Org, repo.Name, ref, path)
+	if statusCode(err) == http.StatusNotFound {
+		// A link in a Markdown file can lead to a directory.
+		if _, treeErr := h.client.GetTree(ctx, repo.Org, repo.Name, ref, path); treeErr == nil {
+			return &view{Redirect: pageURL(repo, "tree", ref, path)}, nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
 	v.setText(blob)
 	v.Lines = lineNumbers(v.Text)
+	markdown, plain := isMarkdown(path), r.URL.Query().Get("plain") == "1"
+	if markdown && !plain {
+		v.formatFile(repo, ref, path)
+		return v, nil
+	}
+	if markdown && h.formatter != nil {
+		v.FormattedURL = pageURL(repo, "blob", ref, path)
+	}
+	v.later(Text{Kind: textCode, Name: path, Text: v.Text}, func(out template.HTML) { v.Code = out })
 	return v, nil
 }
 
@@ -1150,6 +1193,14 @@ var lineBreaks = strings.NewReplacer(
 	"\u2028", "\uFFFD",
 	"\u2029", "\uFFFD",
 )
+
+// formatFile has the page's text formatted as the Markdown file with this path.
+func (v *view) formatFile(repo *storageapiv1.Repository, ref, path string) {
+	t := Text{Kind: textFile, Text: v.Text, Name: display(path), Repo: "/" + repo.Org + "/" + repo.Name, Ref: ref}
+	v.later(t, func(out template.HTML) {
+		v.Markdown, v.SourceURL = out, pageURL(repo, "blob", ref, path)+"&plain=1"
+	})
+}
 
 // lineNumbers returns the numbers of text's lines, each followed by a newline.
 // They are one string next to the text, because markup for each line would

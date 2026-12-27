@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html/template"
 	"net/http"
 	"net/url"
 	"slices"
@@ -92,6 +93,7 @@ type pullDetails struct {
 	// Description is empty if there is none, and Edited before the first edit.
 	// EditForm is nil unless the visitor opened the pull request and can write.
 	Description, Edited string
+	DescriptionHTML     template.HTML
 	EditForm            *descriptionForm
 
 	// Changes is the URL of the list of changed files in the current version, and
@@ -125,6 +127,7 @@ type reviewCommit struct {
 
 type commentRow struct {
 	ID, Text, Date string
+	HTML           template.HTML // Text as formatted Markdown, or empty
 
 	// Parent is the comment that this one replies to. Its name is empty if there is
 	// none, and its URL if the parent isn't on this page.
@@ -190,6 +193,7 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 	if !pr.DescriptionEditedAt.IsZero() {
 		v.Pull.Edited = date(pr.DescriptionEditedAt.Unix(), "")
 	}
+	v.later(Text{Kind: textComment, Text: v.Pull.Description}, func(out template.HTML) { v.Pull.DescriptionHTML = out })
 	for i, c := range pr.Comments {
 		row := commentRow{ID: c.ID, Text: v.plain(c.Body), Date: date(c.CreatedAt.Unix(), ""), Parent: crumb{Name: c.ParentID}}
 
@@ -198,6 +202,7 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 			row.Parent.URL = "#comment-" + c.ParentID
 		}
 		v.Pull.Comments[i] = row
+		v.later(Text{Kind: textComment, Text: row.Text}, func(out template.HTML) { v.Pull.Comments[i].HTML = out })
 	}
 	if h.auth.ReadReview != nil {
 		if err := h.review(ctx, r, v, pr); err != nil {

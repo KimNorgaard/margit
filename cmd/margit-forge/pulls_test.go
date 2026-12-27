@@ -245,7 +245,7 @@ func TestServePullPages(t *testing.T) {
 	filePatch := changes + "?old_path=old.go&path=new.go"
 	for path, want := range map[string][]string{
 		"/acme/app/pulls":          {"Add search", "Open", "topic", "main"},
-		"/acme/app/pulls/" + pr.ID: {"Add search", "Open", "1111111", "2222222", "3333333", "Why is this a list?", "All commits", "new.go", "package search"},
+		"/acme/app/pulls/" + pr.ID: {"Add search", "Open", "1111111", "2222222", "3333333", "Why is this a list?", "All commits", "new.go", " search</td>"},
 	} {
 		status, body := getPage(t, base, path, session)
 		if status != http.StatusOK || strings.Contains(body, "Outdated") {
@@ -478,7 +478,7 @@ func TestServeComment(t *testing.T) {
 	if err != nil || len(comments) != 1 || comments[0].Body != "Why?\nReally." || comments[0].Author.AccountID != testAccount {
 		t.Errorf("got %+v, %v, want one comment", comments, err)
 	}
-	if _, body := getPage(t, base, path, session); !strings.Contains(body, "Why?\nReally.</div>") {
+	if _, body := getPage(t, base, path, session); !strings.Contains(body, "Why?\nReally.") {
 		t.Errorf("no comment in:\n%s", body)
 	}
 
@@ -508,7 +508,7 @@ func TestServeComment(t *testing.T) {
 	if _, err := db.ExecContext(t.Context(), `UPDATE margit_collaboration.pull_requests SET opener_account_id = $1`, otherAccount); err != nil {
 		t.Fatal(err)
 	}
-	if _, body := getPage(t, base, path, session); strings.Contains(body, "describe") || !strings.Contains(body, "Finds\nfiles.</div>") {
+	if _, body := getPage(t, base, path, session); strings.Contains(body, "describe") || !strings.Contains(body, "Finds\nfiles.") {
 		t.Errorf("want the description without a form for another opener:\n%s", body)
 	}
 

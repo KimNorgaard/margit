@@ -359,7 +359,7 @@ func start(t *testing.T, s *storage) http.Handler {
 	t.Helper()
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
-	return webui.New(client.New(srv.URL, nil, srv.Client()), nil, slog.New(slog.DiscardHandler))
+	return webui.New(client.New(srv.URL, nil, srv.Client()), nil, nil, slog.New(slog.DiscardHandler))
 }
 
 // do sends one request, and checks the headers that every response has.
@@ -531,7 +531,7 @@ func TestNotFound(t *testing.T) {
 		"/acme/missing", "/acme/secret", "/acme/secret/tree/src", "/acme/app/tree/nope", "/acme/app/tree/README.md",
 		"/acme/app/tree/src/", "/acme/app/tree/%2e%2e/x", "/acme/%2e%2e", "/acme/a%2Fb",
 		"/acme/app?ref=refs/heads/nope", "/acme/app?ref=main", "/acme/app?ref=a;b",
-		"/acme/secret/blob/README.md", "/acme/app/blob/", "/acme/app/blob/nope", "/acme/app/blob/src", "/acme/app/blob/README.md/",
+		"/acme/secret/blob/README.md", "/acme/app/blob/", "/acme/app/blob/nope", "/acme/app/blob/vendored", "/acme/app/blob/README.md/",
 		"/acme/app/blob/%2e%2e/x", "/acme/app/blob/README.md?ref=refs/heads/nope", "/acme/app/blob/README.md?ref=a;b",
 		"/acme/secret/commits/", "/acme/app/commits/src/", "/acme/app/commits/%2e%2e/x", "/acme/app/commits/?ref=refs/heads/nope",
 		"/acme/app/commits/?ref=main", "/acme/app/commits/?ref=a;b", "/acme/app/commits/?cursor=x",
@@ -1366,7 +1366,7 @@ func TestStorageErrors(t *testing.T) {
 
 func TestStorageDown(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
-	h := webui.New(client.New(srv.URL, nil, srv.Client()), nil, slog.New(slog.DiscardHandler))
+	h := webui.New(client.New(srv.URL, nil, srv.Client()), nil, nil, slog.New(slog.DiscardHandler))
 	srv.Close()
 	w, body := get(t, h, "/acme")
 	if w.Code != http.StatusBadGateway || strings.Contains(body, srv.URL) {

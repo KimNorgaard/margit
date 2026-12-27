@@ -563,7 +563,8 @@ A Gitea popup treated a linked raw file as issue markup ([GHSA-wmr3-xg9x-vc55](h
 
 margit rules:
 
-- Insert only fragments that margit's UI templates rendered, and show repository content as escaped text.
+- Insert only fragments that margit's UI templates rendered.
+  Show repository content as escaped text, or as HTML that `internal/markup` filtered ([ADR 0103](adr/0103-rendered-repository-text.md)).
 - Build fragment URLs from trusted routes.
   Authorize every fragment request, even when the parent page already checked access.
 - Never emit untrusted htmx attributes.
@@ -573,7 +574,7 @@ margit rules:
 Raw files are plain text or attachments (`internal/transport/storageapi/tree.go:129`) with `nosniff` and a CSP sandbox (`internal/transport/storageapi/storageapi.go:257-259`).
 Those headers apply to the raw response.
 A script that inserts the response into another page loses that protection.
-`docs/ui.md:48` forbids rendering repository content as HTML, but no code enforces that for fragments yet.
+The forge puts repository content into a page as HTML in one place, `internal/transport/webui/format.go`, and only the HTML that `internal/markup` returned.
 
 ### Session lifecycle
 

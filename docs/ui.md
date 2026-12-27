@@ -15,7 +15,11 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
   They keep the branch, tag or commit of the page, and open the default branch from a pull request page.
 - A directory shows the subject and age of the last commit that changed each entry.
   Narrow screens show only the age.
-- The root directory of a repository shows its README below the files, as plain text.
+- The root directory of a repository shows its README below the files.
+- Markdown files, comments and pull request descriptions are formatted, and other text files, diffs and code blocks have colors ([ADR 0103](adr/0103-rendered-repository-text.md)).
+  The page of a Markdown file has a link to its source.
+- Images in Markdown are shown as links, and Mermaid diagrams as code.
+- Text that can't be formatted in time is shown as it is, with a notice.
 - An organization page marks private repositories.
 - A repository the visitor can't read gives the same page as a missing one.
 - The session cookie expires with the session after 8 hours, and the user then browses anonymously.

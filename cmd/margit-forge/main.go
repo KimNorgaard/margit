@@ -27,6 +27,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	"github.com/KimNorgaard/margit/internal/forge/reviewers"
+	"github.com/KimNorgaard/margit/internal/markup"
 	"github.com/KimNorgaard/margit/internal/transport/webui"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
@@ -54,6 +55,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return serve(ctx, args[1:], stderr)
 	case len(args) > 0 && args[0] == "database":
 		return database(ctx, args[1:], stdout, stderr)
+	case len(args) == 1 && args[0] == renderCommand:
+		return markup.Child(os.Stdin, stdout)
 	case len(args) == 1 && args[0] == "version":
 		_, err := fmt.Fprintln(stdout, "margit-forge", version())
 		return err
@@ -144,13 +147,33 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 
 	// The nil token source makes every call without a session anonymous.
 	anonymous := client.New(*storage, nil, nil)
-	handler := webui.New(anonymous, auth, log)
+	handler := webui.New(anonymous, auth, formatter(markup.NewRenderer(log, renderCommand)), log)
 	if reviewerSecret != "" {
 		pullAPI := pulls.NewHandler(store.db, anonymous, reviewerSecret, auth.CSRFKey, log)
 		reviewerAPI := reviewers.NewHandler(store.db, anonymous, reviewerSecret, auth.CSRFKey, log)
 		handler = withAPI(pullAPI, reviewerAPI, handler)
 	}
 	return serveHTTP(ctx, ln, handler)
+}
+
+// renderCommand is the subcommand that serve starts itself with to format text.
+// It isn't for users, so the usage text doesn't name it.
+const renderCommand = "render"
+
+// formatter adapts r to the web UI, which imports no other package of margit's
+// server.
+func formatter(r *markup.Renderer) webui.Formatter {
+	return func(ctx context.Context, route string, texts []webui.Text) []webui.Formatted {
+		in := make([]markup.Text, len(texts))
+		for i, t := range texts {
+			in[i] = markup.Text{Kind: markup.Kind(t.Kind), Text: t.Text, Name: t.Name, Repo: t.Repo, Ref: t.Ref}
+		}
+		out := make([]webui.Formatted, len(texts))
+		for i, res := range r.Render(ctx, route, in) {
+			out[i] = webui.Formatted(res)
+		}
+		return out
+	}
 }
 
 // checkURL returns what is wrong with the value v of the flag name, or "".
