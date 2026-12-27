@@ -588,8 +588,17 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Built so far: the web UI shows `merging` and `merged` as such, and [Spec 14](spec/14-forge-api.md#63-the-pull-request-body) describes every `state` (`TestPullStates`, `TestClose` and `TestRegisterFormsHidden` in `internal/transport/webui`, `TestServeComment` in `cmd/margit-forge`, `TestHandlerMergeStates` and `TestHandlerList` in `internal/forge/pulls`).
     - Built so far: assigning and removing reviewers, in the API and in the browser, say that a merge is pending or done, and not that the pull request is closed.
       While the merge is pending, the page keeps the form and its key (`TestAssignRefused`, `TestAssignAfterWait`, `TestRemoveRefused`, `TestRemoveAfterWait`, `TestHandlerAssignmentMergeStates` and `TestPostAssignmentMergeStates` in `internal/forge/reviewers`, `TestReviewerFormMerging` in `internal/transport/webui`, `TestFormError` and `TestServeAssignment` in `cmd/margit-forge`).
-    - Before a route reserves a merge:
-        - The code keeps the rules that the tables don't ([architecture.md](architecture.md#forge-database-migrations)).
+    - Built so far: the code keeps the rules that the tables don't ([architecture.md](architecture.md#forge-database-migrations)), which a route needs before it reserves a merge.
+      These tests in `internal/forge/pulls` cover the rules for merges:
+        - The refs, commits and marker of a binding are those of the current version and of its own registration, and the forge computes the digest (`TestReserveMerge`, `TestReserveMergeLaterVersion` and `TestReserveMergeRefused`).
+        - The 15 minutes to the deadline start after any wait for the lock on the pull request (`TestReserveMerge` and `TestReserveMergeDeadlineAfterWait`).
+        - The operation, its key and the state of the pull request change in one transaction (`TestReserveMergeRacesKey`, `TestReserveMergeWithoutKey`, `TestSettleMergeInconsistent` and `TestSettleMergeStopped`).
+        - Only a pending operation is settled, and a settled one never changes (`TestSettleMergeReplay` and `TestSettleMergeRaces`).
+
+      The versions and registrations that a merge copies from have tests of their own:
+        - A branch name has no NUL (`TestOpenInvalid`).
+        - A refresh keeps the refs (`TestRefresh`, `TestStartRefreshRegistration` and `TestPublishRefusesOtherRefs`).
+        - A registration starts with its key, and each send and its result count once (`TestConcurrentRegistrationStart`, `TestSends`, `TestCopiedSend` and `TestSendRacesRefusal`).
     - Gate: no production build serves the merge route of the Forge API without the [intent value and the registration check of ADR 0099](adr/0099-forge-writes-after-restore.md#merge).
     - Done when close, refresh and merge can't both win, and recovery finishes from the row alone after the forge stops at any step.
       An operation without a receipt stays pending after a restore.

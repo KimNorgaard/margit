@@ -96,6 +96,73 @@ SELECT extract(epoch FROM deadline - created_at)::float8 FROM margit_collaborati
 	wantVersions(t, db, 1)
 }
 
+// The binding holds the values of the current version and of its own registration,
+// whatever other registrations the pull request has. A later version without one
+// can't be merged.
+func TestReserveMergeLaterVersion(t *testing.T) {
+	const (
+		secondMarker = "initial-01JM0000000000000000000001"
+		thirdMarker  = "initial-01JM0000000000000000000002"
+	)
+	db, _ := newDatabase(t)
+	refresh := refreshing(mustOpenRegistered(t, db))
+	reg, err := pulls.StartRefreshRegistration(t.Context(), db, refresh, secondMarker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr := mustPublish(t, refreshes(t, db, refresh), answer(reg))
+
+	next := refreshing(pr)
+	next.IdempotencyKey = "refresh-2"
+	next.SourceOID, next.TargetOID, next.MergeBaseOID = strings.Repeat("7", 40), strings.Repeat("8", 40), strings.Repeat("9", 40)
+	if _, err := pulls.StartRefreshRegistration(t.Context(), db, next, thirdMarker); err != nil {
+		t.Fatal(err)
+	}
+
+	got := mustReserveMerge(t, db, merging(pr)).Binding
+	want := got
+	want.VersionId, want.Marker = reg.Version.ID, secondMarker
+	want.SourceOid, want.TargetOid, want.MergeBase = refresh.SourceOID, refresh.TargetOID, refresh.MergeBaseOID
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+
+	settle(t, db, pr.ID, "open")
+	next.IdempotencyKey = "refresh-3"
+	r := merging(mustRefresh(t, db, next))
+	r.IdempotencyKey = "merge-2"
+	wantNotReserved(t, db, "later version without registration", r, pulls.ErrUnregistered)
+}
+
+// The 15 minutes start after the wait for the pull request. Counted from the start
+// of the transaction, a long wait would leave less time to confirm the merge.
+func TestReserveMergeDeadlineAfterWait(t *testing.T) {
+	db, _ := newDatabase(t)
+	pr := mustOpenRegistered(t, db)
+	release := holding(t, db, `SELECT FROM margit_collaboration.pull_requests WHERE id = $1 FOR UPDATE`, pr.ID)
+	reserved := make(chan error, 1)
+	go func() { reserved <- reserve(t.Context(), db, pr) }()
+	waitForLocks(t, db, 1)
+
+	now := func() (at time.Time) {
+		t.Helper()
+		if err := db.QueryRowContext(t.Context(), `SELECT clock_timestamp()`).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	before := now()
+	release()
+	if err := <-reserved; err != nil {
+		t.Fatal(err)
+	}
+	after := now()
+	const ahead = 15 * time.Minute
+	if got := mustReserveMerge(t, db, merging(pr)).Deadline; got.Before(before.Add(ahead)) || got.After(after.Add(ahead)) {
+		t.Errorf("the deadline is %v, want 15 minutes after %v to %v", got, before, after)
+	}
+}
+
 // A retry returns the operation that its key names, whatever happened since. A
 // canceled merge opens the pull request at the same version, and only another key
 // can then reserve it again.
