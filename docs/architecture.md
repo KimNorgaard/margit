@@ -1404,7 +1404,7 @@ The sign-in callback assigns the profile after storage has created the session a
 
 ## Forge pull requests
 
-`internal/forge/pulls` opens a pull request with its first version, lists those of a repository, reads, refreshes and closes one by repository ID and pull request ID, shows the diff of a version, and adds and lists comments on a version ([ADR 0076](adr/0076-pull-request-versions.md)).
+`internal/forge/pulls` opens a pull request with its first version, lists those of a repository, reads, refreshes and closes one by repository ID and pull request ID, lists the versions of one, shows the diff of a version, and adds and lists comments on a version ([ADR 0076](adr/0076-pull-request-versions.md)).
 It serves them as JSON under `/-/forge/v1/` in `margit-forge` ([Spec 14](spec/14-forge-api.md)).
 The API is off unless the forge has a database and the reviewer secret that storage's active accounts route accepts.
 
@@ -1437,7 +1437,11 @@ To open a pull request, the handler makes these calls to storage with the caller
   The lookup of the key also reads the version that the caller expects to be current, and the comparison is of that version's branches.
   If the pull request isn't open or has another current version by then, the handler answers 409 without a comparison.
 - Listing the comments of a version makes the first two calls and one database read.
-- Before it answers with a pull request, a comment, a list, a conflict because a pull request isn't open or has another current version, or a refusal because its branches can't be compared, the handler calls the repository route again, because the repository can turn private while the database or storage answers.
+- Listing the versions of a pull request does too.
+  A page is a range of the primary key, newest first, and holds only published versions.
+  The same statement reads the ID of the current version, because the clocks of two pods can differ and the highest ID need not be the current one.
+  It returns that ID for an empty page too, so a refresh that commits during the read can't make the ID and the page disagree.
+- Before it answers with a pull request, a comment, a list of either or of versions, a conflict because a pull request isn't open or has another current version, or a refusal because its branches can't be compared, the handler calls the repository route again, because the repository can turn private while the database or storage answers.
   For a POST that succeeded the record is already committed then, so a refusal withholds only the response, and a retry returns the record once the caller has access again.
 - A diff makes the first two calls and then compares the target and source commits that the version records.
   The answer is refused if its tips or merge base differ from the recorded ones, and it says whether storage truncated it.

@@ -92,6 +92,7 @@ func NewHandler(db *sql.DB, storage *client.Client, credential, forgeCredential 
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}", h.route(h.getPull))
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/close", h.route(h.closePull))
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions", h.route(h.refreshPull))
+	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions", h.route(h.listVersions))
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/description", h.route(h.editDescription))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/diff", h.route(h.getDiff))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/diff/file", h.route(h.getFilePatch))
@@ -279,8 +280,7 @@ func (h *handler) listPulls(r *http.Request, c call) (int, any, error) {
 		list.PullRequests[i].Description = nil
 	}
 	if more {
-		q := url.Values{"limit": {strconv.Itoa(limit)}, "cursor": {prs[limit-1].ID}}
-		c.header.Set("Link", "<"+r.URL.EscapedPath()+"?"+q.Encode()+`>; rel="next"`)
+		c.linkNext(r, limit, prs[limit-1].ID)
 	}
 	return http.StatusOK, list, nil
 }
@@ -486,6 +486,37 @@ func (c call) refreshed(ctx context.Context, repositoryID string, pr PullRequest
 	return c.created(ctx, repositoryID, pr, err)
 }
 
+func (h *handler) listVersions(r *http.Request, c call) (int, any, error) {
+	before, limit, err := readPage(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	ctx := r.Context()
+	_, repo, err := c.access(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	id := r.PathValue("id")
+	if !ulid.MatchString(id) {
+		return 0, nil, databaseError(ErrNotFound)
+	}
+	versions, current, more, err := ListVersions(ctx, h.db, repo.Id, id, before, limit)
+	if err != nil {
+		return 0, nil, databaseError(err)
+	}
+	if err := c.checkRead(ctx, repo.Id); err != nil {
+		return 0, nil, err
+	}
+	list := versionListBody{CurrentVersionID: current, Versions: make([]versionBody, len(versions))}
+	for i, v := range versions {
+		list.Versions[i] = newVersionBody(v)
+	}
+	if more {
+		c.linkNext(r, limit, versions[limit-1].ID)
+	}
+	return http.StatusOK, list, nil
+}
+
 // getDiff compares the recorded commits of a version, as JSON or, for Accept:
 // text/plain, as a patch.
 func (h *handler) getDiff(r *http.Request, c call) (int, any, error) {
@@ -565,8 +596,7 @@ func (h *handler) listComments(r *http.Request, c call) (int, any, error) {
 		list.Comments[i] = newCommentBody(comment)
 	}
 	if more {
-		q := url.Values{"limit": {strconv.Itoa(limit)}, "cursor": {comments[limit-1].ID}}
-		c.header.Set("Link", "<"+r.URL.EscapedPath()+"?"+q.Encode()+`>; rel="next"`)
+		c.linkNext(r, limit, comments[limit-1].ID)
 	}
 	return http.StatusOK, list, nil
 }
@@ -953,6 +983,12 @@ func readPage(r *http.Request) (cursor string, limit int, err error) {
 	return cursor, limit, checkCursor(cursor)
 }
 
+// linkNext names the page after the one that ends with the ID last.
+func (c call) linkNext(r *http.Request, limit int, last string) {
+	q := url.Values{"limit": {strconv.Itoa(limit)}, "cursor": {last}}
+	c.header.Set("Link", "<"+r.URL.EscapedPath()+"?"+q.Encode()+`>; rel="next"`)
+}
+
 func checkCursor(cursor string) error {
 	if cursor != "" && !ulid.MatchString(cursor) {
 		return &refusal{http.StatusUnprocessableEntity, "invalid cursor"}
@@ -1056,6 +1092,11 @@ type pullBody struct {
 	Version versionBody `json:"version"`
 }
 
+type versionListBody struct {
+	CurrentVersionID string        `json:"current_version_id"`
+	Versions         []versionBody `json:"versions"`
+}
+
 type versionBody struct {
 	ID           string    `json:"id"`
 	SourceRef    string    `json:"source_ref"`
@@ -1073,7 +1114,6 @@ type versionBody struct {
 // body leaves out who opened the pull request, because a response never holds
 // an account ID or a subject.
 func body(pr PullRequest) pullBody {
-	v := pr.Version
 	var editedAt *time.Time
 	if pr.DescriptionEditedAt.Valid {
 		editedAt = new(pr.DescriptionEditedAt.Time.UTC())
@@ -1082,10 +1122,15 @@ func body(pr PullRequest) pullBody {
 		ID: pr.ID, RepositoryID: pr.RepositoryID, Title: pr.Title, State: pr.State, CreatedAt: pr.CreatedAt.UTC(),
 		Description: &pr.Description, DescriptionRevision: pr.DescriptionRevision, DescriptionEditedAt: editedAt,
 		IndependentReviewEligible: pr.Registered,
-		Version: versionBody{
-			ID: v.ID, SourceRef: v.SourceRef, TargetRef: v.TargetRef,
-			SourceOID: v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID, CreatedAt: v.CreatedAt.UTC(),
-		},
+		Version:                   newVersionBody(pr.Version),
+	}
+}
+
+// newVersionBody leaves out the author for the same reason as body.
+func newVersionBody(v Version) versionBody {
+	return versionBody{
+		ID: v.ID, SourceRef: v.SourceRef, TargetRef: v.TargetRef,
+		SourceOID: v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID, CreatedAt: v.CreatedAt.UTC(),
 	}
 }
 

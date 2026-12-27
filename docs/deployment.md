@@ -2355,6 +2355,8 @@ curl --fail-with-body -H @auth-header \
   "https://forge.example.com/-/forge/v1/repos/acme/app/pulls/$pull_id"
 ```
 
+To find the versions from before a refresh, add `/versions` to that path.
+
 Set `version_id` to the `version.id` that you reviewed, and generate a separate key for the comment:
 
 ```sh

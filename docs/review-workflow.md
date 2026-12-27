@@ -7,7 +7,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 
 ## State
 
-- Pull requests can be opened, listed, read, refreshed, described, closed and commented on through the Forge API.
+- Pull requests can be opened, listed, read, refreshed, described, closed and commented on through the Forge API, which also lists their versions.
   The browser shows them, can post comments and replies, and can close them and edit their descriptions.
   It also has forms to open and refresh them, but only with registration, so they work in no repository before S9.
 - Nothing protects a branch, and there is no check.

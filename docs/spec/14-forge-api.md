@@ -5,7 +5,7 @@
 
 ## Abstract
 
-This document specifies the Forge API, the HTTP interface through which clients open, list, read, refresh, describe and close pull requests, read their diffs, comment on them, list and find reviewers, and assign, read and remove the reviewers of a pull request, on a margit forge.
+This document specifies the Forge API, the HTTP interface through which clients open, list, read, refresh, describe and close pull requests, list their versions, read their diffs, comment on them, list and find reviewers, and assign, read and remove the reviewers of a pull request, on a margit forge.
 It defines who may call it, how the forge asks storage about that person, what a retry returns, and what a response may reveal.
 A pull request counts for independent review only if the forge registered it in storage, which the operator turns on.
 
@@ -54,7 +54,7 @@ It takes the caller's access token, asks storage what that token allows, and doe
 - A server MUST send the token only to the configured storage origin, over HTTPS, and MUST NOT follow a redirect from it.
 - A server MUST take the caller from the caller route of storage ([Spec 13, Storage API](13-storage-api.md), section 4.1) and never from the request, because a writer could otherwise open, refresh or close a pull request or comment in somebody else's name.
 - A server MUST resolve the repository in the path to its ID through storage for every request, with the caller's token, so that storage decides whether the caller may read it.
-- A server MUST resolve the repository again after the last database query, list of branches and comparison and before it sends a pull request, a comment, a list of either, a diff, a 409 because the pull request to close or refresh isn't open or has another current version, any answer of section 6.18 after the key was looked up, or a 422 because the branches or the recorded commits of a pull request can't be compared or their patch can't be sent, and MUST NOT send any of it if storage refuses the caller or returns another repository ID, because the repository can turn private in the meantime.
+- A server MUST resolve the repository again after the last database query, list of branches and comparison and before it sends a pull request, a comment, a list of pull requests, versions or comments, a diff, a 409 because the pull request to close or refresh isn't open or has another current version, any answer of section 6.18 after the key was looked up, or a 422 because the branches or the recorded commits of a pull request can't be compared or their patch can't be sent, and MUST NOT send any of it if storage refuses the caller or returns another repository ID, because the repository can turn private in the meantime.
   This includes the response to a POST and to its retry.
 
 A diff needs the second check too, although storage authorizes the comparison itself.
@@ -214,6 +214,7 @@ A comparison near the client's size limit can be 422 only because it also carrie
 | `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions/{version}/diff/file` | Read access | 200 and the patch of one file |
 | `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/close` | An account and write access | 200 and a pull request |
 | `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions` | An account and write access | 201 and a pull request |
+| `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions` | Read access | 200 and a page of versions |
 | `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/comments` | An account and write access | 201 and a comment |
 | `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/description` | The account that opened it, and write access | 200 and a pull request |
 | `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions/{version}/comments` | Read access | 200 and a page of comments |
@@ -541,7 +542,7 @@ A pull request that is closed or merged, or that has a pending merge or another 
 The server answers so without a comparison if it is true before one.
 
 An earlier version stays readable under its ID, with its diff (section 6.5) and its comments (section 6.6).
-No route lists the versions of a pull request, so a client keeps the IDs it needs.
+A client that doesn't have the ID finds it in the list of section 6.8.1.
 A new version is registered in storage only as section 5.2 says, and a refresh never makes a pull request that was opened without registration eligible for independent review.
 
 - A server MUST look the expected version up by the repository ID, the pull request ID and the version ID together, and answer 404 unless all three belong together or section 5 requires 409, because a refresh could otherwise reach another repository.
@@ -551,6 +552,45 @@ A new version is registered in storage only as section 5.2 says, and a refresh n
 - A server MUST check that the pull request is open and that the expected version is the current one in the same atomic step that adds the new version and makes it the current one, and answer 409 without a change if either is false, because another request can close or refresh it during the comparison.
 - A server MUST record the caller's account ID and subject as the author of the new version, and MUST NOT change who opened the pull request, because a refresh by somebody else doesn't make the change theirs.
 - A server MUST NOT change an earlier version or its comments when it adds one, because they say what a reviewer looked at.
+
+#### 6.8.1. Listing the versions
+
+A refresh replaces the current version, and the comments on the one before stay with it.
+A reader who wants to know what was reviewed earlier needs the IDs of the older versions, and this list has them.
+It works in every state of the pull request.
+
+```json
+{
+  "current_version_id": "01JX...",
+  "versions": [
+    {
+      "id": "01JX...",
+      "source_ref": "refs/heads/topic",
+      "target_ref": "refs/heads/main",
+      "source_oid": "4444444444444444444444444444444444444444",
+      "target_oid": "2222222222222222222222222222222222222222",
+      "merge_base_oid": "3333333333333333333333333333333333333333",
+      "created_at": "2026-12-24T09:00:00.123456Z"
+    }
+  ]
+}
+```
+
+Each version is as in section 6.3, without `outdated`, because the server compares no branches for a list.
+The list has only published versions, so a registration that is pending or was refused isn't in it (section 5.2).
+It doesn't say who made a version, because section 6.3 keeps account IDs and subjects out of every response.
+
+The order is descending by ID, and the list takes `limit` and `cursor` and sends a `Link` header, with the rules of section 6.4.
+The newest version normally comes first.
+An ID holds the time of the server that made it, and the clocks of two servers can differ, so the current version can also come later or be on another page.
+`versions` is empty when no version sorts after the cursor, and `current_version_id` is there all the same.
+
+`current_version_id` and the versions of a page come from one state of the database.
+Two pages can come from two states, because somebody can refresh the pull request in between.
+A client that sees another `current_version_id` than on the page before starts again without a cursor, because the new version can be missing from the pages it has.
+
+- A server MUST look the pull request of the list up by the repository ID and the pull request ID together, and answer 404 for a pull request of another repository.
+- A server MUST name the current version in `current_version_id` on every page, because its place in the list doesn't identify it.
 
 ### 6.9. The comment form
 
@@ -1243,7 +1283,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 
 ## 9. Not specified yet
 
-- Listing the versions of a pull request and opening a closed one again are not specified yet.
+- Opening a closed pull request again is not specified yet.
 - Comments on a line, changing or removing a comment, and naming its author are not specified yet.
 - Approving through this API is not specified yet.
 
