@@ -583,6 +583,15 @@ It has three routes, which all need the forge credential for the repository.
 - Git takes a read slot, inside the cache's lock.
   A registration that exists needs none.
 
+`POST /-/sessions/register-pull-request` and `POST /-/sessions/register-version` do the same for a person with a [browser session](#authentication) ([ADR 0090](adr/0090-browser-review-actions.md), [Spec 13](spec/13-storage-api.md#143-registering)).
+
+- They take the forge's session secret, the session, the forge client credential and the account that the forge expects.
+- `internal/authn/oidc` checks the session secret and the body, and `storageapi.SessionRegistrar` registers through `internal/usecases/register` with the pod's read slots.
+- `serve` gives it a function that makes every check of `/-/sessions/write-access` and compares the account.
+  That function runs for the request and again each time an attempt authorizes its caller.
+- An error of that function is answered like one from the write access route, even if it looks like an outcome of the commit.
+- The entry records the session's ID as the token ID, and neither route returns a token.
+
 The code that registers works as follows.
 
 - The opener and the author are the account and subject that authentication returned.
@@ -594,6 +603,10 @@ The code that registers works as follows.
 - The same request by the same login returns the existing registration and writes nothing, also when the manifest is at its cap.
 - A refusal for the manifest cap ends the request without a retry.
   It doesn't show that no other request registered the same IDs.
+
+`reviewindex.CheckEligible` decides from the index whether an account may approve a registered version ([Spec 4](spec/04-formats.md#3513-checking-an-approval), [ADR 0086](adr/0086-approval-attestations.md)).
+It refuses if a record it needs is missing, and fails if a node can't be read or a record is invalid.
+Nothing calls it yet, and no route takes an approval.
 
 `POST /-/api/v1/accounts/suspend` and `POST /-/api/v1/accounts/reactivate` let a signed-in host admin change the state of one account ([ADR 0083](adr/0083-account-suspension.md)).
 

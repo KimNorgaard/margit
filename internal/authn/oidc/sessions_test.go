@@ -12,12 +12,14 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/requestid"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 const (
@@ -27,9 +29,12 @@ const (
 
 	accountULID = "01JF0000000000000000000002"
 	activeRoute = "/-/sessions/active-accounts"
+
+	openRoute    = "/-/sessions/register-pull-request"
+	versionRoute = "/-/sessions/register-version"
 )
 
-var sessionRoutes = []string{"/-/sessions", "/-/sessions/token", "/-/sessions/end", "/-/sessions/write-access", activeRoute}
+var sessionRoutes = []string{"/-/sessions", "/-/sessions/token", "/-/sessions/end", "/-/sessions/write-access", activeRoute, openRoute, versionRoute}
 
 // b64 returns 32 bytes of c as the wire encodes a secret or a digest.
 func b64(c byte) string {
@@ -57,6 +62,9 @@ type sessionsEnv struct {
 	// asked are the account IDs of the last request, and active are those that the
 	// store calls active.
 	asked, active []string
+
+	// registered is the last registration.
+	registered SessionRegistration
 }
 
 func newSessions(t *testing.T, secrets ...string) *sessionsEnv {
@@ -91,6 +99,14 @@ func newSessions(t *testing.T, secrets ...string) *sessionsEnv {
 			e.calls++
 			e.id, e.digest, e.repo, e.asked = id, digest, org+"/"+repo, accountIDs
 			return repoULID, e.active, e.err
+		},
+		Register: func(w http.ResponseWriter, _ *http.Request, req SessionRegistration) error {
+			e.calls++
+			e.registered = req
+			if e.err == nil {
+				writeJSON(w, http.StatusOK, map[string]string{"version_id": req.Values.VersionId})
+			}
+			return e.err
 		},
 		Log: slog.New(slog.NewTextHandler(&e.log, nil)),
 	}
@@ -133,8 +149,26 @@ func (e *sessionsEnv) body(t *testing.T, route string) string {
 	if route == activeRoute {
 		return activeBody(accountULID)
 	}
+	if route == openRoute {
+		return openBody
+	}
+	if route == versionRoute {
+		return versionBody
+	}
 	return `{"id":"` + sessionULID + `","digest":"` + b64(9) + `"}`
 }
+
+// versionBody and openBody are valid bodies for the routes that register.
+var (
+	versionBody = `{"account_id":"` + accountULID + `","repository_id":"` + repoULID + `","marker":"initial-` + repoULID + `","pull_request_id":"` + pullULID + `","version_id":"` + versionULID +
+		`","source_oid":"s","target_oid":"t","merge_base":"b",` + writeAccessBody(sessionULID, b64(9), "acme", "app")[1:]
+	openBody = `{"source_ref_raw":"cmVmcy9oZWFkcy9kZXY=","target_ref_raw":"cmVmcy9oZWFkcy9tYWlu",` + versionBody[1:]
+)
+
+const (
+	pullULID    = "01JF0000000000000000000003"
+	versionULID = "01JF0000000000000000000004"
+)
 
 func writeAccessBody(id, digest, org, repo string) string {
 	return fmt.Sprintf(`{"id":%q,"digest":%q,"org":%q,"repo":%q}`, id, digest, org, repo)
@@ -351,6 +385,45 @@ func TestSessionActiveAccounts(t *testing.T) {
 	}
 }
 
+// The routes pass on every value of the request, and only the answer or the error of
+// Register.
+func TestSessionRegister(t *testing.T) {
+	want := SessionRegistration{
+		ID: sessionULID, Digest: bytes.Repeat([]byte{9}, 32), Org: "acme", Repo: "app", AccountID: accountULID,
+		Values: storageapiv1.RegisterPullRequestRequest{
+			RepositoryId: repoULID, Marker: "initial-" + repoULID, PullRequestId: pullULID, VersionId: versionULID,
+			SourceOid: "s", TargetOid: "t", MergeBase: "b",
+		},
+	}
+	later := want
+	later.Later = true
+	want.Values.SourceRefRaw, want.Values.TargetRefRaw = []byte("refs/heads/dev"), []byte("refs/heads/main")
+	for route, want := range map[string]SessionRegistration{openRoute: want, versionRoute: later} {
+		e := newSessions(t, b64(1))
+		w := e.post(t, route, e.body(t, route))
+		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"version_id":"`+versionULID+`"}` || !reflect.DeepEqual(e.registered, want) {
+			t.Errorf("%s: %d %s for %+v, want %+v", route, w.Code, w.Body, e.registered, want)
+		}
+		for err, status := range map[error]int{ErrWriteDenied: http.StatusForbidden, ErrNoRepository: http.StatusNotFound} {
+			e.err = err
+			w := e.post(t, route, e.body(t, route))
+			access := e.post(t, "/-/sessions/write-access", e.body(t, "/-/sessions/write-access"))
+			var got, same map[string]string
+			if err := errors.Join(json.Unmarshal(w.Body.Bytes(), &got), json.Unmarshal(access.Body.Bytes(), &same)); err != nil {
+				t.Fatal(err)
+			}
+			delete(got, "request_id")
+			delete(same, "request_id")
+			if w.Code != status || access.Code != status || !maps.Equal(got, same) {
+				t.Errorf("%s: %v: %d %v, want %d %v as from the write access route", route, err, w.Code, got, status, same)
+			}
+		}
+		if strings.Contains(e.log.String(), b64(9)) {
+			t.Errorf("%s: the log holds the digest", route)
+		}
+	}
+}
+
 // The active accounts route needs both secrets, and checks them before it looks
 // at the query, the content type or the body.
 func TestSessionReviewerSecret(t *testing.T) {
@@ -516,6 +589,27 @@ func TestSessionMalformed(t *testing.T) {
 	} {
 		refused(t, name, e.post(t, tc.target, tc.body), http.StatusBadRequest)
 	}
+	for route, body := range map[string]string{openRoute: openBody, versionRoute: versionBody} {
+		for name, bad := range map[string]string{
+			"unknown member":      `{"author_account_id":"` + accountULID + `",` + body[1:],
+			"repeated member":     `{"version_id":"` + versionULID + `",` + body[1:],
+			"without account":     strings.Replace(body, `"account_id":"`+accountULID+`",`, "", 1),
+			"null account":        strings.Replace(body, `"`+accountULID+`"`, "null", 1),
+			"bad repository":      strings.Replace(body, repoULID, "x", 1),
+			"bad pull request":    strings.Replace(body, pullULID, "x", 1),
+			"bad version":         strings.Replace(body, versionULID, strings.ToLower(versionULID), 1),
+			"empty marker":        strings.Replace(body, "initial-"+repoULID, "", 1),
+			"bad session":         strings.Replace(body, sessionULID, "x", 1),
+			"bad digest":          strings.Replace(body, b64(9), "", 1),
+			"bad repository name": strings.Replace(body, `"app"`, `"app.git"`, 1),
+			"oversized":           strings.Replace(body, "initial-"+repoULID, strings.Repeat("m", maxForm), 1),
+		} {
+			refused(t, route+" "+name, e.post(t, route, bad), http.StatusBadRequest)
+		}
+		refused(t, route+" query string", e.post(t, route+"?x=1", body), http.StatusBadRequest)
+	}
+	refused(t, "version with refs", e.post(t, versionRoute, openBody), http.StatusBadRequest)
+	refused(t, "ref not base64", e.post(t, openRoute, strings.Replace(openBody, "cmVmcy9oZWFkcy9kZXY=", "refs/heads/dev", 1)), http.StatusBadRequest)
 	for _, ct := range []string{"", "text/plain", urlencoded} {
 		h := forgeHeader("Bearer " + b64(1))
 		h.Set("Content-Type", ct)

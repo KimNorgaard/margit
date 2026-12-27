@@ -25,6 +25,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/requestid"
+	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -170,6 +171,9 @@ type authSetup struct {
 	// repos decides on write access for the session routes.
 	repos repoAccess
 
+	// registrar answers the session routes that register.
+	registrar *storageapi.SessionRegistrar
+
 	// useAccounts sets these, which all use repo. closeAccounts sets the others and
 	// leaves repo nil. While accounts are off they must be plain nils, because an
 	// interface that holds a nil pointer counts as on.
@@ -241,20 +245,16 @@ func readForgeSecrets(what string, files ...string) ([][]byte, error) {
 }
 
 // handlers discovers the issuer, unless accounts are closed, and returns the
-// /-/auth/ and the /-/sessions endpoints, each nil when it is off.
-func (f authSetup) handlers(ctx context.Context, st store, revs *token.RevocationCache, aw *audit.Writer, log *slog.Logger) (auth, sessions http.Handler, err error) {
+// /-/auth/ endpoints and the provider for sessionsHandler. Both are nil without an
+// issuer.
+func (f authSetup) handlers(ctx context.Context, revs *token.RevocationCache, aw *audit.Writer, log *slog.Logger) (auth http.Handler, p *oidc.Provider, err error) {
 	if f.issuer == "" {
 		return nil, nil, nil
 	}
-	p, err := f.provider(ctx, revs, oidc.NewHTTPClient())
-	if err != nil {
+	if p, err = f.provider(ctx, revs, oidc.NewHTTPClient()); err != nil {
 		return nil, nil, err
 	}
-	auth = f.authHandler(p, aw, log)
-	if f.forgeClientID != "" {
-		sessions = f.sessionsHandler(p, st, revs, aw, log)
-	}
-	return auth, sessions, nil
+	return f.authHandler(p, aw, log), p, nil
 }
 
 func (f authSetup) provider(ctx context.Context, revs *token.RevocationCache, client *http.Client) (*oidc.Provider, error) {
@@ -274,26 +274,39 @@ func (f authSetup) provider(ctx context.Context, revs *token.RevocationCache, cl
 	})
 }
 
-// sessionsHandler returns the /-/sessions endpoints.
+// apiHandlers returns the Storage API and the /-/sessions endpoints, which are nil
+// when they are off. Both register from c.
+func (f authSetup) apiHandlers(p *oidc.Provider, st store, revs *token.RevocationCache, c storageapi.Config) (api, sessions http.Handler) {
+	f.registrar = storageapi.NewSessionRegistrar(c)
+	return storageapi.New(c), f.sessionsHandler(p, st, revs, c.Audit, c.Log)
+}
+
+// sessionsHandler returns the /-/sessions endpoints, or nil when they are off. Only
+// the routes that register use f.registrar.
 func (f authSetup) sessionsHandler(p *oidc.Provider, st store, revs *token.RevocationCache, aw *audit.Writer, log *slog.Logger) http.Handler {
+	if f.forgeClientID == "" {
+		return nil
+	}
 	s := &token.Sessions{Store: st, Keys: f.keys, IssueKey: f.key, Revocations: revs, Accounts: f.checker, Audit: aw, Now: time.Now}
 
-	// writable returns the ID of org/repo if the session's person may write to it.
-	writable := func(ctx context.Context, id string, digest []byte, org, repo string) (string, error) {
+	// writable returns the session's person and the ID of org/repo, if they may write
+	// to it.
+	writable := func(ctx context.Context, id string, digest []byte, org, repo string) (wal.Actor, string, error) {
 		p, accountID, err := s.Principal(ctx, id, digest)
 		if err != nil {
-			return "", sessionError(err)
+			return wal.Actor{}, "", sessionError(err)
 		}
 
 		// Without accounts nobody has one, but that is a setting of the server and no
 		// answer about the person.
 		if f.checker == nil {
-			return "", errors.New("write access of a session needs accounts")
+			return wal.Actor{}, "", errors.New("write access of a session needs accounts")
 		}
 		if !authn.IsHuman(p.Subject) || accountID == "" {
-			return "", fmt.Errorf("%w: session %s has no human account", oidc.ErrWriteDenied, id)
+			return wal.Actor{}, "", fmt.Errorf("%w: session %s has no human account", oidc.ErrWriteDenied, id)
 		}
-		return f.repos.writable(ctx, p, org, repo)
+		repoID, err := f.repos.writable(ctx, p, org, repo)
+		return wal.Actor{Subject: p.Subject, TokenID: p.TokenID, RequestID: requestid.FromContext(ctx), AccountID: accountID}, repoID, err
 	}
 	return oidc.NewSessionsHandler(oidc.SessionsConfig{
 		Provider:        p,
@@ -315,12 +328,13 @@ func (f authSetup) sessionsHandler(p *oidc.Provider, st store, revs *token.Revoc
 			// Principal's own limit ends when it returns, before the repository is read.
 			ctx, cancel := context.WithTimeout(ctx, writeAccessTimeout)
 			defer cancel()
-			return writable(ctx, id, digest, org, repo)
+			_, repoID, err := writable(ctx, id, digest, org, repo)
+			return repoID, err
 		},
 		ActiveAccounts: func(ctx context.Context, id string, digest []byte, org, repo string, accountIDs []string) (string, []string, error) {
 			ctx, cancel := context.WithTimeout(ctx, writeAccessTimeout)
 			defer cancel()
-			repoID, err := writable(ctx, id, digest, org, repo)
+			_, repoID, err := writable(ctx, id, digest, org, repo)
 
 			// An empty list only checks the session.
 			if err != nil || len(accountIDs) == 0 {
@@ -331,6 +345,17 @@ func (f authSetup) sessionsHandler(p *oidc.Provider, st store, revs *token.Revoc
 				return "", nil, fmt.Errorf("active accounts: %w", err)
 			}
 			return repoID, active, nil
+		},
+		Register: func(w http.ResponseWriter, r *http.Request, req oidc.SessionRegistration) error {
+			return f.registrar.Register(w, r, func(ctx context.Context) (wal.Actor, string, error) {
+				ctx, cancel := context.WithTimeout(ctx, writeAccessTimeout)
+				defer cancel()
+				a, repoID, err := writable(ctx, req.ID, req.Digest, req.Org, req.Repo)
+				if err == nil && a.AccountID != req.AccountID {
+					err = fmt.Errorf("%w: session %s belongs to another account", oidc.ErrWriteDenied, req.ID)
+				}
+				return a, repoID, err
+			}, req.Values, req.Later)
 		},
 		Log: log,
 	})

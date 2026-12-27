@@ -31,18 +31,35 @@ func CountIntroducers(ctx context.Context, g objectstore.Getter, repoID string, 
 	if err != nil {
 		return 0, err
 	}
+	total := 0
+	err = visitPrefixes(ctx, g, repoID, root, throughSeq, prefixes, func(n *Node, prefixes [][]byte) error {
+		if total += n.countPrefixes(prefixes); total > limit {
+			return errCounted
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errCounted) {
+		return 0, err
+	}
+	return total, nil
+}
+
+// visitPrefixes calls visitLeaf with each leaf that can hold a key with one of
+// prefixes, which are sorted, and with those of prefixes that apply to it. It calls
+// it for one leaf at a time, in any order, and starts no request after an error. It
+// returns the first error, of visitLeaf or of a read as in RecordedCommits.
+func visitPrefixes(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64, prefixes [][]byte, visitLeaf func(n *Node, prefixes [][]byte) error) error { //nolint:revive // argument-limit: the arguments of Lookup with prefixes and what to do with them
 	prefixes = slices.CompactFunc(prefixes, bytes.Equal)
 	n, err := readRoot(ctx, g, repoID, root, throughSeq)
 	if err != nil {
-		return 0, err
+		return err
 	}
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	var (
-		wg    sync.WaitGroup
-		mu    sync.Mutex
-		total int
+		wg sync.WaitGroup
+		mu sync.Mutex
 
 		// Holds one value for each running worker. Each worker and the caller
 		// send one request at a time, so there is room for maxRequests-1.
@@ -57,8 +74,8 @@ func CountIntroducers(ctx context.Context, g objectstore.Getter, repoID string, 
 		if n.Level == 0 {
 			mu.Lock()
 			defer mu.Unlock()
-			if total += n.countPrefixes(prefixes); total > limit {
-				cancel(errCounted)
+			if err := visitLeaf(n, prefixes); err != nil {
+				cancel(err)
 			}
 			return
 		}
@@ -93,10 +110,7 @@ func CountIntroducers(ctx context.Context, g objectstore.Getter, repoID string, 
 	wg.Wait()
 
 	// The first error, because later calls of cancel change nothing.
-	if err := context.Cause(ctx); err != nil && !errors.Is(err, errCounted) {
-		return 0, err
-	}
-	return total, nil
+	return context.Cause(ctx)
 }
 
 // countPrefixes returns how many keys in the leaf n start with one of prefixes,
@@ -104,12 +118,19 @@ func CountIntroducers(ctx context.Context, g objectstore.Getter, repoID string, 
 func (n *Node) countPrefixes(prefixes [][]byte) int {
 	count := 0
 	for _, p := range prefixes {
-		i, _ := slices.BinarySearchFunc(n.Records, p, func(r Record, p []byte) int { return bytes.Compare(r.Key, p) })
-		for ; i < len(n.Records) && bytes.HasPrefix(n.Records[i].Key, p); i++ {
-			count++
-		}
+		count += len(n.withPrefix(p))
 	}
 	return count
+}
+
+// withPrefix returns the records in the leaf n whose key starts with p.
+func (n *Node) withPrefix(p []byte) []Record {
+	from, _ := slices.BinarySearchFunc(n.Records, p, func(r Record, p []byte) int { return bytes.Compare(r.Key, p) })
+	to := from
+	for to < len(n.Records) && bytes.HasPrefix(n.Records[to].Key, p) {
+		to++
+	}
+	return n.Records[from:to]
 }
 
 // prefixesInChild returns those of prefixes, which are sorted, that a key in child

@@ -18,6 +18,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/ulid"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 const (
@@ -46,9 +47,9 @@ var (
 )
 
 // SessionsConfig configures the browser session endpoints. An error from
-// Create, Exchange, End, WriteAccess or ActiveAccounts that wraps ErrInvalid
+// Create, Exchange, End, WriteAccess, ActiveAccounts or Register that wraps ErrInvalid
 // refuses the request, and any other error means the outcome is unknown, except
-// those that WriteAccess names.
+// those that WriteAccess names, which ActiveAccounts and Register return too.
 type SessionsConfig struct {
 	Provider *Provider
 	// ClientID is the forge's OIDC client, the only audience accepted here.
@@ -75,7 +76,28 @@ type SessionsConfig struct {
 	// then returns those of accountIDs that are active accounts. The IDs are valid
 	// and distinct, and at most 100.
 	ActiveAccounts func(ctx context.Context, id string, digest []byte, org, repo string, accountIDs []string) (repoID string, active []string, err error)
-	Log            *slog.Logger
+	// Register makes every check of WriteAccess in each attempt, and refuses with
+	// ErrWriteDenied if the session's account isn't req.AccountID. It also checks
+	// the forge client credential in r. It writes the answer itself, unless it
+	// returns an error.
+	Register func(w http.ResponseWriter, r *http.Request, req SessionRegistration) error
+	Log      *slog.Logger
+}
+
+// SessionRegistration is a request to register a pull request with its first
+// version, or a later version. Its names, IDs and digest are valid, its marker
+// isn't empty, and nothing has checked its refs and commits.
+type SessionRegistration struct {
+	ID        string // of the session
+	Digest    []byte
+	Org, Repo string
+
+	// AccountID is the account that the forge recorded as the opener or author.
+	AccountID string
+
+	// Later says that this is a later version, which has no refs in Values.
+	Later  bool
+	Values storageapiv1.RegisterPullRequestRequest
 }
 
 type sessions struct{ SessionsConfig }
@@ -124,6 +146,10 @@ func (s *sessions) serve(w http.ResponseWriter, r *http.Request) {
 		route, r.Pattern = s.writeAccess, sessionsPath+"/write-access"
 	case sessionsPath + "/active-accounts":
 		route, r.Pattern = s.activeAccounts, sessionsPath+"/active-accounts"
+	case sessionsPath + "/register-pull-request":
+		route, r.Pattern = s.registerWith(parseRegisterPullRequest), sessionsPath+"/register-pull-request"
+	case sessionsPath + "/register-version":
+		route, r.Pattern = s.registerWith(parseRegisterVersion), sessionsPath+"/register-version"
 	default:
 		s.refuse(w, r, http.StatusNotFound, "not found", errors.New("unknown path"))
 		return
@@ -336,6 +362,83 @@ func parseActiveAccounts(b []byte) (activeAccountsRequest, error) {
 		}
 	}
 	return activeAccountsRequest{access, req.AccountIDs}, nil
+}
+
+// registerWith returns the route that registers what parse reads from the body. See
+// docs/adr/0090-browser-review-actions.md.
+func (s *sessions) registerWith(parse func([]byte) (SessionRegistration, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		b, err := readRequest(w, r)
+		if err != nil {
+			s.malformed(w, r, err)
+			return
+		}
+		req, err := parse(b)
+		if err != nil {
+			s.malformed(w, r, err)
+			return
+		}
+		if err := s.Register(w, r, req); err != nil {
+			s.fail(w, r, "invalid session", err)
+		}
+	}
+}
+
+// registrationSession holds the members of a registration that only the session
+// routes have.
+type registrationSession struct {
+	ID        string `json:"id"`
+	Digest    string `json:"digest"`
+	Org       string `json:"org"`
+	Repo      string `json:"repo"`
+	AccountID string `json:"account_id"`
+}
+
+// parseRegisterPullRequest parses the body of the route that registers a pull
+// request with its first version.
+func parseRegisterPullRequest(b []byte) (SessionRegistration, error) {
+	var req struct {
+		registrationSession
+		storageapiv1.RegisterPullRequestRequest
+	}
+	if err := decodeRequest(b, &req); err != nil {
+		return SessionRegistration{}, err
+	}
+	return checkRegistration(req.registrationSession, req.RegisterPullRequestRequest)
+}
+
+// parseRegisterVersion parses the body of the route that registers a later version.
+func parseRegisterVersion(b []byte) (SessionRegistration, error) {
+	var req struct {
+		registrationSession
+		PullRequestID string `json:"pull_request_id"`
+		storageapiv1.RegisterVersionRequest
+	}
+	if err := decodeRequest(b, &req); err != nil {
+		return SessionRegistration{}, err
+	}
+	reg, err := checkRegistration(req.registrationSession, storageapiv1.RegisterPullRequestRequest{
+		RepositoryId: req.RepositoryId, Marker: req.Marker, PullRequestId: req.PullRequestID, VersionId: req.VersionId,
+		SourceOid: req.SourceOid, TargetOid: req.TargetOid, MergeBase: req.MergeBase,
+	})
+	reg.Later = err == nil
+	return reg, err
+}
+
+func checkRegistration(s registrationSession, v storageapiv1.RegisterPullRequestRequest) (SessionRegistration, error) {
+	access, err := checkWriteAccess(s.ID, s.Digest, s.Org, s.Repo)
+	if err != nil {
+		return SessionRegistration{}, err
+	}
+	for _, id := range []string{s.AccountID, v.RepositoryId, v.PullRequestId, v.VersionId} {
+		if !ulid.Valid(id) {
+			return SessionRegistration{}, errors.New("invalid account, repository, pull request or version ID")
+		}
+	}
+	if v.Marker == "" {
+		return SessionRegistration{}, errors.New("missing marker")
+	}
+	return SessionRegistration{ID: access.id, Digest: access.digest, Org: access.org, Repo: access.repo, AccountID: s.AccountID, Values: v}, nil
 }
 
 type writeAccessRequest struct {

@@ -291,6 +291,15 @@ type handler struct {
 // New returns the Storage API handler, for paths under /-/api/. It panics if
 // c.ReadSlots has no capacity, because no git command could run.
 func New(c Config) http.Handler {
+	h := newHandler(c)
+	for _, rt := range routes {
+		h.mux.Handle(rt.pattern, h.wrap(rt))
+	}
+	return h
+}
+
+// newHandler returns a handler without routes.
+func newHandler(c Config) *handler {
 	if cap(c.ReadSlots) < 1 {
 		panic("storageapi: ReadSlots without capacity")
 	}
@@ -300,9 +309,6 @@ func New(c Config) http.Handler {
 		registrar: register.Registrar{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git},
 	}
 	h.registrar.Slot = h.read
-	for _, rt := range routes {
-		h.mux.Handle(rt.pattern, h.wrap(rt))
-	}
 	return h
 }
 

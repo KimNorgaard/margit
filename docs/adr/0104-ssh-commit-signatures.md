@@ -1,6 +1,6 @@
 # 0104. SSH signatures on commits and tags
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-26
 - Feature: [Commit signature verification (SSH) #37](https://github.com/KimNorgaard/margit/issues/37) and [Web UI #53](https://github.com/KimNorgaard/margit/issues/53)
 - Supersedes, only for the new action below, the list of actions in [0021](0021-visibility-and-builtin-authorizer.md), [0033](0033-storage-api-foundation.md) and [0081](0081-caller-identity.md)
