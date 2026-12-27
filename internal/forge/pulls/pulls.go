@@ -241,11 +241,12 @@ func readOne(ctx context.Context, db *sql.DB, query string, args ...any) (PullRe
 }
 
 // List returns up to limit pull requests of the repository, open and closed,
-// each with its current version, and whether more follow. They are in
-// descending order of ID, which is newest first to the millisecond. before is
-// the last ID of the previous page, and "" for the first page. The caller has
-// checked read access to the repository and that limit is positive. If the
-// schema doesn't match this build, it returns the errors of collabdb.Check.
+// each with its current version, and whether more follow. Description is empty
+// in all of them, because List doesn't read it. They are in descending order of
+// ID, which is newest first to the millisecond. before is the last ID of the
+// previous page, and "" for the first page. The caller has checked read access
+// to the repository and that limit is positive. If the schema doesn't match this
+// build, it returns the errors of collabdb.Check.
 func List(ctx context.Context, db *sql.DB, repositoryID, before string, limit int) (prs []PullRequest, more bool, err error) {
 	if before == "" {
 		before = "8" // A ULID starts with 0 to 7, so every ID sorts before it.
@@ -383,22 +384,31 @@ INSERT INTO margit_collaboration.pull_requests
 	(repository_id, id, opener_account_id, opener_subject, title, description, current_version_id)
 SELECT repository_id, pull_request_id, author_account_id, author_subject, $13::text, $14::text, id FROM version`
 
-const selectPull = `
+const (
+	selectPull = selectBefore + `p.description` + selectAfter
+
+	// selectListed leaves the text empty, because a hundred descriptions can be
+	// 1.6 MB.
+	selectListed = selectBefore + `''::text` + selectAfter
+
+	selectBefore = `
 SELECT p.repository_id, p.id, p.opener_account_id, p.opener_subject, p.title, p.state, p.created_at,
-	p.description, p.description_revision, p.description_edited_at,
+	`
+	selectAfter = `, p.description_revision, p.description_edited_at,
 	v.id, v.author_account_id, v.author_subject, v.source_ref, v.target_ref,
 	v.source_oid, v.target_oid, v.merge_base_oid, v.created_at
 FROM margit_collaboration.pull_requests p
 JOIN margit_collaboration.pull_request_versions v ON v.repository_id = p.repository_id AND v.pull_request_id = p.id
 `
+)
 
 const (
 	selectCurrent = selectPull + `WHERE p.repository_id = $1 AND p.id = $2 AND v.id = p.current_version_id`
 	selectVersion = selectPull + `WHERE p.repository_id = $1 AND p.id = $2 AND v.id = $3`
-	selectPage    = selectPull + `WHERE p.repository_id = $1 AND p.id < $2 AND v.id = p.current_version_id ORDER BY p.id DESC LIMIT $3`
+	selectPage    = selectListed + `WHERE p.repository_id = $1 AND p.id < $2 AND v.id = p.current_version_id ORDER BY p.id DESC LIMIT $3`
 )
 
-// scan reads a row of selectPull.
+// scan reads a row of selectPull or selectListed.
 func scan(row interface{ Scan(dest ...any) error }) (PullRequest, error) {
 	var pr PullRequest
 	v := &pr.Version

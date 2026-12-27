@@ -1,6 +1,7 @@
 package pulls_test
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
@@ -9,7 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
+	"github.com/KimNorgaard/margit/pkg/client"
 )
 
 // editing returns alice's request to replace the description that pr shows.
@@ -268,37 +272,121 @@ func TestHandlerEditLongest(t *testing.T) {
 	}
 }
 
+// descriptionPost is an edit of revision 1 with a session that can write to
+// acme/app.
+func descriptionPost(pull, text string) pulls.DescriptionPost {
+	p := commentPost(pull, "", "edit-1", "")
+	return pulls.DescriptionPost{
+		Org: p.Org, Repo: p.Repo, PullRequestID: pull, Revision: "1", IdempotencyKey: "edit-1", Description: text,
+		Confirm: p.Confirm, WriteAccess: p.WriteAccess,
+	}
+}
+
 func TestPostDescription(t *testing.T) {
-	db, _ := newDatabase(t)
-	_, c := newStorage(t)
+	db, cfg := newDatabase(t)
+	f, c := newStorage(t)
 	c = c.WithToken("mgt_alice")
 	pr := mustOpen(t, db, request())
-	from := commentPost(pr.ID, "", "edit-1", "")
-	p := pulls.DescriptionPost{
-		Org: from.Org, Repo: from.Repo, PullRequestID: pr.ID, Revision: "1", IdempotencyKey: "edit-1", Description: "Why",
-		Confirm: from.Confirm, WriteAccess: from.WriteAccess,
+	p := descriptionPost(pr.ID, "Why")
+
+	// wantRefused checks the status and whether the text may be stored.
+	wantRefused := func(db *sql.DB, c *client.Client, p pulls.DescriptionPost, status int, want bool) {
+		t.Helper()
+		maybeStored, err := pulls.PostDescription(t.Context(), db, c, p)
+		wantNothingShown(t, false, err, status)
+		if maybeStored != want {
+			t.Errorf("%v: maybe stored %v, want %v", err, maybeStored, want)
+		}
 	}
+	// repoGone lets storage lose the repository right after the write check.
+	repoGone := func(p pulls.DescriptionPost) pulls.DescriptionPost {
+		p.WriteAccess = func(context.Context) (string, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.answers["repo"] = refuse(http.StatusNotFound, "")
+			return repo, nil
+		}
+		return p
+	}
+
 	refused := p
-	want := errors.New("not this form")
-	refused.Confirm = func(string, string) error { return want }
-	if err := pulls.PostDescription(t.Context(), db, c, refused); !errors.Is(err, want) {
-		t.Errorf("got %v, want the error of Confirm", err)
-	}
-	for revision, status := range map[string]int{"2": http.StatusConflict, "x": http.StatusUnprocessableEntity} {
-		refused = p
-		refused.Revision = revision
-		wantNothingShown(t, false, pulls.PostDescription(t.Context(), db, c, refused), status)
-	}
-	wantNothingShown(t, false, pulls.PostDescription(t.Context(), db, c.WithToken("mgt_bob"), p), http.StatusForbidden)
+	refused.Revision = "2"
+	wantRefused(db, c, refused, http.StatusConflict, false)
+	wantRefused(db, c.WithToken("mgt_bob"), p, http.StatusForbidden, false)
+	wantRefused(db, c, repoGone(refused), http.StatusNotFound, false)
+	delete(f.answers, "repo")
 	if got := mustGet(t, db, pr.ID); got != pr {
 		t.Errorf("after the refused posts: %+v", got)
 	}
-	for range 2 {
-		if err := pulls.PostDescription(t.Context(), db, c, p); err != nil {
-			t.Fatal(err)
-		}
-	}
+
+	// Both of these come after the commit.
+	wantRefused(db, c, repoGone(p), http.StatusNotFound, true)
+	delete(f.answers, "repo")
 	if got := mustGet(t, db, pr.ID); got.Description != "Why" || got.DescriptionRevision != 2 {
-		t.Errorf("got %+v", got)
+		t.Errorf("after the lost answer: %+v", got)
+	}
+	if maybeStored, err := pulls.PostDescription(t.Context(), db, c, p); err != nil || !maybeStored {
+		t.Errorf("retry: %v, %v", maybeStored, err)
+	}
+	faulty, lost := losingCommits(t, cfg)
+	next := p
+	next.Revision, next.IdempotencyKey, next.Description = "2", "edit-2", "Because"
+	wantRefused(faulty, c, next, http.StatusServiceUnavailable, true)
+	if got := mustGet(t, db, pr.ID); !lost.Load() || got.Description != "Because" || got.DescriptionRevision != 3 {
+		t.Errorf("after the lost commit reply: %+v", got)
+	}
+}
+
+// Every refusal here comes before the commit, so the text can't be stored. The
+// database is nil or closed.
+func TestPostDescriptionRefused(t *testing.T) {
+	storageError := func(status int) error { return &client.Error{StatusCode: status, Message: "sentinel"} }
+	cfg, err := pgx.ParseConfig("host=127.0.0.1 user=margit dbname=margit sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := connect(t, cfg)
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	confirm := errors.New("not this form")
+	for name, tt := range map[string]struct {
+		tok    string
+		db     *sql.DB
+		change func(*pulls.DescriptionPost)
+		write  error
+		status int
+	}{
+		"token refused":      {tok: "mgt_unknown", status: 401},
+		"service account":    {tok: "mgt_ci", status: 403},
+		"other form":         {change: func(p *pulls.DescriptionPost) { p.Confirm = func(string, string) error { return confirm } }, status: 503},
+		"session ended":      {write: storageError(401), status: 401},
+		"write denied":       {write: fmt.Errorf("%w: %w", client.ErrWriteDenied, storageError(403)), status: 403},
+		"repository gone":    {write: storageError(404), status: 404},
+		"write check busy":   {write: storageError(429), status: 429},
+		"write check outage": {write: storageError(503), status: 503},
+		"bad revision":       {change: func(p *pulls.DescriptionPost) { p.Revision = "x" }, status: 422},
+		"malformed pull":     {change: func(p *pulls.DescriptionPost) { p.PullRequestID = "x" }, status: 404},
+		"no database":        {db: closed, status: 503},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, c := newStorage(t)
+			if tt.tok == "" {
+				tt.tok = "mgt_alice"
+			}
+			p := descriptionPost(repo, "Why")
+			p.WriteAccess = func(context.Context) (string, error) { return repo, tt.write }
+			if tt.change != nil {
+				tt.change(&p)
+			}
+			maybeStored, err := pulls.PostDescription(t.Context(), tt.db, c.WithToken(tt.tok), p)
+			wantNothingShown(t, false, err, tt.status)
+			if maybeStored {
+				t.Errorf("%v: the text may be stored", err)
+			}
+			if name == "other form" && !errors.Is(err, confirm) {
+				t.Errorf("got %v, want the error of Confirm", err)
+			}
+		})
 	}
 }

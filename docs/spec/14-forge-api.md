@@ -882,7 +882,9 @@ An edit that was stored redirects with 303 to the page of the pull request, and 
 Every other answer is a page that links to the pull request, with the statuses of section 6.9.
 A 409 means that this form stored nothing, because the description has another revision or the key was used for another request.
 A 401, 403, 404, 429 or 503 can follow the commit, and the page then says that the text may have been stored.
-If there is no session, or storage refuses it before the edit starts, the 401 page says that this attempt stored nothing.
+It says the same when the reply to the commit is lost.
+Every one of them can also come before the commit, for example when storage refuses write access or the database can't be reached.
+The page then says that this attempt stored nothing, because the visitor would otherwise look for an edit that can't exist.
 
 ## 7. Failures
 

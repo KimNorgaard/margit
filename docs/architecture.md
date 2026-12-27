@@ -1021,6 +1021,7 @@ To open a pull request, the handler makes these calls to storage with the caller
 - Listing pull requests makes the first two calls and one database query.
   A page is a range of the primary key, newest first, and its cursor is the last pull request ID.
   It compares no branches, so it holds only the recorded state and doesn't say whether a version is outdated.
+  The query leaves out the descriptions, because 100 of them can be 1.6 MB.
 - Adding a comment makes the first three calls, also for a retry, then one database write, and then the last call.
   It needs no comparison, because the comment names a recorded version.
 - Closing a pull request also makes the first three calls, for a retry too, then one database write, and then the last call.
@@ -1053,6 +1054,7 @@ To open a pull request, the handler makes these calls to storage with the caller
   The [web UI](#web-ui) has pages of its own.
 - `pulls.PostComment`, `pulls.PostClose` and `pulls.PostDescription` are the routes to comment, to close and to edit a description for a caller in the forge's own process.
   They make the same checks, except that storage confirms write access through a session route and not through the active accounts route, and that the web UI checks its form token in place of an intent value.
+  `pulls.PostDescription` also reports whether a failed edit can have been stored, which is so only once its commit was sent.
 - Responses hold no account ID or subject, so a comment doesn't say who wrote it, and they say that the pull request isn't eligible for independent review.
 - The log names the failed step and a status, without text from storage or the database.
 

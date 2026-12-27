@@ -19,6 +19,9 @@ var (
 	// ErrDescriptionChanged means the description has another revision than the
 	// one that the caller edited.
 	ErrDescriptionChanged = errors.New("pulls: the description has changed")
+
+	// errUnconfirmed means the commit of an edit failed, so the text may be stored.
+	errUnconfirmed = errors.New("pulls: commit not confirmed")
 )
 
 // maxRevision is the highest revision that a request can name (Spec 14).
@@ -56,6 +59,7 @@ func EditDescription(ctx context.Context, db *sql.DB, r EditRequest) (PullReques
 	}
 	k := keyUse{r.RepositoryID, r.Editor.AccountID, r.IdempotencyKey, r.digest()}
 	var pr PullRequest
+	committing := false
 	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, editDescription, r.RepositoryID, r.PullRequestID, r.Editor.AccountID,
 			r.Revision, r.Description, k.key, k.digest)
@@ -68,6 +72,7 @@ func EditDescription(ctx context.Context, db *sql.DB, r EditRequest) (PullReques
 		res, err := k.result(ctx, tx)
 		if err == nil {
 			pr, err = scan(tx.QueryRowContext(ctx, selectVersion, r.RepositoryID, r.PullRequestID, res.versionID))
+			committing = err == nil
 			return err
 		}
 		if !errors.Is(err, ErrNotFound) {
@@ -83,6 +88,9 @@ func EditDescription(ctx context.Context, db *sql.DB, r EditRequest) (PullReques
 			return ErrDescriptionChanged
 		}
 	})
+	if err != nil && committing {
+		return PullRequest{}, fmt.Errorf("%w: %w", errUnconfirmed, err)
+	}
 	if err != nil {
 		return PullRequest{}, err
 	}
