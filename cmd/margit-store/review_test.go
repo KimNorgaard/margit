@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -18,6 +19,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/authn/token"
+	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -240,6 +242,12 @@ func replyCookie(r reply, name string) *http.Cookie {
 	return nil
 }
 
+// setsCookie reports whether r sets the cookie name with any lifetime. A browser keeps
+// one without Max-Age for its session, and replyCookie leaves that out.
+func setsCookie(r reply, name string) bool {
+	return slices.ContainsFunc(r.cookies, func(c *http.Cookie) bool { return c.Name == name })
+}
+
 // signInToApprove opens the link on p's pod and returns the reply of the callback on srv,
 // which can be another pod.
 func (p *registerPod) signInToApprove(srv *httptest.Server) reply {
@@ -329,13 +337,43 @@ func TestReviewSignInRefused(t *testing.T) {
 
 			// Close waits for the handler, which writes the log.
 			p.srv.Close()
-			if got.status != tc.want || replyCookie(got, reviewCookie) != nil || len(p.grants()) != 0 {
+			if got.status != tc.want || setsCookie(got, reviewCookie) || len(p.grants()) != 0 {
 				t.Errorf("%d with %v and grants %v, want %d and nothing else", got.status, got.cookies, p.grants(), tc.want)
 			}
 			if !strings.Contains(log.String(), "login refused") || strings.Contains(log.String(), "alice") {
 				t.Errorf("log %q, want the refusal without the subject", log.String())
 			}
 		})
+	}
+}
+
+// The callback asks for each action by itself, and a denied one gets the page of a
+// repository that has another ID.
+func TestReviewSignInNoAccessSame(t *testing.T) {
+	p := reviewPod(t, reviewForge, io.Discard)
+	other := strings.Replace(p.approveURL(), p.repo, "01ARYZ6S41TSV4RRFFQ69G5FA9", 1)
+	missing := p.followApproval(other, p.srv)
+	if missing.status != http.StatusNotFound || setsCookie(missing, reviewCookie) {
+		t.Fatalf("other repository ID: %d with %v, want 404 and no confirmation\n%s", missing.status, missing.cookies, missing.body)
+	}
+	for name, act := range map[string]authz.Action{"Read": authz.Read, "Write": authz.Write, "ReadSelf": authz.ReadSelf} {
+		p.alice.lacks = act
+		got := p.signInToApprove(p.srv)
+		if got.status != missing.status || got.body != missing.body || got.location != "" || setsCookie(got, reviewCookie) {
+			t.Errorf("no %s: %d to %q with %v\n%s, want the page of a missing repository", name, got.status, got.location, got.cookies, got.body)
+		}
+		if strings.Contains(got.body, p.alice.account) || strings.Contains(got.body, "alice") {
+			t.Errorf("no %s: the page names the person\n%s", name, got.body)
+		}
+	}
+	if g := p.grants(); len(g) != 0 {
+		t.Errorf("grants %v, want none", g)
+	}
+
+	// The same sign-in passes once she has all three again.
+	p.alice.lacks = 0
+	if got := p.signInToApprove(p.srv); got.status != http.StatusSeeOther || replyCookie(got, reviewCookie) == nil || len(p.grants()) != 1 {
+		t.Errorf("with access: %d with grants %v, want the page and one grant\n%s", got.status, p.grants(), got.body)
 	}
 }
 

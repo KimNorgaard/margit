@@ -49,6 +49,9 @@ type sessionPerson struct {
 	suspended bool
 	denied    bool
 
+	// lacks, if set, is one action that the authorizer denies her.
+	lacks authz.Action
+
 	checks int
 	// at runs ahead of check number when, counted from 1.
 	when int
@@ -75,7 +78,7 @@ func (*sessionPerson) CountApprovals(context.Context, reviewindex.MergeReview) (
 }
 
 func (p *sessionPerson) Check(ctx context.Context, sub authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
-	if p.denied {
+	if p.denied || p.lacks != 0 && act == p.lacks {
 		return false, nil
 	}
 	return builtin.New().Check(ctx, sub, act, res)
