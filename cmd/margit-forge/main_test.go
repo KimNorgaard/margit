@@ -24,6 +24,7 @@ func TestUsage(t *testing.T) {
 		{[]string{"serve"}, "-storage-url is required"},
 		{[]string{"serve", url, "extra"}, `unexpected argument "extra"`},
 		{[]string{"serve", url, "-nope"}, "-nope"},
+		{[]string{"serve", url, "-clone-url=http://git.example.com"}, "-clone-url must be https://"},
 	}
 	for _, tt := range tests {
 		var out strings.Builder
@@ -59,6 +60,18 @@ func TestCheckURL(t *testing.T) {
 		if checkURL("storage-url", v) == "" {
 			t.Errorf("%q is accepted", v)
 		}
+	}
+}
+
+func TestCloneOrigin(t *testing.T) {
+	const public = "https://git.example.com"
+	for flag, want := range map[string]string{"": public, "https://Clone.example.com:443/": "https://clone.example.com", "https://[::1]:8443": "https://[::1]:8443"} {
+		if got, err := cloneOrigin(flag, public); err != nil || got != want {
+			t.Errorf("%q: %q, %v, want %q", flag, got, err, want)
+		}
+	}
+	if got, err := cloneOrigin("https://git.example.com/sub", public); err == nil {
+		t.Errorf("a path is accepted as %q", got)
 	}
 }
 

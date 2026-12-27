@@ -45,7 +45,7 @@ func startFormatted(t *testing.T, s *storage) (http.Handler, *fakeFormatter) {
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
 	f := &fakeFormatter{}
-	return webui.New(client.New(srv.URL, nil, srv.Client()), nil, f.format, slog.New(slog.DiscardHandler)), f
+	return webui.New(client.New(srv.URL, nil, srv.Client()), nil, f.format, "", slog.New(slog.DiscardHandler)), f
 }
 
 const notFormatted = "Some text on this page isn't formatted"
@@ -168,7 +168,7 @@ var (
 	cssRule    = regexp.MustCompile(`([^{};]+)\{`)
 
 	// Formatted text is never inside an element with one of these classes.
-	outside = regexp.MustCompile(`^\.(tabs|repos|files|commits|patch|choice|tree|select|code|unified|split|menu|popover|links|latest)(\[[^]]*\])?[ >]`)
+	outside = regexp.MustCompile(`^\.(tabs|repos|files|commits|patch|choice|tree|select|code|unified|split|menu|popover|links|latest|clone)(\[[^]]*\])?[ >]`)
 
 	// anyOf matches :is and :where with their selectors.
 	anyOf  = regexp.MustCompile(`:(?:is|where)\(((?:[^()]|\([^()]*\))*)\)`)

@@ -39,6 +39,8 @@
 
 {{define "icon-path"}}{{if eq . "Tag"}}<path d="M2 2h5.5L14 8.5 8.5 14 2 7.5Z"/><circle cx="5" cy="5" r=".8"/>
 {{- else if eq . "Commit"}}<circle cx="8" cy="8" r="2.5"/><path d="M1 8h4.5M10.5 8H15"/>
+{{- else if eq . "Clone"}}<path d="M8 2v7.5M5 6.7l3 3 3-3M2.5 11v3h11v-3"/>
+{{- else if eq . "Copy"}}<path d="M5.5 5.5h8v8h-8Z"/><path d="M10.5 5.5v-3h-8v8h3"/>
 {{- else if eq . "History"}}<path d="M2.5 3v3h3M2.8 6A5.7 5.7 0 1 1 2.3 8.5M8 5v3.3l2.3 1.4"/>
 {{- else}}<circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="5" r="1.5"/><path d="M4 5v6M12 6.5C12 9 4 8 4 11"/>{{end}}{{end}}
 
@@ -70,8 +72,12 @@
   {{if .Menu}}{{template "menu" .}}{{else if .Ref}}{{template "ref" .}}{{end}}
   <h1{{if and (eq .Template "repo") (eq (len .Crumbs) 1)}} class="unseen"{{end}}>{{if eq .Template "history"}}History of {{end}}{{range $i, $c := .Crumbs}}{{if $i}} <span class="muted">/</span> {{end}}{{if $c.URL}}<a href="{{$c.URL}}"><bdi>{{$c.Name}}</bdi></a>{{else}}<bdi>{{$c.Name}}</bdi>{{end}}{{end}}</h1>
   <span class="links"><a href="{{.Branches}}">{{template "icon" "Branch"}} {{or .BranchCount "Branches"}}</a> <a href="{{.Tags}}">{{template "icon" "Tag"}} {{or .TagCount "Tags"}}</a></span>
+{{- if .CloneURL}}
+  {{template "clone" .}}
+{{- end}}
 </div>
-{{template "bidi" .}}{{end}}
+{{if or .Menu .CloneURL}}<script src="/-/assets/menus.js" defer></script>
+{{end}}{{template "bidi" .}}{{end}}
 
 {{define "latest"}}<div class="latest">
 {{- with .Latest}}<bdi>{{.Author.Name}}</bdi> <a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a> <span class="muted"><code>{{.ShortOID}}</code><i> · </i><span title="{{.Author.Date}}">{{or $.LatestAge .Author.Date}}</span></span>{{end}} {{template "history-link" .}}</div>
@@ -90,8 +96,14 @@
 {{range .Refs}}  <li><a href="{{.URL}}"{{if .Selected}} aria-current="true"{{end}}><bdi>{{.Name}}</bdi>{{if .Quoted}} <code>{{.Quoted}}</code>{{end}}</a>{{if .Default}} <span class="tag">Default</span>{{end}}</li>
 {{end}}</ul></section>
 {{end}}<p class="muted" role="status"{{if not .More}} hidden{{end}}>{{if .More}}This list is incomplete. Search to find other names.{{end}}</p></div>
-{{end}}</details>
-<script src="/-/assets/refs.js" defer></script>{{end}}
+{{end}}</details>{{end}}
+
+{{define "clone"}}<details class="menu clone">
+<summary>{{template "icon" "Clone"}} Clone <svg aria-hidden="true" viewBox="0 0 16 16"><path d="m5 6.5 3 3 3-3"/></svg></summary>
+<div><label for="clone">HTTPS</label>
+  <span><input id="clone" value="{{.CloneURL}}" readonly> <button type="button" aria-label="Copy URL" title="Copy URL" hidden>{{template "icon" "Copy"}}</button></span>
+  <p class="muted" role="status"></p></div>
+</details>{{end}}
 
 {{define "ref"}}<span class="ref"><svg role="img" viewBox="0 0 16 16"><title>{{.RefKind}}</title>{{template "icon-path" .RefKind}}</svg>{{if .NameKind}} {{.RefKind}}{{end}} <bdi>{{.Ref}}</bdi>{{if .RefQuoted}} <code>{{.RefQuoted}}</code>{{end}}</span>{{end}}
 

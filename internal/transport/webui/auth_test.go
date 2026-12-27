@@ -250,7 +250,7 @@ func newAuthEnv(t *testing.T) *authEnv {
 }
 
 func (e *authEnv) pod(auth webui.Auth) http.Handler {
-	return webui.New(e.api, &auth, e.formatter, slog.New(slog.NewJSONHandler(&e.logs, nil)))
+	return webui.New(e.api, &auth, e.formatter, "", slog.New(slog.NewJSONHandler(&e.logs, nil)))
 }
 
 // browser keeps cookies by name, as a browser does for one site.

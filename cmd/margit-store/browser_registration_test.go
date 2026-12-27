@@ -156,7 +156,7 @@ func registeringForge(t *testing.T, p *registerPod, db *sql.DB, csrfKey [32]byte
 	auth.RefreshPull = func(ctx context.Context, c *client.Client, post webui.RefreshPost) error {
 		return pulls.PostRefresh(ctx, db, c, credential, pulls.RefreshPost(post))
 	}
-	return webui.New(client.New(p.srv.URL, nil, hc), &auth, nil, slog.New(slog.DiscardHandler)), rt
+	return webui.New(client.New(p.srv.URL, nil, hc), &auth, nil, "", slog.New(slog.DiscardHandler)), rt
 }
 
 var hiddenField = regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]+)">`)

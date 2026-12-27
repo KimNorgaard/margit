@@ -71,6 +71,13 @@ h1:not(.unseen)+.links{margin-left:auto}
 .menu li a:hover{background:var(--soft)}
 .menu li a[aria-current]{box-shadow:inset 2px 0 var(--accent)}
 .menu p{padding:8px 12px;font-size:12px}
+.clone{margin-left:auto}
+.clone>div{right:0;left:auto;padding:12px}
+.clone label{font-size:12px;color:var(--muted)}
+.clone div>span{display:flex;gap:8px}
+.clone button{flex:none;height:32px;padding:0 8px}
+.clone p{padding:0}
+.clone p:not(:empty){margin-top:8px}
 .path{white-space:pre-wrap}
 .files+:is(p,pre){margin-top:12px}
 [aria-current]{font-weight:600}

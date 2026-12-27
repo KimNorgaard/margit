@@ -19,6 +19,8 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 - An icon and its tooltip say whether a page shows a branch, a tag or a commit.
   The word is there too if the name could pass for another kind, such as a branch named `refs/tags/v1`.
   Each of those two pages links to the other.
+- With an address to clone from ([`-clone-url`](deployment.md#web-ui)), the root directory of a repository has a Clone control with the HTTPS URL.
+  Without JavaScript, only the copy button is missing.
 - Directory and file pages have a bar with the last commit that changed them and a link to their history.
   If that commit can't be read, only the link is there.
 - A commit page links to the files and the history at that commit.

@@ -77,6 +77,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	listen := fs.String("listen", ":8090", "HTTP listen `address`")
 	storage := fs.String("storage-url", "", "`URL` of the Storage API, https://host[:port] (required)")
+	cloneURL := fs.String("clone-url", "", "the store's -public-url, a `URL` https://host[:port] that git clones from, which the page of a repository's root directory shows; the default is -storage-public-url")
 	var ac authConfig
 	addAuthFlags(fs, &ac)
 	var pc profileConfig
@@ -86,18 +87,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return errUsage
 	}
-	signIn, msg := ac.check()
-	if m := prc.check(fs, pc.dsnFile, ac.publicURL); m != "" {
-		msg = m
-	}
-	if pc.dsnFile != "" && !signIn {
-		msg = "-database-dsn-file needs sign-in, because only a sign-in assigns profiles"
-	}
-	if m := checkURL("storage-url", *storage); m != "" {
-		msg = m
-	}
-	if fs.NArg() > 0 {
-		msg = fmt.Sprintf("unexpected argument %q", fs.Arg(0))
+	signIn, msg := checkFlags(fs, &ac, pc, &prc, *storage)
+	clone, err := cloneOrigin(*cloneURL, prc.storagePublicURL)
+	if err != nil {
+		msg = "-clone-url " + err.Error()
 	}
 	if msg != "" {
 		_, _ = fmt.Fprintln(stderr, msg)
@@ -145,7 +138,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 
 	// The nil token source makes every call without a session anonymous.
 	anonymous := client.New(*storage, nil, nil)
-	handler := webui.New(anonymous, auth, formatter(markup.NewRenderer(log, renderCommand)), log)
+	handler := webui.New(anonymous, auth, formatter(markup.NewRenderer(log, renderCommand)), clone, log)
 	if reviewerSecret != "" {
 		pullAPI := pulls.NewHandler(store.db, anonymous, reviewerSecret, forgeCredential, auth.CSRFKey, log)
 		reviewerAPI := reviewers.NewHandler(store.db, anonymous, reviewerSecret, auth.CSRFKey, log)
@@ -192,6 +185,37 @@ func checkURL(name, v string) string {
 		return "-" + name + " must use https"
 	}
 	return ""
+}
+
+// checkFlags reports whether the flags turn sign-in on, and what is wrong with them,
+// or "".
+func checkFlags(fs *flag.FlagSet, ac *authConfig, pc profileConfig, prc *pullConfig, storage string) (bool, string) {
+	signIn, msg := ac.check()
+	if m := prc.check(fs, pc.dsnFile, ac.publicURL); m != "" {
+		msg = m
+	}
+	if pc.dsnFile != "" && !signIn {
+		msg = "-database-dsn-file needs sign-in, because only a sign-in assigns profiles"
+	}
+	if m := checkURL("storage-url", storage); m != "" {
+		msg = m
+	}
+	if fs.NArg() > 0 {
+		msg = fmt.Sprintf("unexpected argument %q", fs.Arg(0))
+	}
+	return signIn, msg
+}
+
+// cloneOrigin returns the origin of flag, or storagePublicURL if flag is empty.
+func cloneOrigin(flag, storagePublicURL string) (string, error) {
+	if flag == "" {
+		return storagePublicURL, nil
+	}
+	o, err := parseOrigin(flag)
+	if err != nil {
+		return "", err
+	}
+	return o.String(), nil
 }
 
 // serveHTTP serves h on ln until ctx ends, then waits for running requests.
