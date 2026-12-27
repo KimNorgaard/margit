@@ -626,7 +626,7 @@ They belong to schema version 2, and an ordinary login leaves them empty.
 The new version number makes a pod that knows only ordinary logins refuse such a sign-in.
 Otherwise it would show the person an access token that they never asked for.
 Section 8.8 specifies the route that starts such a sign-in, and Section 7.4.1 the callback that completes it.
-No setting turns either on yet (Section 12).
+Both are off by default (Section 8.8.2).
 
 The cookie value is the unpadded base64url encoding of `SignedToken` with no `mgt_` prefix, where `SignedToken.token` is the serialized `LoginState`, `mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.LoginState" || 0x00 || SignedToken.token`.
 Because the domain prefixes `"margit.v1.AccessToken"` and `"margit.v1.LoginState"` differ, an access token never verifies as login state and a login cookie never verifies as an access token.
@@ -720,7 +720,7 @@ An approval sign-in whose cookie is missing, expired or otherwise refused theref
 #### 7.4.1. Callback of a sign-in for an approval
 
 A sign-in for an approval ends in a cookie that can confirm one approval, and in no access token or session ([ADR 0091](../adr/0091-browser-approval.md), [ADR 0109](../adr/0109-review-grant-event.md)).
-It is off by default.
+It is off unless the operator turns on the routes of the approval page (Section 8.8.2).
 A pod that has it off refuses a version 2 login state as a cookie that fails verification, so it neither clears the cookie nor redeems the code, and its error page links to `/-/auth/login`.
 
 The callback takes every step of Section 7.4 up to and including the verification of the ID token, and then admission (Section 7.7).
@@ -730,7 +730,7 @@ It then continues in this order.
    If the person has no access to the repository, or it doesn't exist, reply with a 404 HTML error page that doesn't say which.
    If their subject is revoked, reply with 400.
    If they have no account, or it doesn't accept the ID token's `iat` (Section 6.3), reply with 403.
-   If there is no decision, reply with 500.
+   If there is no decision, also because the check and the lookup took longer than 30 seconds together, reply with 500.
 1. Create the token ID, the operation ID and the form token, and seal the `ReviewConfirmation` (Appendix A).
    If a value can't go into one, reply with a 400 HTML error page.
    A `<sub>` of more than 255 bytes doesn't get this far, because admission never passes it (Section 7.8).
@@ -1216,9 +1216,9 @@ For a repository whose manifest has an unknown schema version, an anonymous call
 
 ### 8.5. Access check of an approval in the browser
 
-A person will approve in the browser on a page that storage serves ([ADR 0091](../adr/0091-browser-approval.md#access-check)).
+A person approves in the browser on a page that storage serves ([ADR 0091](../adr/0091-browser-approval.md#access-check)).
 The page shows them their identity and a version of a repository that can be private, so storage checks all of their access before it reads either.
-No setting turns on the routes that make the check yet (Section 12).
+The routes that make the check are off by default (Section 8.8.2).
 
 The check runs at two points, and they start from different values.
 
@@ -1391,7 +1391,7 @@ The status is 200, also for a page without a form.
 
 One route starts the sign-in for a version, another shows the page after it, and a third takes the form of the page.
 All of them are on storage's own origin, which holds the login cookie and the confirmation cookie.
-No setting turns them on yet (Section 12).
+They are off by default (Section 8.8.2).
 
 `GET /-/review/approve` is where a link from the forge leads.
 Its query names the version, and the parameters are those of ADR 0091.
@@ -1467,6 +1467,38 @@ The reply says that the approval was recorded and gives the sequence of its entr
   The receipt is of a past commit, and the approval can have stopped counting since.
 - After an unknown outcome, a pod MUST NOT say that nothing was approved.
   The page tells the person to send the same form again.
+
+#### 8.8.2. Turning the routes on
+
+The operator turns on the three routes and the callback of Section 7.4.1 together, by giving every pod the forge's external URL.
+Pages link back only to that URL.
+The setting enables review in no repository, and it gives the forge no right.
+A pod without it treats a path under `/-/review/` as a Git request.
+
+The URL has the form of the public URL (Section 7.1), `https://<host>[:port]`.
+A browser rewrites the host and the port of a URL before it uses them, and that decides which host gets a cookie and what an `Origin` header holds.
+While the routes are on, the pod therefore reads both URLs as a browser does.
+
+| Part | Accepted | Written as |
+| --- | --- | --- |
+| Host name | Labels of 1 to 63 ASCII letters, digits, hyphens and underscores, with no hyphen at either end and 253 characters in all, and optionally a final dot | In lower case |
+| IPv4 address | Four decimal numbers without leading zeros, and optionally a final dot | Without the final dot |
+| IPv6 address | Any spelling in brackets, without a zone | In the form of RFC 5952, but with an IPv4-mapped address in hexadecimal only |
+| Port | 1 to 65535 | In decimal without leading zeros, and left out if it is 443 |
+
+Storage's own origin (Section 8.8.1) and the links to the forge have the written form.
+
+- A pod MUST refuse to start if the forge's URL is given but empty or malformed, or is given without OIDC login or without the account pin (Section 7.8).
+  Without accounts, nothing would tell whether two logins are the same person.
+- A pod MUST refuse to start if the forge's URL and the public URL have the same host, also with different ports.
+  Cookies ignore ports, so a browser would send the confirmation cookie to the forge.
+  Case, a final dot and the spelling of an IP address don't make two hosts different.
+- A pod MUST refuse to start if the forge's URL is given and the host or the port of either URL isn't in the table.
+  A browser reads `192.0.2.001`, `0xc0000201` and `192.0.513` as IPv4 addresses, so a comparison of the text would miss that two hosts are the same.
+  A host that isn't ASCII has to be in its `xn--` form, because a browser encodes it before it compares.
+  The pod checks for ASCII before it changes case, because Unicode lower case turns `İ` (U+0130) into an ASCII `i` and so into another host.
+
+If the account pin disagrees with the OIDC settings (Section 7.8), the pod starts, but the routes start no sign-in and accept no confirmation.
 
 ## 9. Admission
 
@@ -1710,12 +1742,10 @@ The items below are left for later specifications.
 - Additional admission steps and reporting the result of a check are not specified yet.
   Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
   A service account will report check results under a scope of its own.
-- The setting that turns on approval on a page that storage serves, and its rollout, are not specified yet ([ADR 0091](../adr/0091-browser-approval.md)).
-  Section 7.4 specifies the login state and the callback of its sign-in, Section 8.5 its access check, Section 8.6 the data of the page, Section 8.7 the page, Section 8.8 the routes that start the sign-in, show the page and take its form, and Appendix A the value of its confirmation cookie.
 
 ## Appendix A. ReviewConfirmation
 
-`ReviewConfirmation` is what storage will keep in a cookie of its own between a sign-in for an approval and the approval.
+`ReviewConfirmation` is what storage keeps in a cookie of its own between a sign-in for an approval and the approval.
 Any pod can serve the next request, so the cookie holds everything that the approval needs from the sign-in.
 The callback of Section 7.4.1 writes it, and the confirmation page of Section 8.8 reads it.
 
@@ -1799,6 +1829,7 @@ This document relies on the specifications and companion documents below.
 - B. Leiba, "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", BCP 14, RFC 8174, May 2017.
 - H. Krawczyk, M. Bellare, and R. Canetti, "HMAC: Keyed-Hashing for Message Authentication", RFC 2104, February 1997.
 - S. Josefsson, "The Base16, Base32, and Base64 Data Encodings", RFC 4648, October 2006.
+- S. Kawamura and M. Kawashima, "A Recommendation for IPv6 Address Text Representation", RFC 5952, August 2010.
 - A. Barth, "HTTP State Management Mechanism", RFC 6265, April 2011.
 - D. Hardt, "The OAuth 2.0 Authorization Framework", RFC 6749, October 2012.
 - M. Jones and D. Hardt, "The OAuth 2.0 Authorization Framework: Bearer Token Usage", RFC 6750, October 2012.

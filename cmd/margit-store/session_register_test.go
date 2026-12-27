@@ -142,7 +142,8 @@ type registerPod struct {
 	nodeRead atomic.Bool
 }
 
-func newRegisterPod(t *testing.T) *registerPod {
+// newRegisterPod starts the pod. change edits its options.
+func newRegisterPod(t *testing.T, change ...func(*podOptions)) *registerPod {
 	t.Helper()
 	p := &registerPod{t: t, idp: newForgeIdP(t), st: newSessionStore(t), alice: &sessionPerson{account: "01ARYZ6S41TSV4RRFFQ69G5FA0"}, gitRan: filepath.Join(t.TempDir(), "ran")}
 	p.repo = createApp(t, p.st)
@@ -153,7 +154,7 @@ func newRegisterPod(t *testing.T) *registerPod {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.srv = policyPod(t, p.idp, p.st, podOptions{
+	o := podOptions{
 		log: slog.New(slog.DiscardHandler),
 		setup: func(f *authSetup) {
 			f.checker = p.alice
@@ -172,7 +173,11 @@ func newRegisterPod(t *testing.T) *registerPod {
 			c.Cache, c.Git = cache.New(t.TempDir(), p.st, c.Guard, cache.Options{}), markingGit(t, p.gitRan)
 			c.Authz, c.ForgeClients = p.alice, clients
 		}},
-	})
+	}
+	for _, f := range change {
+		f(&o)
+	}
+	p.srv = policyPod(t, p.idp, p.st, o)
 	return p
 }
 

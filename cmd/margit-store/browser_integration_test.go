@@ -73,6 +73,9 @@ type podOptions struct {
 	log      *slog.Logger
 	change   []func(*storageapi.Config)
 
+	// forgeURL, if set, turns the approval page on.
+	forgeURL string
+
 	// setup, if set, edits the setup that every route uses.
 	setup func(*authSetup)
 }
@@ -114,9 +117,9 @@ func policyPod(t *testing.T, idp *forgeIdP, st *fake.Store, o podOptions) *httpt
 	for _, f := range o.change {
 		f(&cfg)
 	}
-	f.repos = repoAccess{cfg.Names, cfg.Guard, cfg.Authz}
-	api, sessions := f.apiHandlers(p, st, revs, cfg)
-	srv := httptest.NewTLSServer(requestid.Middleware(withAPI(withSessions(withAuth(http.NotFoundHandler(), f.authHandler(p, aw, o.log)), sessions), api)))
+	f.useRepos(repoAccess{cfg.Names, cfg.Guard, cfg.Authz}, o.forgeURL, revs, cfg.WAL)
+	api, sessions, review := f.apiHandlers(p, st, revs, cfg)
+	srv := httptest.NewTLSServer(requestid.Middleware(withAPI(withReview(withSessions(withAuth(http.NotFoundHandler(), f.authHandler(p, aw, o.log)), sessions), review), api)))
 	t.Cleanup(srv.Close)
 	return srv
 }

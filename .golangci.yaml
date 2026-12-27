@@ -104,6 +104,7 @@ linters:
             - github.com/KimNorgaard/margit/internal/forge/pulls$
             - github.com/KimNorgaard/margit/internal/forge/reviewers$
             - github.com/KimNorgaard/margit/internal/markup$
+            - github.com/KimNorgaard/margit/internal/origin$
             - $gostd
             - golang.org/x/oauth2$
             - github.com/coreos/go-oidc/v3/oidc$

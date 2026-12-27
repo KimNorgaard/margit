@@ -115,7 +115,8 @@ The forms to open and refresh a pull request are not built yet.
   They need a forge client credential and ship only in a release where the API registers too.
   Comment and close need no registration.
 
-[ADR 0091](adr/0091-browser-approval.md) is the accepted design for approval in the browser, which is not built yet.
+[ADR 0091](adr/0091-browser-approval.md) is the accepted design for approval in the browser.
+Storage serves its page, and the links of the forge are not built yet.
 
 - The forge only links to a page on storage's public origin.
   Its sessions and credential gain no right to approve.

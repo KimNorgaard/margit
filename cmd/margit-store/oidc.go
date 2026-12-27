@@ -29,6 +29,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/signerkeys"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/ulid"
+	"github.com/KimNorgaard/margit/internal/usecases/decide"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -173,6 +174,12 @@ type authSetup struct {
 	// repos decides on write access for the session routes.
 	repos repoAccess
 
+	// approvals checks access for an approval in the browser, and reviewForgeURL is
+	// where its pages link to. useRepos sets both. While approvals is nil, the callback
+	// refuses such a sign-in and reviewHandler returns nil.
+	approvals      *decide.BrowserAccess
+	reviewForgeURL string
+
 	// registrar answers the session routes that register.
 	registrar *storageapi.SessionRegistrar
 
@@ -283,11 +290,11 @@ func (f authSetup) provider(ctx context.Context, revs *token.RevocationCache, cl
 	})
 }
 
-// apiHandlers returns the Storage API and the /-/sessions endpoints, which are nil
-// when they are off. Both register from c.
-func (f authSetup) apiHandlers(p *oidc.Provider, st store, revs *token.RevocationCache, c storageapi.Config) (api, sessions http.Handler) {
+// apiHandlers returns the Storage API, and the /-/sessions and /-/review/ endpoints,
+// which are nil when they are off. All of them write to repositories through c.
+func (f authSetup) apiHandlers(p *oidc.Provider, st store, revs *token.RevocationCache, c storageapi.Config) (api, sessions, review http.Handler) {
 	f.registrar = storageapi.NewSessionRegistrar(c)
-	return storageapi.New(c), f.sessionsHandler(p, st, revs, c.Audit, c.Log)
+	return storageapi.New(c), f.sessionsHandler(p, st, revs, c.Audit, c.Log), f.reviewHandler(p, c)
 }
 
 // sessionsHandler returns the /-/sessions endpoints, or nil when they are off. Only
@@ -420,8 +427,14 @@ func sessionError(err error) error {
 
 // authHandler returns the /-/auth/ endpoints.
 func (f authSetup) authHandler(p *oidc.Provider, aw *audit.Writer, log *slog.Logger) http.Handler {
+	return oidc.NewHandler(f.handlerConfig(p, aw, log))
+}
+
+// handlerConfig returns the configuration of the /-/auth/ endpoints, which
+// reviewHandler starts its sign-ins with.
+func (f authSetup) handlerConfig(p *oidc.Provider, aw *audit.Writer, log *slog.Logger) oidc.HandlerConfig {
 	c, keys := f.oidcConfig, f.keys
-	return oidc.NewHandler(oidc.HandlerConfig{
+	hc := oidc.HandlerConfig{
 		Provider:     p,
 		WebClientID:  c.clientID,
 		ClientSecret: f.secret,
@@ -435,7 +448,9 @@ func (f authSetup) authHandler(p *oidc.Provider, aw *audit.Writer, log *slog.Log
 		OpenLogin: func(s string) (*margitv1.LoginState, error) { return token.OpenLogin(keys, s, time.Now()) },
 		Now:       time.Now,
 		Log:       log,
-	})
+	}
+	f.addApprovals(&hc, aw)
+	return hc
 }
 
 // issueAudited issues a human token for cl and records it in aw before it

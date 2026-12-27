@@ -230,7 +230,7 @@ The actor of the event is whoever asked, who isn't the owner when an administrat
 
 `ReviewGrant` records that storage authorized a sign-in to confirm one approval or one merge in the browser ([ADR 0109](../adr/0109-review-grant-event.md)).
 The person gets a cookie that can confirm only that action, and the event lets an operator find the cookie's ID and revoke it.
-The callback of a sign-in for an approval writes it ([Spec 9, Authentication and authorization](09-auth.md), section 7.4.1), but no setting turns that callback on yet.
+The callback of a sign-in for an approval writes it ([Spec 9, Authentication and authorization](09-auth.md), section 7.4.1), which is off by default.
 The sign-in for a merge is not specified yet.
 
 | Field | Name | Type | Description |
