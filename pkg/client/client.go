@@ -611,8 +611,10 @@ func (c *Client) CompareSigned(ctx context.Context, org, repo, base, head string
 // asks for the review marker too, and Review is never nil without an error. A nil
 // Marker means that review is off or has ended. An answer without a well-formed
 // review, as for an anonymous caller or from a server that predates it, is an error,
-// because it doesn't say whether review is on. The review counts toward the size
-// limit, so ErrTooLarge doesn't show that a comparison which fits Compare changed.
+// because it doesn't say whether review is on. SourceSeq and TargetSeq are nil when the
+// server doesn't know them or predates them, which doesn't mean that a branch never
+// moved. The review counts toward the size limit, so ErrTooLarge doesn't show that a
+// comparison which fits Compare changed.
 func (c *Client) CompareForRegistration(ctx context.Context, org, repo, base, head string) (*storageapiv1.Comparison, error) {
 	params := compareParams(base, head)
 	params.Set("review", "true")
@@ -703,17 +705,25 @@ func (c *Client) getComparison(ctx context.Context, org, repo string, params url
 }
 
 // parseReview decodes the review of a comparison. A marker that is missing or
-// malformed must not look like null, which means that review is off or has ended.
+// malformed must not look like null, which means that review is off or has ended. A seq
+// may be missing, as from an older server, but not malformed.
 func parseReview(raw jsontext.Value) (*storageapiv1.ComparisonReview, error) {
 	var in struct {
-		Marker jsontext.Value `json:"marker"`
+		Marker    jsontext.Value `json:"marker"`
+		SourceSeq *uint64        `json:"source_seq"`
+		TargetSeq *uint64        `json:"target_seq"`
 	}
 
 	// A missing review or marker is an empty value, which doesn't decode either.
 	if json.Unmarshal(raw, &in) != nil {
 		return nil, errReview
 	}
-	var review storageapiv1.ComparisonReview
+	for _, seq := range []*uint64{in.SourceSeq, in.TargetSeq} {
+		if seq != nil && *seq == 0 {
+			return nil, errReview
+		}
+	}
+	review := storageapiv1.ComparisonReview{SourceSeq: in.SourceSeq, TargetSeq: in.TargetSeq}
 	if json.Unmarshal(in.Marker, &review.Marker) != nil {
 		return nil, errReview
 	}

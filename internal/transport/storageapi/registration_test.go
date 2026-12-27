@@ -10,8 +10,10 @@ import (
 	"log/slog"
 	"net/http"
 	neturl "net/url"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -62,6 +64,9 @@ type registrationEnv struct {
 	t             *testing.T
 	repoID, other string
 	first, second storageapiv1.Registration
+
+	// enabledSeq is the seq at which review was enabled, and the last move of main.
+	enabledSeq uint64
 }
 
 func newRegistrationEnv(t *testing.T) *registrationEnv {
@@ -77,7 +82,7 @@ func newRegistrationEnv(t *testing.T) *registrationEnv {
 	next := src.commit(src.tree("100644 blob "+src.blob("next")+"\tf"), source)
 	src.push("refs/heads/main", target)
 	src.push(featureRef, source)
-	waltest.EnableReview(t, e.s, signingtest.Signer(), r.repoID, reviewMarker)
+	r.enabledSeq = waltest.EnableReview(t, e.s, signingtest.Signer(), r.repoID, reviewMarker).Manifest.GetSeq()
 
 	reg := r.registrar()
 	open := func(id, version string) {
@@ -405,8 +410,11 @@ func (r *registrationEnv) leaveGap(v margitv1.Visibility) {
 }
 
 func TestCompareReview(t *testing.T) {
-	const enabled, ended, absent = `{"marker":"` + reviewMarker + `"}`, `{"marker":null}`, "absent"
+	const ended, absent = `{"marker":null,"source_seq":null,"target_seq":null}`, "absent"
 	r := newRegistrationEnv(t)
+
+	// The path compares main with an object ID, which has no last move.
+	enabled := fmt.Sprintf(`{"marker":%q,"source_seq":null,"target_seq":%d}`, reviewMarker, r.enabledSeq)
 	check := func(name string, e *env, token, want string) {
 		t.Helper()
 		if got := r.comparisonReview(e, token); got != want {
@@ -489,8 +497,197 @@ func TestCompareReviewSnapshot(t *testing.T) {
 	if !changed {
 		t.Fatal("the index got no gap during the request")
 	}
-	if got != `{"marker":null}` {
-		t.Errorf("review is %s, want a null marker", got)
+	if got != `{"marker":null,"source_seq":null,"target_seq":null}` {
+		t.Errorf("review is %s, want only nulls", got)
+	}
+}
+
+// refsPath compares the two registered branches by name.
+func (r *registrationEnv) refsPath() string {
+	return "/-/api/v1/repos/acme/app/compare?" + neturl.Values{"base": {"refs/heads/main"}, "head": {featureRef}, "review": {"true"}}.Encode()
+}
+
+// checkSeqs compares path and fails t unless it is 200 with the marker and these two
+// values, of which 0 stands for null.
+func (r *registrationEnv) checkSeqs(name string, e *env, path string, source, target uint64) storageapiv1.Comparison {
+	r.t.Helper()
+	var got storageapiv1.Comparison
+	e.do("GET", path, "reader", "").decode(r.t, http.StatusOK, &got)
+	want := func(seq uint64) string {
+		if seq == 0 {
+			return "null"
+		}
+		return strconv.FormatUint(seq, 10)
+	}
+	// A seq of 0 in the answer stays "0" and matches nothing, because clients refuse it.
+	value := func(p *uint64) string {
+		if p == nil {
+			return "null"
+		}
+		return strconv.FormatUint(*p, 10)
+	}
+	switch {
+	case got.Review == nil || got.Review.Marker == nil || *got.Review.Marker != reviewMarker:
+		r.t.Errorf("%s: review %+v, want the marker", name, got.Review)
+	case value(got.Review.SourceSeq) != want(source) || value(got.Review.TargetSeq) != want(target):
+		r.t.Errorf("%s: source_seq %s and target_seq %s, want %s and %s", name, value(got.Review.SourceSeq), value(got.Review.TargetSeq), want(source), want(target))
+	}
+	return got
+}
+
+// moveFeature moves featureRef between two commits that the repository has, and returns
+// the seq of the push.
+func (r *registrationEnv) moveFeature(old, next string) uint64 {
+	r.t.Helper()
+	review := wal.Review{Introduced: func(context.Context, *margitv1.Manifest, []*margitv1.RefUpdate) ([]wal.IntroducedCommit, error) {
+		return nil, nil
+	}}
+	snap, err := r.registrar().WAL.PushReview(r.t.Context(), wal.Actor{Subject: bob, AccountID: bobID}, r.repoID, read(r.t, r.env, r.repoID),
+		[]*margitv1.RefUpdate{{Ref: []byte(featureRef), OldOid: old, NewOid: next}}, nil, nil, review)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return snap.Manifest.GetSeq()
+}
+
+func TestCompareReviewSeqs(t *testing.T) {
+	r := newRegistrationEnv(t)
+	refs := r.refsPath()
+	pushed := read(t, r.env, r.repoID).Manifest.GetSeq() - 1 // The last entry registered the second version.
+	r.checkSeqs("branches", r.env, refs, pushed, r.enabledSeq)
+	r.checkSeqs("swapped", r.env, "/-/api/v1/repos/acme/app/compare?review=true&base="+neturl.QueryEscape(featureRef)+"&head=refs/heads/main", r.enabledSeq, pushed)
+	r.checkSeqs("default branch", r.env, "/-/api/v1/repos/acme/app/compare?review=true&base=&head="+neturl.QueryEscape(featureRef), pushed, r.enabledSeq)
+	r.checkSeqs("object IDs", r.env, "/-/api/v1/repos/acme/app/compare?review=true&base="+r.second.TargetOid+"&head="+r.second.SourceOid, 0, 0)
+
+	// The index is complete, so a pod that refuses registrations knows the moves too.
+	r.checkSeqs("pod without a marker", r.pod("", nil), refs, pushed, r.enabledSeq)
+
+	// Only a move changes the values, not another commit to the repository.
+	r.openLate()
+	r.checkSeqs("after a registration", r.env, refs, pushed, r.enabledSeq)
+
+	r.moveFeature(r.second.SourceOid, r.first.SourceOid)
+	back := r.moveFeature(r.first.SourceOid, r.second.SourceOid)
+	if got := r.checkSeqs("away and back", r.env, refs, back, r.enabledSeq); got.HeadOid != r.second.SourceOid {
+		t.Errorf("head_oid is %s, want the commit from before the moves, %s", got.HeadOid, r.second.SourceOid)
+	}
+}
+
+// afterManifest runs fn once, right after the first manifest read.
+type afterManifest struct {
+	objectstore.Getter
+	once sync.Once
+	fn   func()
+}
+
+func (a *afterManifest) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+	o, err := a.Getter.Get(ctx, key, v)
+	if strings.HasSuffix(key, "/manifest") {
+		a.once.Do(a.fn)
+	}
+	return o, err
+}
+
+// The seq belongs to the tip in the answer, also if the branch moves during the request.
+func TestCompareReviewSeqsSnapshot(t *testing.T) {
+	r := newRegistrationEnv(t)
+	pushed := read(t, r.env, r.repoID).Manifest.GetSeq() - 1
+	var moved uint64
+	move := func() { moved = r.moveFeature(r.second.SourceOid, r.first.SourceOid) }
+	pod := func(g objectstore.Getter) *env {
+		return r.pod(reviewMarker, func(c *storageapi.Config) {
+			c.Cache = cache.New(t.TempDir(), g, wal.NewGuard(g, signingtest.Verifier(t, fake.New(time.Now))), cache.Options{})
+		})
+	}
+	got := r.checkSeqs("moved after the read", pod(&afterManifest{Getter: r.s, fn: move}), r.refsPath(), pushed, r.enabledSeq)
+	if moved == 0 || got.HeadOid != r.second.SourceOid {
+		t.Errorf("after the read: moved at %d, head_oid %s, want %s", moved, got.HeadOid, r.second.SourceOid)
+	}
+
+	back := func() { moved = r.moveFeature(r.first.SourceOid, r.second.SourceOid) }
+	e := pod(&beforeRead{Getter: r.s, fn: back})
+	var cmp storageapiv1.Comparison
+	e.do("GET", r.refsPath(), "reader", "").decode(t, http.StatusOK, &cmp)
+	if cmp.HeadOid != r.second.SourceOid || cmp.Review == nil || cmp.Review.SourceSeq == nil || *cmp.Review.SourceSeq != moved {
+		t.Errorf("before the read: head_oid %s, review %+v, want %s at %d", cmp.HeadOid, cmp.Review, r.second.SourceOid, moved)
+	}
+}
+
+// An index that can't be read makes the moves unknown, and leaves the marker and the
+// comparison as they were. The log names the cause.
+func TestCompareReviewSeqsDamagedIndex(t *testing.T) {
+	r := newRegistrationEnv(t)
+	var log lockedBuffer
+	e := r.pod(reviewMarker, func(c *storageapi.Config) { c.Log = slog.New(slog.NewTextHandler(&log, nil)) })
+	root := read(t, r.env, r.repoID).Manifest.GetReview().GetRoot().GetKey()
+	for name, fault := range map[string]fake.Fault{"damaged": fake.Corrupt(), "down": fake.Fail(errors.New("store down"))} {
+		r.s.Add(fake.Rule{Op: fake.OpGet, Key: root, Times: 2, Fault: fault})
+		r.checkSeqs(name, e, r.refsPath(), 0, 0)
+	}
+	if err := r.s.Delete(t.Context(), root); err != nil {
+		t.Fatal(err)
+	}
+	r.checkSeqs("missing", e, r.refsPath(), 0, 0)
+	if !strings.Contains(log.String(), "last move of a compared ref unknown") || !strings.Contains(log.String(), "store down") {
+		t.Errorf("the log doesn't name the cause: %s", log.String())
+	}
+}
+
+// indexReads counts the reads of review index nodes, also those that fail.
+type indexReads struct {
+	*fake.Store
+	n atomic.Int64
+}
+
+func (i *indexReads) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+	if strings.Contains(key, "/review/") {
+		i.n.Add(1)
+	}
+	return i.Store.Get(ctx, key, v)
+}
+
+// Only a JSON comparison that returns review pays for reads of the index.
+func TestCompareReadsIndexOnlyForReview(t *testing.T) {
+	r := newRegistrationEnv(t)
+	r.setVisibility(margitv1.Visibility_VISIBILITY_PUBLIC)
+	reads := &indexReads{Store: r.s}
+	e := r.pod(reviewMarker, func(c *storageapi.Config) {
+		c.Store, c.Guard = reads, wal.NewGuard(reads, signingtest.Verifier(t, fake.New(time.Now)))
+		c.Cache = cache.New(t.TempDir(), reads, c.Guard, cache.Options{})
+		c.WAL = wal.NewWriter(reads, c.Guard, signingtest.Signer(), time.Now).WithReviewMarkers(map[string]string{r.repoID: reviewMarker})
+	})
+	plain := strings.TrimSuffix(r.refsPath(), "&review=true")
+	for _, tt := range []struct {
+		name, path, token, accept string
+		reads                     bool
+	}{
+		{name: "plain", path: plain, token: "reader"},
+		{name: "signatures", path: plain + "&signatures=true", token: "reader"},
+		{name: "object ID", path: r.comparePath(), token: "reader"},
+		{name: "patch", path: plain, token: "reader", accept: "text/plain"},
+		{name: "patch with review", path: r.refsPath(), token: "reader", accept: "text/plain"},
+		{name: "anonymous with review", path: r.refsPath()},
+
+		// Without this, a counter that sees no read would pass.
+		{name: "review", path: r.refsPath(), token: "reader", reads: true},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), "GET", e.srv.URL+tt.path, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tt.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tt.token)
+		}
+		if tt.accept != "" {
+			req.Header.Set("Accept", tt.accept)
+		}
+		before := reads.n.Load()
+		if got := e.send(req); got.status != http.StatusOK {
+			t.Errorf("%s: status %d, want 200: %s", tt.name, got.status, got.body)
+		}
+		if n := reads.n.Load() - before; (n > 0) != tt.reads {
+			t.Errorf("%s: %d reads of the index, want any: %v", tt.name, n, tt.reads)
+		}
 	}
 }
 

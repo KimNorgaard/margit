@@ -11,9 +11,13 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
@@ -32,6 +36,8 @@ const (
 	// maxFileList bounds what git's file lists keep. maxCompareFiles
 	// entries of two long paths fit in it.
 	maxFileList = 8 << 20
+	// refSeqTimeout bounds the reads of the review index for a comparison.
+	refSeqTimeout = 5 * time.Second
 )
 
 // The headers of a patch name the commits it starts and ends at.
@@ -42,7 +48,7 @@ const (
 
 // compare answers what head adds to base since their merge base, as JSON or,
 // for Accept: text/plain, as a patch. With review=true, the JSON for a signed-in
-// caller has the review marker too.
+// caller has the review marker and the last moves of both branches too.
 func (h *handler) compare(w http.ResponseWriter, r *http.Request, c *call) {
 	q := r.URL.Query()
 	base, head := q.Get("base"), q.Get("head")
@@ -69,7 +75,9 @@ func (h *handler) compare(w http.ResponseWriter, r *http.Request, c *call) {
 	var objects map[string][]byte
 	var diff *capped
 	var mb, hd string
+	var snap manifest.Snapshot
 	ok := h.browse(w, r, c, func(ctx context.Context, g *git) error {
+		snap = g.snap
 		b, err := g.commit(ctx, base)
 		if err != nil {
 			return err
@@ -97,10 +105,7 @@ func (h *handler) compare(w http.ResponseWriter, r *http.Request, c *call) {
 				return err
 			}
 		}
-		if review && !c.principal.Anonymous() {
-			cmp.Review, err = h.comparisonReview(c.repoID, g.snap)
-		}
-		return err
+		return nil
 	})
 	if !ok {
 		return
@@ -111,6 +116,15 @@ func (h *handler) compare(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 	if signed {
 		s.addSignatures(cmp.Commits, objects)
+	}
+
+	// The index is read from the store, so this waits until browse has given back the
+	// cache lock and the read slot.
+	if review && !c.principal.Anonymous() {
+		if cmp.Review, err = h.comparisonReview(r, c.repoID, snap, base, head); err != nil {
+			h.fail(w, r, err)
+			return
+		}
 	}
 	h.write(w, r, http.StatusOK, cmp)
 }
@@ -136,8 +150,9 @@ func optIn(q url.Values, name string) (bool, error) {
 }
 
 // comparisonReview returns the review marker in snap, the snapshot that the tips of
-// the comparison come from. The marker is null where review is off or has ended.
-func (h *handler) comparisonReview(repoID string, snap manifest.Snapshot) (*storageapiv1.ComparisonReview, error) {
+// the comparison come from, and the last moves of the refs base and head in its index.
+// All are null where review is off or has ended.
+func (h *handler) comparisonReview(r *http.Request, repoID string, snap manifest.Snapshot, base, head string) (*storageapiv1.ComparisonReview, error) {
 	marker, err := h.WAL.ReviewMarker(repoID, snap.Manifest)
 	if err != nil {
 		return nil, err
@@ -145,7 +160,46 @@ func (h *handler) comparisonReview(repoID string, snap manifest.Snapshot) (*stor
 	if marker == "" {
 		return &storageapiv1.ComparisonReview{}, nil
 	}
-	return &storageapiv1.ComparisonReview{Marker: &marker}, nil
+
+	ctx, cancel := context.WithTimeout(r.Context(), refSeqTimeout)
+	defer cancel()
+	reads := h.WAL.ReviewReads()
+	review := &storageapiv1.ComparisonReview{Marker: &marker}
+	for _, side := range []struct {
+		rev string
+		seq **uint64
+	}{{head, &review.SourceSeq}, {base, &review.TargetSeq}} {
+		// Null means unknown, so a damaged index doesn't refuse a comparison that
+		// needs only the marker.
+		if *side.seq, err = refSeq(ctx, reads, repoID, snap.Manifest, side.rev); err != nil {
+			h.Log.WarnContext(r.Context(), "storage api: last move of a compared ref unknown", "route", r.Pattern, "repo", repoID, "error", err)
+		}
+	}
+	return review, nil
+}
+
+// refSeq returns the seq of the last move of the ref that rev names, from the complete
+// review index of m, or nil if rev is an object ID.
+func refSeq(ctx context.Context, reads *wal.ReviewReads, repoID string, m *margitv1.Manifest, rev string) (*uint64, error) {
+	if isOID(rev) {
+		return nil, nil //nolint:nilnil // An object ID never moves, which is no error.
+	}
+	name := []byte(rev)
+	if rev == "" {
+		name = m.GetDefaultBranch()
+	}
+	key, err := reviewindex.RefKey(name)
+	if err != nil {
+		return nil, err
+	}
+	rec, found, err := reads.Lookup(ctx, repoID, m, key)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, errors.New("storageapi: the review index has no record of the ref")
+	}
+	return &rec.Seq, nil
 }
 
 // compareFile answers the patch of one file from the merge base of two commits

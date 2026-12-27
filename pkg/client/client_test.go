@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -581,18 +582,29 @@ func reviewBody(oid, member string) string {
 func TestCompareForRegistration(t *testing.T) {
 	oid := strings.Repeat("a", 40)
 	marker := "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"
-	for review, want := range map[string]*string{
-		`{"marker":null}`:                 nil,
-		`{"marker":"` + marker + `"}`:     &marker,
-		`{"marker":null,"other":"later"}`: nil,
+	source, target, largest := uint64(7), uint64(3), uint64(math.MaxUint64)
+	withSeqs := func(members string) string { return `{"marker":"` + marker + `"` + members + `}` }
+	for review, want := range map[string]storageapiv1.ComparisonReview{
+		`{"marker":null}`:                                     {},
+		`{"marker":null,"other":"later"}`:                     {},
+		`{"marker":null,"source_seq":null,"target_seq":null}`: {},
+
+		withSeqs(``): {Marker: &marker}, // An older server.
+		withSeqs(`,"source_seq":null,"target_seq":null`):              {Marker: &marker},
+		withSeqs(`,"source_seq":7,"target_seq":3`):                    {Marker: &marker, SourceSeq: &source, TargetSeq: &target},
+		withSeqs(`,"source_seq":7,"target_seq":null`):                 {Marker: &marker, SourceSeq: &source},
+		withSeqs(`,"source_seq":null,"target_seq":3`):                 {Marker: &marker, TargetSeq: &target},
+		withSeqs(`,"source_seq":7`):                                   {Marker: &marker, SourceSeq: &source},
+		withSeqs(`,"target_seq":3`):                                   {Marker: &marker, TargetSeq: &target},
+		withSeqs(`,"source_seq":18446744073709551615,"target_seq":3`): {Marker: &marker, SourceSeq: &largest, TargetSeq: &target},
 	} {
 		c, rec, _ := serve(t, http.StatusOK, reviewBody(oid, `,"review":`+review), nil)
 		got, err := c.CompareForRegistration(t.Context(), "acme", "app", oid, oid)
 		if err != nil {
 			t.Fatalf("review %s: %v", review, err)
 		}
-		if got.Review == nil || !reflect.DeepEqual(got.Review.Marker, want) || got.HeadOid != oid {
-			t.Errorf("review %s: got %+v", review, got)
+		if got.Review == nil || !reflect.DeepEqual(*got.Review, want) || got.HeadOid != oid {
+			t.Errorf("review %s: got %+v, want %+v", review, got.Review, want)
 		}
 		if want := "/-/api/v1/repos/acme/app/compare?base=" + oid + "&head=" + oid + "&review=true"; rec.path != want {
 			t.Errorf("request %s, want %s", rec.path, want)
@@ -600,8 +612,8 @@ func TestCompareForRegistration(t *testing.T) {
 	}
 }
 
-// None of these may look like a null marker, which means that review is off. Compare
-// doesn't ask for review, so it ignores one of any form.
+// None of these may look like a null marker, which means that review is off, or like an
+// unknown seq. Compare doesn't ask for review, so it ignores one of any form.
 func TestCompareForRegistrationRefusesReview(t *testing.T) {
 	oid := strings.Repeat("a", 40)
 	const id = "01ARYZ6S41TSV4RRFFQ69G5FAV"
@@ -614,6 +626,12 @@ func TestCompareForRegistrationRefusesReview(t *testing.T) {
 	members := make([]string, 1, len(reviews)+1) // The first has no review.
 	for _, review := range reviews {
 		members = append(members, `,"review":`+review)
+	}
+	for _, field := range []string{"source_seq", "target_seq"} {
+		for _, seq := range []string{`0`, `-1`, `1.5`, `"7"`, `true`, `{}`, `[7]`, `18446744073709551616`} {
+			members = append(members, `,"review":{"marker":"initial-`+id+`","`+field+`":`+seq+`}`)
+		}
+		members = append(members, `,"review":{"marker":null,"`+field+`":0}`)
 	}
 	for _, member := range members {
 		c, _, _ := serve(t, http.StatusOK, reviewBody(oid, member), nil)

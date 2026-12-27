@@ -463,17 +463,23 @@ type Comparison struct {
 	// MergeBase Object ID in lowercase hex.
 	MergeBase string `json:"merge_base"`
 
-	// Review Whether pull requests can be registered in the repository, in the same manifest as the commits. Absent unless the request has review=true and a signed-in caller, and from an older server.
+	// Review Whether pull requests can be registered in the repository and when the compared refs last moved, in the same manifest as the commits. Absent unless the request has review=true and a signed-in caller, and from an older server.
 	Review *ComparisonReview `json:"review,omitempty"`
 
 	// Truncated Set when commits or files hold fewer than there are.
 	Truncated bool `json:"truncated"`
 }
 
-// ComparisonReview Whether pull requests can be registered in the repository, in the same manifest as the commits. Absent unless the request has review=true and a signed-in caller, and from an older server.
+// ComparisonReview Whether pull requests can be registered in the repository and when the compared refs last moved, in the same manifest as the commits. Absent unless the request has review=true and a signed-in caller, and from an older server.
 type ComparisonReview struct {
 	// Marker The review marker in the manifest, which a registration names. Null where review is off or has ended after a restore.
 	Marker *string `json:"marker"`
+
+	// SourceSeq The seq of the last update of the ref that head names, in the same manifest as head_oid. Null where it is unknown: marker is null, head is an object ID, or the server can't read it. Absent from an older server.
+	SourceSeq *uint64 `json:"source_seq"`
+
+	// TargetSeq As source_seq, for base and base_oid.
+	TargetSeq *uint64 `json:"target_seq"`
 }
 
 // CreateOrganizationRequest The body of an organization create.
