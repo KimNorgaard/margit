@@ -421,6 +421,99 @@ ALTER TABLE margit_collaboration.idempotency_keys
 				AND num_nonnulls(listing_expires_at, listing_subject) = 0
 		END);
 `},
+
+	// See docs/adr/0092-browser-merge.md and docs/adr/0087-review-storage.md. A
+	// merge operation holds the whole binding, the names in storage's paths and the
+	// deadline, because recovery works from the row alone. Its foreign key can't
+	// compare the refs and commits with those of the version. The states after
+	// pending are the outcomes of storage's receipt. The partial index allows one
+	// pending operation for each pull request, and any number of settled ones.
+	//
+	// The key names the operation from the start and never changes, as for a
+	// registration, and the operation holds the result.
+	{name: "create merge operations", sql: `
+ALTER TABLE margit_collaboration.pull_requests
+	DROP CONSTRAINT pull_requests_state_check,
+	ADD CONSTRAINT pull_requests_state_check
+		CHECK (state IN ('open', 'closed', 'merging', 'merged'));
+CREATE TABLE margit_collaboration.merge_operations (
+	repository_id    text        COLLATE "C" NOT NULL,
+	operation_id     text        COLLATE "C" NOT NULL
+		CHECK (operation_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	org              text        COLLATE "C" NOT NULL
+		CHECK (org ~ '^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$' AND org <> 'api'),
+	repo             text        COLLATE "C" NOT NULL
+		CHECK (repo ~ '^[a-z0-9][a-z0-9._-]{0,99}$' AND right(repo, 4) <> '.git'),
+	request_digest   bytea       NOT NULL CHECK (octet_length(request_digest) = 48),
+	marker           text        COLLATE "C" NOT NULL
+		CHECK (marker ~ '^initial-[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	forge_client_id  text        COLLATE "C" NOT NULL
+		CHECK (forge_client_id ~ '^[a-z0-9-]{1,64}$'),
+	pull_request_id  text        COLLATE "C" NOT NULL,
+	version_id       text        COLLATE "C" NOT NULL,
+	source_ref       bytea       NOT NULL
+		CHECK (octet_length(source_ref) > 11 AND substring(source_ref FROM 1 FOR 11) = 'refs/heads/'::bytea),
+	target_ref       bytea       NOT NULL
+		CHECK (octet_length(target_ref) > 11 AND substring(target_ref FROM 1 FOR 11) = 'refs/heads/'::bytea),
+	source_oid       text        COLLATE "C" NOT NULL
+		CHECK (source_oid ~ '^[0-9a-f]{40}$' AND source_oid <> repeat('0', 40)),
+	target_oid       text        COLLATE "C" NOT NULL
+		CHECK (target_oid ~ '^[0-9a-f]{40}$' AND target_oid <> repeat('0', 40)),
+	merge_base_oid   text        COLLATE "C" NOT NULL
+		CHECK (merge_base_oid ~ '^[0-9a-f]{40}$' AND merge_base_oid <> repeat('0', 40)),
+	actor_account_id text        COLLATE "C" NOT NULL
+		CHECK (actor_account_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	actor_subject    bytea       NOT NULL
+		CHECK (octet_length(actor_subject) BETWEEN 39 AND 293
+			AND encode(substring(actor_subject FROM 1 FOR 38), 'escape') ~ '^oidc-[0-9a-f]{32}:$'),
+	deadline         timestamptz NOT NULL CHECK (isfinite(deadline)),
+	state            text        COLLATE "C" NOT NULL DEFAULT 'pending'
+		CHECK (state IN ('pending', 'committed', 'cancelled')),
+	created_at       timestamptz NOT NULL DEFAULT now(),
+	PRIMARY KEY (repository_id, operation_id),
+	CONSTRAINT merge_operations_actor_key
+		UNIQUE (repository_id, operation_id, actor_account_id),
+	CONSTRAINT merge_operations_version_fkey
+		FOREIGN KEY (repository_id, pull_request_id, version_id)
+		REFERENCES margit_collaboration.pull_request_versions (repository_id, pull_request_id, id),
+	CONSTRAINT merge_operations_distinct_refs_check CHECK (source_ref <> target_ref)
+);
+CREATE UNIQUE INDEX merge_operations_pending_key
+	ON margit_collaboration.merge_operations (repository_id, pull_request_id)
+	WHERE state = 'pending';
+ALTER TABLE margit_collaboration.idempotency_keys
+	ADD COLUMN merge_operation_id text COLLATE "C",
+	ADD CONSTRAINT idempotency_keys_merge_operation_key
+		UNIQUE (repository_id, merge_operation_id),
+	ADD CONSTRAINT idempotency_keys_merge_operation_fkey
+		FOREIGN KEY (repository_id, merge_operation_id, account_id)
+		REFERENCES margit_collaboration.merge_operations (repository_id, operation_id, actor_account_id),
+	DROP CONSTRAINT idempotency_keys_result_check,
+	ADD CONSTRAINT idempotency_keys_result_check CHECK (
+		CASE
+			WHEN merge_operation_id IS NOT NULL
+				THEN num_nonnulls(pull_request_id, version_id, comment_id,
+					listing_operation, listing_expires_at, listing_subject,
+					assignment_operation, assignment_account_id, assignment_subject,
+					registration_pull_request_id, registration_version_id) = 0
+			WHEN num_nonnulls(registration_pull_request_id, registration_version_id) > 0
+				THEN num_nulls(registration_pull_request_id, registration_version_id) = 0
+					AND num_nonnulls(pull_request_id, version_id, comment_id,
+						listing_operation, listing_expires_at, listing_subject,
+						assignment_operation, assignment_account_id, assignment_subject) = 0
+			WHEN assignment_operation IS NOT NULL
+				THEN num_nulls(pull_request_id, assignment_account_id, assignment_subject) = 0
+					AND num_nonnulls(version_id, comment_id, listing_operation, listing_expires_at, listing_subject) = 0
+			WHEN num_nonnulls(assignment_account_id, assignment_subject) > 0
+				THEN false
+			WHEN listing_operation IS NOT NULL
+				THEN num_nonnulls(pull_request_id, version_id, comment_id) = 0
+					AND listing_subject IS NOT NULL
+					AND (listing_operation = 'list') = (listing_expires_at IS NOT NULL)
+			ELSE num_nulls(pull_request_id, version_id) = 0
+				AND num_nonnulls(listing_expires_at, listing_subject) = 0
+		END);
+`},
 }
 
 // Bootstrap creates the current schema in a database that has none, in one

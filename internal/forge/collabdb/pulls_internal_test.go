@@ -216,7 +216,7 @@ func TestPullRequestConstraints(t *testing.T) {
 		"NUL in opener key": {func(p *pullRow, _ *versionRow) { p.subject = nulInKey }, pulls + "opener_subject_check"},
 		"null opener sub":   {func(p *pullRow, _ *versionRow) { p.subject = nil }, "opener_subject"},
 		"empty title":       {func(p *pullRow, _ *versionRow) { p.title = "" }, pulls + "title_check"},
-		"unknown state":     {func(p *pullRow, _ *versionRow) { p.state = "merged" }, pulls + "state_check"},
+		"unknown state":     {func(p *pullRow, _ *versionRow) { p.state = "committed" }, pulls + "state_check"},
 		"bad version ID":    {func(_ *pullRow, v *versionRow) { v.id = "1" }, versions + "id_check"},
 		"bad author":        {func(_ *pullRow, v *versionRow) { v.account = "alice" }, versions + "author_account_id_check"},
 		"empty sub":         {func(_ *pullRow, v *versionRow) { v.subject = []byte(testIssuer) }, versions + "author_subject_check"},

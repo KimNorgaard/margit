@@ -43,7 +43,7 @@ FROM margit_collaboration.pull_request_versions`)
 
 	const rows = `
 SELECT concat(
-	(SELECT string_agg((to_jsonb(k) - '{assignment_operation,assignment_account_id,assignment_subject,registration_pull_request_id,registration_version_id}'::text[])::text,
+	(SELECT string_agg((to_jsonb(k) - '{assignment_operation,assignment_account_id,assignment_subject,registration_pull_request_id,registration_version_id,merge_operation_id}'::text[])::text,
 		', ' ORDER BY idempotency_key)
 	 FROM margit_collaboration.idempotency_keys k),
 	(SELECT a::text FROM margit_collaboration.reviewer_assignments a))`

@@ -1827,6 +1827,9 @@ Version 11 adds the `pull_request_registrations` table, and the columns `registr
 The columns are null on every existing key.
 Only a forge that [registers](#register-pull-requests-in-storage) writes them, but the pull request API always reads four columns of the table and both new columns of `idempotency_keys`, and needs new grants for that.
 Existing pull requests stay unregistered.
+Version 12 adds the `merge_operations` table, the column `merge_operation_id` to `idempotency_keys`, and the states `merging` and `merged` for pull requests.
+The column is null on every existing key, and existing pull requests keep their state.
+Nothing writes any of them yet, and they need no new grant.
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after the migration, before you start the new `serve` pods.
 Also run it if the schema already has version 9 or later but an earlier build served the API, because older blocks have no grants on the reviewer tables.
@@ -2168,7 +2171,7 @@ The API needs all of these:
 - [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open, refresh, describe or close a pull request, comment or use the reviewer routes.
 - The same reviewer secret on every storage pod, in the flag of the same name on `margit-store serve`.
   While storage has no secret or another one, every attempt to open, refresh, describe or close a pull request or to comment is 503, and so is every reviewer route.
-- The [forge database](#forge-database) at schema version 11.
+- The [forge database](#forge-database) at schema version 12.
 - These grants besides those for [profiles](#database-role), for a new role and for one from an earlier version.
   Run the block as the owner of the tables, which is the role that ran the migrations:
 
@@ -2211,6 +2214,7 @@ The API needs all of these:
   Closing needs `UPDATE` on those three columns and sets them together.
   Refreshing needs it on `current_version_id`, and editing a description on the three description columns.
   The grant can't limit it to open pull requests, so whoever has the role's credentials can replace the recorded closer of a closed one with another account and subject, or open it again.
+  They can also set the states `merging` and `merged`, which margit doesn't use yet and which stop closing and refreshing.
   They can also make another version of the same pull request the current one, and replace anyone's description.
   The role can't read the closer columns, and the API never returns them.
   The four columns of `pull_request_registrations` tell whether a version is registered, and every route that returns a pull request reads them.
@@ -2464,7 +2468,7 @@ Turn registration on in this order:
 1. Upgrade every storage pod to a build that has the registration routes and returns the review marker in a comparison.
    With an older pod, opening a pull request is 503 once the forge has the flag.
 1. Add the forge to [`-forge-clients-file`](#forge-clients) on storage, with the ID of every repository where review will be enabled, and roll out storage.
-1. [Migrate the forge database](#forge-database) to version 11, and then run the [block of grants of the API](#pull-request-api).
+1. [Migrate the forge database](#forge-database) to version 12, and then run the [block of grants of the API](#pull-request-api).
    Do both before you start the new forge pods, because they read `pull_request_registrations` even without the flag.
    Without the grants, every route that returns a pull request or a diff is 503.
 1. Upgrade every forge pod to a build that has the flag, because an older one exits on it.

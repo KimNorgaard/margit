@@ -273,6 +273,9 @@ ALTER TABLE margit_collaboration.pull_requests
 	exec(t, db, `
 ALTER TABLE margit_collaboration.idempotency_keys
 	DROP CONSTRAINT idempotency_keys_result_check,
+	DROP CONSTRAINT idempotency_keys_merge_operation_fkey,
+	DROP CONSTRAINT idempotency_keys_merge_operation_key,
+	DROP COLUMN merge_operation_id,
 	DROP CONSTRAINT idempotency_keys_registration_fkey,
 	DROP CONSTRAINT idempotency_keys_registration_key,
 	DROP COLUMN registration_pull_request_id,
@@ -291,7 +294,7 @@ ALTER TABLE margit_collaboration.idempotency_keys
 			ELSE num_nulls(pull_request_id, version_id) = 0
 				AND num_nonnulls(listing_expires_at, listing_subject) = 0
 		END)`)
-	exec(t, db, `DROP TABLE margit_collaboration.pull_request_registrations`)
+	exec(t, db, `DROP TABLE margit_collaboration.merge_operations, margit_collaboration.pull_request_registrations`)
 	exec(t, db, `DELETE FROM margit_collaboration.schema_migrations WHERE version > 9`)
 	digest := sha512.Sum384([]byte("open\x00refs/heads/caf\xe9\x00refs/heads/main\x00Add caf\u00e9"))
 	exec(t, db, `UPDATE margit_collaboration.idempotency_keys SET request_digest = $1`, digest[:])

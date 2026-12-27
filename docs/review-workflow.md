@@ -71,7 +71,7 @@ S9 and P3 wait for it, because the release after N is the first that may turn on
   [#715], [#717], [#718], ADRs [0077], [0081], [0083] and [0088].
     - Evidence: PRs 768, 803, 804, 827 and 828.
       `TestAuthenticateAccount`, `TestCaller`, `TestServeAccountsCredentials`, `TestServeAccountsSuspension` and `TestPushRetry`.
-- [x] **F2. Forge database.** Explicit migrations up to schema version 11 hold profiles, pull requests with descriptions, versions, comments, reviewer listings and assignments, registrations, and idempotency keys.
+- [x] **F2. Forge database.** Explicit migrations up to schema version 12 hold profiles, pull requests with descriptions, versions, comments, reviewer listings and assignments, registrations, merge operations, and idempotency keys.
   [#719], [#720], [#721], ADRs [0078], [0082] and [0084].
     - Evidence: PRs 767, 806, 819, 830, 864, 906, 908 and 921.
       `TestBootstrap`, `TestConcurrentMigrators`, `TestPullRequestConstraints`, `TestReplyConstraints`, `TestListingConstraints`, `TestAssignmentConstraints`, `TestListingKeyConstraints` and `TestAssignmentKeyConstraints` in `internal/forge/collabdb`.
@@ -501,6 +501,17 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Built so far: `pkg/client` gets and lists merge receipts, and the forge doesn't use it yet.
       `TestMergeReceiptRequests`, `TestMergeReceiptsNoCallerCredentials`, `TestMergeReceiptsCustomTransport`, `TestMergeReceiptsNotSent`, `TestMergeReceiptsMalformed`, `TestMergeReceiptsDecodeLimit`, `TestMergeReceiptsCancelled`, `TestMergeReceiptMismatch`, `TestListMergeReceiptsLink`, `TestMergeReceiptsErrors`, `TestMergeReceiptsRequestID`, `TestMergeReceiptsMalformedLocation` and `FuzzMergeReceipts` in `pkg/client`.
       `TestClientMergeReceipts` in `internal/transport/storageapi` runs it against the real routes, over two pages and after a restore.
+    - Built so far: schema version 12 of the forge database, with `merge_operations`, the key column that names an operation, and the states `merging` and `merged` (`TestUpgradeKeepsRegistrations`, `TestMergeOperationConstraints`, `TestMergeStates` and `TestMergeKeyConstraints` in `internal/forge/collabdb`).
+      Nothing writes them yet, and no role has a grant on the table.
+    - Before anything writes `merging`:
+        - The web UI shows `merging` and `merged` as such, because it shows every state except `open` as "Closed".
+          The `state` in [Spec 14](spec/14-forge-api.md#63-the-pull-request-body) gets both values.
+        - Close and refresh say that a merge is pending or done, and not that the version is stale.
+          Assigning and removing reviewers do the same, and not that the pull request is closed.
+        - Publishing a pending refresh gets 409 while the pull request is `merging`, but the registration stays pending, because a cancelled merge opens the pull request again.
+          `selectOutcome`, `selectSendable` and the publication of a refresh treat every state except `open` as final, and publication then marks the registration `superseded` for good.
+        - The role of `serve` gets grants for `merge_operations` and `SELECT` on `merge_operation_id`, with the check query and the upgrade order in [deployment.md](deployment.md#pull-request-api).
+        - The code keeps the rules that the tables don't ([architecture.md](architecture.md#forge-database-migrations)).
     - Gate: no production build serves the merge route of the Forge API without the [intent value and the registration check of ADR 0099](adr/0099-forge-writes-after-restore.md#merge).
     - Done when close, refresh and merge can't both win, and recovery finishes from the row alone after the forge stops at any step.
       An operation without a receipt stays pending after a restore.
