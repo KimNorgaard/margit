@@ -7,13 +7,14 @@
 
 This document specifies the Forge API, the HTTP interface through which clients open, list, read, refresh, describe and close pull requests, read their diffs, comment on them, list and find reviewers, and assign, read and remove the reviewers of a pull request, on a margit forge.
 It defines who may call it, how the forge asks storage about that person, what a retry returns, and what a response may reveal.
-margit's forge registers no pull request in storage yet, so none of them counts for independent review.
+A pull request counts for independent review only if the forge registered it in storage, which the operator turns on.
 
 ## 1. Introduction
 
 A pull request is a request to merge one branch of a repository into another.
-Storage knows nothing about it.
 The forge keeps it in a PostgreSQL database of its own, and storage keeps the branches and decides who may read and write them ([ADR 0078](../adr/0078-forge-persistence.md)).
+Storage learns of a pull request only if the forge registers it there (section 5.2).
+It then records the opener, the branches and the commits of each registered version, and never the title, the description or the comments.
 
 A branch moves, so its name doesn't say what a reviewer looked at.
 A pull request therefore has versions ([ADR 0076](../adr/0076-pull-request-versions.md)).
@@ -141,7 +142,12 @@ The client reads the description again and lets the person make a new edit with 
 
 Approvals count only for a version that storage registered itself ([Spec 13, Storage API](13-storage-api.md), section 4.5).
 A forge with a forge client credential therefore registers a pull request and each later version, and shows them only afterwards.
-margit's forge has no setting for that credential yet, so it registers nothing and this section doesn't apply to it.
+The credential is optional.
+A forge without it registers nothing, and for it this section matters only under a key that started a registration while the forge had one.
+If the operator configures a credential that is malformed or can't be read, margit's forge doesn't start, because it would otherwise open pull requests that can never get independent review.
+It doesn't start either if the file with its OIDC client secret contains the secret of the credential, because it sends the client secret to the identity provider.
+The check covers the whole file, because the forge trims trailing whitespace from the client secret, and a secret of random bytes can end in it.
+The forge also refuses to start if the percent-decoded password in the URL of its database contains the secret, because whoever learns that password would then also hold the credential.
 
 The comparison of section 6.1 or 6.8 also asks for the repository's review marker ([Spec 13, Storage API](13-storage-api.md), section 8.6).
 A null marker means that storage can't register there, and the server then opens or refreshes without registration.
@@ -158,7 +164,10 @@ A retry continues the attempt without a comparison, and gets the commits that th
 - It MUST commit the key, the IDs and every value that it sends before it sends them, because it could otherwise not ask for them after a lost reply.
 - It MUST ask storage for the registration by its IDs before it sends one again whose outcome is unknown, and MUST send the recorded values and not those of the branches now.
 - It MUST record a send and read whether another one is unresolved in the same atomic step, before it asks storage, because another pod can otherwise send in between and lose the reply.
-  A send that it recorded and then didn't make counts as one that registered nothing.
+  A send that it recorded and then didn't make counts as one that registered nothing only once the server has committed that result.
+  If the reply to the commit that records the send is lost, the server doesn't make the send, but it can't tell whether the send was recorded.
+  It then leaves the count as it is, because subtracting a send that was never added could hide another one that can still commit.
+  A recorded send without a result stays unresolved, and the next attempt to send asks storage first.
 - It MUST NOT send the registration of a refresh once a close or another refresh has committed first, and MUST answer 409 to every retry from then on, because the forge can never publish that version.
   The same goes for a request whose own send or lookup fails after the close or the other refresh has committed.
   If the outcome of any send is unknown, the attempt still stays pending until storage answers with the registration ([Spec 13, Storage API](13-storage-api.md), section 4.5.1).

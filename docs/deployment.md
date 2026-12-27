@@ -1825,7 +1825,7 @@ Version 10 adds the columns `description`, `description_revision` and `descripti
 Existing pull requests get an empty description.
 Version 11 adds the `pull_request_registrations` table, and the columns `registration_pull_request_id` and `registration_version_id` to `idempotency_keys`, for registering pull requests in storage.
 The columns are null on every existing key.
-`margit-forge` has no setting to register yet, so nothing writes them, but the pull request API reads four columns of the table and both new columns of `idempotency_keys`, and needs new grants for that.
+Only a forge that [registers](#register-pull-requests-in-storage) writes them, but the pull request API always reads four columns of the table and both new columns of `idempotency_keys`, and needs new grants for that.
 Existing pull requests stay unregistered.
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after the migration, before you start the new `serve` pods.
@@ -1840,7 +1840,7 @@ Run it again if the schema already has version 11 too, because older blocks have
   Without `UPDATE` on `state` and the closer columns, only closing is 503.
   Without `UPDATE` on `current_version_id`, only refreshing is 503.
   Without those on the three description columns, or `SELECT` on the four columns of `pull_request_registrations`, every route that returns a pull request or a diff is 503.
-  Without `SELECT` on the two registration columns of `idempotency_keys`, only a retry of a request that started a registration is 503, and `margit-forge` starts none yet.
+  Without `SELECT` on the two registration columns of `idempotency_keys`, every request that starts a registration is 503 and stores nothing, and so is every retry of one that started earlier.
   Without those on `reviewer_listings` and `reviewer_assignments`, the reviewer routes are 503, except `GET {repo}/reviewers/self`, which returns the consent value without using the database.
   Earlier builds with version 5 had a block without one or both of these grants, so run the block again if you used it.
   Successful reads therefore don't show that the upgrade is complete.
@@ -2147,8 +2147,9 @@ A new person could then take somebody else's handle.
 API clients can open, list, read, refresh and close pull requests, edit their descriptions, read their diffs, add and list comments on a version, and [find and assign reviewers](#reviewers) ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
 The API is off by default, and turning it on also turns on the web UI's [pull request pages](#pull-request-pages).
 
-These pull requests are never eligible for independent review, not even after an upgrade, because `margit-forge` doesn't register them in storage yet.
-There is no approval or merge yet.
+A pull request is eligible for independent review only if the forge [registered it in storage](#register-pull-requests-in-storage) when it was opened, which is off by default.
+One that was opened without registration never becomes eligible.
+There is no approval or merge in the forge yet.
 Any person with an account and write access can close a pull request, and nothing opens it again.
 Only the person who opened it can edit its description.
 The same people can refresh one after a push, which adds a version with the new commits and keeps the earlier ones.
@@ -2160,6 +2161,7 @@ Upgrade every storage pod before the forge, because this route is 422 for every 
 | Flag of `margit-forge serve` | Default | Meaning |
 |---|---|---|
 | `-reviewer-secret-file` | empty | File with the reviewer secret, which turns on the API and the web UI's pull request pages. Needs `-database-dsn-file`, and so [sign-in](#sign-in) |
+| `-forge-credential-file` | none | File with the forge's own credential, which [registers pull requests in storage](#register-pull-requests-in-storage). Needs `-reviewer-secret-file` |
 
 The API needs all of these:
 
@@ -2214,7 +2216,8 @@ The API needs all of these:
   The four columns of `pull_request_registrations` tell whether a version is registered, and every route that returns a pull request reads them.
   It reads the two registration columns of `idempotency_keys` because the key of a registered version names only its registration, and a retry finds the version through it.
   With the same four columns, that is also enough to answer a retry with 409 after storage refused the registration, or after a close or another refresh came first.
-  The role can't read the rest of a registration, and can't insert, change or delete one, because `margit-forge` has no setting to register yet.
+  The role can't read the rest of a registration, and can't insert, change or delete one.
+  A forge that [registers](#register-pull-requests-in-storage) needs more grants.
   A key never changes after its insert, and the role has no `UPDATE` on `idempotency_keys`, so it can't make a retry return another pull request or version.
   On the reviewer tables, the role can't change whom a listing or an assignment names.
   It can't read the assigner in `reviewer_assignments`, or the subject that assigned or removed a reviewer in `idempotency_keys`.
@@ -2231,6 +2234,7 @@ The API needs all of these:
   Remove only that right with `REVOKE GRANT OPTION FOR` if the role needs the privilege itself.
   The query also lists `CREATE` on the schema and every role that the role is a member of, because it can use that role's privileges with `SET ROLE` even when it doesn't inherit them.
   Revoke what it lists, and grant the role directly what it still needs.
+  For a role that [registers pull requests](#register-pull-requests-in-storage), change the query first as described there.
 
   ```sql
   WITH allowed (tab, privilege, cols) AS (VALUES
@@ -2380,7 +2384,7 @@ A 409 with `the description has changed` means that somebody edited it since, fo
   After a restore, turn the API on only when every forge pod runs a build that checks it.
 - The forge sees each caller's token with all of its scopes.
   Terminate TLS in front of the forge, protect the hop behind the ingress, and keep `Authorization` headers out of its logs.
-- Opening or refreshing a pull request makes up to six Storage API calls, and closing one, commenting or editing a description makes four.
+- Opening or refreshing a pull request makes up to six Storage API calls, or up to nine if it is [registered](#register-pull-requests-in-storage), and closing one, commenting or editing a description makes four.
   Getting an intent value makes three.
   Reading a pull request makes four, or five if the first 100 branches of the repository don't show whether its version is outdated.
   Reading a diff and each kind of list of pull requests or comments make three.
@@ -2390,6 +2394,136 @@ A 409 with `the description has changed` means that somebody edited it since, fo
   `storage refused the reviewer secret` means that the two sides have different secrets.
 - Remove the flag from every forge pod before you restore the database, the bucket or one manifest, and follow [Restore with the pull request API](recovery.md#restore-with-the-pull-request-api).
   Follow those steps also if the API was on earlier and is off now.
+
+#### Register pull requests in storage
+
+Storage takes approvals only for a pull request version that it has registered itself ([ADR 0087](adr/0087-review-storage.md#operations)).
+With `-forge-credential-file`, the API registers each new pull request, and the later versions of a registered one, before it shows them ([Spec 14](spec/14-forge-api.md#52-registering-in-storage)).
+Without the flag it registers nothing.
+
+Registration also needs review to be enabled in the repository, and no release can enable it yet.
+Until then storage names no review marker, and the forge opens and refreshes as before, with one exception.
+The forge reads at most 16 MiB of a comparison, and with the flag the comparison for opening a pull request also has a field for the marker, even when there is none.
+A comparison just below the limit can then exceed it, and the request is 422 instead of opening the pull request.
+The flag doesn't change the [pull request forms](#pull-request-forms), which can't open or refresh a pull request.
+
+The file holds one line, `<client ID>:<secret>`, with the ID and the secret of a [forge client](#forge-clients) on storage.
+This writes it for the client ID `forge` from the file `forge-client-secret` made there:
+
+```sh
+umask 077
+printf 'forge:%s\n' "$(cat forge-client-secret)" > forge-credential
+```
+
+- Mount the file from a Secret of the forge, and give every forge pod the same one.
+  Never put the credential in a flag or an environment variable.
+- The forge refuses to start if the flag is empty, if the file is missing or malformed, or if the secret equals the session secret, the login key, the CSRF key or the reviewer secret.
+  It also refuses if the OIDC client secret file contains the secret, as when both flags name the same file, because the forge sends the client secret to the identity provider.
+  This check covers the whole file, including the trailing whitespace that the forge trims from the client secret before it uses it.
+  The password in the file of `-database-dsn-file` must not contain the secret either, also not percent-encoded.
+  An error about the credential file quotes neither its content nor its path.
+- It reads the file only at startup, so a changed Secret needs a rollout.
+  [Forge clients](#forge-clients) has the steps to rotate the secret.
+- The forge doesn't check the credential with storage at startup.
+
+The database role needs these grants besides the block above.
+Give them only to the role of a forge that registers, and run this as the owner of the tables:
+
+```sql
+BEGIN;
+GRANT INSERT (created_at) ON margit_collaboration.pull_requests TO forge_serve;
+GRANT
+  SELECT,
+  INSERT (repository_id, pull_request_id, version_id, author_account_id, author_subject,
+    source_ref, target_ref, source_oid, target_oid, merge_base_oid, expected_version_id, marker),
+  UPDATE (state, unresolved_sends)
+  ON margit_collaboration.pull_request_registrations TO forge_serve;
+COMMIT;
+```
+
+- Run this block again each time after the block above, whose first `REVOKE` also takes back the grant on `created_at`.
+- The role can't change what a registration names, insert one that is already published, or delete one.
+  It still has no `UPDATE` on `idempotency_keys`.
+- Whoever has the role's credentials can mark a pending registration as published, which makes `independent_review_eligible` true.
+  Storage still refuses to approve a version that it didn't register.
+
+To check the grants, run the query above with these lines added after the one for `schema_migrations`.
+It must return no rows:
+
+```sql
+    ('pull_requests', 'INSERT', '{created_at}'),
+    ('pull_request_registrations', 'SELECT', '{*}'),
+    ('pull_request_registrations', 'INSERT',
+      '{repository_id, pull_request_id, version_id, author_account_id, author_subject,
+        source_ref, target_ref, source_oid, target_oid, merge_base_oid, expected_version_id, marker}'),
+    ('pull_request_registrations', 'UPDATE', '{state, unresolved_sends}'),
+```
+
+Turn registration on in this order:
+
+1. Upgrade every storage pod to a build that has the registration routes and returns the review marker in a comparison.
+   With an older pod, opening a pull request is 503 once the forge has the flag.
+1. Add the forge to [`-forge-clients-file`](#forge-clients) on storage, with the ID of every repository where review will be enabled, and roll out storage.
+1. [Migrate the forge database](#forge-database) to version 11, and then run the [block of grants of the API](#pull-request-api).
+   Do both before you start the new forge pods, because they read `pull_request_registrations` even without the flag.
+   Without the grants, every route that returns a pull request or a diff is 503.
+1. Upgrade every forge pod to a build that has the flag, because an older one exits on it.
+1. Run the block of grants above and the query.
+1. Add `-forge-credential-file` to every forge pod, and wait until no pod without it is left.
+   Do this before you enable review in a repository, because a pod without the flag opens pull requests that can never become eligible there.
+
+What a 503 leaves behind depends on how far the request came.
+The forge commits the pending registration together with the idempotency key before it sends anything to storage, and publishes after storage has answered:
+
+- Before that commit, nothing is recorded under the key.
+  A retry starts from the beginning, and if the flag is gone by then, it opens a pull request that can never become eligible.
+- After it, the registration stays pending until a retry with the same key finishes it.
+  No request with that key opens or refreshes without registration, also when the flag is gone.
+- After the publication, the pull request or the new version is there, with its registration.
+  The request is still 503 if the reply to the publishing commit is lost, or if storage doesn't answer the last check of read access.
+  A retry gets the recorded result.
+
+The 503 doesn't say which of these happened, so keep the flag on until a retry is 201 or 409.
+Two 409s don't count, because the registration can still be pending after them:
+
+- `another login of this account started the request, and only that login can finish it`.
+  Retry with the login that sent the first request.
+- `intent value is stale`, which refuses only that send.
+  [Spec 14](spec/14-forge-api.md#51-the-intent-value) says how to go on.
+
+[Spec 14](spec/14-forge-api.md#52-registering-in-storage) lists the outcomes that are 409 instead.
+
+| Cause of a 503 where review is enabled | Log line of the forge | Registration after a first request |
+|---|---|---|
+| The role lacks `INSERT` or the additional `SELECT` on `pull_request_registrations` | `pulls: the database failed` | Not recorded |
+| The role lacks `UPDATE` on `pull_request_registrations` | The same | Pending, and not sent to storage |
+| Storage doesn't accept the credential, or the client's list lacks the repository | `a registration is pending after status 403 and code "invalid_forge_client" from storage` | Pending |
+| The role lacks `INSERT` on `created_at` | `pulls: the database failed` | Pending, and storage has it |
+
+Correct the cause, and send the same request with the same key again.
+If a branch has moved before storage registered the version, the request can stay 503, because storage refuses the recorded commits and the forge can't rule out that an earlier attempt registers them.
+Keep the same key for as long as the answer is 503, lost or one of the two 409s above, however long that takes.
+A new key starts an independent request and leaves the first one unresolved.
+When opening, an overlapping request or a later retry with the first key can then still register and publish, which makes a second pull request for the same branches.
+The first request can no longer publish anything once a retry with its key is 409 with one of these messages:
+
+- `storage refused to register the version, so a new request needs a new Idempotency-Key`
+- `the pull request was closed or refreshed before the new version was published`, for a refresh
+
+To turn registration off, remove the flag from every forge pod.
+Registered versions stay eligible, and new ones aren't.
+A request whose registration is still pending is 503 until a pod has the flag again.
+The exception is a pending refresh when a close or another refresh has committed first, which is 409 with or without the flag.
+Then take the grants back:
+
+```sql
+BEGIN;
+REVOKE INSERT (created_at) ON margit_collaboration.pull_requests FROM forge_serve;
+REVOKE SELECT, INSERT, UPDATE ON margit_collaboration.pull_request_registrations FROM forge_serve;
+GRANT SELECT (repository_id, pull_request_id, version_id, state)
+  ON margit_collaboration.pull_request_registrations TO forge_serve;
+COMMIT;
+```
 
 #### Reviewers
 
@@ -2784,7 +2918,8 @@ Follow the [restore steps in ADR 0087](adr/0087-review-storage.md#restore), whic
 
 `-forge-clients-file` names a JSON file with the forges that may send review requests, and the repositories each may act on ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
 The flag is optional.
-Only the routes for registrations, merges, merge cancellations and merge receipts take the credential, and `margit-forge` can't send it yet, so no deployment needs the file today.
+Only the routes for registrations, merges, merge cancellations and merge receipts take the credential.
+`margit-forge` sends it for registrations if it has [`-forge-credential-file`](#register-pull-requests-in-storage).
 The routes for registrations and merges check the caller's access token or browser session and their access to the repository first, and answer 401 or 403 without the code below if either fails.
 After that they answer 403 with the code `invalid_forge_client` to a request without a valid credential for the repository, which on a pod without the file is every request.
 The routes that cancel a merge and read merge receipts take only this credential.
@@ -2839,7 +2974,7 @@ openssl rand -base64 32 | tr '+/' '-_' | tr -d '=' > forge-client-secret &&
 To rotate a secret without an interruption:
 
 1. Add the digest of the new secret next to the old one, and roll out storage.
-1. Switch the forge to the new secret.
+1. Write the new secret to the file of the forge's [`-forge-credential-file`](#register-pull-requests-in-storage), with the same client ID, and roll out the forge.
 1. Remove the old digest, and roll out storage.
 
 After a leak, replace the digest at once instead.

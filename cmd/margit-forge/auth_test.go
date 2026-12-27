@@ -86,6 +86,16 @@ func config(args map[string]string) authConfig {
 	}
 }
 
+// readAuth reads the secret files of c and returns its sign-in, as serve does.
+func readAuth(t *testing.T, c authConfig) (*webui.Auth, error) {
+	t.Helper()
+	secrets, err := c.readSecrets()
+	if err != nil {
+		return nil, err
+	}
+	return newAuth(t.Context(), c, secrets, "https://git.example.com")
+}
+
 // TestAuthFlags checks that sign-in never starts with a part of its flags.
 func TestAuthFlags(t *testing.T) {
 	valid := authArgs(t, "https://127.0.0.1:1")
@@ -161,19 +171,19 @@ func TestNewAuthRefused(t *testing.T) {
 	} {
 		args := authArgs(t, "https://127.0.0.1:1")
 		args[tt.flag] = writeFile(t, tt.content)
-		if _, err := newAuth(t.Context(), config(args), "https://git.example.com"); err == nil || !strings.Contains(err.Error(), tt.want) {
+		if _, err := readAuth(t, config(args)); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: %v, want %q", name, err, tt.want)
 		}
 	}
 	for _, flag := range []string{"oidc-client-secret-file", "session-secret-file", "login-key-file", "csrf-key-file"} {
 		args := authArgs(t, "https://127.0.0.1:1")
 		args[flag] = filepath.Join(t.TempDir(), "missing")
-		if _, err := newAuth(t.Context(), config(args), "https://git.example.com"); !errors.Is(err, os.ErrNotExist) {
+		if _, err := readAuth(t, config(args)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("missing %s: %v", flag, err)
 		}
 	}
 	for _, issuer := range []string{"https://127.0.0.1:1", "http://127.0.0.1:1"} {
-		if _, err := newAuth(t.Context(), config(authArgs(t, issuer)), "https://git.example.com"); err == nil {
+		if _, err := readAuth(t, config(authArgs(t, issuer))); err == nil {
 			t.Errorf("issuer %s is accepted", issuer)
 		}
 	}
@@ -366,7 +376,7 @@ func TestRedeem(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newIdP(t)
-			auth, err := newAuth(t.Context(), config(authArgs(t, p.URL)), "https://git.example.com")
+			auth, err := readAuth(t, config(authArgs(t, p.URL)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -427,7 +437,7 @@ func TestRedeemIdentity(t *testing.T) {
 	p := newIdP(t)
 	c := config(authArgs(t, p.URL))
 	c.handleClaim = "email"
-	auth, err := newAuth(t.Context(), c, "https://git.example.com")
+	auth, err := readAuth(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -637,7 +647,7 @@ func TestForgeOIDCOptions(t *testing.T) {
 	if _, msg := c.check(); msg != "" {
 		t.Fatal(msg)
 	}
-	auth, err := newAuth(t.Context(), c, "https://git.example.com")
+	auth, err := readAuth(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}

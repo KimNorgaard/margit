@@ -81,17 +81,14 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	addAuthFlags(fs, &ac)
 	var pc profileConfig
 	addProfileFlags(fs, &pc)
-	reviewerSecretFile := fs.String("reviewer-secret-file", "", "`file` with the store's reviewer secret, which turns on the pull request API and needs -database-dsn-file")
-	forms := fs.Bool("browser-pull-requests", false, "let signed-in users comment on and close pull requests, list themselves as reviewers, and find, assign and remove reviewers in the web UI; needs sign-in, -reviewer-secret-file and storage pods with the session write access and active accounts routes")
+	var prc pullConfig
+	addPullFlags(fs, &prc)
 	if err := fs.Parse(args); err != nil {
 		return errUsage
 	}
 	signIn, msg := ac.check()
-	if *reviewerSecretFile != "" && pc.dsnFile == "" {
-		msg = "-reviewer-secret-file needs -database-dsn-file"
-	}
-	if *forms && *reviewerSecretFile == "" {
-		msg = "-browser-pull-requests needs sign-in and -reviewer-secret-file"
+	if m := prc.check(fs, pc.dsnFile); m != "" {
+		msg = m
 	}
 	if pc.dsnFile != "" && !signIn {
 		msg = "-database-dsn-file needs sign-in, because only a sign-in assigns profiles"
@@ -115,16 +112,18 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if store != nil {
 		defer func() { _ = store.db.Close() }()
 	}
-	reviewerSecret := ""
-	if *reviewerSecretFile != "" {
-		if reviewerSecret, err = readReviewerSecret(*reviewerSecretFile, ac); err != nil {
+	var auth *webui.Auth
+	var reviewerSecret, forgeCredential string
+	if signIn {
+		secrets, err := ac.readSecrets()
+		if err != nil {
 			return err
 		}
-	}
-	var auth *webui.Auth
-	if signIn {
+		if reviewerSecret, forgeCredential, err = prc.read(secrets, store); err != nil {
+			return err
+		}
 		ac.handleClaim = pc.claim
-		if auth, err = newAuth(ctx, ac, *storage); err != nil {
+		if auth, err = newAuth(ctx, ac, secrets, *storage); err != nil {
 			return err
 		}
 		if store != nil {
@@ -132,7 +131,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		}
 		if reviewerSecret != "" {
 			showPulls(auth, store.db)
-			if *forms {
+			if prc.forms {
 				allowForms(auth, store.db, reviewerSecret)
 			}
 		}
@@ -148,8 +147,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	anonymous := client.New(*storage, nil, nil)
 	handler := webui.New(anonymous, auth, formatter(markup.NewRenderer(log, renderCommand)), log)
 	if reviewerSecret != "" {
-		// No flag gives the forge's own credential yet, so nothing is registered.
-		pullAPI := pulls.NewHandler(store.db, anonymous, reviewerSecret, "", auth.CSRFKey, log)
+		pullAPI := pulls.NewHandler(store.db, anonymous, reviewerSecret, forgeCredential, auth.CSRFKey, log)
 		reviewerAPI := reviewers.NewHandler(store.db, anonymous, reviewerSecret, auth.CSRFKey, log)
 		handler = withAPI(pullAPI, reviewerAPI, handler)
 	}

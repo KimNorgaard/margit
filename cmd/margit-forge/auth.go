@@ -105,39 +105,47 @@ func origin(checked string) (string, error) {
 	return "https://" + strings.TrimSuffix(strings.ToLower(u.Host), ":443"), nil
 }
 
-// newAuth reads the secret files and discovers the issuer.
-func newAuth(ctx context.Context, c authConfig, storageURL string) (*webui.Auth, error) {
+// authSecrets holds the content of the sign-in secret files. A mounted Secret can
+// change at any time, so each file is read once, and the values that are compared
+// with the forge's other secrets are the ones in use.
+type authSecrets struct {
+	client               string // the OIDC client's, as sent to the identity provider
+	clientFile           string // the whole file that client comes from
+	session, login, csrf [32]byte
+}
+
+// readSecrets reads the secret files, whose keys must all differ.
+func (c authConfig) readSecrets() (authSecrets, error) {
+	var none, s authSecrets
+	var err error
+	if s.client, s.clientFile, err = readClientSecret(c.clientSecretFile); err != nil {
+		return none, err
+	}
+	if s.session, err = readKey(c.sessionSecretFile); err != nil {
+		return none, fmt.Errorf("session secret: %w", err)
+	}
+	if s.login, err = readKey(c.loginKeyFile); err != nil {
+		return none, fmt.Errorf("login key: %w", err)
+	}
+	if s.csrf, err = readKey(c.csrfKeyFile); err != nil {
+		return none, fmt.Errorf("csrf key: %w", err)
+	}
+	if s.session == s.login || s.session == s.csrf || s.login == s.csrf {
+		return none, errors.New("the session secret, the login key and the csrf key must differ")
+	}
+	return s, nil
+}
+
+// newAuth discovers the issuer. The secrets come from c.readSecrets.
+func newAuth(ctx context.Context, c authConfig, secrets authSecrets, storageURL string) (*webui.Auth, error) {
 	self, err := origin(c.publicURL)
 	if err != nil {
 		return nil, fmt.Errorf("-public-url: %w", err)
 	}
-	b, err := os.ReadFile(c.clientSecretFile)
-	if err != nil {
-		return nil, fmt.Errorf("oidc client secret: %w", err)
-	}
-	clientSecret := strings.TrimRight(string(b), " \t\r\n")
-	if clientSecret == "" {
-		return nil, fmt.Errorf("oidc client secret %s is empty", c.clientSecretFile)
-	}
-	sessionSecret, err := readKey(c.sessionSecretFile)
-	if err != nil {
-		return nil, fmt.Errorf("session secret: %w", err)
-	}
-	loginKey, err := readKey(c.loginKeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("login key: %w", err)
-	}
-	csrfKey, err := readKey(c.csrfKeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("csrf key: %w", err)
-	}
-	if sessionSecret == loginKey || sessionSecret == csrfKey || loginKey == csrfKey {
-		return nil, errors.New("the session secret, the login key and the csrf key must differ")
-	}
 
 	p, err := newIdentityProvider(ctx, c, oauth2.Config{
 		ClientID:     c.clientID,
-		ClientSecret: clientSecret,
+		ClientSecret: secrets.client,
 		RedirectURL:  self + "/-/callback",
 		Scopes:       c.loginScopes(),
 	})
@@ -149,9 +157,9 @@ func newAuth(ctx context.Context, c authConfig, storageURL string) (*webui.Auth,
 		AuthCodeURL: p.authCodeURL,
 		Redeem:      p.redeem,
 		Issuer:      c.issuer,
-		Sessions:    client.NewSessions(storageURL, base64.RawURLEncoding.EncodeToString(sessionSecret[:]), nil),
-		LoginKey:    loginKey,
-		CSRFKey:     csrfKey,
+		Sessions:    client.NewSessions(storageURL, base64.RawURLEncoding.EncodeToString(secrets.session[:]), nil),
+		LoginKey:    secrets.login,
+		CSRFKey:     secrets.csrf,
 		Now:         time.Now,
 	}, nil
 }
@@ -202,6 +210,21 @@ func (p *identityProvider) redeem(ctx context.Context, code, nonce, verifier str
 	return raw, id, nil
 }
 
+// readClientSecret reads the OIDC client's secret. It returns the secret without
+// trailing whitespace, and the whole content of the file.
+func readClientSecret(file string) (secret, content string, err error) {
+	b, err := os.ReadFile(file) // #nosec G304 -- The path comes only from the operator's -oidc-client-secret-file flag.
+	if err != nil {
+		return "", "", fmt.Errorf("oidc client secret: %w", err)
+	}
+	content = string(b)
+	secret = strings.TrimRight(content, " \t\r\n")
+	if secret == "" {
+		return "", "", fmt.Errorf("oidc client secret %s is empty", file)
+	}
+	return secret, content, nil
+}
+
 // readKey reads 32 random bytes in unpadded base64url, with an optional
 // newline after them. Its errors hold nothing of the content.
 func readKey(file string) ([32]byte, error) {
@@ -210,11 +233,20 @@ func readKey(file string) ([32]byte, error) {
 	if err != nil {
 		return key, err
 	}
-	s := strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r")
-	k, err := base64.RawURLEncoding.Strict().DecodeString(s)
-	if err != nil || len(k) != len(key) || len(s) != base64.RawURLEncoding.EncodedLen(len(key)) {
+	key, ok := parseKey(string(b))
+	if !ok {
 		return key, fmt.Errorf("%s isn't 32 bytes in unpadded base64url", file)
 	}
-	copy(key[:], k)
 	return key, nil
+}
+
+// parseKey decodes the text of a file for readKey.
+func parseKey(s string) (key [32]byte, ok bool) {
+	s = strings.TrimSuffix(strings.TrimSuffix(s, "\n"), "\r")
+	k, err := base64.RawURLEncoding.Strict().DecodeString(s)
+	if err != nil || len(k) != len(key) || len(s) != base64.RawURLEncoding.EncodedLen(len(key)) {
+		return key, false
+	}
+	copy(key[:], k)
+	return key, true
 }

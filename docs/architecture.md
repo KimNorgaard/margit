@@ -611,7 +611,7 @@ The code that registers works as follows.
   It doesn't show that no other request registered the same IDs.
 
 `pkg/client` has a method of `Client` for each of the three routes that take a token, and `RegisterPullRequest` and `RegisterVersion` of `Sessions` for the two that take a browser session.
-`internal/forge/pulls` calls those of `Client` when it has the forge's own credential, which `margit-forge` can't be given yet ([Forge pull requests](#forge-pull-requests)).
+`internal/forge/pulls` calls those of `Client` when it has the forge's own credential, which `margit-forge` reads from `-forge-credential-file` ([Forge pull requests](#forge-pull-requests)).
 Nothing calls those of `Sessions` yet.
 
 - The caller passes the whole registration it expects, and a method succeeds only if storage answers with every value of it.
@@ -1146,7 +1146,6 @@ Version 8 adds `listing_operation`, `listing_expires_at` and `listing_subject` t
 Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_subject` to `idempotency_keys`, for [reviewer assignments](#forge-reviewer-assignments).
 Version 10 adds `description`, `description_revision` and `description_edited_at` to `pull_requests` ([ADR 0105](adr/0105-pull-request-description.md)).
 Version 11 adds `pull_request_registrations`, and `registration_pull_request_id` and `registration_version_id` to `idempotency_keys`, for [registration in storage](adr/0090-browser-review-actions.md#registration-and-retries).
-[Forge pull requests](#forge-pull-requests) describes the code for them, which `margit-forge` doesn't turn on yet.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -1372,7 +1371,7 @@ The database code keeps these rules:
   It leaves out the OIDs, because a branch can move between a request and its retry.
 - A retry with the same digest returns the pull request as it was opened, with the OIDs recorded then but the current description.
   A different digest under the same key is a conflict and changes nothing.
-- A pull request that is opened this way isn't registered in storage, so it never qualifies for independent review.
+- A pull request that is opened this way, without the registration described below, never qualifies for independent review.
 
 Closing has rules of its own:
 
@@ -1404,10 +1403,13 @@ Refreshing adds a version, with these rules:
 - The lookup before the comparison reads the state of the pull request first and the key second.
   In the other order, a retry could miss the key of an attempt that commits in between and report its version as a conflict.
 - The commits can be the same as before.
-  The new version isn't registered in storage.
+  Without the registration described below, the new version isn't registered in storage.
 
 The routes to open and refresh register in storage only if the handler has the forge's own credential ([Spec 14](spec/14-forge-api.md#52-registering-in-storage)).
-`margit-forge` has no flag for it yet and passes none, so no deployment registers anything.
+`margit-forge` passes the one in `-forge-credential-file`, and none without that flag.
+It refuses to start if the file is malformed, if its secret equals another secret of the forge or if the OIDC client secret file or the database password contains it, and never runs without registration in that case.
+It reads each secret file once and compares the values that it then uses, so a Secret that changes during startup can't bypass the comparison.
+Registering needs [grants of its own](deployment.md#register-pull-requests-in-storage) for the database role.
 With the credential, the routes differ in these ways:
 
 - The comparison asks for the review marker with `CompareForRegistration`.

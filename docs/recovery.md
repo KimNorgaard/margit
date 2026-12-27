@@ -660,7 +660,7 @@ From version 8, `idempotency_keys` can also hold the result and the acting subje
 From version 9, it can also hold those of a request to assign or remove a reviewer.
 From version 10, `pull_requests` also has the description, its revision and the time of the last edit.
 From version 11, there is also the `pull_request_registrations` table, and `idempotency_keys` can name a registration, whose row then holds the result of that request.
-Nothing writes that table or the two columns that name a registration yet, but the pull request API reads them, and it already writes other keys to `idempotency_keys`.
+Only a forge with `-forge-credential-file` writes that table and the two columns that name a registration, but the pull request API always reads them, and it writes other keys to `idempotency_keys` without the flag too.
 [ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions, comments, reviewer listings and assignments.
 The forge writes profiles only with [handle assignment](deployment.md#profiles) on, and everything else only with the [pull request API](deployment.md#pull-request-api) on.
 Neither the bucket nor a projection rebuild can recreate them.
@@ -916,6 +916,7 @@ Do it after a failover even if no migration was needed, because the standby has 
    Compare the output of `\conninfo` with the server you restored to or promoted before you run anything else.
 1. If you use [profiles](deployment.md#database-role), run the SQL block there.
 1. If the [pull request API](deployment.md#pull-request-api) was ever on, run its whole SQL block, both `REVOKE` statements included, and then the query below it, which must return no rows.
+   If the forge [registers pull requests in storage](deployment.md#register-pull-requests-in-storage), also run the block there before the query, and add the lines there to the query.
 
 ### Reconcile with storage
 
@@ -958,7 +959,7 @@ A request to open, refresh, comment, close, edit a description, or assign or rem
 The forge refuses such a request only if its CSRF key was replaced, because the intent value or the consent value in the request depends on that key.
 The forge can't detect a restore or an old CSRF key, so don't skip a step.
 
-1. Remove `-reviewer-secret-file`, `-browser-pull-requests` and `-profile-assign-handles`, where set, from every forge pod, and wait until the old pods have stopped.
+1. Remove `-reviewer-secret-file`, `-forge-credential-file`, `-browser-pull-requests` and `-profile-assign-handles`, where set, from every forge pod, and wait until the old pods have stopped.
    Sign-in and the repository browser keep working, but a sign-in creates no profile.
    With assignment on, a sign-in could give a handle that the restored database or the promoted server lacks to another account, for good ([ADR 0082](adr/0082-forge-profiles.md)).
 1. Stop every storage pod and every other writer to the bucket, such as `margit-store` commands, and wait until all have exited.
@@ -997,7 +998,7 @@ The forge can't detect a restore or an old CSRF key, so don't skip a step.
 1. Check that every forge pod runs a build that requires the header `Margit-Write-Intent`.
    An older build ignores the header, and the new CSRF key then stops nothing.
    Every build that serves the [reviewer routes](deployment.md#reviewers) checks both values.
-1. Set `-reviewer-secret-file` and `-browser-pull-requests` again, if you want the API and the forms on.
+1. Set `-reviewer-secret-file`, `-forge-credential-file` and `-browser-pull-requests` again, if you want the API, [registration](deployment.md#register-pull-requests-in-storage) and the forms on.
    Set `-profile-assign-handles` again only when [no handle is missing](#restore-missing-handles) and, after a restore of the bucket, the [storage accounts are reconciled](#reconcile-with-storage).
 
 A delayed API request then gets 409 with `intent value is stale`, or with `consent value is stale` if it lists or withdraws a reviewer, and a delayed form gets 403.
