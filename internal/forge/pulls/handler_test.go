@@ -79,8 +79,10 @@ type fakeStorage struct {
 	review        any
 	registrations http.Handler
 
-	// sessions answers the session routes, without mu.
+	// sessions answers the session routes, without mu, and merges those that send,
+	// cancel and look up a merge.
 	sessions http.Handler
+	merges   http.Handler
 	srv      *httptest.Server
 }
 
@@ -135,6 +137,10 @@ func (f *fakeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.sessions != nil && strings.HasPrefix(r.URL.Path, sessionPath) {
 		f.sessions.ServeHTTP(w, r)
+		return
+	}
+	if f.merges != nil && strings.HasPrefix(r.URL.Path, mergesPath) {
+		f.merges.ServeHTTP(w, r)
 		return
 	}
 	f.mu.Lock()

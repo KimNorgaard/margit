@@ -23,10 +23,10 @@ func (a *api) merge(tok, key, pull, version string) *http.Request {
 	return r
 }
 
-// serveMerge is useKey for a pod that also has the merge route.
+// serveMerge is useKey for a pod that also reserves merges, and sends none.
 func (a *api) serveMerge(db *sql.DB, key [32]byte) {
 	a.useKey(db, key)
-	pulls.ServeMerge(a.handler)
+	pulls.ServeReserveMerge(a.handler)
 }
 
 // preflight is a registered pull request of alice and the pod that merges it.

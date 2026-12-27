@@ -717,8 +717,7 @@ The Storage API has a route for each, `getMerge` and `listMerges` in `internal/t
 - The forge compares the binding and its marker with its own operation.
 
 `pkg/client` has a method for each of the two routes, one for the cancellation and one for the merge itself.
-In the forge only `pulls.RecoverMerge` calls them, and only the get and the cancellation ([Forge pull requests](#forge-pull-requests)).
-Nothing calls `SubmitMerge` yet.
+In the forge, `pulls.RecoverMerge` calls the get and the cancellation, and the merge route, which no build serves yet, calls `SubmitMerge` ([Forge pull requests](#forge-pull-requests)).
 
 - `GetMergeReceipt` takes the whole binding that the caller recorded before it sent the merge, and returns a receipt only if storage holds every value of it.
   Another binding under the same operation ID is `ErrReceiptMismatch`.
@@ -1197,7 +1196,8 @@ Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_s
 Version 10 adds `description`, `description_revision` and `description_edited_at` to `pull_requests` ([ADR 0105](adr/0105-pull-request-description.md)).
 Version 11 adds `pull_request_registrations`, and `registration_pull_request_id` and `registration_version_id` to `idempotency_keys`, for [registration in storage](adr/0090-browser-review-actions.md#registration-and-retries).
 Version 12 adds `merge_operations`, `merge_operation_id` to `idempotency_keys`, and the states `merging` and `merged` to `pull_requests`, for [merge reservations](adr/0092-browser-merge.md#reservation).
-`pulls.ReserveMerge` and `pulls.SettleMerge` write them, but no route or background task reaches either yet.
+`pulls.ReserveMerge` and `pulls.SettleMerge` write them.
+No route that a build serves reaches either yet, and `serve -recover-merges` reaches only `SettleMerge`.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -1551,8 +1551,21 @@ Refreshing adds a version, with these rules:
 - It holds no transaction while it waits for storage.
 - The client ID in the binding comes from the credential that asked for the registration.
 - `call.merge` leaves the first step to its caller, so the browser can later check its form token in place of the intent value.
-- No route calls `reserveMerge` yet.
-  The statuses for a version without a registration, a registration that storage doesn't confirm and a binding that is too large are left to that route.
+- It tells its caller whether this request made the reservation, which is true for one request of each operation.
+
+`(*handler).mergePull` in `internal/forge/pulls/submit.go` is the merge route of the API ([Spec 14](spec/14-forge-api.md#623-merging)), with these rules:
+
+- Only the request that made the reservation sends the merge, once, after the reservation is committed.
+  A retry sends nothing, also if the first request stopped before its send, because no row says whether it did.
+  Such a merge stays pending until recovery cancels it after the deadline.
+- A receipt goes to `SettleMerge`, which records its outcome and not its `seq` or `entry_key`.
+  If that fails, the answer is that the merge is pending.
+- After a refusal and every other failure the operation stays pending until recovery has a receipt, and the answer is 503.
+  A refusal proves only that the refused request committed nothing, and a merge that a proxy delivered twice can still commit ([ADR 0107](adr/0107-merge-manifest-cap.md#refusal-and-retries)).
+  The log has the status and the known code of storage's answer, and no ID, value of a binding or text of an error.
+- A committed operation is 200 with the merged pull request, a pending one 503 and a cancelled one 409, for the first request and for every retry.
+- `NewHandler` doesn't register the route, and only tests add it.
+  It can't be served before `serve` requires `-recover-merges` for it and every pod enforces [required checks](adr/0098-required-status-checks.md).
 
 `pulls.RecoverMerge` makes one attempt to end one pending operation ([ADR 0092](adr/0092-browser-merge.md#recovery)), with these rules:
 
