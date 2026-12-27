@@ -759,6 +759,11 @@ It holds the names in the path, the client ID from the credential, the deadline,
 - A server MUST refuse a deadline that isn't in the future or is more than 16 minutes ahead.
 - A server MUST answer a body that it refuses with 400 or 422 with a fixed message, for the reason given for a cancellation.
 - An error or a log line about these requests MUST NOT hold the ticket, the client ID or a value of the request, except the repository ID.
+- A client MUST NOT send an `Authorization` header to this route, not even after a 401 with another challenge.
+  The forge asks for itself, and storage refuses a request that has a person's token.
+- A client MUST NOT send the forge credential over plain HTTP or follow a redirect from this route.
+- A client MUST refuse a ticket that is empty, longer than 1024 characters or not canonical unpadded base64url.
+  A proxy can replace the answer, and the forge passes the ticket on to a browser.
 
 The server doesn't look up the registration, compare the branches or count approvals, because nobody with access to the repository has signed in yet.
 It writes nothing.

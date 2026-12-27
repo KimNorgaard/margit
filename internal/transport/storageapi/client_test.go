@@ -2,6 +2,7 @@ package storageapi_test
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -11,9 +12,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
@@ -310,6 +314,45 @@ func TestClientSubmitMergeFull(t *testing.T) {
 	m.unchanged("full", func() {
 		_, err := c.SubmitMerge(t.Context(), "acme", "app", mergeCredential, bindingOf(t, m.binding(0)))
 		checkClientRefusal(t, "full manifest", err, client.CodeManifestTooLarge)
+	})
+}
+
+// The client gets a ticket with the values of the reservation, and the same one again
+// after a lost reply, without carol's token. A refusal gives none.
+func TestClientIssueMergeTicket(t *testing.T) {
+	m := newMergeEnv(t)
+	e, k := m.ticketing(nil)
+	binding, deadline := bindingOf(t, m.binding(1)), ticketNow.Add(15*time.Minute+time.Microsecond)
+	issue := func(c *client.Client, credential string, deadline time.Time) (string, error) {
+		return c.IssueMergeTicket(t.Context(), "acme", "app", credential, storageapiv1.MergeTicketRequest{Binding: binding, Deadline: deadline})
+	}
+	refused := func(name string, c *client.Client, credential string, deadline time.Time, status int, code string) {
+		t.Helper()
+		got, err := issue(c, credential, deadline)
+		if e, ok := errors.AsType[*client.Error](err); !ok || got != "" || e.StatusCode != status || e.Code != code {
+			t.Errorf("%s: got %q, %v, want status %d with code %q", name, got, err, status, code)
+		}
+	}
+	c := clientOf(t, e, 0, "")
+	m.unchanged("tickets", func() {
+		refused("lost reply", clientOf(t, e, http.StatusBadGateway, ""), mergeCredential, deadline, http.StatusBadGateway, "")
+		ticket, err := issue(c, mergeCredential, deadline)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := token.OpenMergeTicket(token.Keys{k.ID: k}, ticket, ticketNow)
+		if err != nil || got.GetRepoId() != m.repoID || got.GetOperationId() != binding.OperationId || got.GetForgeClientId() != mergeClient ||
+			hex.EncodeToString(got.GetRequestDigest()) != binding.RequestDigest || !got.GetDeadline().AsTime().Equal(deadline) {
+			t.Errorf("ticket %v, %v, want one for %+v until %v", got, err, binding, deadline)
+		}
+
+		refused("wrong secret", c, mergeClient+":"+secret(3), deadline, http.StatusUnauthorized, "")
+		refused("late", c, mergeCredential, ticketNow, http.StatusUnprocessableEntity, "")
+		refused("browser merges off", clientOf(t, m.merging(nil), 0, ""), mergeCredential, deadline, http.StatusNotImplemented, "")
+		restored, _ := m.ticketing(func(c *storageapi.Config) {
+			c.WAL = c.WAL.WithReviewMarkers(map[string]string{m.repoID: restoredMarker})
+		})
+		refused("restored", clientOf(t, restored, 0, ""), mergeCredential, deadline, http.StatusConflict, client.CodeMergeRefused)
 	})
 }
 

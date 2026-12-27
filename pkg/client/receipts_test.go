@@ -123,7 +123,7 @@ func TestMergeReceiptRequests(t *testing.T) {
 // whatever the challenge asks for (docs/adr/0108-merge-receipt-credentials.md).
 func TestMergeReceiptsNoCallerCredentials(t *testing.T) {
 	for _, challenge := range []string{`Margit-Forge-Client realm="margit"`, `Bearer realm="margit"`, `Basic realm="margit"`} {
-		for _, call := range receiptCalls() {
+		for _, call := range forgeCalls() {
 			var got []http.Header
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				got = append(got, r.Header)
@@ -162,7 +162,7 @@ func TestMergeReceiptsNoCallerCredentials(t *testing.T) {
 // A transport with its own root CA and a wrapper for tracing stays in use, and neither
 // the wrapper nor the server sees a caller's credentials.
 func TestMergeReceiptsCustomTransport(t *testing.T) {
-	for _, call := range receiptCalls() {
+	for _, call := range forgeCalls() {
 		var got []http.Header
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			got = append(got, r.Header)
@@ -200,7 +200,7 @@ func TestMergeReceiptsNotSent(t *testing.T) {
 			return nil, errors.New("sent")
 		})})
 	}
-	for _, call := range receiptCalls() {
+	for _, call := range forgeCalls() {
 		for _, base := range []string{"http://git.example", "https://git.example/sub", "https://u:p@git.example", "https://git.example?a"} {
 			checkReceiptError(t, call.name+" "+base, call.send(t.Context(), unsent(base), regCredential), ErrReceiptRequest)
 		}
@@ -670,13 +670,13 @@ func TestMergeReceiptsErrors(t *testing.T) {
 		{"other success", receiptJSON(t, receipt(receiptOp)), "", 203},
 		{"timeout", `{"message":"m","request_id":"` + activeB + `"}`, "", 503},
 	} {
-		for _, call := range receiptCalls() {
+		for _, call := range forgeCalls() {
 			c, reqs := serveActive(t, tt.status, tt.body)
 			err := call.send(t.Context(), c, regCredential)
 			checkReceiptError(t, call.name+" "+tt.name, err, err)
 			code := tt.code
 			if call.name != "get" {
-				code = "" // The list has no codes, and a cancellation has others.
+				code = "" // The list has no codes, and the others have their own.
 			}
 			if e, ok := errors.AsType[*Error](err); !ok || e.StatusCode != tt.status || e.Code != code {
 				t.Errorf("%s, %s: err %v (%+v), want status %d with code %q", call.name, tt.name, err, e, tt.status, code)
@@ -688,7 +688,7 @@ func TestMergeReceiptsErrors(t *testing.T) {
 	}
 
 	echo := fmt.Errorf("%s: %w", regCredential, context.DeadlineExceeded)
-	for _, call := range receiptCalls() {
+	for _, call := range forgeCalls() {
 		for _, answered := range []bool{false, true} {
 			c := New("https://git.example", nil, &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) {
 				if !answered {
@@ -712,7 +712,7 @@ func TestMergeReceiptsRequestID(t *testing.T) {
 		"both":    func() io.Reader { return strings.NewReader(coded) },
 		"cut off": func() io.Reader { return iotest.ErrReader(io.ErrUnexpectedEOF) },
 	} {
-		for _, call := range receiptCalls() {
+		for _, call := range forgeCalls() {
 			c := New("https://git.example", nil, &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{"X-Request-Id": {receiptOp}}, Body: io.NopCloser(body())}, nil
 			})})
@@ -732,7 +732,7 @@ func TestMergeReceiptsMalformedLocation(t *testing.T) {
 		w.WriteHeader(http.StatusTemporaryRedirect)
 	}))
 	defer srv.Close()
-	for _, call := range receiptCalls() {
+	for _, call := range forgeCalls() {
 		err := call.send(t.Context(), New(srv.URL, nil, srv.Client()), regCredential)
 		checkReceiptError(t, call.name, err, err)
 		if e, ok := errors.AsType[*Error](err); !ok || e.StatusCode != http.StatusTemporaryRedirect {

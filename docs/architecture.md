@@ -727,8 +727,9 @@ The Storage API has a route for each, `getMerge` and `listMerges` in `internal/t
 - A 400 or 422 has a fixed message, and no error or log line holds a value of the request except the repository ID.
 - It looks up no registration, writes nothing and trusts the forge that the merge is reserved.
 
-`pkg/client` has a method for each of the two routes for receipts, one for the cancellation and one for the merge itself.
+`pkg/client` has a method for each of the two routes for receipts, one for the cancellation, one for the merge itself and one for the ticket.
 In the forge, `pulls.RecoverMerge` calls the get and the cancellation, and the merge route, which no build serves yet, calls `SubmitMerge` ([Forge pull requests](#forge-pull-requests)).
+Nothing calls `IssueMergeTicket` yet.
 
 - `GetMergeReceipt` takes the whole binding that the caller recorded before it sent the merge, and returns a receipt only if storage holds every value of it.
   Another binding under the same operation ID is `ErrReceiptMismatch`.
@@ -749,9 +750,13 @@ In the forge, `pulls.RecoverMerge` calls the get and the cancellation, and the m
   Every other answer, a lost reply and a receipt that doesn't match are `ErrOutcomeUnknown`, as for a registration.
   The operation stays pending after every error, because another request for it can still commit.
   It refuses a malformed access token, and a name that storage never accepts, before it sends anything.
+- `IssueMergeTicket` in `pkg/client/mergeticket.go` sends the whole binding and the deadline once, with only the forge credential, and returns the ticket.
+  It refuses an answer whose ticket isn't 1 to 1,024 characters of canonical unpadded base64url, and can't check what the ticket holds.
+  The operation stays pending after every error, and sending the same request again is safe because storage writes nothing.
+  Storage alone checks the deadline.
 - The client checks the form of a request digest and doesn't compute it.
   The forge computes it before it reserves the merge, and storage computes it again ([ADR 0100](adr/0100-review-request-digest.md#who-computes-it)).
-- All of them refuse an answer with a malformed value, or with a receipt of another repository or forge client.
+- All of them refuse an answer with a malformed value, and those that return receipts refuse one of another repository or forge client.
   They also refuse a committed receipt that isn't a fast-forward, or whose source and target are the same commit, but accept a cancelled one.
 - Only `SubmitMerge` reads the client's token and sends an `Authorization` header.
   The others don't, also after a 401, and none of them sends a cookie.
@@ -761,6 +766,7 @@ In the forge, `pulls.RecoverMerge` calls the get and the cancellation, and the m
   The transport of an `oauth2` client breaks the first rule.
   A custom transport must not log or export the operation ID in a receipt URL either ([Spec 13](spec/13-storage-api.md#471-reading-receipts)).
   That ID is the last path segment of a lookup, and the cursor in the query and the `Link` header of a list.
+  A custom transport must not log or export the body of a request or an answer, because these hold the binding and the ticket.
 - A custom transport must not retry the POST of a merge, a cancellation, a registration or an account change either.
   The client sees only the last answer.
   If the first request gets a 503 with `outcome_unknown` and a retry gets a 409 with `merge_refused`, for example from a pod with another marker, `SubmitMerge` reports a refusal although the first request can still commit.
