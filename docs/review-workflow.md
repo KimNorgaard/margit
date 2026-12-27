@@ -233,16 +233,16 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
           They kill a pod before and after each write of a decision, or lose the store's reply to the CAS.
           Then they send the same request again, and check that it has one receipt, and that this receipt and the record of the decision match its signed entry.
           A replay of the approval and a delayed approval must not undo the withdrawal.
+        - Restores: `TestAfterRestore` in `internal/usecases/decide`, against the fake store, and the `policy decide restore` cases of `TestCrash` in `cmd/margit-store`, with real pods and a real store.
+          They restore a manifest from before a withdrawal, from before a ref movement, and from before the push that introduced the proposed commits, which someone else then pushes again.
+          Every decision is refused on running and restarted pods, also with the old marker after the first push.
 
       `just e2e` runs `TestCrash` in `cmd/margit-store`.
-    - Left: two groups of ADR 0086 tests, which are separate from the crash tests.
-        - Competing pushers: two people with accounts push the same new commit to different branches at the same time.
-          Only the one whose CAS wins first may be refused as a reviewer of that commit, and the other one may approve it.
-          `TestReviewRecordsPush` has a winner without an account, and `TestAttemptAttributesRetry` has a commit that was pushed again after its branch was deleted.
-          Neither test approves anything.
-        - Restores: one test restores a manifest from before a withdrawal and from before a ref movement.
-          The other restores to before a push, pushes the same OID as someone else, and expects a refusal on running and restarted pods.
-          The tests so far only use a `restored-` marker or a gap in the index (`TestDecideReplay` and `TestDecideRefusedBeforeUpload` in `internal/wal`, and `TestLostCAS` in `internal/usecases/decide`).
+    - Left: the ADR 0086 test of competing pushers, which is separate from the crash tests.
+      Two people with accounts push the same new commit to different branches at the same time.
+      Only the one whose CAS wins first may be refused as a reviewer of that commit, and the other one may approve it.
+      `TestReviewRecordsPush` has a winner without an account, and `TestAttemptAttributesRetry` has a commit that was pushed again after its branch was deleted.
+      Neither test approves anything.
 
       No route reads the latest withdrawal, so a reviewer whose approval an admin withdrew withdraws again and names the `seq` of that receipt in their next approval.
       A route that reads it needs an ADR on who may.

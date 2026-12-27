@@ -92,6 +92,9 @@ type env struct {
 	w *wal.Writer
 
 	base, source, target string
+
+	// unpushed is the manifest from before carol pushed the proposed commits.
+	unpushed []byte
 }
 
 func newEnv(t *testing.T) *env {
@@ -110,6 +113,7 @@ func newEnv(t *testing.T) *env {
 	waltest.EnableReview(t, s, signingtest.Signer(), repoID, marker)
 	proposed := e.chain(e.base, 2)
 	e.source = proposed[1]
+	e.unpushed = e.stored()
 	e.move(carol, proposed, devRef, "", e.source)
 	_, err := e.w.RegisterPullRequest(t.Context(), alice, repoID, e.snapshot(), &margitv1.RegisterPullRequest{
 		PullRequestId: pr1,
@@ -189,6 +193,21 @@ func (e *env) snapshot() manifest.Snapshot {
 		e.t.Fatal(err)
 	}
 	return snap
+}
+
+// stored returns the bytes of the manifest.
+func (e *env) stored() []byte {
+	e.t.Helper()
+	o, err := e.s.Get(e.t.Context(), manifest.Key(repoID), "")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = o.Body.Close() }()
+	b, err := io.ReadAll(o.Body)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return b
 }
 
 // unchanged runs fn and fails the test if it stored anything. An attempt uploads
@@ -451,6 +470,92 @@ func TestApproveStale(t *testing.T) {
 	e.move(wal.Actor{}, nil, devRef, e.source, "")
 	e.move(carol, nil, devRef, "", e.source)
 	refuses("source recreated", e.approval(op1, 0))
+}
+
+// A restore drops a withdrawal, a branch movement, or the push that introduced the
+// proposed commits, which someone else then pushes again. The index in the manifest
+// looks complete at first, so only the restored marker stops a decision. The first
+// push leaves a gap, which also stops a pod with the old marker.
+func TestAfterRestore(t *testing.T) {
+	const restored = "restored-01ARYZ6S41TSV4RRFFQ69G5FAX"
+	for name, tc := range map[string]struct {
+		// lose makes the commit that the restore drops. Without it, the restore goes
+		// back to before carol's push.
+		lose func(e *env, d decide.Decider)
+
+		// ref doesn't exist after the restore, and dave pushes the source commit to it.
+		ref string
+	}{
+		"withdrawal":   {lose: func(e *env, d decide.Decider) { e.must(e.withdraw(d, bob, withdrawal(op2, bob))) }, ref: "refs/heads/new"},
+		"source moved": {lose: func(e *env, _ decide.Decider) { e.move(carol, nil, devRef, e.source, e.base) }, ref: "refs/heads/new"},
+		"target moved": {lose: func(e *env, _ decide.Decider) { e.move(carol, nil, mainRef, e.target, e.base) }, ref: "refs/heads/new"},
+		"push":         {ref: devRef},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			gets := &countedGets{Getter: e.s, gets: map[string]int{}}
+			pod := func(marker string) decide.Decider {
+				d := e.pod(nil)
+				d.Guard = wal.NewGuard(gets, signingtest.Verifier(t, fake.New(time.Now)))
+				d.Cache = cache.New(t.TempDir(), e.s, d.Guard, cache.Options{})
+				d.WAL = wal.NewWriter(e.s, d.Guard, signingtest.Signer(), time.Now).WithReviewMarkers(map[string]string{repoID: marker})
+				return d
+			}
+			refuses := func(step string, d decide.Decider, want error) {
+				t.Helper()
+				clear(gets.gets)
+				e.unchanged(step, func() {
+					for _, m := range []string{marker, restored} {
+						on := decide.Target{RepositoryID: repoID, Marker: m}
+						for what, err := range map[string]error{
+							"replayed approval":      second(d.Approve(t.Context(), caller(bob), repoID, on, e.approval(op1, 0))),
+							"approval":               second(d.Approve(t.Context(), caller(dave), repoID, on, e.approval(op3, 0))),
+							"introducer's approval":  second(d.Approve(t.Context(), caller(carol), repoID, on, e.approval(op3, 0))),
+							"withdrawal of approval": second(d.Withdraw(t.Context(), caller(bob), repoID, on, withdrawal(op4, bob))),
+						} {
+							if !errors.Is(err, want) {
+								t.Errorf("%s, %s under %s: %v, want %v", step, what, m, err, want)
+							}
+						}
+					}
+				})
+
+				// The index is intact, so only this shows a lookup before the refusal.
+				if len(gets.gets) != 0 {
+					t.Errorf("%s: read review nodes %v, want none", step, gets.gets)
+				}
+			}
+
+			// This pod breaks the runbook and runs through the restore.
+			old := pod(marker)
+			e.must(e.approve(old, bob, e.approval(op1, 0)))
+			backup := e.unpushed
+			if tc.lose != nil {
+				backup = e.stored()
+				tc.lose(e, old)
+			}
+			if _, err := old.Guard.Read(t.Context(), repoID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.s.Put(t.Context(), manifest.Key(repoID), bytes.NewReader(backup), int64(len(backup)), objectstore.IfMatch(e.snapshot().Version)); err != nil {
+				t.Fatal(err)
+			}
+			refuses("pod from before the restore", old, wal.ErrStateRefused)
+
+			running := pod(restored)
+			refuses("restored", running, wal.ErrReviewUnavailable)
+
+			before := e.snapshot().Manifest
+			e.w = running.WAL
+			e.move(dave, []string{e.source}, tc.ref, "", e.source)
+			if m := e.snapshot().Manifest; m.GetSeq() != before.GetSeq()+1 || !proto.Equal(m.GetReview(), before.GetReview()) {
+				t.Fatalf("the push left review state %v at seq %d, want %v at %d", m.GetReview(), m.GetSeq(), before.GetReview(), before.GetSeq()+1)
+			}
+			refuses("running pod", running, wal.ErrReviewUnavailable)
+			refuses("restarted pod", pod(restored), wal.ErrReviewUnavailable)
+			refuses("restarted pod with the old marker", pod(marker), wal.ErrReviewUnavailable)
+		})
+	}
 }
 
 // More commits than a registered version can have are refused, not a failure of git.

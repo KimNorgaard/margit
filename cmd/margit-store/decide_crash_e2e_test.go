@@ -3,11 +3,15 @@
 package main
 
 import (
+	"encoding/json/v2"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/authn/forgeclient"
+	"github.com/KimNorgaard/margit/internal/faultproxy"
+	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -24,13 +28,19 @@ func (s *crashSeed) withVersion(t *testing.T) (*crashSeed, registrant) {
 	e := newCrashEnv(t, s, "")
 
 	// Nobody can approve commits that a token without an account pushed.
-	tok, _ := accountToken(t, alice.subject, time.Now(), "acme/widgets:write")
-	mustGit(t, s.work, "push", "-q", "http://alice:"+tok+"@"+e.second+"/acme/widgets.git", s.next+":refs/heads/dev")
+	e.pushAs(alice, e.second, s.next, "dev")
 	reg := alice.first(s)
 	e.checkAnswer(e.reviewRequest(alice, e.second, reg.path, reg.body), reg.want)
 	e.secondPod.kill(t)
 	r.load(t, e.store)
 	return &r, bob
+}
+
+// pushAs pushes commit to branch with a new access token of a person.
+func (e *crashEnv) pushAs(by registrant, addr, commit, branch string) {
+	e.Helper()
+	tok, _ := accountToken(e.T, by.subject, time.Now(), "acme/widgets:write")
+	mustGit(e.T, e.seed.work, "push", "-q", "http://person:"+tok+"@"+addr+"/acme/widgets.git", commit+":refs/heads/"+branch)
 }
 
 // verdict is a reviewer's request to approve the version or to withdraw their own
@@ -193,5 +203,122 @@ func crashDecide(t *testing.T, seed *crashSeed) {
 				e.checkNoWrites(replay)
 			})
 		}
+	}
+}
+
+// checkUnavailable checks that the pod at addr takes no registration, approval or
+// withdrawal, and neither reads a review node nor writes anything for one. The codes
+// also cover other refusals, so it checks the message too.
+func (e *crashEnv) checkUnavailable(step, addr string, reg registration, verdicts ...verdict) {
+	e.Helper()
+	start := time.Now()
+	reqs := map[*http.Request]string{e.reviewRequest(registrant{reg.want.OpenerSubject, reg.want.OpenerAccountId}, addr, reg.path, reg.body): "registration_refused"}
+	for _, v := range verdicts {
+		reqs[e.send(v, addr)] = "decision_refused"
+	}
+	for req, code := range reqs {
+		status, b, err := roundTrip(req)
+		if err != nil {
+			e.Fatalf("%s: %v", step, err)
+		}
+		var got storageapiv1.Error
+		if err := json.Unmarshal(b, &got); err != nil || status != http.StatusConflict || got.Code == nil || *got.Code != code || !strings.Contains(string(b), "review is unavailable") {
+			e.Fatalf("%s: %s: %d %s, %v, want 409 %s because review is unavailable", step, req.URL.Path, status, b, err, code)
+		}
+	}
+	e.checkNoWrites(start)
+	e.proxiesMu.Lock()
+	defer e.proxiesMu.Unlock()
+	for name, p := range e.proxies {
+		for _, r := range p.Log() {
+			if r.Start.After(start) && r.Op == faultproxy.OpGet && strings.HasPrefix(r.Key, "repos/"+e.seed.repoID+"/review/") {
+				e.Fatalf("%s: %s read %s before the refusal", step, name, r.Key)
+			}
+		}
+	}
+}
+
+// restoreDecide restores a manifest from before a withdrawal, a branch movement, and
+// the push that introduced the proposed commit, as docs/adr/0087-review-storage.md
+// describes it for the pods. In the last case bob pushes the same commit, which hides
+// that alice introduced it. No pod may then take a decision, also after a restart or
+// with the old marker. The test doesn't rehearse the provider's confirmation.
+func restoreDecide(t *testing.T, seed *crashSeed) {
+	t.Helper()
+	const (
+		approveOp  = "01JF00000000000000000000A1"
+		withdrawOp = "01JF00000000000000000000A2"
+		newOp      = "01JF00000000000000000000A3"
+	)
+	seed, alice, bob := seed.withAccounts(t)
+	for name, tc := range map[string]struct {
+		// lose makes the commit that the restore drops. Without it, the restore goes
+		// back to before alice's push.
+		lose func(e *crashEnv)
+
+		// branch gets the proposed commit in the first push after the restore.
+		branch string
+	}{
+		"withdrawal": {func(e *crashEnv) {
+			v := bob.withdraw(e.seed, withdrawOp, e.manifest().Manifest.GetSeq()+1)
+			e.checkAnswer(e.send(v, e.second), v.want)
+		}, "again"},
+		"branch movement": {func(e *crashEnv) { e.pushAs(alice, e.second, e.seed.last, "dev") }, "again"},
+		"push":            {nil, "dev"},
+	} {
+		t.Run(seed.name("decide restore "+name), func(t *testing.T) {
+			t.Parallel()
+
+			// The pods of this test get a marker file of their own.
+			s := *seed
+			e := newCrashEnv(t, &s, "")
+			e.startFilled()
+			key := manifest.Key(s.repoID)
+			backup := getObject(t, e.store, key)
+			e.pushAs(alice, e.second, s.next, "dev")
+			reg := alice.first(&s)
+			e.checkAnswer(e.reviewRequest(alice, e.second, reg.path, reg.body), reg.want)
+			approval := bob.approve(&s, approveOp, 0, e.manifest().Manifest.GetSeq()+1)
+			e.checkAnswer(e.send(approval, e.second), approval.want)
+			if tc.lose != nil {
+				backup = getObject(t, e.store, key)
+				tc.lose(e)
+			}
+
+			restart := func(markers string) {
+				t.Helper()
+				e.child.kill(t)
+				e.secondPod.kill(t)
+				s.markers = markers
+				e.start()
+				e.startSecond()
+			}
+			refuses := func(step string) {
+				t.Helper()
+				for _, addr := range []string{e.addr, e.second} {
+					e.checkUnavailable(step, addr, bob.first(&s), approval, alice.approve(&s, newOp, 0, 0), bob.withdraw(&s, newOp, 0))
+				}
+			}
+			e.child.kill(t)
+			e.secondPod.kill(t)
+			e.overwrite(key, backup)
+			restored := writeFile(t, "restored.json", `{"`+s.repoID+`": "restored-01JF000000000000000000000N"}`)
+			restart(restored)
+			refuses("restored")
+
+			before := e.manifest().Manifest
+			e.pushAs(bob, e.addr, s.next, tc.branch)
+			after := e.manifest().Manifest
+			if e.ref(tc.branch) != s.next || after.GetSeq() != before.GetSeq()+1 || !proto.Equal(after.GetReview(), before.GetReview()) {
+				t.Fatalf("the push left review state %v at seq %d, want %v at %d", after.GetReview(), after.GetSeq(), before.GetReview(), before.GetSeq()+1)
+			}
+			refuses("running pods")
+			restart(restored)
+			refuses("restarted pods")
+			e.clone(e.addr, s.base)
+			restart(seed.markers)
+			refuses("restarted pods with the old marker")
+			e.clone(e.addr, s.base)
+		})
 	}
 }
