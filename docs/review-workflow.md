@@ -504,7 +504,12 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestReviewForgeURLFlag`, `TestReviewOwnOrigin`, `TestWithReview`, `TestApprovalError`, `TestReviewSignIn`, `TestReviewSignInRefused`, `TestReviewSignInDeadline`, `TestReviewOff` and `TestReviewAccountsClosed` in `cmd/margit-store` cover the flag and the wiring, and the tests in `internal/origin` the form of the URLs.
       `TestReviewApproval` there takes one approval through storage's handlers on several pods, from the link to the entry in the log, with an outcome that the first pod doesn't learn and a revocation of the ID in the `ReviewGrant`.
       `TestReviewFirstSignIn` there covers the audit events of a first sign-in in `automatic` mode, also after a lost race and with an email address as `sub`.
-    - Left: a test with a forge that holds all its secrets and a visitor's session.
+      `TestReviewApprovalOnlyOnSubmit` there checks that a registration, a sign-in to the forge, a sign-in to storage and the page record no approval, and that the form on the page then records one.
+      It sends no request with a credential that the route doesn't accept.
+    - Left:
+        - The test of ADR 0091 with a forge that holds all its secrets, including the reviewer secret, and a visitor's session.
+          It expects no approval without a POST from storage's page, for each credential alone and for their combinations.
+        - The changed forge database test of ADR 0086.
     - Built so far: the `ReviewGrant` audit event of [ADR 0109](adr/0109-review-grant-event.md) and its body in the Storage API.
       `TestReviewGrantAudit` in `internal/transport/storageapi` covers it.
       The callback writes it for an approval, and B4 and B6 own the ADR's tests of their sign-ins.
