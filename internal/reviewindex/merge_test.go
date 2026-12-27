@@ -1,0 +1,394 @@
+package reviewindex_test
+
+import (
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/ulid"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+// mergeCase is a merge of the version in approvalCase, which reviewer and other
+// approved. A test changes the index through c and the request through b.
+type mergeCase struct {
+	*approvalCase
+	b *margitv1.MergeBinding
+}
+
+func newMergeCase(tb testing.TB) *mergeCase {
+	tb.Helper()
+	b := mergeBinding()
+	b.RepoId, b.PullRequestId, b.VersionId = idA, idC, idB
+	c := &mergeCase{approvalCase: newApprovalCase(tb), b: b}
+	c.approveAs(idC, idB, reviewer)
+	c.approveAs(idC, idB, other)
+	return c
+}
+
+func (c *mergeCase) evaluate(g objectstore.Getter, root *margitv1.ObjectRef) (reviewindex.MergeReview, error) {
+	return reviewindex.EvaluateMerge(c.tb.Context(), g, idA, root, c.seq()-1, c.b, c.commits)
+}
+
+func reviewers(r reviewindex.MergeReview) []string {
+	ids := make([]string, 0, len(r.Approvals))
+	for _, a := range r.Approvals {
+		ids = append(ids, a.ReviewerID)
+	}
+	return ids
+}
+
+func sorted(ids ...string) []string {
+	slices.Sort(ids)
+	return ids
+}
+
+func TestEvaluateMerge(t *testing.T) {
+	both := []string{reviewer, other}
+	for name, tt := range map[string]struct {
+		change func(c *mergeCase)
+
+		// approvals are the reviewers whose approval can count.
+		approvals []string
+
+		// excluded is nil if only the opener and pusher are.
+		excluded []string
+	}{
+		"two reviewers":  {change: func(*mergeCase) {}, approvals: both},
+		"approved twice": {change: func(c *mergeCase) { c.approveAs(idC, idB, reviewer) }, approvals: both},
+		"no approvals": {change: func(c *mergeCase) {
+			c.history = c.history[:2]
+		}},
+		"merged by a reviewer": {change: func(c *mergeCase) { c.b.ActorAccountId = reviewer }, approvals: both},
+		"merged by the opener": {change: func(c *mergeCase) { c.b.ActorAccountId = idA }, approvals: both},
+
+		// Who doesn't count, also with an approval record.
+		"approval by the opener": {change: func(c *mergeCase) { c.approveAs(idC, idB, idA) }, approvals: both},
+		"approval by the pusher": {change: func(c *mergeCase) { c.approveAs(idC, idB, pusher) }, approvals: both},
+		"introduced again after the approval": {
+			change:    func(c *mergeCase) { c.push([]string{"refs/heads/copy"}, reviewer, commit(1)) },
+			approvals: []string{other},
+			excluded:  sorted(idA, pusher, reviewer),
+		},
+		"introduced another commit": {
+			change:    func(c *mergeCase) { c.push([]string{"refs/heads/copy"}, reviewer, commit(2)) },
+			approvals: both,
+		},
+		"opener introduced a commit too": {
+			change:    func(c *mergeCase) { c.push([]string{"refs/heads/copy"}, idA, commit(1)) },
+			approvals: both,
+		},
+
+		// Withdrawals.
+		"withdrawn": {change: func(c *mergeCase) { c.withdraw(idC, idB, reviewer) }, approvals: []string{other}},
+		"approved again after a withdrawal": {change: func(c *mergeCase) {
+			c.withdraw(idC, idB, reviewer)
+			c.approveAs(idC, idB, reviewer)
+		}, approvals: both},
+		"withdrawn twice": {change: func(c *mergeCase) {
+			c.withdraw(idC, idB, reviewer)
+			c.approveAs(idC, idB, reviewer)
+			c.withdraw(idC, idB, reviewer)
+		}, approvals: []string{other}},
+		"all withdrawn": {change: func(c *mergeCase) {
+			c.withdraw(idC, idB, reviewer)
+			c.withdraw(idC, idB, other)
+		}},
+		"withdrawal without an approval": {change: func(c *mergeCase) { c.withdraw(idC, idB, account(4)) }, approvals: both},
+		"withdrawals from other versions": {change: func(c *mergeCase) {
+			c.withdraw(idC, idA, reviewer)
+			c.withdraw(idB, idB, reviewer)
+		}, approvals: both},
+
+		// Approvals of anything else.
+		"approvals of other versions": {change: func(c *mergeCase) {
+			c.approveAs(idC, idA, account(4))
+			c.approveAs(idB, idB, account(4))
+		}, approvals: both},
+		"new version with the same commits": {change: func(c *mergeCase) {
+			c.refresh(idA, idA, "alice")
+			c.b.VersionId = idA
+		}},
+		"another branch moved": {change: func(c *mergeCase) { c.push([]string{"refs/heads/topic2"}, pusher) }, approvals: both},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newMergeCase(t)
+			tt.change(c)
+			excluded := tt.excluded
+			if excluded == nil {
+				excluded = sorted(idA, pusher)
+			}
+			s := fake.New(nil)
+			scattered, _ := c.scattered(s)
+			for shape, root := range map[string]*margitv1.ObjectRef{"updated": c.updated(s), "scattered": scattered} {
+				got, err := c.evaluate(s, root)
+				if err != nil {
+					t.Fatalf("%s: %v", shape, err)
+				}
+				if !slices.Equal(reviewers(got), sorted(slices.Clone(tt.approvals)...)) {
+					t.Errorf("%s: approvals by %v, want %v", shape, reviewers(got), tt.approvals)
+				}
+				if !slices.Equal(got.Excluded, excluded) {
+					t.Errorf("%s: excluded %v, want %v", shape, got.Excluded, excluded)
+				}
+			}
+		})
+	}
+}
+
+// The caller compares the issue time of the latest approval with not_before.
+func TestEvaluateMergeIssueTime(t *testing.T) {
+	c := newMergeCase(t)
+	a := approval()
+	a.TokenId = "0000000Z8Z" + idA[10:]
+	issued := ulid.Time(a.GetTokenId())
+	a.CredentialIssuedAt = timestamppb.New(issued)
+	c.add(c.must(reviewindex.ApprovalRecord(idC, idB, reviewer, 1, a)))
+	s := fake.New(nil)
+	got, err := c.evaluate(s, c.updated(s))
+	want := []reviewindex.MergeApproval{{ReviewerID: reviewer, IssuedAt: issued.UTC()}, {ReviewerID: other, IssuedAt: ulid.Time(idA).UTC()}}
+	if err != nil || !reflect.DeepEqual(got.Approvals, want) {
+		t.Errorf("got %v, %v, want %v", got.Approvals, err, want)
+	}
+}
+
+func TestEvaluateMergeRefused(t *testing.T) {
+	refused := reviewindex.ErrMergeRefused
+	invalid := func(key func(c *mergeCase) ([]byte, error)) func(c *mergeCase) {
+		return func(c *mergeCase) {
+			k := c.key(key(c))
+			c.drop(k)
+			c.add(reviewindex.Record{Key: k, UncheckedValue: []byte("x")})
+		}
+	}
+	for name, tt := range map[string]struct {
+		change func(c *mergeCase)
+		want   error
+		reason string
+	}{
+		// Stale versions.
+		"source moved": {func(c *mergeCase) { c.push([]string{"refs/heads/topic"}, pusher) }, refused, "stale"},
+		"target moved": {func(c *mergeCase) { c.push([]string{"refs/heads/main"}, pusher) }, refused, "stale"},
+		"target moved away and back": {func(c *mergeCase) {
+			c.push([]string{"refs/heads/main"}, pusher)
+			c.push([]string{"refs/heads/main"}, pusher)
+		}, refused, "stale"},
+		"no target ref record": {func(c *mergeCase) {
+			c.drop(c.key(reviewindex.RefKey([]byte("refs/heads/main"))))
+		}, refused, "no record of a branch"},
+
+		// Attribution.
+		"machine or unknown pusher": {func(c *mergeCase) {
+			c.push([]string{"refs/heads/copy"}, reviewindex.Unattributed, commit(1))
+		}, refused, "unknown"},
+		"no introducer record": {func(c *mergeCase) { c.commits = append(c.commits, commit(2)) }, refused, "unknown"},
+
+		// Every value of the binding that the registration has too.
+		"unknown version":      {func(c *mergeCase) { c.b.VersionId = idA }, refused, "isn't registered"},
+		"unknown pull request": {func(c *mergeCase) { c.b.PullRequestId = idB }, refused, "isn't registered"},
+		"other source ref":     {func(c *mergeCase) { c.b.SourceRef = []byte("refs/heads/topic2") }, refused, "other refs or commits"},
+		"other target ref":     {func(c *mergeCase) { c.b.TargetRef = []byte("refs/heads/release") }, refused, "other refs or commits"},
+		"other source OID":     {func(c *mergeCase) { c.b.SourceOid = commit(1) }, refused, "other refs or commits"},
+		"other target OID":     {func(c *mergeCase) { c.b.TargetOid = commit(1) }, refused, "other refs or commits"},
+		"other merge base":     {func(c *mergeCase) { c.b.MergeBase = commit(1) }, refused, "other refs or commits"},
+
+		// Errors that decide nothing.
+		"no binding":         {func(c *mergeCase) { c.b = nil }, reviewindex.ErrBinding, ""},
+		"no target OID":      {func(c *mergeCase) { c.b.TargetOid = "" }, reviewindex.ErrBinding, "target OID"},
+		"another repository": {func(c *mergeCase) { c.b.RepoId = idB }, reviewindex.ErrBinding, "another repository"},
+		"malformed commit":   {func(c *mergeCase) { c.commits = []string{"main"} }, reviewindex.ErrKey, ""},
+		"invalid approval": {invalid(func(*mergeCase) ([]byte, error) {
+			return reviewindex.ApprovalKey(idC, idB, other)
+		}), reviewindex.ErrRecord, ""},
+		"invalid withdrawal": {invalid(func(*mergeCase) ([]byte, error) {
+			return reviewindex.WithdrawalKey(idC, idB, other)
+		}), reviewindex.ErrRecord, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newMergeCase(t)
+			tt.change(c)
+			s := fake.New(nil)
+			got, err := c.evaluate(s, c.updated(s))
+			if !errors.Is(err, tt.want) || !strings.Contains(err.Error(), tt.reason) {
+				t.Errorf("got %v, want %v with %q", err, tt.want, tt.reason)
+			}
+			if errors.Is(err, reviewindex.ErrApprovalRefused) {
+				t.Errorf("%v is a refused approval", err)
+			}
+			if got.Excluded != nil || got.Approvals != nil {
+				t.Errorf("got %+v with an error", got)
+			}
+		})
+	}
+
+	// A list without the source can't be the version's.
+	c := newMergeCase(t)
+	c.commits = []string{commit(1)}
+	s := fake.New(nil)
+	if _, err := c.evaluate(s, c.updated(s)); err == nil || errors.Is(err, refused) {
+		t.Errorf("commits without the source: got %v, want an error that is no refusal", err)
+	}
+}
+
+func TestEvaluateMergeLimits(t *testing.T) {
+	// The two commits of the case have one introducer record each.
+	propose := func(n, introducers int) func(c *mergeCase) {
+		return func(c *mergeCase) {
+			var added []string
+			for i := 2; i < n; i++ {
+				added = append(added, commit(i))
+			}
+			c.commits = append(c.commits, added...)
+			c.push(nil, pusher, added...)
+			records := make([]reviewindex.Record, 0, introducers-n)
+			for i := range introducers - n {
+				records = append(records, reviewindex.Record{Key: c.key(reviewindex.IntroducerKey(oid, account(100+i)))})
+			}
+			c.add(records...)
+		}
+	}
+	approve := func(n int) func(c *mergeCase) {
+		return func(c *mergeCase) {
+			for i := range n - 2 {
+				c.approveAs(idC, idB, account(100+i))
+			}
+		}
+	}
+	for name, tt := range map[string]struct {
+		change    func(c *mergeCase)
+		approvals int
+		reason    string
+	}{
+		"1,000 commits":     {propose(1000, 1000), 2, ""},
+		"1,001 commits":     {propose(1001, 1001), 0, "1000 proposed commits"},
+		"2,000 introducers": {propose(1000, 2000), 2, ""},
+		"2,001 introducers": {propose(1000, 2001), 0, "2000 introducer records"},
+		"100 approvals":     {approve(100), 100, ""},
+		"101 approvals":     {approve(101), 0, "more than 100 approvals"},
+		"101 approvals, one of them withdrawn": {func(c *mergeCase) {
+			approve(101)(c)
+			c.withdraw(idC, idB, reviewer)
+		}, 0, "more than 100 approvals"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newMergeCase(t)
+			tt.change(c)
+			s := fake.New(nil)
+			got, err := c.evaluate(s, c.updated(s))
+			if tt.reason == "" {
+				if err != nil || len(got.Approvals) != tt.approvals {
+					t.Errorf("got %d approvals, %v, want %d", len(got.Approvals), err, tt.approvals)
+				}
+				return
+			}
+			if !errors.Is(err, reviewindex.ErrMergeRefused) || !strings.Contains(err.Error(), tt.reason) {
+				t.Errorf("got %v, want a refusal with %q", err, tt.reason)
+			}
+		})
+	}
+}
+
+// An index far over the limit is refused without reading all of its approvals, also
+// for a reviewer who has one of them.
+func TestApprovalLimitStopsReads(t *testing.T) {
+	c := newMergeCase(t)
+	records := make([]reviewindex.Record, 0, 10000)
+	for i := range cap(records) {
+		records = append(records, c.must(reviewindex.ApprovalRecord(idC, idB, account(100+i), 1, approval())))
+	}
+	c.add(records...)
+	s := fake.New(nil)
+	root := c.updated(s)
+	nodes := 0
+	if err := reviewindex.Walk(t.Context(), s, idA, root, c.seq()-1, func(string) error {
+		nodes++
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, tt := range map[string]struct {
+		evaluate func(g objectstore.Getter) error
+		want     error
+	}{
+		"approval": {func(g objectstore.Getter) error { return c.check(g, root) }, reviewindex.ErrApprovalRefused},
+		"merge": {func(g objectstore.Getter) error {
+			_, err := c.evaluate(g, root)
+			return err
+		}, reviewindex.ErrMergeRefused},
+	} {
+		l := &keyLog{Getter: s}
+		if err := tt.evaluate(l); !errors.Is(err, tt.want) || !strings.Contains(err.Error(), "more than 100 approvals") {
+			t.Errorf("%s: got %v, want a refusal for the limit", name, err)
+		}
+
+		// Up to 32 reads can be under way when the limit is passed.
+		if reads := checkReads(t, l); reads > nodes/2 {
+			t.Errorf("%s: read %d of %d nodes", name, reads, nodes)
+		}
+	}
+}
+
+// Withdrawals have no limit, so those without an approval are never read.
+func TestEvaluateMergeReads(t *testing.T) {
+	c := newMergeCase(t)
+	for i := range 50 {
+		c.withdraw(idC, idB, account(100+i))
+	}
+	s := fake.New(nil)
+	root, leaves := c.scattered(s)
+	l := &keyLog{Getter: s}
+	if _, err := c.evaluate(l, root); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range leaves {
+		// Byte 6 starts the key of a withdrawal.
+		if c.GetFirstKey()[0] == 6 && slices.Contains(l.keys, c.GetNode().GetKey()) {
+			t.Errorf("read the withdrawal %q", c.GetFirstKey())
+		}
+	}
+}
+
+// A damaged node could hide an introducer, a movement or a withdrawal, so it never
+// leads to a result, whichever record it held.
+func TestEvaluateMergeDamaged(t *testing.T) {
+	c := newMergeCase(t)
+	c.withdraw(idC, idB, reviewer)
+	c.withdraw(idC, idB, other)
+	errStore := errors.New("store is down")
+	_, leaves := c.scattered(fake.New(nil))
+	for i := range len(leaves) + 1 {
+		for name, tt := range map[string]struct {
+			fault fake.Fault
+			want  error
+		}{
+			"missing":     {fake.Fail(objectstore.ErrNotFound), objectstore.ErrNotFound},
+			"unavailable": {fake.Fail(errStore), errStore},
+			"flipped":     {fake.Corrupt(), reviewindex.ErrNode},
+		} {
+			s := fake.New(nil)
+			root, leaves := c.scattered(s)
+			key := append(leaves, &margitv1.ReviewChild{Node: root})[i].GetNode().GetKey()
+			s.Add(fake.Rule{Op: fake.OpGet, Key: key, Fault: tt.fault})
+			got, err := c.evaluate(s, root)
+			if !errors.Is(err, tt.want) || errors.Is(err, reviewindex.ErrMergeRefused) || got.Approvals != nil {
+				t.Errorf("%s node %d: got %+v, %v, want %v", name, i, got, err, tt.want)
+			}
+		}
+	}
+
+	// A record from after the end of the index.
+	s := fake.New(nil)
+	root := c.updated(s)
+	if _, err := reviewindex.EvaluateMerge(t.Context(), s, idA, root, c.seq()-2, c.b, c.commits); !errors.Is(err, reviewindex.ErrNode) {
+		t.Errorf("index that ends too early: got %v, want ErrNode", err)
+	}
+}

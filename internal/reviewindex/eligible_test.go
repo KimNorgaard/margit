@@ -391,6 +391,9 @@ func TestCheckEligibleLimits(t *testing.T) {
 		"100 with the reviewer's own": {approvals(99, func(c *approvalCase) {
 			c.approveAs(idC, idB, reviewer)
 		}), ""},
+		"101 with the reviewer's own": {approvals(100, func(c *approvalCase) {
+			c.approveAs(idC, idB, reviewer)
+		}), "more than 100 approvals"},
 		"100, one of them withdrawn": {approvals(100, func(c *approvalCase) {
 			c.withdraw(idC, idB, account(100))
 		}), "already has 100 approvals"},

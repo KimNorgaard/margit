@@ -628,6 +628,11 @@ The code that registers works as follows.
 It refuses if a record it needs is missing, and fails if a node can't be read or a record is invalid.
 `(*wal.Writer).ApproveWithReads` calls it.
 
+`reviewindex.EvaluateMerge` returns the approvals that can count for a merge into a branch that requires them ([Spec 4](spec/04-formats.md#3514-counting-approvals-for-a-merge)).
+It shares the version checks with `CheckEligible`, and leaves out the opener, everyone who introduced a proposed commit, and withdrawn approvals.
+Nothing calls it yet.
+Its caller has to check the accounts in the result against the directory, compare the number with the ref policy, and make every other check of a merge.
+
 `(*wal.Writer).ApproveWithReads` and `(*wal.Writer).WithdrawWithReads` commit a decision, its record and its receipt with one CAS ([Spec 5](spec/05-wal.md#35-approvals-and-withdrawals), [ADR 0087](adr/0087-review-storage.md#operations)).
 Only `internal/usecases/decide` calls them.
 
