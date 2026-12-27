@@ -606,7 +606,23 @@ The code that registers works as follows.
 
 `reviewindex.CheckEligible` decides from the index whether an account may approve a registered version ([Spec 4](spec/04-formats.md#3513-checking-an-approval), [ADR 0086](adr/0086-approval-attestations.md)).
 It refuses if a record it needs is missing, and fails if a node can't be read or a record is invalid.
-Nothing calls it yet, and no route takes an approval.
+`(*wal.Writer).Approve` calls it, and no route takes an approval yet.
+
+`(*wal.Writer).Approve` and `(*wal.Writer).Withdraw` commit a decision, its record and its receipt with one CAS ([Spec 5](spec/05-wal.md#35-approvals-and-withdrawals), [ADR 0087](adr/0087-review-storage.md#operations)).
+Nothing calls them yet.
+
+- Each call makes one attempt on the snapshot it gets.
+  It checks the marker and the index, then looks for a receipt.
+  It checks a new approval with `CheckEligible`, and a new withdrawal only for the registration of its pull request and version.
+- They take the person and the token from the authenticated actor and compute the request digest themselves.
+- The same request returns its receipt and writes nothing, and another request under the same operation ID gives `ErrOperationReused`.
+- `ErrConflict`, `ErrManifestTooLarge` and every other error before the CAS mean that the call committed nothing.
+  After `ErrUnknownOutcome`, only the same request on a newer snapshot can find the receipt.
+- The caller checks the account, its access and the repository ID, lists the proposed commits with git, and calls again after a conflict.
+- An approval that would grow the manifest past 2 MiB gives `ErrManifestTooLarge` ([ADR 0106](adr/0106-approval-manifest-cap.md)).
+  This check comes last, after the uploads, so a request with a receipt still gets it at the cap.
+  The refusal doesn't show that no other request with the same operation ID committed.
+- A withdrawal has no cap, and a stale version or a missing approval doesn't stop it.
 
 `POST /-/api/v1/accounts/suspend` and `POST /-/api/v1/accounts/reactivate` let a signed-in host admin change the state of one account ([ADR 0083](adr/0083-account-suspension.md)).
 

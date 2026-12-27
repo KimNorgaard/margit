@@ -1,7 +1,7 @@
 # 5. The write-ahead log and commit protocol
 
 - Status: draft
-- Updated: 2026-12-26
+- Updated: 2026-12-27
 
 ## Abstract
 
@@ -130,7 +130,7 @@ An unknown stored value differs from both, so setting private over it writes an 
 For commits after creation, the writer MUST refuse a snapshot that carries no object-store version.
 Before uploading anything, the writer MUST also validate the constructed next manifest, checking ref names, OID form, and ref name prefixes.
 Those failures are reported as failed before commit rather than stale, and none of them writes any object to the bucket.
-The same holds for a push that has to advance the review index and can't prepare its new nodes, for a registration that can't (Section 3.4), and for any commit that has to advance it while the writer holds another marker than the manifest, or none ([Spec 4, Data formats](04-formats.md), section 3.5.6).
+The same holds for a push that has to advance the review index and can't prepare its new nodes, for a registration, an approval or a withdrawal that can't (Sections 3.4 and 3.5), and for any commit that has to advance it while the writer holds another marker than the manifest, or none ([Spec 4, Data formats](04-formats.md), section 3.5.6).
 
 ### 3.2. Manifest construction and upload order
 
@@ -171,7 +171,7 @@ This does not cover the nodes that the new root keeps from the old index, becaus
 The writer picks the entry's key before it uploads the nodes, because a record in them can name that key.
 Uploading the signed entry before the manifest compare-and-swap means every object the writer uploaded for the commit is already durable at the instant the manifest becomes visible.
 
-A commit that adds no objects, such as a ref deletion, a ref update to an existing commit, a default-branch change, a visibility change, or a registration, skips steps 1 and 2.
+A commit that adds no objects, such as a ref deletion, a ref update to an existing commit, a default-branch change, a visibility change, a registration, an approval, or a withdrawal, skips steps 1 and 2.
 A commit that adds no node to the review index skips step 3.
 If step 1, 2, 3, or 4 fails with any error, including precondition failed or unknown outcome from the object store, the writer MUST stop without sending the manifest compare-and-swap and MUST NOT retry the upload.
 Retrying a create-only upload after a lost reply would receive a precondition failure from the writer's own first upload, while failing cleanly lets the caller retry with fresh keys.
@@ -199,6 +199,7 @@ Every pod reads the whole manifest on each request, so a manifest that grows wit
 A push can add refs without limit, and long ref names grow the manifest as fast as many refs do, so the cap counts bytes, not refs.
 A registration (Section 3.4) moves no ref and puts its records in the review index, but its entry stays in the manifest until compaction folds it (Section 8).
 Someone who keeps refreshing a pull request could therefore grow the manifest without a push while compaction is behind ([ADR 0102](../adr/0102-registration-manifest-cap.md)).
+So could a reviewer who approves the same version again and again (Section 3.5, [ADR 0106](../adr/0106-approval-manifest-cap.md)).
 
 Before each manifest compare-and-swap of a push, including each retry of Section 6.1, the writer MUST refuse the push when the next manifest encodes to more than 2 MiB (2,097,152 bytes) and to more bytes than the manifest it replaces.
 The writer measures the next manifest with its new pack, its new entry's `ObjectRef` and the 50 bytes of its checksum.
@@ -206,19 +207,21 @@ The entry counts, because otherwise a push that moves a ref would leave the refs
 A push that shrinks a manifest already above the cap still commits, so a repository over the cap can always get back under it.
 It has to remove more bytes of refs than its entry's `ObjectRef` adds, about 140, so above the cap a push that deletes one short ref is refused, and one that deletes several commits.
 
-A registration has the same limit.
+A registration and an approval have the same limit, whoever sends them.
 
-In every commit attempt of a `RegisterPullRequest` or `RegisterVersion` entry, the writer MUST refuse the registration before the first compare-and-swap when the next manifest encodes to more than 2 MiB and to more bytes than the manifest it replaces.
+In every commit attempt of a `RegisterPullRequest`, `RegisterVersion` or `Approve` entry, the writer MUST refuse the registration or approval before the first compare-and-swap when the next manifest encodes to more than 2 MiB and to more bytes than the manifest it replaces.
 The writer measures the next manifest after it uploaded the entry, with the entry's `ObjectRef`, the new `review` and the checksum.
 A resend of the same compare-and-swap (Section 5) writes the same bytes over the same version, so it needs no new check.
-A registration always makes the manifest larger, so a manifest at or above the cap takes none until compaction or a push makes it smaller.
+A registration or an approval always makes the manifest larger, so a manifest at or above the cap takes none until compaction or a push makes it smaller.
 The writer refuses an ID that the index already holds while it prepares the nodes, before it measures anything, so a registration that landed at the cap is never reported as too large.
+It answers an approval that it already recorded from the receipt, before it uploads or measures anything (Section 3.5), so the same holds for an approval.
 
-`SetDefaultBranch` and `SetVisibility` commits have no such limit.
+`SetDefaultBranch`, `SetVisibility` and `Withdraw` commits have no such limit.
+No limit may stop a withdrawal ([ADR 0087](../adr/0087-review-storage.md#index)), so one can take the manifest over the cap.
 
-A refused push or registration reports manifest too large and sends no further compare-and-swap.
-For a registration, this says only that this commit attempt wrote nothing.
-Another attempt to commit the same registration can still land.
+A refused push, registration or approval reports manifest too large and sends no further compare-and-swap.
+For a registration or an approval, this says only that this commit attempt committed nothing.
+Another attempt to commit the same registration or approval can still land.
 A pack, review node or entry uploaded before the refusal stays unreferenced until garbage collection removes it, as after a lost compare-and-swap.
 10,000 refs of typical length encode to about 609 KiB, so the cap leaves room for about 33,000.
 
@@ -300,6 +303,50 @@ One that it doesn't find can still appear, because the compare-and-swap can land
 A request to read a registration names the repository ID, the marker and both IDs, and passes the same checks of the first two.
 The answer comes from the current index and holds the pull request and the version, or says that they aren't registered.
 
+### 3.5. Approvals and withdrawals
+
+An approval that arrives late must not undo a withdrawal, and a client that lost a reply must not record its decision twice ([ADR 0086](../adr/0086-approval-attestations.md#withdrawal-replay-and-races)).
+An `Approve` or a `Withdraw` entry holds the decision, and the same compare-and-swap puts the decision and its receipt in the review index ([Spec 4, Data formats](04-formats.md), sections 3.5.6, 3.5.9 and 3.5.11).
+The receipt names the entry's key, so the writer picks that key before it builds the index.
+Neither entry carries a pack or changes a ref, the default branch or the visibility.
+
+A request names the marker, an operation ID, the pull request ID and the version ID.
+An approval also names both refs, both tips, the merge base and the latest withdrawal, or that there is none.
+A withdrawal also names the reviewer whose approval it withdraws.
+
+- A writer MUST take the account ID, the subject and the token ID of an approval or a withdrawal from the authenticated caller, and MUST compute the request digest itself ([Spec 13, Storage API](13-storage-api.md), section 17).
+  A value that the client chose could approve as someone else, or give another request the receipt of this one.
+- A writer MUST refuse an approval or a withdrawal unless the marker that the request names, the one it holds and the one in `review` are the same and `through_seq` equals `seq`, and it MUST check this before it looks for a receipt.
+  After a restore, a receipt can be missing, and its absence would prove nothing.
+- If the index holds an operation record for the caller's account ID and the operation ID, the writer MUST write nothing, MUST answer with that record if its kind and digest are those of the request, and MUST refuse the request otherwise ([ADR 0100](../adr/0100-review-request-digest.md#retries)).
+  The receipt comes before the rules for a new approval, so a retry gets its answer even if the version is stale or the approval withdrawn by then.
+- A writer MUST check a new approval against the rules of [Spec 4, Data formats](04-formats.md), section 3.5.13, in the index of the manifest that the compare-and-swap replaces.
+- A writer MUST NOT refuse a withdrawal because the index holds no approval, because the version is stale or because a limit is reached.
+  The person who withdraws may not know whether the approval landed, and a limit would leave it counting.
+
+- A writer MUST refuse a withdrawal unless the index holds the pull request and the version that it names.
+  Otherwise a withdrawal could come before the registration, and the reviewer's first approval would be refused because it names no withdrawal.
+  A missing record means refusal here as elsewhere, and a record that the reader refuses is not a registration ([ADR 0087](../adr/0087-review-storage.md#index)).
+
+A refused request leaves no receipt.
+All refusals come before the first upload, except that of an approval for the size of the manifest (Section 3.3).
+The writer applies that one last, after it uploaded the nodes and the entry.
+The commit makes one attempt, because the winner of a lost compare-and-swap can be a withdrawal, a push that moved a branch, or the same request from another send.
+
+- After a lost compare-and-swap, the writer MUST repeat every check of this section on the newer manifest before it commits there, or report conflict.
+
+A conflict or a manifest too large proves that this attempt recorded nothing.
+It proves nothing about another request with the same operation ID, which can still commit, or about an approval under another ID ([ADR 0106](../adr/0106-approval-manifest-cap.md#refusal-and-retries)).
+While another request with the ID is running or has an unknown outcome, the client therefore treats the outcome as unknown.
+After an unknown outcome, the client sends the same request again.
+It gets the receipt if the first one landed.
+If it finds none, the request is new, and the first compare-and-swap can still land.
+Both replace the same manifest version then, so only one of them commits.
+After a withdrawal, a replay of a committed approval gets its receipt, and the approval stays withdrawn.
+A delayed approval that never committed is refused, because it doesn't name the withdrawal.
+
+The routes that take these requests, who may send them, and how often a lost compare-and-swap is tried again are not specified yet.
+
 ## 4. Time bounds
 
 A commit separates pack uploads from metadata writes because their transfer sizes differ by orders of magnitude.
@@ -311,7 +358,8 @@ If the preparation takes longer, the writer uploads nothing, even if it finished
 Once any pack uploads finish, the preparation of the index for each retry, the review node uploads, the signed entry upload, the manifest compare-and-swap, and any read-back resolution share one combined deadline of 60 seconds, or the caller's deadline if earlier.
 A push that retries on a newer manifest (Section 6.1) runs every attempt under that same deadline, so a retry never extends it.
 A registration has no pack to upload first, so it prepares its index under that deadline too.
-Each attempt of a registration has its own 60 seconds for this, which start once its checks are done (Section 3.4.2).
+Each attempt of a registration, an approval or a withdrawal has its own 60 seconds for this, which start once its checks are done (Sections 3.4.2 and 3.5).
+The lookup of a receipt and the check of an approval have 60 seconds before that.
 It uploads a new entry, so the entry is still never older than the commit bound at its read-back.
 Each individual object-store request inside that phase, and each review node GET of the first preparation, MUST carry its own 10-second timeout, which for a GET covers the body too.
 These requests are each review node GET and PUT, the signed entry PUT, each manifest PUT, and each manifest GET during read-back.
@@ -330,9 +378,9 @@ Without this bound, a writer that woke up after that could commit a manifest tha
 | --- | --- | --- |
 | Pack data and pack index PUTs | Caller request deadline | Large packs can take longer than metadata timeouts |
 | Preparation of the review index for the first attempt | 60 seconds, or caller's deadline if earlier | Stops a hung Git command or node read before any upload |
-| Checks of a registration, for each attempt | 60 seconds, or caller's deadline if earlier | Stops a hung access check, Git command or node read before any upload |
-| Preparation of the review index for each retry, review node PUTs, entry PUT, manifest CAS, and read-back combined, across every retry, except for a registration | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
-| The same for a registration, with the preparation of its review index, for each attempt | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
+| Checks of a registration, an approval or a withdrawal, for each attempt | 60 seconds, or caller's deadline if earlier | Stops a hung access check, Git command or node read before any upload |
+| Preparation of the review index for each retry, review node PUTs, entry PUT, manifest CAS, and read-back combined, across every retry, except for a registration, an approval or a withdrawal | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
+| The same for a registration, an approval or a withdrawal, with the preparation of its review index, for each attempt | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
 | Each review node GET or PUT, entry PUT, manifest PUT, or manifest GET, with the body of a GET | 10 seconds | Leaves time inside the 60-second window after a hung request |
 | First upload to each manifest CAS | 1 day | Keeps a stalled writer from naming an object GC may have deleted |
 
@@ -693,4 +741,6 @@ This specification depends on BCP 14 for requirement keywords, builds on the com
 - [ADR 0086](../adr/0086-approval-attestations.md).
 - [ADR 0087](../adr/0087-review-storage.md).
 - [ADR 0093](../adr/0093-ref-policy.md).
+- [ADR 0100](../adr/0100-review-request-digest.md).
 - [ADR 0102](../adr/0102-registration-manifest-cap.md).
+- [ADR 0106](../adr/0106-approval-manifest-cap.md).

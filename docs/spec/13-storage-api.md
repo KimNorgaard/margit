@@ -1,7 +1,7 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2026-12-26
+- Updated: 2026-12-27
 
 ## Abstract
 
@@ -1289,8 +1289,9 @@ It will therefore record a digest of each request that approves, withdraws, merg
 The forge computes the digest of a merge too, and it can run another release than storage.
 The digest is therefore computed over the bytes below and not over the JSON body or a protobuf message, because two encoders can write the same values differently.
 
-The routes that take these requests, and how they compare and record the digest, are not specified yet.
-Nothing records a request digest yet.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, says how a writer records and compares the digest of an approval or a withdrawal, and what a refusal proves about other requests with the same operation ID.
+An approval that the manifest has no room for leaves no digest and no receipt, and a withdrawal is never refused for that ([ADR 0106](../adr/0106-approval-manifest-cap.md)).
+The routes that take these requests, and the digest's use for a merge, are not specified yet, so no server records a request digest yet.
 Once a release can write a receipt, these bytes stay fixed, because a changed form would turn the retry of a recorded request into a conflict.
 
 ### 17.1. Bytes

@@ -66,10 +66,11 @@ const (
 	retryWindow     = 10 * time.Second
 )
 
-// MaxManifestSize is the largest encoded manifest that a push or a registration
-// may write if it makes the manifest larger, because every pod reads the whole
-// manifest on each request. See docs/adr/0050-read-and-request-limits.md and
-// docs/adr/0102-registration-manifest-cap.md.
+// MaxManifestSize is the largest encoded manifest that a push, a registration or an
+// approval may write if it makes the manifest larger, because every pod reads the
+// whole manifest on each request. See docs/adr/0050-read-and-request-limits.md,
+// docs/adr/0102-registration-manifest-cap.md and
+// docs/adr/0106-approval-manifest-cap.md.
 const MaxManifestSize = 2 << 20
 
 var (
@@ -89,10 +90,10 @@ var (
 	// Alone, it means no CAS was sent.
 	ErrCommitDelay = errors.New("wal: commit point later than MaxCommitDelay")
 
-	// ErrManifestTooLarge means the push or registration would grow the manifest
-	// past MaxManifestSize. It is returned unwrapped and before the attempt's
-	// first CAS, so this call didn't commit, and fetching won't help. It says
-	// nothing about another call for the same registration.
+	// ErrManifestTooLarge means the push, registration or approval would grow the
+	// manifest past MaxManifestSize. It is returned unwrapped and before the
+	// attempt's first CAS, so this call didn't commit, and fetching won't help. It
+	// says nothing about another call for the same registration or approval.
 	ErrManifestTooLarge = errors.New("wal: manifest would grow past MaxManifestSize")
 )
 
@@ -190,7 +191,7 @@ func (w *Writer) PushReview(ctx context.Context, a Actor, repoID string, snap ma
 	var nodes []reviewindex.NewNode
 	if snap.Manifest.GetReview() != nil {
 		pctx, pcancel := context.WithTimeout(ctx, CommitTimeout)
-		nodes, err = w.prepareAttempt(pctx, a, repoID, snap.Manifest, next, e, review, reads)
+		nodes, err = w.prepareAttempt(pctx, a, repoID, snap.Manifest, next, e, "", review, reads)
 		if err == nil {
 			// Nothing checks pctx while the last nodes are built.
 			err = pctx.Err()
@@ -220,7 +221,7 @@ func (w *Writer) PushReview(ctx context.Context, a Actor, repoID string, snap ma
 	var first time.Time
 	late := func() bool { return ctx.Err() != nil || Elapsed(first, w.now()) >= retryWindow }
 	for retries := 0; ; retries++ {
-		got, back, err := w.attempt(ctx, a, repoID, snap, next, now, e, nodes, &first, true)
+		got, back, err := w.attempt(ctx, a, repoID, snap, next, now, e, newEntryKey(repoID, next.GetSeq(), now), nodes, &first, true)
 		if recheck == nil || !errors.Is(err, ErrConflict) || retries == conflictRetries || late() {
 			return got, err
 		}
@@ -265,7 +266,7 @@ func (w *Writer) rebase(ctx context.Context, a Actor, repoID string, older, newe
 	if p := e.GetPush().GetPack(); p != nil {
 		next.Packs = append(next.Packs, p)
 	}
-	nodes, err := w.prepareAttempt(ctx, a, repoID, newer, next, e, review, reads)
+	nodes, err := w.prepareAttempt(ctx, a, repoID, newer, next, e, "", review, reads)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -361,30 +362,36 @@ func checkVersion(repoID string, snap manifest.Snapshot) error {
 // commitEntry validates next, fills in e's seq, repository, actor and time,
 // signs e, uploads it, names it in next and commits next on top of snap. start is the time of
 // the writer's first upload. It sets e's time and its key's ULID. e is no push. Only
-// a registration has review records, passes reads and is held to MaxManifestSize. Any
-// other entry advances a complete review index without a request.
+// a registration, an approval and a withdrawal have review records and pass reads.
+// Any other entry advances a complete review index without a request.
 func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, reads *reviewReads) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0026 adds the actor, ADR 0029 the start, ADR 0089 the reads.
+	return w.commitEntryAt(ctx, a, repoID, snap, next, start, e, newEntryKey(repoID, next.GetSeq(), start), reads)
+}
+
+// commitEntryAt is commitEntry for a caller that needs the entry's key, which is
+// from newEntryKey. Only a registration and an approval are held to MaxManifestSize.
+func (w *Writer) commitEntryAt(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, key string, reads *reviewReads) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as commitEntry, with the key.
 	if err := manifest.Validate(repoID, next); err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, CommitTimeout)
 	defer cancel()
-	nodes, err := w.prepareAttempt(ctx, a, repoID, snap.Manifest, next, e, Review{}, reads)
+	nodes, err := w.prepareAttempt(ctx, a, repoID, snap.Manifest, next, e, key, Review{}, reads)
 	if err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
 	}
-	capped := e.GetRegisterPullRequest() != nil || e.GetRegisterVersion() != nil
-	got, _, err := w.attempt(ctx, a, repoID, snap, next, start, e, nodes, nil, capped)
+	capped := e.GetRegisterPullRequest() != nil || e.GetRegisterVersion() != nil || e.GetApprove() != nil
+	got, _, err := w.attempt(ctx, a, repoID, snap, next, start, e, key, nodes, nil, capped)
 	return got, err
 }
 
 // attempt is commitEntry under the caller's deadline. On ErrConflict it also
 // returns the newer snapshot it read back. firstCAS is passed to commit.
-// capped applies MaxManifestSize, which only pushes and registrations do.
+// capped applies MaxManifestSize, which only pushes, registrations and approvals do.
 //
 // nodes are the nodes that next's review state needs and that prepareAttempt
-// built.
-func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, nodes []reviewindex.NewNode, firstCAS *time.Time, capped bool) (got, back manifest.Snapshot, err error) { //nolint:revive // argument-limit: as commitEntry, ADR 0050 adds capped, ADR 0089 the nodes.
+// built. key is the entry's, from newEntryKey, and no other attempt may use it.
+func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, key string, nodes []reviewindex.NewNode, firstCAS *time.Time, capped bool) (got, back manifest.Snapshot, err error) { //nolint:revive // argument-limit: as commitEntry, ADR 0050 adds capped, ADR 0089 the nodes.
 	seq := next.GetSeq()
 	e.Seq, e.RepoId, e.Time = seq, repoID, timestamppb.New(start)
 	e.Actor, e.ActorTokenId, e.RequestId, e.ActorAccountId = a.Subject, a.TokenID, a.RequestID, a.AccountID
@@ -409,7 +416,6 @@ func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manif
 		return manifest.Snapshot{}, manifest.Snapshot{}, err
 	}
 
-	key := entryPrefix(repoID, seq) + ulid.New(e.GetTime().AsTime())
 	got, err = w.publish(ctx, repoID, snap, next, key, eb, nodes, start, firstCAS, capped)
 	if errors.Is(err, ErrConflict) {
 		return manifest.Snapshot{}, got, err
@@ -506,6 +512,11 @@ func writerToken() []byte {
 // makes the lexical order of keys the numeric order.
 func entryPrefix(repoID string, seq uint64) string {
 	return fmt.Sprintf("repos/%s/wal/%020d-", repoID, seq)
+}
+
+// newEntryKey returns a fresh key for an entry at seq that is written at now.
+func newEntryKey(repoID string, seq uint64, now time.Time) string {
+	return entryPrefix(repoID, seq) + ulid.New(now)
 }
 
 // upload writes body create-only and returns its descriptor.

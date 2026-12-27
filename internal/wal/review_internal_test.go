@@ -367,7 +367,7 @@ func TestAttemptSignsReview(t *testing.T) {
 		if root > 0 {
 			next = withReview(t, snap.Manifest, root)
 		}
-		if snap, _, err = w.attempt(t.Context(), Actor{}, reviewRepo, snap, next, time.Now(), e, nil, nil, true); err != nil {
+		if snap, _, err = w.attempt(t.Context(), Actor{}, reviewRepo, snap, next, time.Now(), e, newEntryKey(reviewRepo, next.GetSeq(), time.Now()), nil, nil, true); err != nil {
 			t.Fatalf("root %d: attempt = %v", root, err)
 		}
 
@@ -402,7 +402,7 @@ func TestAttemptInvalidReview(t *testing.T) {
 			edit(next.GetReview())
 
 			e := &margitv1.Entry{ReviewSha384: signed}
-			if _, _, err := w.attempt(t.Context(), Actor{}, reviewRepo, snap, next, time.Now(), e, nil, nil, true); !errors.Is(err, ErrReviewState) {
+			if _, _, err := w.attempt(t.Context(), Actor{}, reviewRepo, snap, next, time.Now(), e, newEntryKey(reviewRepo, next.GetSeq(), time.Now()), nil, nil, true); !errors.Is(err, ErrReviewState) {
 				t.Errorf("attempt = %v, want ErrReviewState", err)
 			}
 			if e.GetReviewSha384() != nil {
@@ -635,7 +635,7 @@ func attemptReview(t *testing.T, w *Writer, snap manifest.Snapshot, next *margit
 	e.Seq, e.RepoId = next.GetSeq(), reviewRepo
 	nodes, err := w.prepareReview(t.Context(), snap.Manifest, next, e, &b)
 	if err == nil {
-		_, _, err = w.attempt(t.Context(), Actor{Subject: "oidc-key:alice", AccountID: e.GetActorAccountId()}, reviewRepo, snap, next, time.Now(), e, nodes, nil, true)
+		_, _, err = w.attempt(t.Context(), Actor{Subject: "oidc-key:alice", AccountID: e.GetActorAccountId()}, reviewRepo, snap, next, time.Now(), e, newEntryKey(reviewRepo, next.GetSeq(), time.Now()), nodes, nil, true)
 	}
 	if !proto.Equal(snap.Manifest, before) {
 		t.Error("the attempt changed the snapshot")
@@ -886,11 +886,11 @@ func TestAttemptAttributesRetry(t *testing.T) {
 						}
 						return []IntroducedCommit{{OID: newOID, Held: held}}, nil
 					}}
-					nodes, err := w.prepareAttempt(t.Context(), a, reviewRepo, snap.Manifest, next, e, r, reads)
+					nodes, err := w.prepareAttempt(t.Context(), a, reviewRepo, snap.Manifest, next, e, "", r, reads)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, _, err := w.attempt(t.Context(), a, reviewRepo, snap, next, time.Now(), e, nodes, nil, true); !errors.Is(err, wantErr) {
+					if _, _, err := w.attempt(t.Context(), a, reviewRepo, snap, next, time.Now(), e, newEntryKey(reviewRepo, next.GetSeq(), time.Now()), nodes, nil, true); !errors.Is(err, wantErr) {
 						t.Fatalf("attempt = %v, want %v", err, wantErr)
 					}
 					checkSigned(t, s, snap, next)

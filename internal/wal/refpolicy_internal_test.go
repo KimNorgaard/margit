@@ -178,7 +178,7 @@ func TestAttemptSignsRefPolicy(t *testing.T) {
 						removePolicy(next)
 					}
 					var err error
-					if snap, _, err = w.attempt(t.Context(), actor, reviewRepo, snap, next, time.Now(), e, nil, nil, true); err != nil {
+					if snap, _, err = w.attempt(t.Context(), actor, reviewRepo, snap, next, time.Now(), e, newEntryKey(reviewRepo, next.GetSeq(), time.Now()), nil, nil, true); err != nil {
 						t.Fatalf("%s: attempt: %v", name, err)
 					}
 					_, got, err := Read(t.Context(), s, g.v, reviewRepo, next.GetEntries()[len(hashes)])
@@ -309,7 +309,7 @@ func TestAttemptInvalidRefPolicy(t *testing.T) {
 				edit(next.GetRefPolicy())
 
 				e := &margitv1.Entry{RefPolicySha384: signed}
-				if _, _, err := w.attempt(t.Context(), Actor{}, reviewRepo, snap, next, time.Now(), e, nil, nil, true); !errors.Is(err, manifest.ErrRefPolicy) {
+				if _, _, err := w.attempt(t.Context(), Actor{}, reviewRepo, snap, next, time.Now(), e, newEntryKey(reviewRepo, next.GetSeq(), time.Now()), nil, nil, true); !errors.Is(err, manifest.ErrRefPolicy) {
 					t.Errorf("attempt = %v, want ErrRefPolicy", err)
 				}
 				if e.GetRefPolicySha384() != nil {
