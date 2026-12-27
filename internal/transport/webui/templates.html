@@ -53,6 +53,7 @@
 {{- else if eq . "Commit"}}<circle cx="8" cy="8" r="2.5"/><path d="M1 8h4.5M10.5 8H15"/>
 {{- else if eq . "Clone"}}<path d="M8 2v7.5M5 6.7l3 3 3-3M2.5 11v3h11v-3"/>
 {{- else if eq . "Copy"}}<path d="M5.5 5.5h8v8h-8Z"/><path d="M10.5 5.5v-3h-8v8h3"/>
+{{- else if eq . "Files"}}<path d="M1 3h5l2 2h7v9H1Z"/>
 {{- else if eq . "Theme"}}<circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12Z" fill="currentColor"/>
 {{- else if eq . "History"}}<path d="M2.5 3v3h3M2.8 6A5.7 5.7 0 1 1 2.3 8.5M8 5v3.3l2.3 1.4"/>
 {{- else}}<circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="5" r="1.5"/><path d="M4 5v6M12 6.5C12 9 4 8 4 11"/>{{end}}{{end}}
@@ -178,8 +179,10 @@
 {{template "path" .}}
 {{if .Unborn}}<p>The default branch has no commits yet.</p>
 {{else if .Commits}}<ol class="commits" aria-label="Commits, newest first">
-{{range .Commits}}  <li><a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a>{{template "signature" .Signature}} <span class="muted"><bdi>{{.Author.Name}}</bdi> · {{.Author.Date}} · <code>{{.ShortOID}}</code></span></li>
+{{range .Commits}}  <li><a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a>{{template "signature" .Signature}} <span class="muted"><bdi>{{.Author.Name}}</bdi> · <span title="{{.Author.Date}}">{{or .Age .Author.Date}}</span></span>
+  <span class="actions"><a href="{{.URL}}"><code>{{.ShortOID}}</code></a> <button type="button" class="copy" data-copy="{{.OID}}" aria-label="Copy commit ID" title="Copy commit ID" hidden>{{template "icon" "Copy"}}</button> <a href="{{.Files}}" aria-label="Browse files at this commit" title="Browse files at this commit">{{template "icon" "Files"}}</a></span></li>
 {{end}}</ol>
+<p class="unseen" role="status" id="copy-status"></p>
 {{else}}<p>No commits found.</p>
 {{end}}{{if or .First .Next}}<nav class="bar" aria-label="History pages">{{if .First}}<a href="{{.First}}">Newest</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Older</a>{{end}}</nav>
 {{end}}{{template "foot" .}}{{end}}

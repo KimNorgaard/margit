@@ -1,5 +1,5 @@
 // Closes the menus, filters the branches and tags while the visitor types, copies the
-// clone URL, and changes the theme without a new page, which would lose a comment that
+// clone URL and commit IDs, and changes the theme without a new page, which would lose a comment that
 // isn't sent. The server rendered every name and link, and the script only hides or
 // shows them.
 "use strict";
@@ -15,6 +15,26 @@ for (const menu of document.querySelectorAll(".menu")) {
   if (!input) theme(menu);
   else if (input.type === "search") filter(menu, input);
   else copy(menu, input);
+}
+
+if (navigator.clipboard) for (const button of document.querySelectorAll("[data-copy]")) {
+  const status = document.getElementById("copy-status");
+  let timer;
+  button.hidden = false;
+  button.addEventListener("click", async () => {
+    let result = "Copied";
+    try {
+      await navigator.clipboard.writeText(button.dataset.copy);
+    } catch {
+      result = "Can't copy";
+    }
+    button.dataset.result = status.textContent = result;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      delete button.dataset.result;
+      status.textContent = "";
+    }, 2000);
+  });
 }
 
 function theme(menu) {

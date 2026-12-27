@@ -136,6 +136,10 @@ h1 code:where(:not(.md *)){font-size:16px;font-weight:500}
 .commits li>span:has(+form){flex:1}
 .commits .tag:first-child{min-width:64px;text-align:center}
 .commits span{min-width:0;font-variant-numeric:tabular-nums}
+.commits .actions{display:flex;align-items:center;gap:4px}
+.commits .actions a{flex:none;padding:2px 4px}
+.copy{position:relative;height:24px;padding:0 4px;color:var(--link);background:none;border-color:transparent}
+.copy[data-result]::after{content:attr(data-result);position:absolute;z-index:1;right:0;bottom:100%;padding:0 8px;font-size:12px;line-height:24px;white-space:nowrap;color:var(--bg);background:var(--text);border-radius:4px}
 
 dl:where(:not(.md *)){display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:0 0 16px;padding:12px;border:1px solid var(--line);border-radius:6px;background:var(--soft);overflow-wrap:anywhere}
 dt:where(:not(.md *)){color:var(--muted)}

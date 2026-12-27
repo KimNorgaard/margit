@@ -24,6 +24,8 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 - Directory and file pages have a bar with the last commit that changed them and a link to their history.
   If that commit can't be read, only the link is there.
 - A commit page links to the files and the history at that commit.
+- Each commit in a history has its age, with the date in a tooltip, its short ID, which links to its page like the subject does, a button that copies its full ID, and a link to the files at that commit.
+  Without JavaScript, only the copy button is missing.
 - An icon always comes with text or a label for screen readers, and is drawn in the templates in one line style.
 - Directory and file pages and the first page of a history have a menu of branches and tags that opens the same page at another one.
   Typing in it filters the names, and Search finds names that aren't in the menu by how they start.

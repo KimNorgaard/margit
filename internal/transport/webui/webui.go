@@ -372,6 +372,10 @@ type commitRow struct {
 	Subject, URL, ShortOID string
 	Author                 person
 	Signature              *signature
+
+	// OID, Age and Files are set only on a history page. Age is how long ago the
+	// author's date was, and Files the root directory at the commit.
+	OID, Age, Files string
 }
 
 // commitDetails is the commit of a commit page. MoreParents counts the parents
@@ -1051,8 +1055,11 @@ func (h *handler) history(ctx context.Context, r *http.Request) (*view, error) {
 		v.Next = first + "&" + url.Values{cursorParam: {page.Next}}.Encode()
 	}
 	v.Commits = make([]commitRow, 0, len(page.Commits))
+	now := time.Now()
 	for _, c := range page.Commits {
-		v.Commits = append(v.Commits, v.commitRow(repo, c))
+		row := v.commitRow(repo, c)
+		row.OID, row.Age, row.Files = c.Oid, age(now, c.Author.Time), pageURL(repo, "tree", c.Oid, "")
+		v.Commits = append(v.Commits, row)
 	}
 	return v, nil
 }

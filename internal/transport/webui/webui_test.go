@@ -483,7 +483,11 @@ func TestPages(t *testing.T) {
 			`<bdi>main</bdi>`,
 			`History of <a href="/acme/app/tree/?ref=refs%2Fheads%2Fmain"><bdi>app</bdi></a></h1>`,
 			`<a href="/acme/app/commit/` + oid(1) + `"><bdi>first commit</bdi></a>`,
-			`<bdi>Ann Author</bdi> · 2023-11-15 00:13 &#43;0200 · <code>0000000</code>`,
+			`<bdi>Ann Author</bdi> · <span title="2023-11-15 00:13 &#43;0200">`, " ago</span>",
+			`<a href="/acme/app/commit/` + oid(1) + `"><code>0000000</code></a>`,
+			`data-copy="` + oid(1) + `" aria-label="Copy commit ID" title="Copy commit ID" hidden>`,
+			`<a href="/acme/app/tree/?ref=` + oid(1) + `" aria-label="Browse files at this commit"`,
+			`role="status" id="copy-status"></p>`,
 		}},
 		{"/acme/app/commits/README.md?view=blob", []string{`href="/acme/app/blob/README.md?ref=refs%2Fheads%2Fmain"`}},
 		{"/acme/app/commits/src?ref=refs/heads/main", []string{
@@ -1127,6 +1131,16 @@ func TestCommitDates(t *testing.T) {
 	}
 }
 
+// A commit can claim a date in the future, which has no age.
+func TestHistoryFutureDate(t *testing.T) {
+	s := newStorage()
+	c := commit(1, "m")
+	c.Author = storageapiv1.Signature{Time: 253402300799, TzOffset: "+0000"}
+	s.logs["acme/app "+oid(1)+" "] = []storageapiv1.Commit{c}
+	_, body := get(t, start(t, s), "/acme/app/commits/")
+	contains(t, html.UnescapeString(body), `<span title="9999-12-31 23:59 +0000">9999-12-31 23:59 +0000</span>`)
+}
+
 // TestCommitCosts bounds the pages of commits with very long fields.
 func TestCommitCosts(t *testing.T) {
 	s := newStorage()
@@ -1147,7 +1161,7 @@ func TestCommitCosts(t *testing.T) {
 	h := start(t, s)
 
 	w, body := get(t, h, "/acme/app/commits/")
-	if w.Code != http.StatusOK || len(body) > 64<<10 {
+	if w.Code != http.StatusOK || len(body) > 80<<10 {
 		t.Errorf("history: status %d, %d bytes of HTML", w.Code, len(body))
 	}
 	w, body = get(t, h, "/acme/app/commit/"+oid(1))
