@@ -10,8 +10,9 @@ option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
 // between /-/auth/login and /-/auth/callback. See
 // docs/adr/0023-oidc-login.md.
 message LoginState {
-  // 1 for an ordinary login, and 2 for a sign-in that ends in an approval. No
-  // release writes or accepts 2 yet. A reader refuses versions it doesn't know.
+  // 1 for an ordinary login, 2 for a sign-in that ends in an approval, and 3 for
+  // one that ends in a merge. No release writes or accepts 2 or 3 yet. A reader
+  // refuses versions it doesn't know.
   uint32 schema_version = 1;
   // 32 random bytes each, unpadded base64url.
   string state = 2;
@@ -27,6 +28,9 @@ message LoginState {
   string repo_id = 8;
   string pull_request_id = 9;
   string version_id = 10;
+  // The ticket for the merge, without its own MAC. Set only in version 3. See
+  // docs/adr/0092-browser-merge.md.
+  MergeTicket merge_ticket = 11;
 }
 
 // ReviewConfirmation lets one signed-in person approve one version on storage's

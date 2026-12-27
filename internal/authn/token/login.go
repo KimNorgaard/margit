@@ -18,6 +18,8 @@ const (
 	LoginSchemaVersion = 1
 	// ApprovalLoginSchemaVersion is that of a sign-in that ends in an approval.
 	ApprovalLoginSchemaVersion = 2
+	// MergeLoginSchemaVersion is that of a sign-in that ends in a merge.
+	MergeLoginSchemaVersion = 3
 
 	loginPrefix = "margit.v1.LoginState\x00"
 
@@ -26,8 +28,8 @@ const (
 )
 
 // SealLogin returns the state of an ordinary login and its MAC by k as a cookie
-// value. It refuses the state of a sign-in for an approval, and one that names
-// any part of a version to approve.
+// value. It refuses the state of a sign-in for an approval or a merge, and one
+// that names any part of a version to approve or holds a merge ticket.
 func SealLogin(k Key, ls *margitv1.LoginState) (string, error) {
 	return sealState(k, ls, checkOrdinaryLogin)
 }
@@ -37,6 +39,19 @@ func SealLogin(k Key, ls *margitv1.LoginState) (string, error) {
 // that version up. See docs/adr/0091-browser-approval.md.
 func SealApprovalLogin(k Key, ls *margitv1.LoginState) (string, error) {
 	return sealState(k, ls, checkApprovalLogin)
+}
+
+// SealMergeLogin is SealLogin for a sign-in that ends in a merge. It fails with
+// ErrInvalid unless ls holds a ticket that OpenMergeTicket could return at now,
+// and expires after now and at most LoginLifetime later. The caller has opened
+// that ticket. See docs/adr/0092-browser-merge.md.
+func SealMergeLogin(k Key, ls *margitv1.LoginState, now time.Time) (string, error) {
+	return sealState(k, ls, func(ls *margitv1.LoginState) error {
+		if err := checkMergeLogin(now)(ls); err != nil {
+			return err
+		}
+		return checkLoginExpiry(ls, now, LoginLifetime)
+	})
 }
 
 func sealState(k Key, ls *margitv1.LoginState, check func(*margitv1.LoginState) error) (string, error) {
@@ -61,16 +76,24 @@ func sealState(k Key, ls *margitv1.LoginState, check func(*margitv1.LoginState) 
 }
 
 // OpenLogin checks a cookie value from SealLogin with one of keys and
-// returns its login state. It refuses a value from SealApprovalLogin, because
-// its caller issues an access token. Every failure wraps ErrInvalid.
+// returns its login state. It refuses a value from SealApprovalLogin or
+// SealMergeLogin, because its caller issues an access token. Every failure wraps
+// ErrInvalid.
 func OpenLogin(keys Keys, s string, now time.Time) (*margitv1.LoginState, error) {
 	return openState(keys, s, now, checkOrdinaryLogin)
 }
 
 // OpenApprovalLogin is OpenLogin for a value from SealApprovalLogin, and refuses
-// one from SealLogin. Its caller must not issue an access token.
+// every other. Its caller must not issue an access token.
 func OpenApprovalLogin(keys Keys, s string, now time.Time) (*margitv1.LoginState, error) {
 	return openState(keys, s, now, checkApprovalLogin)
+}
+
+// OpenMergeLogin is OpenLogin for a value from SealMergeLogin, and refuses every
+// other. It also checks the deadline of the merge against now. Its caller must
+// not issue an access token.
+func OpenMergeLogin(keys Keys, s string, now time.Time) (*margitv1.LoginState, error) {
+	return openState(keys, s, now, checkMergeLogin(now))
 }
 
 func openState(keys Keys, s string, now time.Time, check func(*margitv1.LoginState) error) (*margitv1.LoginState, error) {
@@ -103,23 +126,36 @@ func openState(keys Keys, s string, now time.Time, check func(*margitv1.LoginSta
 	if err := check(&ls); err != nil {
 		return nil, err
 	}
+
+	// The starting pod's clock may run up to MaxSkew ahead of this one.
+	if err := checkLoginExpiry(&ls, now, LoginLifetime+MaxSkew); err != nil {
+		return nil, err
+	}
+	return &ls, nil
+}
+
+// checkLoginExpiry returns an error that wraps ErrInvalid unless ls expires after
+// now and at most ahead later.
+func checkLoginExpiry(ls *margitv1.LoginState, now time.Time, ahead time.Duration) error {
 	expires := ls.GetExpiresAt().AsTime()
 	switch {
 	case !now.Before(expires):
-		return nil, fmt.Errorf("%w: login expired", ErrInvalid)
-	// The starting pod's clock may run up to MaxSkew ahead of this one.
-	case expires.After(now.Add(LoginLifetime + MaxSkew)):
-		return nil, fmt.Errorf("%w: login expires too late", ErrInvalid)
+		return fmt.Errorf("%w: login expired", ErrInvalid)
+	case expires.After(now.Add(ahead)):
+		return fmt.Errorf("%w: login expires too late", ErrInvalid)
 	}
-	return &ls, nil
+	return nil
 }
 
 func checkOrdinaryLogin(ls *margitv1.LoginState) error {
 	if err := checkLogin(ls, LoginSchemaVersion); err != nil {
 		return err
 	}
-	if ls.GetOrg() != "" || ls.GetRepo() != "" || ls.GetRepoId() != "" || ls.GetPullRequestId() != "" || ls.GetVersionId() != "" {
+	if namesApproval(ls) {
 		return fmt.Errorf("%w: ordinary login names a version to approve", ErrInvalid)
+	}
+	if ls.GetMergeTicket() != nil {
+		return fmt.Errorf("%w: ordinary login holds a merge ticket", ErrInvalid)
 	}
 	return nil
 }
@@ -131,7 +167,35 @@ func checkApprovalLogin(ls *margitv1.LoginState) error {
 	if err := checkTarget(ls); err != nil {
 		return fmt.Errorf("%w: login state: %w", ErrInvalid, err)
 	}
+	if ls.GetMergeTicket() != nil {
+		return fmt.Errorf("%w: login for an approval holds a merge ticket", ErrInvalid)
+	}
 	return nil
+}
+
+// checkMergeLogin returns a check that the ticket in a login state still follows
+// every rule of OpenMergeTicket for its fields and its deadline at now.
+func checkMergeLogin(now time.Time) func(*margitv1.LoginState) error {
+	return func(ls *margitv1.LoginState) error {
+		if err := checkLogin(ls, MergeLoginSchemaVersion); err != nil {
+			return err
+		}
+		expires := ls.GetExpiresAt()
+		switch {
+		case len(ls.ProtoReflect().GetUnknown())+len(expires.ProtoReflect().GetUnknown()) > 0:
+			return fmt.Errorf("%w: login state: unknown field", ErrInvalid)
+		case !expires.IsValid():
+			return fmt.Errorf("%w: login state: invalid expiry", ErrInvalid)
+		case namesApproval(ls):
+			return fmt.Errorf("%w: login for a merge names a version to approve", ErrInvalid)
+		}
+		return checkMergeTicket(ls.GetMergeTicket(), now, MaxMergeDeadline+MaxSkew)
+	}
+}
+
+// namesApproval reports whether ls holds any part of a version to approve.
+func namesApproval(ls *margitv1.LoginState) bool {
+	return ls.GetOrg() != "" || ls.GetRepo() != "" || ls.GetRepoId() != "" || ls.GetPullRequestId() != "" || ls.GetVersionId() != ""
 }
 
 // checkLogin checks the fields that every login has, except its expiry.

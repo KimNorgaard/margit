@@ -2,10 +2,12 @@ package token
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -79,6 +81,19 @@ func approvalLogin(expires time.Time) *margitv1.LoginState {
 	}
 }
 
+// mergeLogin returns the state of a sign-in for a merge, with the longest names
+// and random values.
+func mergeLogin(expires, deadline time.Time) *margitv1.LoginState {
+	random := strings.Repeat("r", 43)
+	mt := mergeTicket(deadline)
+	mt.Org, mt.Repo = strings.Repeat("o", 39), strings.Repeat("r", 100)
+	mt.ForgeClientId = strings.Repeat("c", 64)
+	return &margitv1.LoginState{
+		SchemaVersion: 3, State: random, Nonce: random, CodeVerifier: random,
+		ExpiresAt: timestamppb.New(expires), MergeTicket: mt,
+	}
+}
+
 // loginCookie returns ls with a valid MAC by k, whatever ls holds.
 func loginCookie(tb testing.TB, k Key, ls *margitv1.LoginState) string {
 	tb.Helper()
@@ -105,24 +120,231 @@ func TestApprovalLogin(t *testing.T) {
 	}
 }
 
-// An ordinary login and a sign-in for an approval share a cookie and a MAC
-// domain, so only the schema version keeps them apart.
+func TestMergeLogin(t *testing.T) {
+	old, next := key(t, 1), key(t, 2)
+	keys := Keys{old.ID: old, next.ID: next}
+
+	// A timestamp is longest with 999,999,999 nanoseconds.
+	want := mergeLogin(now.Add(LoginLifetime-1), now.Add(15*time.Minute-1))
+	s, err := SealMergeLogin(old, want, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The size that ADR 0092 calculates for the longest names.
+	if len(s) != 943 {
+		t.Errorf("%d bytes, want 943", len(s))
+	}
+	if got, err := OpenMergeLogin(keys, s, now); err != nil || !proto.Equal(got, want) {
+		t.Errorf("got %v, %v, want %v", got, err, want)
+	}
+	if _, err := OpenMergeLogin(keys, s, now.Add(LoginLifetime)); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "login expired") {
+		t.Errorf("expired: %v, want ErrInvalid", err)
+	}
+	if _, err := SealMergeLogin(Key{}, want, now); !errors.Is(err, ErrInvalid) {
+		t.Errorf("zero key: %v, want ErrInvalid", err)
+	}
+}
+
+// A login state can't outlive the merge. Both directions allow the deadline that
+// OpenMergeTicket allows.
+func TestMergeLoginDeadline(t *testing.T) {
+	k := key(t, 1)
+	for name, tc := range map[string]struct {
+		ahead time.Duration
+		want  string
+	}{
+		"now":             {0, "deadline passed"},
+		"last moment":     {1, ""},
+		"17 minutes":      {MaxMergeDeadline + MaxSkew, ""},
+		"over 17 minutes": {MaxMergeDeadline + MaxSkew + 1, "too far ahead"},
+	} {
+		ls := mergeLogin(now.Add(LoginLifetime), now.Add(tc.ahead))
+		_, sealErr := SealMergeLogin(k, ls, now)
+		_, openErr := OpenMergeLogin(Keys{k.ID: k}, loginCookie(t, k, ls), now)
+		for _, err := range []error{sealErr, openErr} {
+			if tc.want == "" && err != nil || tc.want != "" && (!errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("%s: sealed with %v, opened with %v, want %q", name, sealErr, openErr, tc.want)
+			}
+		}
+	}
+}
+
+// A pod seals a login of at most LoginLifetime by its own clock. Only a reader
+// allows MaxSkew on top, so a cookie that a pod seals is valid at once.
+func TestMergeLoginLifetime(t *testing.T) {
+	k := key(t, 1)
+	for name, tc := range map[string]struct {
+		ahead      time.Duration
+		seal, open string
+	}{
+		"past":            {-1, "login expired", "login expired"},
+		"now":             {0, "login expired", "login expired"},
+		"last moment":     {1, "", ""},
+		"10 minutes":      {LoginLifetime, "", ""},
+		"over 10 minutes": {LoginLifetime + 1, "login expires too late", ""},
+		"11 minutes":      {LoginLifetime + MaxSkew, "login expires too late", ""},
+		"over 11 minutes": {LoginLifetime + MaxSkew + 1, "login expires too late", "login expires too late"},
+		"merge deadline":  {15 * time.Minute, "login expires too late", "login expires too late"},
+	} {
+		ls := mergeLogin(now.Add(tc.ahead), now.Add(15*time.Minute))
+		s, sealErr := SealMergeLogin(k, ls, now)
+		if tc.seal == "" && sealErr != nil || tc.seal != "" && (s != "" || !errors.Is(sealErr, ErrInvalid) || !strings.Contains(sealErr.Error(), tc.seal)) {
+			t.Errorf("%s: sealed %q, %v, want %q", name, s, sealErr, tc.seal)
+		}
+		got, openErr := OpenMergeLogin(Keys{k.ID: k}, loginCookie(t, k, ls), now)
+		if tc.open == "" && openErr != nil || tc.open != "" && (got != nil || !errors.Is(openErr, ErrInvalid) || !strings.Contains(openErr.Error(), tc.open)) {
+			t.Errorf("%s: opened %v, %v, want %q", name, got, openErr, tc.open)
+		}
+	}
+}
+
+// Pods of two releases share these cookies, so this one builds each version
+// without the message types and constants that define the format.
+func TestLoginFormat(t *testing.T) {
+	str := func(b []byte, n protowire.Number, v string) []byte {
+		return protowire.AppendString(protowire.AppendTag(b, n, protowire.BytesType), v)
+	}
+	num := func(b []byte, n protowire.Number, v uint64) []byte {
+		return protowire.AppendVarint(protowire.AppendTag(b, n, protowire.VarintType), v)
+	}
+	at := func(ts *timestamppb.Timestamp) string {
+		return string(num(num(nil, 1, uint64(ts.GetSeconds())), 2, uint64(ts.GetNanos())))
+	}
+	k := key(t, 1)
+	keys := Keys{k.ID: k}
+	merge := mergeLogin(now.Add(LoginLifetime-1), now.Add(15*time.Minute-1))
+	approval := approvalLogin(now.Add(LoginLifetime - 1))
+	ordinary := &margitv1.LoginState{
+		SchemaVersion: 1, State: merge.GetState(), Nonce: merge.GetNonce(), CodeVerifier: merge.GetCodeVerifier(), ExpiresAt: merge.GetExpiresAt(),
+	}
+
+	common := func(version uint64) []byte {
+		b := str(str(str(num(nil, 1, version), 2, merge.GetState()), 3, merge.GetNonce()), 4, merge.GetCodeVerifier())
+		return str(b, 5, at(merge.GetExpiresAt()))
+	}
+
+	// names appends org, repo and the three IDs from field n on.
+	names := func(b []byte, n protowire.Number) []byte {
+		for _, v := range []string{
+			strings.Repeat("o", 39), strings.Repeat("r", 100),
+			"01JF0000000000000000000001", "01JF0000000000000000000002", "01JF0000000000000000000003",
+		} {
+			b = str(b, n, v)
+			n++
+		}
+		return b
+	}
+	mt := str(str(names(num(nil, 1, 1), 2), 7, "01JF0000000000000000000004"), 8, strings.Repeat("c", 64))
+	mt = str(str(mt, 9, at(merge.GetMergeTicket().GetDeadline())), 10, strings.Repeat("\x05", 48))
+
+	for name, tc := range map[string]struct {
+		body []byte
+		open func(Keys, string, time.Time) (*margitv1.LoginState, error)
+		want *margitv1.LoginState
+	}{
+		"ordinary": {common(1), OpenLogin, ordinary},
+		"approval": {names(common(2), 6), OpenApprovalLogin, approval},
+		"merge":    {str(common(3), 11, string(mt)), OpenMergeLogin, merge},
+	} {
+		cookie := sign(t, k, tc.body, k.macWith("margit.v1.LoginState\x00", tc.body))
+		if got, err := tc.open(keys, cookie, now); err != nil || !proto.Equal(got, tc.want) {
+			t.Errorf("%s: got %v, %v, want %v", name, got, err, tc.want)
+		}
+	}
+}
+
+// The three kinds of sign-in share a cookie and a MAC domain, so only the schema
+// version keeps them apart.
 func TestLoginKindsNotInterchangeable(t *testing.T) {
 	k := key(t, 1)
 	keys := Keys{k.ID: k}
-	ordinary, approval := login(now.Add(LoginLifetime)), approvalLogin(now.Add(LoginLifetime))
+	type kind struct {
+		name  string
+		state *margitv1.LoginState
+		seal  func(Key, *margitv1.LoginState) (string, error)
+		open  func(Keys, string, time.Time) (*margitv1.LoginState, error)
+	}
+	kinds := []kind{
+		{"ordinary", login(now.Add(LoginLifetime)), SealLogin, OpenLogin},
+		{"approval", approvalLogin(now.Add(LoginLifetime)), SealApprovalLogin, OpenApprovalLogin},
+		{"merge", mergeLogin(now.Add(LoginLifetime), now.Add(15*time.Minute)), func(k Key, ls *margitv1.LoginState) (string, error) {
+			return SealMergeLogin(k, ls, now)
+		}, OpenMergeLogin},
+	}
+	for i, reader := range kinds {
+		for j, other := range kinds {
+			if i == j {
+				continue
+			}
+			want := fmt.Sprintf("login schema version %d", j+1)
+			if s, err := reader.seal(k, other.state); s != "" || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s sealed as %s: %q, %v, want %q", other.name, reader.name, s, err, want)
+			}
+			if ls, err := reader.open(keys, loginCookie(t, k, other.state), now); ls != nil || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s opened as %s: %v, %v, want %q", other.name, reader.name, ls, err, want)
+			}
+		}
+	}
+}
 
-	if _, err := OpenLogin(keys, loginCookie(t, k, approval), now); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "login schema version 2") {
-		t.Errorf("OpenLogin = %v, want a refused schema version", err)
+// Both directions refuse an ordinary login and a sign-in for an approval that
+// hold a merge ticket, even an empty one.
+func TestLoginWithMergeTicket(t *testing.T) {
+	k := key(t, 1)
+	for name, mt := range map[string]*margitv1.MergeTicket{"empty": {}, "valid": mergeTicket(now.Add(15 * time.Minute))} {
+		ordinary, approval := login(now.Add(LoginLifetime)), approvalLogin(now.Add(LoginLifetime))
+		ordinary.MergeTicket, approval.MergeTicket = mt, mt
+		_, sealLogin := SealLogin(k, ordinary)
+		_, openLogin := OpenLogin(Keys{k.ID: k}, loginCookie(t, k, ordinary), now)
+		_, sealApproval := SealApprovalLogin(k, approval)
+		_, openApproval := OpenApprovalLogin(Keys{k.ID: k}, loginCookie(t, k, approval), now)
+		for call, err := range map[string]error{
+			"SealLogin": sealLogin, "OpenLogin": openLogin, "SealApprovalLogin": sealApproval, "OpenApprovalLogin": openApproval,
+		} {
+			if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "holds a merge ticket") {
+				t.Errorf("%s: %s = %v, want ErrInvalid", name, call, err)
+			}
+		}
 	}
-	if _, err := OpenApprovalLogin(keys, loginCookie(t, k, ordinary), now); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "login schema version 1") {
-		t.Errorf("OpenApprovalLogin = %v, want a refused schema version", err)
-	}
-	if s, err := SealLogin(k, approval); s != "" || !errors.Is(err, ErrInvalid) {
-		t.Errorf("SealLogin = %q, %v, want ErrInvalid", s, err)
-	}
-	if s, err := SealApprovalLogin(k, ordinary); s != "" || !errors.Is(err, ErrInvalid) {
-		t.Errorf("SealApprovalLogin = %q, %v, want ErrInvalid", s, err)
+}
+
+// Both directions refuse a sign-in for a merge with an invalid field.
+// TestMergeTicketFields has every rule for the ticket itself.
+func TestMergeLoginFields(t *testing.T) {
+	k := key(t, 1)
+	for name, tc := range map[string]struct {
+		change func(*margitv1.LoginState)
+		want   string
+	}{
+		"schema version":          {func(ls *margitv1.LoginState) { ls.SchemaVersion = 4 }, "login schema version 4"},
+		"unknown field":           {func(ls *margitv1.LoginState) { ls.ProtoReflect().SetUnknown(unknown()) }, "login state: unknown field"},
+		"unknown field in expiry": {func(ls *margitv1.LoginState) { ls.GetExpiresAt().ProtoReflect().SetUnknown(unknown()) }, "login state: unknown field"},
+		"no state":                {func(ls *margitv1.LoginState) { ls.State = "" }, "empty login state field"},
+		"no nonce":                {func(ls *margitv1.LoginState) { ls.Nonce = "" }, "empty login state field"},
+		"no verifier":             {func(ls *margitv1.LoginState) { ls.CodeVerifier = "" }, "empty login state field"},
+		"no expiry":               {func(ls *margitv1.LoginState) { ls.ExpiresAt = nil }, "invalid expiry"},
+		"invalid expiry":          {func(ls *margitv1.LoginState) { ls.GetExpiresAt().Nanos = 1e9 }, "invalid expiry"},
+		"org to approve":          {func(ls *margitv1.LoginState) { ls.Org = "acme" }, "names a version"},
+		"repo to approve":         {func(ls *margitv1.LoginState) { ls.Repo = "app" }, "names a version"},
+		"repository to approve":   {func(ls *margitv1.LoginState) { ls.RepoId = otherULID }, "names a version"},
+		"pull request to approve": {func(ls *margitv1.LoginState) { ls.PullRequestId = otherULID }, "names a version"},
+		"version to approve":      {func(ls *margitv1.LoginState) { ls.VersionId = otherULID }, "names a version"},
+		"no ticket":               {func(ls *margitv1.LoginState) { ls.MergeTicket = nil }, "merge ticket: schema version 0"},
+		"empty ticket":            {func(ls *margitv1.LoginState) { ls.MergeTicket = &margitv1.MergeTicket{} }, "merge ticket: schema version 0"},
+		"ticket version":          {func(ls *margitv1.LoginState) { ls.GetMergeTicket().SchemaVersion = 2 }, "merge ticket: schema version 2"},
+		"unknown field in ticket": {func(ls *margitv1.LoginState) { ls.GetMergeTicket().ProtoReflect().SetUnknown(unknown()) }, "merge ticket: unknown field"},
+		"ticket without digest":   {func(ls *margitv1.LoginState) { ls.GetMergeTicket().RequestDigest = nil }, "request digest"},
+	} {
+		ls := mergeLogin(now.Add(LoginLifetime), now.Add(15*time.Minute))
+		tc.change(ls)
+		if s, err := SealMergeLogin(k, ls, now); s != "" || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: sealed %q, %v, want ErrInvalid with %q", name, s, err, tc.want)
+		}
+		got, err := OpenMergeLogin(Keys{k.ID: k}, loginCookie(t, k, ls), now)
+		if got != nil || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: opened %v, %v, want ErrInvalid with %q", name, got, err, tc.want)
+		}
 	}
 }
 
@@ -265,7 +487,7 @@ func FuzzOpenLogin(f *testing.F) {
 	f.Add(s)
 	f.Add("")
 	for _, ls := range []*margitv1.LoginState{
-		approvalLogin(now.Add(time.Minute)), login(now.Add(time.Minute)), login(now), login(now.Add(2 * LoginLifetime)), {SchemaVersion: LoginSchemaVersion}, {SchemaVersion: LoginSchemaVersion + 1},
+		mergeLogin(now.Add(time.Minute), now.Add(time.Minute)), mergeLogin(now.Add(LoginLifetime+MaxSkew), now.Add(15*time.Minute)), approvalLogin(now.Add(time.Minute)), login(now.Add(time.Minute)), login(now), login(now.Add(2 * LoginLifetime)), {SchemaVersion: LoginSchemaVersion}, {SchemaVersion: LoginSchemaVersion + 1},
 	} {
 		b, err := proto.Marshal(ls)
 		if err != nil {
@@ -278,6 +500,19 @@ func FuzzOpenLogin(f *testing.F) {
 			ls, err := OpenLogin(Keys{k.ID: k}, cookie, now)
 			if err == nil && (ls.GetState() == "" || ls.GetNonce() == "" || ls.GetCodeVerifier() == "" || !now.Before(ls.GetExpiresAt().AsTime())) {
 				t.Fatalf("opened %v", ls)
+			}
+
+			// The same holds for a sign-in for a merge as for an approval below, except
+			// that sealing doesn't allow MaxSkew on the expiry.
+			merge, mergeErr := OpenMergeLogin(Keys{k.ID: k}, cookie, now)
+			if mergeErr == nil {
+				if _, approvalErr := OpenApprovalLogin(Keys{k.ID: k}, cookie, now); err == nil || approvalErr == nil {
+					t.Fatalf("opened as two kinds: %v", merge)
+				}
+				late := merge.GetExpiresAt().AsTime().After(now.Add(LoginLifetime))
+				if _, err := SealMergeLogin(k, merge, now); (err != nil) != late {
+					t.Fatalf("opened %v, and SealMergeLogin = %v, want an error only for a late expiry", merge, err)
+				}
 			}
 
 			// Whatever opens as a sign-in for an approval can be sealed as one, and
