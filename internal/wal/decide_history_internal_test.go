@@ -24,11 +24,20 @@ import (
 
 // decideOp is a request of account about bob's approval of the version that
 // decisionSnapshot registers, either an approval by bob that names the withdrawal at
-// seq or a withdrawal.
+// seq or a withdrawal. With target set, it is instead a request of the forge client
+// account to cancel a merge into that ref.
 type decideOp struct {
 	id, account string
 	approve     bool
 	seq         uint64
+	target      string
+}
+
+// binding returns the merge that o cancels.
+func (o decideOp) binding() *margitv1.MergeBinding {
+	return pendingMerge(func(b *margitv1.MergeBinding) {
+		b.OperationId, b.ForgeClientId, b.TargetRef = o.id, o.account, []byte(o.target)
+	})
 }
 
 func (o decideOp) actor() Actor {
@@ -39,6 +48,9 @@ func (o decideOp) actor() Actor {
 }
 
 func (o decideOp) send(ctx context.Context, w *Writer, snap manifest.Snapshot) (ReviewReceipt, error) {
+	if o.target != "" {
+		return cancelMerge(ctx, w, snap, o.binding())
+	}
 	if o.approve {
 		return approveWith(approval(o.id, o.seq))(ctx, w, o.actor(), snap, podMarker)
 	}
@@ -49,7 +61,7 @@ func (o decideOp) send(ctx context.Context, w *Writer, snap manifest.Snapshot) (
 // log[i] has the seq decisionSeq+i.
 func latestWithdrawal(log []decideOp) uint64 {
 	for i, o := range slices.Backward(log) {
-		if !o.approve {
+		if !o.approve && o.target == "" {
 			return decisionSeq + uint64(i)
 		}
 	}
@@ -86,7 +98,7 @@ type decideOut struct {
 }
 
 // decideModel is the log as a list that only an append on its current end changes.
-// It holds each operation ID of an account once, and an approval only after the
+// It holds each operation ID of an account or forge client once, and an approval only after the
 // withdrawal that it names as the latest.
 func decideModel() porcupine.Model {
 	return porcupine.Model{
@@ -145,7 +157,7 @@ func decideModel() porcupine.Model {
 // two that decisionSnapshot wrote. The entries must have consecutive seqs. Besides
 // the records of decisionSnapshot, the index must hold exactly one receipt for each
 // entry, which names it, and the latest approval and withdrawal, all with the values
-// of their entries.
+// of their entries. A cancellation has only its receipt.
 func replayDecisions(ctx context.Context, s objectstore.Getter, v Verifier, m *margitv1.Manifest) ([]decideOp, error) {
 	records, err := indexRecords(ctx, s, m)
 	if err != nil {
@@ -170,20 +182,31 @@ func replayDecisions(ctx context.Context, s objectstore.Getter, v Verifier, m *m
 		op := decideOp{account: e.GetActorAccountId(), approve: e.GetApprove() != nil}
 		var digest []byte
 		var key []byte
-		if op.approve {
+		outcome := margitv1.ReviewOutcome_REVIEW_OUTCOME_COMMITTED
+		merge := e.GetCancelMerge().GetMerge()
+		switch {
+		case merge != nil:
+			op.id, op.account, op.target = merge.GetOperationId(), merge.GetForgeClientId(), string(merge.GetTargetRef())
+			if !proto.Equal(merge, op.binding()) {
+				return nil, fmt.Errorf("entry %d cancels %v, want %v", i, merge, op.binding())
+			}
+			digest, outcome = merge.GetRequestDigest(), margitv1.ReviewOutcome_REVIEW_OUTCOME_CANCELLED //nolint:misspell // the spelling of ADR 0087
+			key, err = reviewindex.ForgeOperationKey(op.account, op.id)
+		case op.approve:
 			op.id, op.seq, digest = e.GetApprove().GetOperationId(), e.GetApprove().GetLatestWithdrawalSeq(), e.GetApprove().GetRequestDigest()
 			key, err = reviewindex.ApprovalKey(pullRequestID, firstVersionID, bob)
-		} else {
+		default:
 			op.id, digest = e.GetWithdraw().GetOperationId(), e.GetWithdraw().GetRequestDigest()
 			key, err = reviewindex.WithdrawalKey(pullRequestID, firstVersionID, bob)
 		}
 		if err != nil {
 			return nil, err
 		}
-		latest[string(key)] = e
-
-		if key, err = reviewindex.AccountOperationKey(op.account, op.id); err != nil {
-			return nil, err
+		if merge == nil {
+			latest[string(key)] = e
+			if key, err = reviewindex.AccountOperationKey(op.account, op.id); err != nil {
+				return nil, err
+			}
 		}
 		rec, ok := records[string(key)]
 		if !ok || rec.Seq != seq {
@@ -195,7 +218,8 @@ func replayDecisions(ctx context.Context, s objectstore.Getter, v Verifier, m *m
 			return nil, err
 		}
 		if got.GetEntryKey() != ref.GetKey() || op.approve != (got.GetApprove() != nil) ||
-			!bytes.Equal(digest, slices.Concat(got.GetApprove().GetRequestDigest(), got.GetWithdraw().GetRequestDigest())) {
+			got.GetOutcome() != outcome || !proto.Equal(got.GetMerge(), merge) ||
+			!bytes.Equal(digest, slices.Concat(got.GetApprove().GetRequestDigest(), got.GetWithdraw().GetRequestDigest(), got.GetMerge().GetRequestDigest())) {
 			return nil, fmt.Errorf("receipt %v and entry %s disagree", got, ref.GetKey())
 		}
 		log = append(log, op)
@@ -293,7 +317,8 @@ const decideClients = 4
 
 // raceDecisions runs clients that first race contested, sent by two of them, against
 // a withdrawal by an admin and another request of the reviewer, all from one
-// snapshot. Each then sends an approval that names the latest withdrawal it sees, or
+// snapshot. If contested is a cancellation, the other request is a cancellation of
+// another merge under the same operation ID. Each then sends an approval that names the latest withdrawal it sees, or
 // another withdrawal. The senders of contested end with another request under its ID. A
 // client sends each one until it gets an answer other than a conflict or an unknown
 // outcome.
@@ -313,6 +338,11 @@ func raceDecisions(t *testing.T, contested decideOp, crash *podCrash, faults ...
 			crash.reached = make(chan struct{})
 		}
 
+		other := decideOp{id: contested.id, account: bob, approve: !contested.approve}
+		if contested.target != "" {
+			other = decideOp{id: contested.id, account: contested.account, target: string(refName(3))}
+		}
+
 		var wg sync.WaitGroup
 		for c := range decideClients {
 			id := func(n int) string { return fmt.Sprintf("01ARYZ6S41TSV4RRFFQ69G5G%d%d", c, n) }
@@ -321,15 +351,18 @@ func raceDecisions(t *testing.T, contested decideOp, crash *podCrash, faults ...
 			case 2:
 				first = decideOp{id: id(0), account: carol}
 			case 3:
-				first = decideOp{id: id(0), account: bob, approve: !contested.approve}
+				first = other
+				if contested.target == "" {
+					first.id = id(0)
+				}
 			}
 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			pod := newPod(t, &podStore{slowStore: s, crash: crash, dies: c == 0, kill: cancel})
 			wg.Go(func() {
-				// Only a client that has its answer to contested uses the ID again, so the
-				// ID of a withdrawal is never taken before the withdrawal commits.
+				// Only a client that has its answer to an approval or a withdrawal uses the
+				// ID again, so the ID of a withdrawal is never taken before it commits.
 				requests := 2
 				if first == contested {
 					requests = 3
@@ -349,7 +382,7 @@ func raceDecisions(t *testing.T, contested decideOp, crash *podCrash, faults ...
 							case n == 0:
 								op = first
 							case n == 2:
-								op = decideOp{id: contested.id, account: bob, approve: !contested.approve}
+								op = other
 							case c == 2:
 								op = decideOp{id: id(n), account: carol}
 							default:
@@ -393,10 +426,11 @@ func contestedDecisions() map[string]decideOp {
 	return map[string]decideOp{
 		"approve":  {id: approveID, account: bob, approve: true},
 		"withdraw": {id: withdrawID, account: bob},
+		"cancel":   {id: mergeID, account: forgeClient, target: string(refName(2))},
 	}
 }
 
-// Concurrent approvals and withdrawals are linearizable, also when the same request
+// Concurrent approvals, withdrawals and merge cancellations are linearizable, also when the same request
 // is sent twice at once and when the store loses replies.
 func TestDecideLinearizable(t *testing.T) {
 	for name, contested := range contestedDecisions() {
@@ -445,12 +479,12 @@ func TestDecideCrash(t *testing.T) {
 						t.Fatalf("results of the pod that died: %v, want %s and another", got, first)
 					}
 
-					// The other sender or a withdrawal can win unless the CAS landed.
+					// Another request can win unless the CAS landed.
 					last := got[len(got)-1]
 					if step == "manifest" && applied && (log[0] != contested || len(got) != 2 || last != decideOK) {
 						t.Errorf("results %v and first decision %v, want the receipt of the one that landed", got, log[0])
 					}
-					if !contested.approve && last != decideOK {
+					if name == "withdraw" && last != decideOK {
 						t.Errorf("the withdrawal ended as %s, want %s", last, decideOK)
 					}
 					n := 0

@@ -252,7 +252,14 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
     - Needs S13 and P2.
     - Built so far: `EvaluateMerge` in `internal/reviewindex` decides from the index which approvals can count for a merge, and returns the accounts that the caller has to check (`TestEvaluateMerge`, `TestEvaluateMergeIssueTime`, `TestEvaluateMergeRefused`, `TestEvaluateMergeLimits`, `TestApprovalLimitStopsReads`, `TestEvaluateMergeReads` and `TestEvaluateMergeDamaged`).
       Nothing calls it yet.
-    - Left: the account check, the writer, the use case and the routes.
+
+      `CancelMerge` in `internal/wal` commits a cancellation and its receipt with one CAS, and answers a retry, or the cancellation of a merge that committed first, from the receipt (`TestCancelMerge`, `TestCancelMergeReplay`, `TestCancelMergeRefused` and `TestCancelMergeLostCAS`).
+      A retry reuses the index nodes that an earlier attempt read (`TestCancelMergeReusesReads`).
+      Cancellations that race each other and a withdrawal, with lost replies and a pod that dies at each kind of upload, are checked against a sequential model (`TestDecideLinearizable` and `TestDecideCrash`).
+      It stops at the manifest cap of [ADR 0107](adr/0107-merge-manifest-cap.md) before any upload (`TestCancelMergeManifestSize`, `TestCancelMergeManifestSizeAfterConflict`, `TestCancelMergeLostReply` and `TestCancelMergeUnknownOutcome`).
+      Nothing calls it yet, and the tests put the receipt of a merge in the index themselves.
+    - Left: the account check, the writer for a merge, the use case and the routes.
+      Of the tests in ADR 0107, those for credentials, for maintenance at the cap, and for a merge that races its cancellation are left too.
     - Done when a merge passes `Admit` and the ref policy on every attempt, merge and cancel can't both win, and the merge tests of ADRs 0076, 0086, 0087 and 0093 pass in storage.
       Other items own the merge tests for required checks (C3), for the forge's reservation (B5), and for restores and policy changes through PUT (R3).
       Until C3, a merge into a branch with required checks is refused.

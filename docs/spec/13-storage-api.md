@@ -1432,7 +1432,8 @@ The digest is therefore computed over the bytes below and not over the JSON body
 [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, says how a writer records and compares the digest of an approval or a withdrawal, and what a refusal proves about other requests with the same operation ID.
 An approval that the manifest has no room for leaves no digest and no receipt, and a withdrawal is never refused for that ([ADR 0106](../adr/0106-approval-manifest-cap.md)).
 Section 4.6 has the routes that take these requests.
-The digest's use for a merge is not specified yet.
+Section 3.6 there says the same for a merge cancellation, whose digest comes from the forge.
+No route takes one yet, and the digest's use for a merge is not specified yet.
 Once a release can write a receipt, these bytes stay fixed, because a changed form would turn the retry of a recorded request into a conflict.
 
 ### 17.1. Bytes
@@ -1449,7 +1450,7 @@ Every value except a sequence number is written as its length in bytes and then 
 A length and a sequence number each take 8 bytes, big-endian.
 The lengths keep the values apart, so moving a byte from the end of one value to the start of the next changes the digest.
 
-- An implementation MUST compute a request digest over exactly these bytes, because storage will refuse a merge if the forge's digest differs from its own.
+- An implementation MUST compute a request digest over exactly these bytes, because storage refuses a merge cancellation, and will refuse a merge, if the forge's digest differs from its own.
 
 IDs, the marker, the subject and OIDs are the bytes of their text, in the forms of [Spec 4, Data formats](04-formats.md), section 3.5.10.
 A ref is its raw bytes, because Git allows names that aren't UTF-8.

@@ -200,6 +200,7 @@ A push can add refs without limit, and long ref names grow the manifest as fast 
 A registration (Section 3.4) moves no ref and puts its records in the review index, but its entry stays in the manifest until compaction folds it (Section 8).
 Someone who keeps refreshing a pull request could therefore grow the manifest without a push while compaction is behind ([ADR 0102](../adr/0102-registration-manifest-cap.md)).
 So could a reviewer who approves the same version again and again (Section 3.5, [ADR 0106](../adr/0106-approval-manifest-cap.md)).
+So could a forge that keeps reserving merges and cancelling them (Section 3.6, [ADR 0107](../adr/0107-merge-manifest-cap.md)).
 
 Before each manifest compare-and-swap of a push, including each retry of Section 6.1, the writer MUST refuse the push when the next manifest encodes to more than 2 MiB (2,097,152 bytes) and to more bytes than the manifest it replaces.
 The writer measures the next manifest with its new pack, its new entry's `ObjectRef` and the 50 bytes of its checksum.
@@ -216,12 +217,18 @@ A registration or an approval always makes the manifest larger, so a manifest at
 The writer refuses an ID that the index already holds while it prepares the nodes, before it measures anything, so a registration that landed at the cap is never reported as too large.
 It answers an approval that it already recorded from the receipt, before it uploads or measures anything (Section 3.5), so the same holds for an approval.
 
+A merge cancellation has the same limit, but the writer measures it earlier.
+A forge whose cancellation is refused for the size sends it again until it commits, without a limit, and each refusal after the uploads would leave more unreferenced objects.
+
+- In every commit attempt of a `CancelMerge` entry, the writer MUST refuse the cancellation before it uploads any node or the entry when the next manifest encodes to more than 2 MiB and to more bytes than the manifest it replaces.
+  The writer has built the nodes and signed the entry by then, so it knows the entry's `ObjectRef` and measures the exact manifest that the compare-and-swap would write.
+
 `SetDefaultBranch`, `SetVisibility` and `Withdraw` commits have no such limit.
 No limit may stop a withdrawal ([ADR 0087](../adr/0087-review-storage.md#index)), so one can take the manifest over the cap.
 
-A refused push, registration or approval reports manifest too large and sends no further compare-and-swap.
-For a registration or an approval, this says only that this commit attempt committed nothing.
-Another attempt to commit the same registration or approval can still land.
+A refused push, registration, approval or cancellation reports manifest too large and sends no further compare-and-swap.
+For all of them except a push, this says only that this commit attempt committed nothing.
+Another attempt to commit the same registration, approval or cancellation can still land.
 A pack, review node or entry uploaded before the refusal stays unreferenced until garbage collection removes it, as after a lost compare-and-swap.
 10,000 refs of typical length encode to about 609 KiB, so the cap leaves room for about 33,000.
 
@@ -381,6 +388,37 @@ The rest of the attempt has its own limits (Section 4).
 
 [Spec 13, Storage API](13-storage-api.md), section 4.6, specifies the routes that take these requests.
 
+### 3.6. Merge cancellations
+
+A merge request can still be on its way when the forge gives up on it.
+If the forge reopened the pull request then, that merge could commit later, so the forge first asks storage to cancel the merge ([ADR 0087](../adr/0087-review-storage.md#operations)).
+A `CancelMerge` entry records this, and the same compare-and-swap puts a receipt with the outcome `REVIEW_OUTCOME_CANCELLED` in the review index ([Spec 4, Data formats](04-formats.md), sections 3.5.11 and 4.11).
+The entry carries no pack and changes no ref, default branch or visibility, and the index gets no other record.
+
+A request names the whole binding of the merge ([Spec 4, Data formats](04-formats.md), section 3.5.10), with the marker and the digest that the forge computed.
+The forge credential alone authenticates it, so there is no caller, and the person in the binding is the forge's claim ([ADR 0101](../adr/0101-forge-cancellation-actor.md)).
+No route takes a cancellation yet.
+
+- A writer MUST refuse a cancellation whose binding is invalid, or names another forge client than the authenticated one or another repository than its own.
+  Otherwise one forge could cancel the merges of another.
+- A writer MUST refuse a cancellation unless the marker in the binding, the one it holds and the one in `review` are the same, `through_seq` equals `seq`, and the digest in the binding is the one that the writer computes from the other values ([Spec 13, Storage API](13-storage-api.md), section 17), and it MUST check all of this before it looks for a receipt.
+  A receipt with a wrong digest would turn the retry of the right request into a conflict.
+- If the index holds an operation record for the forge client ID and the operation ID, the writer MUST write nothing, MUST answer with that record if its digest is that of the binding, and MUST refuse the cancellation otherwise.
+  A merge has the same key, so the record can say that the merge committed first, and the forge learns the outcome from the answer.
+- A writer MUST NOT refuse a cancellation because the index lacks the pull request or the version, because the version is stale or because the merge isn't a fast-forward.
+  Storage refuses to commit such a merge, and the forge must still be able to cancel it.
+
+The writer signs the `request_id` of the HTTP request in every attempt.
+The size of the manifest is the last check (Section 3.3), and every refusal comes before the first upload.
+As for an approval, the commit makes one attempt, because the winner of a lost compare-and-swap can be the merge itself.
+
+- After a lost compare-and-swap, the writer MUST repeat every check of this section on the newer manifest before it commits there, or report conflict.
+
+A conflict or a manifest too large proves only that this attempt recorded nothing.
+The merge can still commit, and so can another send of the cancellation, so the forge keeps the merge pending and sends the same cancellation again ([ADR 0107](../adr/0107-merge-manifest-cap.md#refusal-and-retries)).
+After an unknown outcome it does the same, and gets the receipt if one of them landed.
+Only a receipt with the whole binding ends the merge for the forge.
+
 ## 4. Time bounds
 
 A commit separates pack uploads from metadata writes because their transfer sizes differ by orders of magnitude.
@@ -392,7 +430,7 @@ If the preparation takes longer, the writer uploads nothing, even if it finished
 Once any pack uploads finish, the preparation of the index for each retry, the review node uploads, the signed entry upload, the manifest compare-and-swap, and any read-back resolution share one combined deadline of 60 seconds, or the caller's deadline if earlier.
 A push that retries on a newer manifest (Section 6.1) runs every attempt under that same deadline, so a retry never extends it.
 A registration has no pack to upload first, so it prepares its index under that deadline too.
-Each attempt of a registration, an approval or a withdrawal has its own 60 seconds for this, which start once its checks are done (Sections 3.4.2 and 3.5).
+Each attempt of a registration, an approval, a withdrawal or a merge cancellation has its own 60 seconds for this, which start once its checks are done (Sections 3.4.2, 3.5 and 3.6).
 The lookup of a receipt and the check of an approval have 60 seconds before that.
 It uploads a new entry, so the entry is still never older than the commit bound at its read-back.
 Each individual object-store request inside that phase, and each review node GET of the first preparation, MUST carry its own 10-second timeout, which for a GET covers the body too.
@@ -412,9 +450,9 @@ Without this bound, a writer that woke up after that could commit a manifest tha
 | --- | --- | --- |
 | Pack data and pack index PUTs | Caller request deadline | Large packs can take longer than metadata timeouts |
 | Preparation of the review index for the first attempt | 60 seconds, or caller's deadline if earlier | Stops a hung Git command or node read before any upload |
-| Checks of a registration, an approval or a withdrawal, for each attempt | 60 seconds, or caller's deadline if earlier | Stops a hung access check, Git command or node read before any upload |
-| Preparation of the review index for each retry, review node PUTs, entry PUT, manifest CAS, and read-back combined, across every retry, except for a registration, an approval or a withdrawal | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
-| The same for a registration, an approval or a withdrawal, with the preparation of its review index, for each attempt | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
+| Checks of a registration, an approval, a withdrawal or a merge cancellation, for each attempt | 60 seconds, or caller's deadline if earlier | Stops a hung access check, Git command or node read before any upload |
+| Preparation of the review index for each retry, review node PUTs, entry PUT, manifest CAS, and read-back combined, across every retry, except for a registration, an approval, a withdrawal or a merge cancellation | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
+| The same for a registration, an approval, a withdrawal or a merge cancellation, with the preparation of its review index, for each attempt | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
 | Each review node GET or PUT, entry PUT, manifest PUT, or manifest GET, with the body of a GET | 10 seconds | Leaves time inside the 60-second window after a hung request |
 | First upload to each manifest CAS | 1 day | Keeps a stalled writer from naming an object GC may have deleted |
 
@@ -518,7 +556,7 @@ On any outcome other than committed, the writer MUST NOT delete any object it up
 | Committed | CAS returned success, or read-back found this writer's entry key in `Manifest.entries` | Definitely yes | Acknowledge the change and adopt the returned snapshot |
 | Stale | Push precondition check failed before any upload (no updates, mismatched `old_oid`, or duplicate ref) | Definitely no | Reject the change without retrying |
 | Conflict | Read-back showed a changed version with `seq` unchanged or a different entry at `snapshot.seq + 1`, and the writer didn't retry, or its retries ran out or were refused | Definitely no | Tell the client the repository changed and to fetch and push again |
-| Manifest too large | The next manifest of a push or a registration was above 2 MiB and larger than the manifest it replaces, before a compare-and-swap (Section 3.3) | Definitely no | Tell the client the push would grow the manifest past 2 MiB. For a registration, see Section 3.4.3 |
+| Manifest too large | The next manifest of a push, a registration, an approval or a merge cancellation was above 2 MiB and larger than the manifest it replaces, before a compare-and-swap (Section 3.3) | Definitely no | Tell the client the push would grow the manifest past 2 MiB. For the others, see Sections 3.4.3, 3.5 and 3.6 |
 | Failed before commit | Any error before the manifest CAS was sent (missing snapshot version, manifest validation, upload error, cancelled request before the CAS, a first CAS rejected locally, or a day passed before the first CAS) | Definitely no | Report failure and let the client retry |
 | Unknown outcome | CAS was sent and read-back hit the commit deadline, an unknown `schema_version`, a refused manifest, 3 unchanged resends, a resend error before sending, a day passed before a resend, or an advanced manifest without `snapshot.seq + 1` | Maybe | Tell the client the change may have succeeded and to fetch to check |
 
@@ -776,5 +814,7 @@ This specification depends on BCP 14 for requirement keywords, builds on the com
 - [ADR 0087](../adr/0087-review-storage.md).
 - [ADR 0093](../adr/0093-ref-policy.md).
 - [ADR 0100](../adr/0100-review-request-digest.md).
+- [ADR 0101](../adr/0101-forge-cancellation-actor.md).
 - [ADR 0102](../adr/0102-registration-manifest-cap.md).
 - [ADR 0106](../adr/0106-approval-manifest-cap.md).
+- [ADR 0107](../adr/0107-merge-manifest-cap.md).

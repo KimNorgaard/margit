@@ -133,6 +133,12 @@ func lookUp(t *testing.T, s objectstore.Getter, snap manifest.Snapshot, key []by
 func checkReceipt(t *testing.T, s objectstore.Getter, snap manifest.Snapshot, account, id string, got ReviewReceipt) *margitv1.Entry { //nolint:revive // argument-limit: test helper.
 	t.Helper()
 	key, err := reviewindex.AccountOperationKey(account, id)
+	return checkReceiptAt(t, s, snap, key, err, got)
+}
+
+// checkReceiptAt is checkReceipt for the receipt with key.
+func checkReceiptAt(t *testing.T, s objectstore.Getter, snap manifest.Snapshot, key []byte, err error, got ReviewReceipt) *margitv1.Entry { //nolint:revive // argument-limit: test helper.
+	t.Helper()
 	rec, found := lookUp(t, s, snap, key, err)
 	if !found || rec.Seq != got.Seq {
 		t.Fatalf("receipt at seq %d, %t, want %d", rec.Seq, found, got.Seq)

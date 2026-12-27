@@ -508,7 +508,7 @@ With at most 9 levels and 16 KiB for each node, they take at most 125 MiB, and l
 A registration MAY keep the nodes of its own lookups for its commit in the same way and under the same limit.
 Past the 16 MiB, it holds at most 1 MiB more, the nodes that its lookups read first, until its commit has prepared the change.
 The commit changes at most two of these paths, and 1 MiB has room for at least seven.
-An approval and a withdrawal keep the nodes of their lookups in the same way, from the first lookup of the receipt to the last attempt.
+An approval, a withdrawal and a merge cancellation keep the nodes of their lookups in the same way, from the first lookup of the receipt to the last attempt.
 An approval can read 1,000 paths to introducer records, so the writer first looks up the operation record and the approval record.
 Their paths are the ones that the commit changes, so an attempt reads each node on them once, even if the 16 MiB are full.
 Nodes past both limits aren't kept, and the commit reads those it needs from the store again.
@@ -541,7 +541,7 @@ An index is useful only while it is complete, so a commit can extend it only if 
 - If `through_seq` equals the `seq` of the manifest that a commit replaces and the writer holds no `restored-` marker for the repository, the writer MUST refuse the commit unless the marker it holds equals `marker` in `review`.
   This includes a writer that holds no marker or a malformed one.
   It can't tell whether a restore dropped records, and a commit that left `review` as it is would end review in the repository for good.
-  The rule covers `SetDefaultBranch`, `SetVisibility`, `RegisterPullRequest`, `RegisterVersion`, `Approve` and `Withdraw` entries as well as pushes.
+  The rule covers `SetDefaultBranch`, `SetVisibility`, `RegisterPullRequest`, `RegisterVersion`, `Approve`, `Withdraw` and `CancelMerge` entries as well as pushes.
 - A writer that changes `review` MUST set `through_seq` to the `seq` of its own commit, which MUST be one more than the `seq` of the manifest that the commit replaces.
   If a number were skipped, `through_seq` would vouch for a commit whose records nobody checked.
 - A writer that raises `through_seq` for a push MUST write a ref record for every ref in `Push.updates`, deleted ones included, and MUST refuse a push without updates.
@@ -560,6 +560,11 @@ An index is useful only while it is complete, so a commit can extend it only if 
   These entries move no ref and introduce no commit, so they have no other records.
 - A writer MUST refuse to commit an `Approve` or a `Withdraw` entry if it may not raise `through_seq` under the rules above.
   A withdrawal in the log and in no index would leave the approval counting.
+- A writer that raises `through_seq` for a `CancelMerge` entry MUST write an operation record with the outcome `REVIEW_OUTCOME_CANCELLED` in the same commit.
+  The operation record is the receipt (Section 3.5.11), and without it the merge could still commit when it arrives later.
+  The entry moves no ref, introduces no commit and changes no approval, so it has no other records.
+- A writer MUST refuse to commit a `CancelMerge` entry if it may not raise `through_seq` under the rules above.
+  A cancellation in the log and in no index would not stop the merge.
 - A writer MUST NOT raise `through_seq` for an entry whose `body` it has no rule for here.
 
 A push introduces every commit that its new ref targets reach and that no ref in the manifest it replaces reached ([ADR 0086](../adr/0086-approval-attestations.md#who-introduced-a-commit)).
@@ -642,7 +647,7 @@ A root that names a missing node would make every later change on that path fail
 
 The nodes that were stored before such a failure stay in the bucket, and no committed manifest reaches them.
 Once every node is stored, the commit uploads its signed entry and then sends the manifest compare-and-swap ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.2).
-Only pushes, registrations, approvals and withdrawals can add records so far, and only in a repository whose manifest already has `review`, which no operation adds yet (Section 3.5).
+Only pushes, registrations, approvals, withdrawals and merge cancellations can add records so far, and only in a repository whose manifest already has `review`, which no operation adds yet (Section 3.5).
 
 #### 3.5.7. Observations
 
@@ -837,7 +842,7 @@ It doesn't show that the version is registered, that the branches are at these c
 `request_digest` covers every other value of the binding, for every merge and its cancellation.
 [Spec 13, Storage API](13-storage-api.md), section 17, defines the bytes it is computed over.
 An operation record (Section 3.5.11), `Push.merge` and `CancelMerge` (Section 4.11) hold a binding.
-Nothing writes any of them yet.
+No server writes any binding yet.
 
 #### 3.5.11. Operation records
 
@@ -918,7 +923,8 @@ A valid record shows only that its fields are well formed and agree with each ot
 It doesn't show that the digest is that of the request or that the entry exists.
 A refused record is not an absent one, because treating it as absent would run the operation again.
 [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies how a writer records an approval or a withdrawal and answers its retry, and [Spec 13, Storage API](13-storage-api.md), section 4.6, has the routes.
-How storage does this for a merge or a cancellation is not specified yet, and no commit writes their records yet.
+Section 3.6 of Spec 5 does the same for a merge cancellation.
+How storage records a merge is not specified yet, and no server writes a record with `merge` yet.
 
 #### 3.5.12. Check result records
 
@@ -1664,8 +1670,8 @@ A cancellation changes no ref, default branch or visibility, so its `state_sha38
 These rules look at one entry.
 They don't show that the version is registered or approved, that the marker is the repository's, that the digest is that of the request, that `merge_base` is what git computes, which request a `request_id` belongs to, or that the merge wasn't cancelled before.
 A `Push` without `merge` follows none of them, except that its `actor` can't start with `forge:`.
-No server writes `merge` or `CancelMerge` yet.
-The commits that do are not specified yet.
+No server writes `merge` or `CancelMerge` yet, because no route takes either request.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.6, specifies the commit of a cancellation, and that of a merge is not specified yet.
 
 ### 4.12. ReportCheck
 
