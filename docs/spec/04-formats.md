@@ -1025,7 +1025,8 @@ A secret in the path of the link, in the value of an allowed parameter, under a 
 
 A refused record is not an absent one.
 A rule names the checks it requires as Section 3.6 describes.
-How storage accepts, orders and limits reports, and how a merge looks up the required results, are not specified yet, and no commit writes these records yet.
+[Spec 9, Authentication and authorization](09-auth.md), section 9.2, defines how a merge uses the required results.
+How storage accepts, orders and limits reports is not specified yet, and no commit writes these records yet.
 
 #### 3.5.13. Checking an approval
 

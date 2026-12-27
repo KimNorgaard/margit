@@ -53,7 +53,7 @@ func (RefChecker) CheckRefs(ctx context.Context, p *margitv1.RefPolicy, updates 
 
 // CheckMerge refuses the merge if the rule of p for its target refuses it, or if p is
 // invalid. As in CheckRefs, no role bypasses a rule.
-func (RefChecker) CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *margitv1.RefUpdate, isAncestor admission.Ancestry, approvals admission.Approvals) error {
+func (RefChecker) CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *margitv1.RefUpdate, isAncestor admission.Ancestry, succeeded admission.Succeeded, approvals admission.Approvals) error { //nolint:revive // argument-limit: the arguments of admission.RefChecker.
 	if p == nil {
 		return nil
 	}
@@ -66,10 +66,6 @@ func (RefChecker) CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *marg
 	}
 	rule := p.GetRules()[i]
 
-	// Nothing looks up a check result yet, so none can count as a success.
-	if len(rule.GetRequiredChecks()) > 0 {
-		return mergeDenied("%q requires checks, which merges don't support yet", u.GetRef())
-	}
 	if u.GetOldOid() == "" || u.GetNewOid() == "" {
 		return mergeDenied("%q can only be moved", u.GetRef())
 	}
@@ -79,6 +75,15 @@ func (RefChecker) CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *marg
 	}
 	if !ok {
 		return mergeDenied("%q accepts only a fast-forward", u.GetRef())
+	}
+	for _, c := range rule.GetRequiredChecks() {
+		ok, err := succeeded(ctx, u.GetNewOid(), c)
+		if err != nil {
+			return fmt.Errorf("policy: required check for %q: %w", u.GetRef(), err)
+		}
+		if !ok {
+			return mergeDenied("%q requires the check %q, and %q has reported no success for the source commit", u.GetRef(), c.GetContext(), c.GetReporter())
+		}
 	}
 	if rule.GetRequiredApprovals() == 0 {
 		return nil

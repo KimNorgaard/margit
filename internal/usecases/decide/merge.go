@@ -165,19 +165,37 @@ func (m Merger) check(ctx context.Context, r MergeRequest, snap manifest.Snapsho
 		})
 		return ok, err
 	}
+	index := snap.Manifest.GetReview()
+	succeeded := func(ctx context.Context, oid string, c *margitv1.RequiredCheck) (bool, error) {
+		key, err := reviewindex.CheckResultKey(oid, c.GetContext(), c.GetReporter())
+		if err != nil {
+			return false, err
+		}
+
+		// Not reads.Lookup, because its extra room is for the nodes that the commit
+		// changes.
+		rec, found, err := reviewindex.Lookup(ctx, reads, r.RepoID, index.GetRoot(), index.GetThroughSeq(), key)
+		if err != nil || !found {
+			return false, err
+		}
+		result, err := reviewindex.DecodeCheckResult(rec)
+		if err != nil {
+			return false, err
+		}
+		return result.GetState() == margitv1.CheckState_CHECK_STATE_SUCCESS, nil
+	}
 	approvals := func(ctx context.Context) (int, error) {
 		commits, err := d.listProposed(ctx, r.RepoID, snap, c, reviewindex.ErrMergeRefused)
 		if err != nil {
 			return 0, err
 		}
-		index := snap.Manifest.GetReview()
 		review, err := reviewindex.EvaluateMerge(ctx, reads, r.RepoID, index.GetRoot(), index.GetThroughSeq(), b, commits)
 		if err != nil {
 			return 0, err
 		}
 		return m.CountApprovals(ctx, review)
 	}
-	if err := m.Refs.CheckMerge(ctx, snap.Manifest.GetRefPolicy(), update(), isAncestor, approvals); err != nil {
+	if err := m.Refs.CheckMerge(ctx, snap.Manifest.GetRefPolicy(), update(), isAncestor, succeeded, approvals); err != nil {
 		return fmt.Errorf("decide: %w", err)
 	}
 	return nil

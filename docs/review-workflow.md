@@ -25,8 +25,8 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
   In the browser they can do the same.
 - The Forge API refuses to open, refresh, comment, close, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
-- Required checks have an accepted ADR, [0098], but only the formats and the refusal of direct pushes are built.
-  Nothing writes a result or a rule with checks, and no merge looks up a result.
+- Required checks follow ADR [0098].
+  Direct pushes to a branch with required checks are refused, and a merge into it looks up their results, but nothing writes a result or a rule with checks.
 
 ## How to update
 
@@ -54,12 +54,12 @@ These items can proceed at the same time.
 |---|---|---|---|
 | Review storage | R1 | S9 | Policy, in `internal/manifest` and `internal/wal` |
 | Review messages | B1 | B3, B4 and B5 after B1 | Policy, in `wal.proto` |
-| Ref policy | C3 | P3 after R1 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
+| Ref policy | P3 after R1 | C2 and C5 after R8 | Review storage, in `internal/manifest` and `internal/wal`, and Review messages, in `wal.proto` |
 | Reviewers | D1 | B9 | B1, in the forge database migrations |
 
 B9 can start when the server API of D1 is merged, before D1 is checked.
 R2 can start too, and has to finish before release N+1.
-Release M (R8) waits for C3, and C2 and C5 wait for release M.
+Release M (R8) can be the same release as R1, and C2 and C5 wait for it.
 
 Release N (R1) joins the first three lanes.
 S9 and P3 wait for it, because the release after N is the first that may turn on review or set a policy.
@@ -293,7 +293,6 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
 
       `just e2e` runs `TestCrash` in `cmd/margit-store`.
     - Other items own the merge tests for required checks (C3), for the forge's reservation and its client (B5), and for restores and policy changes through PUT (R3).
-      Until C3, a merge into a branch with required checks is refused.
 - [x] **S15. Session registration.** `/-/sessions/register-pull-request` and `/-/sessions/register-version`.
   [#53], ADR [0090].
     - Evidence: the pull request from branch `feat/session-registration`.
@@ -353,13 +352,15 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestRefPolicyStoredBytes` in `internal/manifest` covers a stored version 4 manifest with a required check.
       `TestCheckRefs` in `internal/admission/policy` and `TestPushRefPolicy` in `internal/transport/smarthttp` cover the refusal of pushes to a branch with required checks.
       Merges check the results from C3.
-- [ ] **C3. Enforce required checks.** A branch with required checks moves only through a merge, which needs `success` from the named reporter for the exact source commit.
-    - Needs C4, P2 and S14.
-      Tests write the results and the policy as fixtures, because C2 and C5 come in a later release.
-    - Done when a missing, pending, skipped, failed or errored result, an unreadable index, and a result from another account, commit or repository block the merge.
-      A push to the branch, or one that creates it, is refused even at 0 approvals and after success.
-      A `failure` and a policy change each race a merge that retries.
-      The required check tests of [ADR 0076](adr/0076-pull-request-versions.md#approval-and-merge) pass too.
+- [x] **C3. Enforce required checks.** A branch with required checks moves only through a merge, which needs `success` from the named reporter for the exact source commit.
+    - Evidence: the pull request from branch `feat/merge-required-checks`.
+      The tests write the results and the policy as fixtures, because C2 and C5 come in a later release.
+        - Results that block a merge: `TestMergeRequiredChecks` in `internal/usecases/decide` covers a missing, pending, skipped, failed and errored result, and a success from another account, commit or repository.
+          `TestCheckMerge` in `internal/admission/policy` covers several checks together with approvals.
+        - Unreadable index: `TestMergeUnreadableCheck` in `internal/usecases/decide` loses or damages only the leaf that holds the result.
+        - Races: `TestMergeChecksLostCAS` there loses the CAS to a `failure`, a new run and a policy change, and expects the retry to be refused.
+        - Pushes: `TestCheckRefs` in `internal/admission/policy`, and `TestPushAfterCheckSuccess` in `internal/transport/smarthttp`, which pushes a commit with a success to an existing and a missing branch at 0 approvals.
+        - Route: `TestMergePolicy` in `internal/transport/storageapi`.
 - [ ] **C2. Report a check.** The scope `check`, and the Storage API routes that commit a result and read the results of a commit.
     - Needs C4 and R8.
     - Blocked until release M is tagged, because [release M+1 is the first to accept reports](adr/0098-required-status-checks.md#consequences).
