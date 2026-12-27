@@ -613,8 +613,18 @@ message LoginState {
   string nonce = 3;
   string code_verifier = 4;
   google.protobuf.Timestamp expires_at = 5;
+  string org = 6;
+  string repo = 7;
+  string repo_id = 8;
+  string pull_request_id = 9;
+  string version_id = 10;
 }
 ```
+
+Fields 6 to 10 name the pull request version that a person signs in to approve ([ADR 0091](../adr/0091-browser-approval.md)).
+They belong to schema version 2, which no pod writes or accepts yet, and an ordinary login leaves them empty.
+The new version number makes a pod that knows only ordinary logins refuse such a sign-in.
+Otherwise it would show the person an access token that they never asked for.
 
 The cookie value is the unpadded base64url encoding of `SignedToken` with no `mgt_` prefix, where `SignedToken.token` is the serialized `LoginState`, `mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.LoginState" || 0x00 || SignedToken.token`.
 Because the domain prefixes `"margit.v1.AccessToken"` and `"margit.v1.LoginState"` differ, an access token never verifies as login state and a login cookie never verifies as an access token.
@@ -1329,6 +1339,44 @@ The items below are left for later specifications.
 - Additional admission steps and reporting the result of a check are not specified yet.
   Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
   A service account will report check results under a scope of its own.
+- Approval on a page that storage serves is not specified yet ([ADR 0091](../adr/0091-browser-approval.md)).
+  Appendix A holds the message of its confirmation cookie.
+  The routes, the cookie's MAC and checks, and the audit event of the sign-in will be specified when they are built.
+
+## Appendix A. ReviewConfirmation
+
+`ReviewConfirmation` is what storage will keep in a cookie of its own between a sign-in for an approval and the approval.
+No pod writes or reads it yet.
+
+```protobuf
+message ReviewConfirmation {
+  uint32 schema_version = 1;
+  string org = 2;
+  string repo = 3;
+  string repo_id = 4;
+  string pull_request_id = 5;
+  string version_id = 6;
+  string operation_id = 7;
+  uint64 latest_withdrawal_seq = 8;
+  string subject = 9;
+  string token_id = 10;
+  google.protobuf.Timestamp issued_at = 11;
+  string form_token = 12;
+  string scope = 13;
+}
+```
+
+| Field | Content |
+| --- | --- |
+| `schema_version` | `1` |
+| `org`, `repo`, `repo_id`, `pull_request_id`, `version_id` | The version to approve, from the `LoginState` |
+| `operation_id` | A ULID that storage makes, so submitting the page again names the same approval |
+| `latest_withdrawal_seq` | The WAL sequence of the latest withdrawal of the person's approval of this version, or 0 if there is none |
+| `subject` | The person who signed in |
+| `token_id` | A ULID that the approval records as the ID of its credential |
+| `issued_at` | When storage issued the confirmation, which lasts 30 minutes |
+| `form_token` | A value that the page's form repeats |
+| `scope` | The only scope, `<org>/<repo>:write` |
 
 ## References
 
@@ -1356,6 +1404,7 @@ This document relies on the specifications and companion documents below.
 - [Spec 13, Storage API](13-storage-api.md).
 - [ADR 0075](../adr/0075-browser-sessions.md).
 - [ADR 0080](../adr/0080-account-provisioning.md).
+- [ADR 0091](../adr/0091-browser-approval.md).
 - [ADR 0093](../adr/0093-ref-policy.md).
 - [ADR 0101](../adr/0101-forge-cancellation-actor.md).
 - [ADR 0108](../adr/0108-merge-receipt-credentials.md).

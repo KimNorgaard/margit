@@ -306,6 +306,36 @@ func TestBrowserNoRedeem(t *testing.T) {
 	}
 }
 
+// A sign-in for an approval that ends on a pod without approvals redeems no code
+// and issues no token. An ordinary login still writes version 1.
+func TestBrowserApprovalState(t *testing.T) {
+	const id = "01JF0000000000000000000009"
+	e := newBrowser(t, nil)
+	c, q := e.login(t)
+	ls, err := token.OpenLogin(e.keys, c.Value, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ls.GetSchemaVersion() != 1 || ls.GetOrg() != "" || ls.GetRepo() != "" || ls.GetRepoId() != "" || ls.GetPullRequestId() != "" || ls.GetVersionId() != "" {
+		t.Errorf("ordinary login state %v", ls)
+	}
+
+	ls.SchemaVersion, ls.Org, ls.Repo = 2, "acme", "app"
+	ls.RepoId, ls.PullRequestId, ls.VersionId = id, id, id
+	for _, k := range e.keys {
+		if c.Value, err = token.SealLogin(k, ls); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := e.callback(t, c, "code=c1&state="+q.Get("state"))
+	if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), token.Prefix) {
+		t.Errorf("%d\n%s", w.Code, w.Body)
+	}
+	if e.posts.Load() != 0 || e.issued != 0 {
+		t.Errorf("%d token requests and %d issued tokens, want none", e.posts.Load(), e.issued)
+	}
+}
+
 // A login whose mapped scopes don't fit in a token is refused.
 func TestBrowserTooLarge(t *testing.T) {
 	scopes := make([]string, 0, 200)
