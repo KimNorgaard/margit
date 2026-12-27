@@ -18,6 +18,7 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   Version 7 adds `reviewer_listings` and `reviewer_assignments`, and versions 8 and 9 add six columns for them to `idempotency_keys`.
   Version 10 adds the columns `description`, `description_revision` and `description_edited_at` to `pull_requests`.
   Version 11 adds `pull_request_registrations` and two columns for it to `idempotency_keys`, which only a forge with the optional `-forge-credential-file` writes.
+  Version 12 adds `merge_operations`, one column for it to `idempotency_keys`, and two states for pull requests, which nothing writes yet, and needs no new grant.
   If the pull request API is on, run the [updated SQL block for the role of `margit-forge serve`](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#pull-request-api) after the migration.
   It replaces the grant on the whole `pull_requests` table with grants on single columns.
   The old grant lets the role insert pull requests that are already closed, with a forged closer.

@@ -1176,6 +1176,8 @@ Version 8 adds `listing_operation`, `listing_expires_at` and `listing_subject` t
 Version 9 adds `assignment_operation`, `assignment_account_id` and `assignment_subject` to `idempotency_keys`, for [reviewer assignments](#forge-reviewer-assignments).
 Version 10 adds `description`, `description_revision` and `description_edited_at` to `pull_requests` ([ADR 0105](adr/0105-pull-request-description.md)).
 Version 11 adds `pull_request_registrations`, and `registration_pull_request_id` and `registration_version_id` to `idempotency_keys`, for [registration in storage](adr/0090-browser-review-actions.md#registration-and-retries).
+Version 12 adds `merge_operations`, `merge_operation_id` to `idempotency_keys`, and the states `merging` and `merged` to `pull_requests`, for [merge reservations](adr/0092-browser-merge.md#reservation).
+No code uses them yet.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -1183,10 +1185,11 @@ Version 11 adds `pull_request_registrations`, and `registration_pull_request_id`
 | `pull_requests` | `repository_id`, `id` | Opener's account ID and subject, `title`, `state`, `current_version_id`, `created_at`, closer's account ID and subject, `description`, `description_revision`, `description_edited_at` |
 | `pull_request_versions` | `repository_id`, `pull_request_id`, `id` | Author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `created_at` |
 | `pull_request_comments` | `repository_id`, `pull_request_id`, `version_id`, `id` | Author's account ID and subject, `body`, `created_at`, `parent_id` |
-| `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id`, `listing_operation`, `listing_expires_at`, `listing_subject`, `assignment_operation`, `assignment_account_id`, `assignment_subject`, `registration_pull_request_id`, `registration_version_id` |
+| `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id`, `listing_operation`, `listing_expires_at`, `listing_subject`, `assignment_operation`, `assignment_account_id`, `assignment_subject`, `registration_pull_request_id`, `registration_version_id`, `merge_operation_id` |
 | `reviewer_listings` | `repository_id`, `account_id` | `acting_subject`, `expires_at` |
 | `reviewer_assignments` | `repository_id`, `pull_request_id`, `account_id` | Assigner's account ID and subject, `created_at` |
 | `pull_request_registrations` | `repository_id`, `pull_request_id`, `version_id` | `expected_version_id`, `marker`, author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `state`, `unresolved_sends`, `created_at` |
+| `merge_operations` | `repository_id`, `operation_id` | `org`, `repo`, `request_digest`, `marker`, `forge_client_id`, `pull_request_id`, `version_id`, source and target refs, both tip OIDs, `merge_base_oid`, actor's account ID and subject, `deadline`, `state`, `created_at` |
 
 - Foreign keys include the repository ID and the pull request ID, so a version can't belong to a pull request of another repository, and the current version can't be one of another pull request.
   A comment belongs to one version in the same way.
@@ -1195,7 +1198,8 @@ Version 11 adds `pull_request_registrations`, and `registration_pull_request_id`
   A comment can't be its own parent.
 - Every pull request has a current version.
   That foreign key is checked at commit, so one transaction inserts the pull request and its first version.
-- `state` is `open` or `closed`.
+- `state` of a pull request is `open`, `closed`, `merging` or `merged`.
+  A pull request is `merging` while a merge operation is pending, and `merged` once storage's receipt shows that the merge committed.
 - `description` can be empty.
   `description_revision` starts at 1, and `description_edited_at` is null exactly at revision 1.
 - `closer_account_id` and `closer_subject` are both set or both null, and only a closed pull request can have them.
@@ -1217,8 +1221,8 @@ Version 11 adds `pull_request_registrations`, and `registration_pull_request_id`
 - OIDs are non-zero SHA-1 in lowercase hex, as in the manifest.
 - One table holds the idempotency keys of all operations, because a key is unique per repository and account, whichever operation used it.
   A key is 1 to 255 visible ASCII characters.
-  Its row holds the SHA-384 digest of the request and, except for a registration, its result.
-  If `listing_operation`, `assignment_operation` and the registration columns are null, the row names a comment if `comment_id` is set, and otherwise the version that was opened, added or closed, or that was current when the description was edited.
+  Its row holds the SHA-384 digest of the request and, except for a registration or a merge, its result.
+  If `listing_operation`, `assignment_operation`, the registration columns and `merge_operation_id` are null, the row names a comment if `comment_id` is set, and otherwise the version that was opened, added or closed, or that was current when the description was edited.
 - A key with `listing_operation` belongs to a reviewer listing and names no pull request, version or comment.
   The operation is `list`, with the finite expiry it gave in `listing_expires_at`, or `withdraw`, without one.
   `listing_subject` is the login that acted ([ADR 0077](adr/0077-storage-accounts.md#account-and-subject)), and both operations require it.
@@ -1246,7 +1250,19 @@ Version 11 adds `pull_request_registrations`, and `registration_pull_request_id`
   A check refuses any value in those two columns, even the registered IDs, because a copy could disagree with the registration.
   Code must insert the registration and its key in one transaction, because the table accepts a registration without a key.
   The key of a description edit has no registration columns, also when the version that it names is registered.
-- A check refuses a key that mixes the columns of two kinds of operation, and requires a pull request and a version on every key of neither a listing, an assignment nor a registration.
+- A merge operation holds the whole binding that storage compares ([ADR 0087](adr/0087-review-storage.md#formats)), the organization and repository names, and a finite deadline, because recovery works from the row alone.
+    - `org` and `repo` follow the [name rules of storage](spec/06-names.md#2-name-rules), so the table refuses the organization `api` and a repository name that ends in `.git`.
+    - `state` is `pending`, or the outcome in storage's receipt, `committed` or `cancelled`.
+    - A partial unique index allows one pending operation for each pull request.
+    - A foreign key requires the version to belong to the pull request, but no constraint compares the refs, OIDs and marker with those of the version and its registration.
+      Code must copy them, and check that the version is current and registered.
+    - No constraint ties the state of the operation to that of the pull request.
+      Code must change both in one transaction, when it reserves and when it settles.
+    - The table accepts any finite deadline and any request digest, and lets a settled operation become pending again if no other one is.
+      Code must set the deadline to 15 minutes ahead, compute the digest and settle only a pending operation.
+- A key with `merge_operation_id` belongs to a merge operation by the same account, and an operation has at most one key.
+  As for a registration, the key never changes and has no result of its own, and code must insert both in one transaction.
+- A check refuses a key that mixes the columns of two kinds of operation, and requires a pull request and a version on every key of neither a listing, an assignment, a registration nor a merge.
 - The tables don't stop an `UPDATE` of a version, a comment or a key.
   The role that writes them must get only `SELECT` and `INSERT` on those tables, and on `idempotency_keys` `SELECT` of only the columns that the code reads.
   On `pull_requests` it needs `UPDATE` of `state`, `current_version_id`, the closer columns and the description columns, and of no other column.
@@ -1255,6 +1271,8 @@ Version 11 adds `pull_request_registrations`, and `registration_pull_request_id`
   Every read of a pull request or a version uses them, to tell whether the version is registered.
   The columns that it reads in `idempotency_keys` include the two registration columns, because a retry finds a registration only through them, also in a forge without the credential to register.
   Together they are enough to answer a retry with the published version, or with a 409 if the registration was refused or superseded.
+- The role needs no privilege on `merge_operations` yet.
+  Its `UPDATE` of `state` on `pull_requests` also covers `merging` and `merged`.
 - Registering needs more privileges, which come with the flag for the forge's credential.
   `UPDATE` on `idempotency_keys` must not be one of them.
   Publication doesn't need it, and with it the role could make a retry return another pull request.

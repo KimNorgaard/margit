@@ -84,7 +84,7 @@ SET description = 'Why', description_revision = 2, description_edited_at = now()
 	const rows = `
 SELECT concat((SELECT p::text FROM margit_collaboration.pull_requests p),
 	(SELECT v::text FROM margit_collaboration.pull_request_versions v),
-	(SELECT string_agg((to_jsonb(k) - 'registration_pull_request_id' - 'registration_version_id')::text,
+	(SELECT string_agg((to_jsonb(k) - '{registration_pull_request_id,registration_version_id,merge_operation_id}'::text[])::text,
 		', ' ORDER BY idempotency_key)
 	 FROM margit_collaboration.idempotency_keys k))`
 	before := query[string](t, db, rows)
