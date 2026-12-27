@@ -2,6 +2,7 @@ package storageapi_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -157,6 +158,77 @@ func TestClientMergeReceipts(t *testing.T) {
 			t.Errorf("%s: err %v, want status %d", name, err, tt.status)
 		}
 	}
+}
+
+// The client cancels a merge that storage never got, and one that already committed
+// gives its own receipt. A lost reply or a refusal gives none, and the same request
+// or a get finds what storage recorded.
+func TestClientCancelMerge(t *testing.T) {
+	m := newMergeEnv(t)
+	e := m.merging(nil)
+	c := clientOf(t, e, 0, "")
+	bound := func(f fields) (b storageapiv1.MergeBinding) {
+		t.Helper()
+		raw, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	cancel := func(name string, c *client.Client, body fields, want storageapiv1.MergeReceipt) {
+		t.Helper()
+		got, err := c.CancelMerge(t.Context(), "acme", "app", mergeCredential, bound(body))
+		if err != nil || fmt.Sprintf("%+v", *got) != fmt.Sprintf("%+v", want) {
+			t.Errorf("%s: got %+v, %v, want %+v", name, got, err, want)
+		}
+	}
+
+	// The proxy drops the receipt of a cancellation that committed.
+	lost := m.binding(0)
+	_, err := clientOf(t, e, http.StatusBadGateway, "").CancelMerge(t.Context(), "acme", "app", mergeCredential, bound(lost))
+	if e, ok := errors.AsType[*client.Error](err); !ok || e.StatusCode != http.StatusBadGateway || e.Code != "" {
+		t.Errorf("lost reply: err %v, want the 502", err)
+	}
+	m.unchanged("canceled", func() {
+		receipt, err := c.GetMergeReceipt(t.Context(), "acme", "app", mergeCredential, bound(lost))
+		if err != nil || string(receipt.Outcome) != outcomeCanceled {
+			t.Fatalf("get: %+v, %v, want a cancellation", receipt, err)
+		}
+		cancel("again", c, lost, *receipt)
+		m.settled("late merge", doMerge.send(e, lost), lost, outcomeCanceled, *receipt)
+
+		reused := bound(lost.with("version_id", unknownID).signed())
+		_, err = c.CancelMerge(t.Context(), "acme", "app", mergeCredential, reused)
+		checkClientRefusal(t, "another binding", err, client.CodeOperationReused)
+	})
+
+	merged := m.binding(1)
+	committed := m.settled("merge", doMerge.send(e, merged), merged, "committed")
+	fresh := m.binding(2)
+	m.unchanged("committed", func() {
+		cancel("after the merge", c, merged, committed)
+
+		// Storage refuses every cancellation after a restore, also one with a receipt,
+		// which a get still finds.
+		restored := clientOf(t, m.restoredPod(), 0, "")
+		for name, body := range map[string]fields{"receipt": merged, "no receipt": fresh} {
+			_, err := restored.CancelMerge(t.Context(), "acme", "app", mergeCredential, bound(body))
+			checkClientRefusal(t, "restored, "+name, err, client.CodeMergeRefused)
+		}
+		got, err := restored.GetMergeReceipt(t.Context(), "acme", "app", mergeCredential, bound(merged))
+		if err != nil || fmt.Sprintf("%+v", *got) != fmt.Sprintf("%+v", committed) {
+			t.Errorf("get after the refusal: got %+v, %v, want %+v", got, err, committed)
+		}
+	})
+	m.fill()
+	m.unchanged("full", func() {
+		_, err := c.CancelMerge(t.Context(), "acme", "app", mergeCredential, bound(fresh))
+		checkClientRefusal(t, "full manifest", err, client.CodeManifestTooLarge)
+		cancel("receipt at the cap", c, merged, committed)
+	})
 }
 
 // The client takes storage's own refusals as proof that nothing was registered.

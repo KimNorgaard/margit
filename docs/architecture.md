@@ -716,7 +716,7 @@ The Storage API has a route for each, `getMerge` and `listMerges` in `internal/t
   A missing receipt is 404 with the code `receipt_not_found`, a repository without a review index is 409, and an index that can't be read is 500.
 - The forge compares the binding and its marker with its own operation.
 
-`pkg/client` has a method for each of the two routes, and the forge doesn't call them yet.
+`pkg/client` has a method for each of the two routes and one for the cancellation, and the forge doesn't call them yet.
 
 - `GetMergeReceipt` takes the whole binding that the caller recorded before it sent the merge, and returns a receipt only if storage holds every value of it.
   Another binding under the same operation ID is `ErrReceiptMismatch`.
@@ -724,11 +724,18 @@ The Storage API has a route for each, `getMerge` and `listMerges` in `internal/t
   It takes only the cursor from the `Link` header, and only if the rest of the link repeats the request, so it never requests a URL that the server names.
   It has no binding to compare a receipt with, so a list alone never settles a merge.
   Before the caller uses an outcome, it must compare the whole binding, digest included, with the one it recorded.
+- `CancelMerge` sends the whole binding once and compares the receipt in the answer as `GetMergeReceipt` does.
+  The receipt can be that of the merge, so the caller has to look at its outcome.
+  A refusal with a 409 code proves only that this request recorded nothing, and after an unknown outcome or a lost reply the cancellation may have committed.
+  The operation stays pending in both cases until a matching receipt ends it, and sending the same cancellation again is safe.
+  After a restore, storage refuses every cancellation, but `GetMergeReceipt` still finds a receipt that storage holds.
+  The client doesn't know the deadline and doesn't look for a receipt first.
+  Its caller must do both, because a cancellation can't be undone ([ADR 0092](adr/0092-browser-merge.md#recovery)).
 - The client checks the form of a request digest and doesn't compute it.
   The forge computes it before it reserves the merge, and storage computes it again ([ADR 0100](adr/0100-review-request-digest.md#who-computes-it)).
-- Both refuse an answer with a malformed value, or with a receipt of another repository or forge client.
+- All three refuse an answer with a malformed value, or with a receipt of another repository or forge client.
   They also refuse a committed receipt that isn't a fast-forward, or whose source and target are the same commit, but accept a cancelled one.
-- Neither reads the client's token or sends an `Authorization` header or a cookie, also after a 401.
+- None of them reads the client's token or sends an `Authorization` header or a cookie, also after a 401.
   The forge credential goes only to an `https` origin and never to a redirect.
 - These rules hold only if the HTTP transport is trusted, because a custom `http.RoundTripper` sees the credentials and can change the request after `pkg/client` built it.
   It must not add credentials or cookies, follow a redirect, bypass HTTPS or certificate checks, or log credentials, and `client.New` states this for every method.
@@ -1489,7 +1496,7 @@ Refreshing adds a version, with these rules:
 - Only a receipt settles an operation.
   It never reads the deadline, and a missing receipt, a refusal or a timeout has no way in, so the operation stays pending.
 - It needs no person, idempotency key or intent value, and sends nothing to storage.
-  Its caller gets the receipt with `GetMergeReceipt`, which also checks its form.
+  Its caller gets the receipt with `GetMergeReceipt` or `CancelMerge`, which also check its form.
 
 `pulls.PendingMerges` lists the pending operations that recovery has to finish, with these rules:
 
