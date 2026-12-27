@@ -996,6 +996,8 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
   A bind intent also names the issuer, subject and proposed account ID.
   An intent to suspend or reactivate an account names that account, and is refused without the administrator's token ID.
   The event alone cannot establish that the binding took effect.
+- A `ReviewGrant` event names the token ID, subject, scope, expiry and purpose of a sign-in to confirm one approval or merge ([ADR 0109](adr/0109-review-grant-event.md)).
+  The Storage API can return it, but nothing writes it until those sign-ins are built.
 - A bucket attacker can't forge an event, but can delete one undetected.
   A deployment that needs more stores `audit/` with versioning or S3 Object Lock.
   Object Lock needs a retention on each object, not a default one on the bucket ([recovery.md](recovery.md#versioning)).

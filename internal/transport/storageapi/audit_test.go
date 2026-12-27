@@ -323,6 +323,36 @@ func TestSessionAudit(t *testing.T) {
 	}
 }
 
+func TestReviewGrantAudit(t *testing.T) {
+	e := newAuditEnv(t)
+	w := audit.NewWriter(e.s, signingtest.Signer(), func() time.Time { return auditBase })
+	id, request := ulid.New(auditBase), ulid.New(auditBase)
+	exp := auditBase.Add(30 * time.Minute)
+	for purpose, tc := range map[margitv1.ReviewGrantPurpose]struct{ name, golden string }{
+		margitv1.ReviewGrantPurpose_REVIEW_GRANT_PURPOSE_APPROVAL: {"REVIEW_GRANT_PURPOSE_APPROVAL", "approval"},
+		margitv1.ReviewGrantPurpose_REVIEW_GRANT_PURPOSE_MERGE:    {"REVIEW_GRANT_PURPOSE_MERGE", "merge"},
+		3: {"3", "unknown"}, // A value no release defines.
+	} {
+		ev := &margitv1.AuditEvent{Actor: "alice", RequestId: request, Body: &margitv1.AuditEvent_ReviewGrant{ReviewGrant: &margitv1.ReviewGrant{
+			TokenId: id, Subject: "alice", Scopes: []string{"acme/app:write"}, Expires: timestamppb.New(exp), Purpose: purpose,
+		}}}
+		if err := w.Write(t.Context(), ev); err != nil {
+			t.Fatal(err)
+		}
+		r := e.do("GET", "/-/api/v1/audit/"+ev.GetId(), "admin", "")
+		var got storageapiv1.AuditEvent
+		r.decode(t, http.StatusOK, &got)
+		golden(t, "get_audit_review_grant_"+tc.golden, r.body)
+		if got.Corrupt || got.Actor != "alice" || got.ActorTokenId != "" || got.RequestId != request {
+			t.Errorf("%s: header %+v", tc.name, got)
+		}
+		want := &storageapiv1.AuditReviewGrant{TokenId: id, Subject: "alice", Scopes: []string{"acme/app:write"}, Expires: &exp, Purpose: tc.name}
+		if !reflect.DeepEqual(got.ReviewGrant, want) {
+			t.Errorf("%s: got %+v, want %+v", tc.name, got.ReviewGrant, want)
+		}
+	}
+}
+
 func TestAccountDirectoryAudit(t *testing.T) {
 	e := newAuditEnv(t)
 	w := audit.NewWriter(e.s, signingtest.Signer(), time.Now)

@@ -2665,6 +2665,9 @@ message AuditEvent {
     SessionGrant session_grant = 21;
     SessionEndRequested session_end_requested = 22;
     AccountDirectoryIntent account_directory_intent = 23;
+    // 24 to 28 are left for the signer key events of
+    // docs/adr/0104-ssh-commit-signatures.md.
+    ReviewGrant review_grant = 29;
   }
 }
 
@@ -2703,6 +2706,28 @@ message SessionGrant {
 message SessionEndRequested {
   string session_id = 1;
   string subject = 2;
+}
+
+// ReviewGrant records that storage authorized a sign-in to confirm one approval
+// or merge, before it sets the confirmation cookie. It never proves that the
+// person confirmed anything. See docs/adr/0109-review-grant-event.md.
+message ReviewGrant {
+  // The token ID in the cookie, which is the ID to revoke.
+  string token_id = 1;
+  string subject = 2;
+  // Exactly one scope, <org>/<repo>:write.
+  repeated string scopes = 3;
+  // The time from which storage refuses the cookie.
+  google.protobuf.Timestamp expires = 4;
+  ReviewGrantPurpose purpose = 5;
+}
+
+// ReviewGrantPurpose is what the cookie of a ReviewGrant can confirm.
+enum ReviewGrantPurpose {
+  // Never written.
+  REVIEW_GRANT_PURPOSE_UNSPECIFIED = 0;
+  REVIEW_GRANT_PURPOSE_APPROVAL = 1;
+  REVIEW_GRANT_PURPOSE_MERGE = 2;
 }
 
 // TokenIssued records a new access token. It never holds the token itself.
