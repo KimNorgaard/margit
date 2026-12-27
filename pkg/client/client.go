@@ -532,6 +532,10 @@ func readPreview(resp *http.Response, path string) (*BlobPreview, error) {
 // commitID is the form of a full object ID.
 var commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
+// errReview is the error for a comparison whose review is missing or malformed. It
+// holds nothing from the response.
+var errReview = errors.New("missing or malformed review")
+
 // Compare reads what head adds to base since their merge base. base and head
 // are full ref names or commit IDs, and an empty base means the default branch.
 // BaseOid and HeadOid are the commits the server compared. An answer without
@@ -542,13 +546,39 @@ var commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // a comparison without changes. So is a number of commits other than AheadBy,
 // unless Truncated is set, and a commit that has no full ID or is listed twice.
 // More than maxCommits commits or maxFiles files are an error too, and Compare
-// stops reading at the first one over.
+// stops reading at the first one over. Review is always nil.
 func (c *Client) Compare(ctx context.Context, org, repo, base, head string) (*storageapiv1.Comparison, error) {
-	p, err := repoPath(org, repo, "/compare")
+	cmp, _, err := c.getComparison(ctx, org, repo, compareParams(base, head))
+	return cmp, err
+}
+
+// CompareForRegistration is Compare for a caller that registers a pull request. It
+// asks for the review marker too, and Review is never nil without an error. A nil
+// Marker means that review is off or has ended. An answer without a well-formed
+// review, as for an anonymous caller or from a server that predates it, is an error,
+// because it doesn't say whether review is on. The review counts toward the size
+// limit, so ErrTooLarge doesn't show that a comparison which fits Compare changed.
+func (c *Client) CompareForRegistration(ctx context.Context, org, repo, base, head string) (*storageapiv1.Comparison, error) {
+	params := compareParams(base, head)
+	params.Set("review", "true")
+	cmp, review, err := c.getComparison(ctx, org, repo, params)
 	if err != nil {
 		return nil, err
 	}
-	p += "?" + compareParams(base, head).Encode()
+	if cmp.Review, err = parseReview(review); err != nil {
+		return nil, fmt.Errorf("client: compare for registration: %w", err)
+	}
+	return cmp, nil
+}
+
+// getComparison requests and checks a comparison. It returns the review member unread, and
+// nil if there is none.
+func (c *Client) getComparison(ctx context.Context, org, repo string, params url.Values) (*storageapiv1.Comparison, jsontext.Value, error) {
+	p, err := repoPath(org, repo, "/compare")
+	if err != nil {
+		return nil, nil, err
+	}
+	p += "?" + params.Encode()
 
 	// The pointers hide the embedded fields of the same name, and stay nil for
 	// a missing or null one.
@@ -557,6 +587,9 @@ func (c *Client) Compare(ctx context.Context, org, repo, base, head string) (*st
 		AheadBy   *int64 `json:"ahead_by"`
 		BehindBy  *int64 `json:"behind_by"`
 		Truncated *bool  `json:"truncated"`
+
+		// Review stays raw, so that only CompareForRegistration depends on it.
+		Review jsontext.Value `json:"review"`
 	}
 
 	// An empty object is 2 bytes in the response and over 100 in memory, so the
@@ -578,40 +611,63 @@ func (c *Client) Compare(ctx context.Context, org, repo, base, head string) (*st
 		}),
 	)
 	if _, err := c.getLimited(ctx, p, commitsLimit, &cmp, json.WithUnmarshalers(limits)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, tip := range []struct{ field, rev, oid string }{
-		{"base_oid", base, cmp.BaseOid},
-		{"head_oid", head, cmp.HeadOid},
+		{"base_oid", params.Get("base"), cmp.BaseOid},
+		{"head_oid", params.Get("head"), cmp.HeadOid},
 		{"merge_base", "", cmp.MergeBase},
 	} {
 		if !commitID.MatchString(tip.oid) {
-			return nil, fmt.Errorf("client: GET %s: missing or malformed %s", p, tip.field)
+			return nil, nil, fmt.Errorf("client: GET %s: missing or malformed %s", p, tip.field)
 		}
 		if commitID.MatchString(tip.rev) && tip.oid != tip.rev {
-			return nil, fmt.Errorf("client: GET %s: %s is %s, want %s", p, tip.field, tip.oid, tip.rev)
+			return nil, nil, fmt.Errorf("client: GET %s: %s is %s, want %s", p, tip.field, tip.oid, tip.rev)
 		}
 	}
 	if cmp.AheadBy == nil || cmp.BehindBy == nil || cmp.Commits == nil || cmp.Files == nil || cmp.Truncated == nil {
-		return nil, fmt.Errorf("client: GET %s: incomplete comparison", p)
+		return nil, nil, fmt.Errorf("client: GET %s: incomplete comparison", p)
 	}
 	if n := len(cmp.Commits); !*cmp.Truncated && int64(n) != *cmp.AheadBy {
-		return nil, fmt.Errorf("client: GET %s: %d commits in a comparison that is %d ahead and not truncated", p, n, *cmp.AheadBy)
+		return nil, nil, fmt.Errorf("client: GET %s: %d commits in a comparison that is %d ahead and not truncated", p, n, *cmp.AheadBy)
 	}
 	seen := make(map[string]bool, len(cmp.Commits))
 	for i := range cmp.Commits {
 		oid := cmp.Commits[i].Oid
 		if !commitID.MatchString(oid) {
-			return nil, fmt.Errorf("client: GET %s: missing or malformed oid of commit %d", p, i)
+			return nil, nil, fmt.Errorf("client: GET %s: missing or malformed oid of commit %d", p, i)
 		}
 		if seen[oid] {
-			return nil, fmt.Errorf("client: GET %s: commit %s is listed twice", p, oid)
+			return nil, nil, fmt.Errorf("client: GET %s: commit %s is listed twice", p, oid)
 		}
 		seen[oid] = true
 	}
 	out := cmp.Comparison
 	out.AheadBy, out.BehindBy, out.Truncated = *cmp.AheadBy, *cmp.BehindBy, *cmp.Truncated
-	return &out, nil
+	return &out, cmp.Review, nil
+}
+
+// parseReview decodes the review of a comparison. A marker that is missing or
+// malformed must not look like null, which means that review is off or has ended.
+func parseReview(raw jsontext.Value) (*storageapiv1.ComparisonReview, error) {
+	var in struct {
+		Marker jsontext.Value `json:"marker"`
+	}
+
+	// A missing review or marker is an empty value, which doesn't decode either.
+	if json.Unmarshal(raw, &in) != nil {
+		return nil, errReview
+	}
+	var review storageapiv1.ComparisonReview
+	if json.Unmarshal(in.Marker, &review.Marker) != nil {
+		return nil, errReview
+	}
+	if review.Marker != nil {
+		if id, ok := strings.CutPrefix(*review.Marker, "initial-"); !ok || !ulidForm.MatchString(id) {
+			return nil, errReview
+		}
+	}
+	return &review, nil
 }
 
 // ComparePatch reads the patch from the merge base of base and head to head,

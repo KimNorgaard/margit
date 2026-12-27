@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/KimNorgaard/margit/internal/gitexec"
+	"github.com/KimNorgaard/margit/internal/manifest"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
@@ -34,11 +35,17 @@ const (
 )
 
 // compare answers what head adds to base since their merge base, as JSON or,
-// for Accept: text/plain, as a patch.
+// for Accept: text/plain, as a patch. With review=true, the JSON for a signed-in
+// caller has the review marker too.
 func (h *handler) compare(w http.ResponseWriter, r *http.Request, c *call) {
 	q := r.URL.Query()
 	base, head := q.Get("base"), q.Get("head")
 	if !h.checkBrowse(w, r, base, "") || !h.checkBrowse(w, r, head, "") {
+		return
+	}
+	review, err := optIn(q, "review")
+	if err != nil {
+		h.error(w, r, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
 	patch := acceptsText(r)
@@ -66,7 +73,10 @@ func (h *handler) compare(w http.ResponseWriter, r *http.Request, c *call) {
 			}
 			return nil
 		}
-		cmp, err = g.comparison(ctx, b, hd, mb)
+		if cmp, err = g.comparison(ctx, b, hd, mb); err != nil || !review || c.principal.Anonymous() {
+			return err
+		}
+		cmp.Review, err = h.comparisonReview(c.repoID, g.snap)
 		return err
 	})
 	if !ok {
@@ -77,6 +87,31 @@ func (h *handler) compare(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	h.write(w, r, http.StatusOK, cmp)
+}
+
+// optIn reports whether q asks for an optional part of the answer with name=true. Its
+// error is for the client.
+func optIn(q url.Values, name string) (bool, error) {
+	switch v := q[name]; {
+	case len(v) == 0:
+		return false, nil
+	case len(v) == 1 && v[0] == "true":
+		return true, nil
+	}
+	return false, fmt.Errorf("%s must be true, and given at most once", name)
+}
+
+// comparisonReview returns the review marker in snap, the snapshot that the tips of
+// the comparison come from. The marker is null where review is off or has ended.
+func (h *handler) comparisonReview(repoID string, snap manifest.Snapshot) (*storageapiv1.ComparisonReview, error) {
+	marker, err := h.WAL.ReviewMarker(repoID, snap.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	if marker == "" {
+		return &storageapiv1.ComparisonReview{}, nil
+	}
+	return &storageapiv1.ComparisonReview{Marker: &marker}, nil
 }
 
 // compareFile answers the patch of one file from the merge base of two commits

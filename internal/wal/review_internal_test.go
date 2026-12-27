@@ -1022,6 +1022,42 @@ func TestWithReviewMarkers(t *testing.T) {
 	}
 }
 
+// A pod returns only the marker of the manifest, and none once review has ended. A
+// mistake in its marker file isn't the end of review.
+func TestReviewMarker(t *testing.T) {
+	const restored = "restored-01ARYZ6S41TSV4RRFFQ69G5FAV"
+	for name, tc := range map[string]struct {
+		pod     string
+		edit    func(*margitv1.Manifest)
+		want    string
+		wantErr error
+	}{
+		"same marker":               {pod: podMarker, want: podMarker},
+		"no marker":                 {want: podMarker},
+		"other marker":              {pod: "initial-01ARYZ6S41TSV4RRFFQ69G5FAX", want: podMarker},
+		"malformed restored marker": {pod: "restored-", want: podMarker},
+		"restored marker":           {pod: restored},
+		"gap":                       {pod: podMarker, edit: func(m *margitv1.Manifest) { m.Seq++ }},
+		"gap without a marker":      {edit: func(m *margitv1.Manifest) { m.Seq++ }},
+		"not enabled":               {pod: podMarker, edit: func(m *margitv1.Manifest) { m.Review = nil }},
+		"invalid state":             {pod: podMarker, edit: func(m *margitv1.Manifest) { m.Review.Root.Size = 0 }, wantErr: ErrReviewState},
+		"invalid state, restored":   {pod: restored, edit: func(m *margitv1.Manifest) { m.Review.Root.Size = 0 }, wantErr: ErrReviewState},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, w, snap := reviewSnapshot(t)
+			m := withReview(t, snap.Manifest, 1)
+			m.Review.ThroughSeq = m.GetSeq()
+			if tc.edit != nil {
+				tc.edit(m)
+			}
+			got, err := w.WithReviewMarkers(podMarkers(tc.pod)).ReviewMarker(reviewRepo, m)
+			if got != tc.want || !errors.Is(err, tc.wantErr) {
+				t.Errorf("ReviewMarker = %q, %v, want %q, %v", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+}
+
 // A marker for a repository doesn't enable review when it is created.
 func TestCreateIgnoresReviewMarker(t *testing.T) {
 	for _, marker := range []string{podMarker, "restored-01ARYZ6S41TSV4RRFFQ69G5FAV"} {

@@ -1147,6 +1147,14 @@
               "type": "string"
             },
             "description": "A revision, as the ref parameter."
+          },
+          {
+            "name": "review",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Adds review to the comparison for a signed-in caller. Any value but true is 422."
           }
         ],
         "responses": {
@@ -2950,6 +2958,9 @@
           "truncated": {
             "type": "boolean",
             "description": "Set when commits or files hold fewer than there are."
+          },
+          "review": {
+            "$ref": "#/components/schemas/ComparisonReview"
           }
         },
         "required": [
@@ -2961,6 +2972,22 @@
           "commits",
           "files",
           "truncated"
+        ]
+      },
+      "ComparisonReview": {
+        "type": "object",
+        "description": "Whether pull requests can be registered in the repository, in the same manifest as the commits. Absent unless the request has review=true and a signed-in caller, and from an older server.",
+        "properties": {
+          "marker": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The review marker in the manifest, which a registration names. Null where review is off or has ended after a restore."
+          }
+        },
+        "required": [
+          "marker"
         ]
       },
       "RegisterPullRequestRequest": {

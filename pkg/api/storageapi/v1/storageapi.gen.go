@@ -309,8 +309,17 @@ type Comparison struct {
 	// MergeBase Object ID in lowercase hex.
 	MergeBase string `json:"merge_base"`
 
+	// Review Whether pull requests can be registered in the repository, in the same manifest as the commits. Absent unless the request has review=true and a signed-in caller, and from an older server.
+	Review *ComparisonReview `json:"review,omitempty"`
+
 	// Truncated Set when commits or files hold fewer than there are.
 	Truncated bool `json:"truncated"`
+}
+
+// ComparisonReview Whether pull requests can be registered in the repository, in the same manifest as the commits. Absent unless the request has review=true and a signed-in caller, and from an older server.
+type ComparisonReview struct {
+	// Marker The review marker in the manifest, which a registration names. Null where review is off or has ended after a restore.
+	Marker *string `json:"marker"`
 }
 
 // CreateOrganizationRequest The body of an organization create.
@@ -896,6 +905,9 @@ type CompareParams struct {
 
 	// Head A revision, as the ref parameter.
 	Head string `form:"head" json:"head"`
+
+	// Review Adds review to the comparison for a signed-in caller. Any value but true is 422.
+	Review *bool `form:"review,omitempty" json:"review,omitempty"`
 }
 
 // CompareFileParams defines parameters for CompareFile.
