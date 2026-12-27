@@ -1491,7 +1491,25 @@ Refreshing adds a version, with these rules:
 - It needs no person, idempotency key or intent value, and sends nothing to storage.
   Its caller gets the receipt with `GetMergeReceipt`, which also checks its form.
 
-No code gets receipts for pending operations or cancels them yet.
+`pulls.PendingMerges` lists the pending operations that recovery has to finish, with these rules:
+
+- It returns a page of at most the given number of operations, from every repository and forge client, in descending order of repository ID and then pull request ID.
+  A pull request has at most one pending operation, so these two IDs are also the cursor.
+- In a round, the cursor strictly decreases in a finite ordered key space, so every round ends.
+- The index `merge_operations_pending_key` has the order of the pages, so PostgreSQL can read a page backward from the cursor without reading and sorting every pending operation.
+  The planner can still choose another plan, such as a scan of all of them when there are few.
+- The next cursor is the last operation of the page, whatever became of it.
+  An operation that can't be settled therefore delays none after it, and it comes again in the next round.
+- After the last page the cursor is empty and the next call starts a new round.
+  If the read fails, the cursor stays where it was.
+- It returns operations before and after their deadline.
+  It locks nothing, so two pods can get the same operation.
+
+`pulls.ReplayMerge` returns the operation that an idempotency key names, pending or settled, and changes nothing.
+On every request, retries included, the merge route has to check access and then the intent value before it calls this ([ADR 0099](adr/0099-forge-writes-after-restore.md#merge)).
+If there is an operation, the route skips only the registration check.
+
+No production code calls either read, and none gets receipts for pending operations or cancels them yet.
 
 The routes to open and refresh register in storage only if the handler has the forge's own credential ([Spec 14](spec/14-forge-api.md#52-registering-in-storage)).
 `margit-forge` passes the one in `-forge-credential-file`, and none without that flag.

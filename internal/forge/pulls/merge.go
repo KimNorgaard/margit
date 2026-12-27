@@ -185,7 +185,7 @@ func (r MergeRequest) recorded(ctx context.Context, tx *sql.Tx) (MergeOperation,
 
 // scanMerge reads a row of mergeColumns. Its error wraps sql.ErrNoRows if there is
 // none.
-func scanMerge(row *sql.Row) (MergeOperation, error) {
+func scanMerge(row interface{ Scan(dest ...any) error }) (MergeOperation, error) {
 	var (
 		op     MergeOperation
 		digest []byte
