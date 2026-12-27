@@ -34,6 +34,7 @@ func TestFormError(t *testing.T) {
 		pulls.ErrOtherLogin:    webui.ErrOtherLogin,
 		pulls.ErrUnregistrable: webui.ErrUnregistrable,
 		pulls.ErrUnchanged:     webui.ErrUnchanged,
+		pulls.ErrMerging:       webui.ErrMerging,
 	}
 	for from, to := range reasons {
 		err := formError(fmt.Errorf("%w: %w", from, conflict{errors.New("refused")}))
@@ -196,8 +197,11 @@ type sessionRegisterStorage struct {
 	marker     any    // nil if review is off
 	refuse     bool   // the next registration
 	tip        string // of topic
+	committed  func() // runs once, after the next registration and before its answer
 	sends      []string
+	lookups    int
 	registered map[any]map[string]any // the first version, by pull request ID
+	versions   map[string]any         // every version, by the path of its lookup
 }
 
 func (s *sessionRegisterStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -220,6 +224,12 @@ func (s *sessionRegisterStorage) ServeHTTP(w http.ResponseWriter, r *http.Reques
 			"commits": []any{map[string]any{"oid": s.tip}}, "files": []any{}, "truncated": false,
 			"review": map[string]any{"marker": s.marker},
 		})
+	case r.Method == http.MethodGet && s.versions[r.URL.Path] != nil:
+		if r.Header.Get("Authorization") != "Bearer "+registerToken || r.Header.Get("Margit-Forge-Client") != "forge:"+keyText(5) {
+			s.t.Errorf("%s got the wrong secrets", r.URL.Path)
+		}
+		s.lookups++
+		writeJSON(w, s.versions[r.URL.Path])
 	case strings.HasPrefix(r.URL.Path, root+"/review/"):
 		s.t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusNotFound)
@@ -267,6 +277,11 @@ func (s *sessionRegisterStorage) register(w http.ResponseWriter, r *http.Request
 		}
 	}
 	maps.Copy(reg, map[string]any{"author_account_id": testAccount, "author_subject": s.subject})
+	s.versions[fmt.Sprintf("/-/api/v1/repos/acme/app/review/pull-requests/%v/versions/%v", id, reg["version_id"])] = reg
+	if s.committed != nil {
+		s.committed()
+		s.committed = nil
+	}
 	writeJSON(w, reg)
 }
 
@@ -275,6 +290,16 @@ func (s *sessionRegisterStorage) change(f func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f()
+}
+
+func (s *sessionRegisterStorage) wantLookups(name string, want int) {
+	s.t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lookups != want {
+		s.t.Errorf("%s: storage got %d lookups, want %d", name, s.lookups, want)
+	}
+	s.lookups = 0
 }
 
 func (s *sessionRegisterStorage) wantSends(name string, want ...string) {
@@ -299,6 +324,7 @@ func TestServeRegistrationForms(t *testing.T) {
 	storage := &sessionRegisterStorage{
 		t: t, next: commentStorage(t, p).Config.Handler, subject: fmt.Sprintf("oidc-%x:login-1", issuer[:16]),
 		marker: "initial-" + testAccount, refuse: true, tip: strings.Repeat("1", 40), registered: map[any]map[string]any{},
+		versions: map[string]any{},
 	}
 	srv := httptest.NewTLSServer(storage)
 	defer srv.Close()
@@ -381,13 +407,38 @@ func TestServeRegistrationForms(t *testing.T) {
 	storage.wantSends("unchanged")
 	wantVersion(id, recorded)
 
-	storage.change(func() { storage.tip = moved })
+	// A merge is reserved after storage registers the version and before the forge
+	// publishes it. The page keeps the key, which finishes the registration after a
+	// cancellation.
+	setState := func(state string) {
+		if _, err := db.ExecContext(t.Context(), `UPDATE margit_collaboration.pull_requests SET state = $1 WHERE id = $2`, state, id); err != nil {
+			t.Errorf("set the state %s: %v", state, err)
+		}
+	}
+	storage.change(func() {
+		storage.tip = moved
+		storage.committed = func() { setState("merging") }
+	})
+	for _, name := range []string{"merge during the refresh", "merge still pending"} {
+		status, _, body := sendForm(t, base, pull+"/versions", session, form)
+		again := formIn(body, pull+"/versions")
+		if status != http.StatusConflict || !strings.Contains(body, "Merge pending") || again.Get("idempotency_key") != form.Get("idempotency_key") {
+			t.Fatalf("%s: status %d, want 409, the reason and the same key:\n%s", name, status, body)
+		}
+		form = again
+	}
+	storage.wantSends("pending merge", "version")
+	storage.wantLookups("pending merge", 0)
+	wantVersion(id, recorded)
+
+	setState("open")
 	for range 2 {
 		if location := accepted(pull+"/versions", form); location != pull {
 			t.Errorf("refresh: Location %q, want %q", location, pull)
 		}
 	}
-	storage.wantSends("refresh", "version")
+	storage.wantSends("canceled merge")
+	storage.wantLookups("canceled merge", 1)
 	wantVersion(id, moved)
 
 	log := stop()

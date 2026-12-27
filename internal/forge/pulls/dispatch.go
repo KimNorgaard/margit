@@ -92,13 +92,21 @@ func (d Dispatcher) Open(ctx context.Context, db *sql.DB, r OpenRequest) (PullRe
 }
 
 // Refresh is Open for StartRefreshRegistration and PublishRefresh. It also
-// returns ErrSuperseded, after which no retry can succeed. If a close or another
-// refresh came first, it sends nothing, and only looks up an earlier send. If one
-// commits during a request to storage that fails or finds nothing, Refresh returns
-// ErrSuperseded in place of ErrUnpublished or ErrOtherLogin. The attempt then stays
-// pending with its unresolved sends, because storage can have the registration.
-// Without d.Credential, a close or another refresh also gives ErrSuperseded and
-// leaves the attempt pending.
+// returns ErrSuperseded, after which no retry can succeed. If a close, a merge or
+// another refresh came first, it sends nothing, and only looks up an earlier send.
+// If one commits during a request to storage that fails or finds nothing, Refresh
+// returns ErrSuperseded in place of ErrUnpublished or ErrOtherLogin. The attempt
+// then stays pending with its unresolved sends, because storage can have the
+// registration.
+// Without d.Credential, a close, a merge or another refresh also gives
+// ErrSuperseded and leaves the attempt pending.
+//
+// If a pending merge of the pull request stops the send or the publication, Refresh
+// returns ErrMerging and leaves the attempt pending, and a retry continues it if the
+// merge is canceled. A merge that is reserved during a send doesn't change what a
+// failure of that send means, so the error is then ErrUnpublished or ErrNotPending
+// as above. Without d.Credential a pending merge gives ErrUnpublished, as for every
+// attempt that can still be published.
 func (d Dispatcher) Refresh(ctx context.Context, db *sql.DB, r RefreshRequest) (PullRequest, error) {
 	if err := checkKey(r.IdempotencyKey); err != nil {
 		return PullRequest{}, err
@@ -159,14 +167,14 @@ func (k keyUse) outcome(ctx context.Context, db *sql.DB, expectedVersionID strin
 }
 
 // selectOutcome reads the state and the pull request in one statement, because a
-// publication changes both. A closed pull request never opens again and a replaced
-// version never becomes current again, so a pending refresh that finds either can
-// never be published.
+// publication changes both. A closed or merged pull request never opens again and a
+// replaced version never becomes current again, so a pending refresh that finds any
+// of them can never be published. A merging pull request can open again.
 const selectOutcome = `
 SELECT r.state, $4::text <> '' AND NOT EXISTS (
 	SELECT FROM margit_collaboration.pull_requests p
 	WHERE p.repository_id = r.repository_id AND p.id = r.pull_request_id
-		AND p.current_version_id = $4::text AND p.state = 'open')
+		AND p.current_version_id = $4::text AND p.state IN ('open', 'merging'))
 FROM margit_collaboration.idempotency_keys k
 JOIN margit_collaboration.pull_request_registrations r
 	ON r.repository_id = k.repository_id AND r.pull_request_id = k.registration_pull_request_id

@@ -71,8 +71,10 @@ type ClosePost struct {
 
 // PostClose is the API's route to close a pull request, for the web UI. It
 // differs from it as PostComment does from its route, and its errors follow the
-// same rules. Status 409 means that p closed nothing. After any other error
-// but one from Confirm, the pull request may be closed.
+// same rules. Status 409 means that p closed nothing. It wraps ErrMerging if a merge
+// of the pull request is pending, and sending p again with the same key can succeed
+// if the merge is canceled. After any other error but one from Confirm, the pull
+// request may be closed.
 func PostClose(ctx context.Context, db *sql.DB, storage *client.Client, p ClosePost) error {
 	c := call{client: storage, org: p.Org, repo: p.Repo}
 	closer, repositoryID, err := c.sessionWriter(ctx, p.Confirm, p.WriteAccess)
@@ -211,8 +213,11 @@ type RefreshPost struct {
 // PostRefresh is the API's route to refresh a pull request, for the web UI, in the
 // way that PostOpen is the one to open it. It returns ErrUnregistrable also for a
 // pull request that was opened without registration, and ErrUnchanged if a request
-// with a new key would record the commits of the current version again. Status 409
-// without ErrOtherLogin means that p never makes a version current.
+// with a new key would record the commits of the current version again.
+//
+// A refusal wraps ErrMerging if a merge of the pull request is pending. If the merge
+// is canceled, sending p again with the same key can succeed. Status 409 without
+// ErrMerging or ErrOtherLogin means that p never makes a version current.
 func PostRefresh(ctx context.Context, db *sql.DB, storage *client.Client, credential string, p RefreshPost) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()

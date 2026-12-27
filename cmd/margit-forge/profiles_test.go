@@ -147,8 +147,8 @@ func profileStorage(t *testing.T, p *fakeIdP, accounts map[string]string) *httpt
 		case "Bearer " + keyText(1) + " /-/sessions":
 			writeJSON(w, map[string]any{"id": "01J00000000000000000000000", "expires_at": time.Now().Add(8 * time.Hour)})
 		case "Bearer " + keyText(1) + " /-/sessions/token":
-			writeJSON(w, map[string]string{"token": "mgt_session"})
-		case "Bearer mgt_session /-/api/v1/caller":
+			writeJSON(w, map[string]string{"token": registerToken})
+		case "Bearer " + registerToken + " /-/api/v1/caller":
 			p.mu.Lock()
 			sub := fmt.Sprint(p.claims["sub"])
 			p.mu.Unlock()

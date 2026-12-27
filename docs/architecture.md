@@ -1239,7 +1239,7 @@ No code uses them yet.
   The table holds no title or description, because storage doesn't get them.
   The digest in the key covers both, and the request that publishes brings them.
 - `state` of a registration is `pending`, `published`, `superseded` or `refused`.
-  A `superseded` one is in storage, but a close or another refresh came before its publication.
+  A `superseded` one is in storage, but a close, a merge or another refresh came before its publication.
   Only a version with a `published` registration is registered, so every version from before version 11 is unregistered.
 - `unresolved_sends` counts the sends not proven to have registered nothing ([ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome)).
   A check requires 0 for `refused`, so a refusal can't end an attempt while a send is unresolved, and no send can start after it.
@@ -1378,9 +1378,9 @@ To open a pull request, the handler makes these calls to storage with the caller
 - Editing a description makes the same calls as closing.
 - Refreshing a pull request makes the same six calls as opening one, and the same four for a retry.
   The lookup of the key also reads the version that the caller expects to be current, and the comparison is of that version's branches.
-  If the pull request is closed or has another current version by then, the handler answers 409 without a comparison.
+  If the pull request isn't open or has another current version by then, the handler answers 409 without a comparison.
 - Listing the comments of a version makes the first two calls and one database read.
-- Before it answers with a pull request, a comment, a list, a conflict because a pull request is closed or has another current version, or a refusal because its branches can't be compared, the handler calls the repository route again, because the repository can turn private while the database or storage answers.
+- Before it answers with a pull request, a comment, a list, a conflict because a pull request isn't open or has another current version, or a refusal because its branches can't be compared, the handler calls the repository route again, because the repository can turn private while the database or storage answers.
   For a POST that succeeded the record is already committed then, so a refusal withholds only the response, and a retry returns the record once the caller has access again.
 - A diff makes the first two calls and then compares the target and source commits that the version records.
   The answer is refused if its tips or merge base differ from the recorded ones, and it says whether storage truncated it.
@@ -1428,6 +1428,11 @@ Closing has rules of its own:
 
 - One statement closes the pull request, records the closer's account ID and subject, and inserts the key, but only if the pull request is open and its current version is the one the caller named.
   Of two concurrent closes, the second waits for the first and then finds the pull request closed.
+- A close or a refresh of a pull request that is `merging` or `merged` changes nothing, leaves its key free and gets a conflict that names the state.
+  The change of the state to `merging` has to update the same row and require `open` too, so a merge and a close can't both win.
+- A cancelled merge opens the pull request again.
+  If that commits after a close or a refresh was refused and before the transaction reads why, it finds an open pull request at the right version, and still reports the pending merge.
+  It looks the key up once more after that, because the same request can have succeeded on another pod in the meantime, and then returns that result.
 - If the key was used for another request, the transaction rolls back.
 - The digest covers the operation, the pull request ID and the version ID.
 - A retry never changes the recorded closer, even from another login of the account.
@@ -1471,13 +1476,14 @@ With the credential, the routes differ in these ways:
 - With a marker, the handler starts a registration, looks the key up again and hands the request to `Dispatcher`.
 - Every lookup and write that finds an unpublished registration under the key goes to `Dispatcher` too, before any comparison, so no such request opens or refreshes without registration.
 - A handler without the credential also hands such a request to `Dispatcher`, which then only reads the outcome and changes nothing.
-  It answers 409 if the attempt was refused or superseded, and also if it is pending but a close or another refresh came first, because it can then never be published.
+  It answers 409 if the attempt was refused or superseded, and also if it is pending but a close, a merge or another refresh came first, because it can then never be published.
+  While a merge is only pending, the attempt can still be published, so it counts as pending here.
   Any other pending attempt is 503, also for another login of the account.
   One statement reads the state and the pull request, with only the columns that the role of a forge without the credential may read.
 - A first request makes eight calls to storage in place of six, because it also registers the version and then checks write access again.
   It makes nine if another request with the same key has counted a send by then, because it looks the registration up before it sends.
 - An attempt that stays pending is 503, whatever status storage sent, and the log has that status and code.
-  A refresh is 409 instead if a close or another refresh committed before the send or lookup failed.
+  A refresh is 409 instead if a close, a merge or another refresh committed before the send or lookup failed.
   `Dispatcher` reads that after it has recorded what the failure proves, so an unresolved send stays counted and the attempt stays pending.
 - With the credential, a refused attempt is 409, and so is one that only another login can send.
   Every 409 comes after the last check of read access.
@@ -1498,6 +1504,7 @@ With the credential, the routes differ in these ways:
   It checks the comparison that the registration would record, so it makes no other call for it, and looks the key up again before it refuses.
   The API still adds such a version.
 - A refusal with status 409 also wraps `ErrNotPending` if the form needs a new key, and `ErrOtherLogin` if the first login can still finish with the same key.
+  For a refresh it wraps `ErrMerging` while a merge is pending, because the same key can succeed if the merge is cancelled.
 - A retry can come from any session of the recorded login, because the registration doesn't name the session.
 - Their work has a deadline of 90 seconds, like a request of the API.
   The transaction that subtracts a send that registered nothing has a separate deadline, 10 seconds from its own start, and runs even if the first deadline has passed or the caller has gone.
@@ -1510,7 +1517,7 @@ Registering keeps these rules ([ADR 0102](adr/0102-registration-manifest-cap.md#
   The digest is that of the same request without registration.
   A retry returns the recorded IDs, commits and marker, even if a branch has moved or the request came from another login of the account.
 - For a refresh, the refs come from the version the caller named, which has to be the current one of an open pull request.
-  That check holds no lock, because a pending refresh blocks neither a close nor another refresh, so publication has to check again.
+  That check holds no lock, because a pending refresh blocks neither a close, a merge nor another refresh, so publication has to check again.
 - Opening or refreshing without registration under a key whose registration isn't published fails, changes nothing and returns none of its IDs.
   Under a key that already has a result, no registration starts.
 - The code counts a send in a transaction of its own that commits before the send, and only while the registration is pending.
@@ -1532,9 +1539,12 @@ Registering keeps these rules ([ADR 0102](adr/0102-registration-manifest-cap.md#
   Otherwise it first asks storage for the registration by its exact IDs, outside any transaction.
 - If the lookup finds the registration or fails, it subtracts its own send, which it never made.
   If the pod dies before that, the send stays counted, and a refusal can't end the attempt.
-- For a refresh whose pull request is closed or has another current version, the statement counts nothing, and the request is a conflict.
+- For a refresh whose pull request is closed, merged or has another current version, the statement counts nothing, and the request is a conflict.
   If an earlier send is unresolved, `Dispatcher` still looks it up, and the state becomes `superseded` only if storage has the registration.
   Otherwise the registration stays pending, and every retry gets the same conflict, also when the lookup fails.
+- While a merge of the pull request is pending, the statement counts nothing either, and the request is a conflict without a request to storage.
+  The registration stays pending with its unresolved sends, and a retry goes on from there if the merge is cancelled.
+  A merge that is reserved after the count changes nothing in the table below, and only stops the publication.
 - It checks the pull request and the state again after a lookup that found nothing, also for a login that can't send.
   That login is told to leave the attempt to the recorded one only if the attempt can still be published.
   No check locks the pull request, so a close can still commit right before the send, and publication then finds it.
@@ -1571,7 +1581,8 @@ One transaction publishes a registration, once storage has answered with it ([AD
 - The pull request and the version take `created_at` from the registration, because their IDs are from its start too.
   A publication that was delayed therefore doesn't contradict the order of the list, which is by ID.
 - For a refresh, the statement that changes the current version requires an open pull request at the expected version.
-  If a close or another refresh committed first, the transaction only sets the state to `superseded`, and every retry gets the same conflict.
+  If a close, a merge or another refresh committed first, the transaction only sets the state to `superseded`, and every retry gets the same conflict.
+  While a merge is pending, the transaction rolls back and the registration stays pending, because the pull request opens again if the merge is cancelled.
 - It locks the registration, then the pull request, and neither locks nor changes the key.
   Refreshing without registration, closing and editing a description never lock a registration, so they can't deadlock with it.
 - A retry returns the published version as open, with the description that is stored now.
@@ -1832,20 +1843,22 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   It also has a retry handle, whose checksum binds it to the account, the repository, the action, the version and, for a reply, the parent.
   All of this is checked before the forge looks up the idempotency key.
 - A page after a failed form has an empty form with the same handle, and nothing else from the request.
-  It has no form after a conflict, because the handle can't succeed anymore, and never one for a description, because an empty one would erase the text.
+  It has no form after a conflict that is final, because the handle can't succeed anymore, and never one for a description, because an empty one would erase the text.
   After a reply, the form asks for the parent's ID again.
   The page names the version from the handle and the API path that lists its comments, because the parent leaves the pull request page after a refresh.
   A page for a request from another site has no form.
 - The list of pull requests has a [form to open one](spec/14-forge-api.md#620-the-form-to-open-a-pull-request), and the page of an outdated open one has a [form to refresh it](spec/14-forge-api.md#621-the-refresh-form), if `Auth.OpenPull` and `Auth.RefreshPull` are set.
   `margit-forge` sets them only with both `-browser-pull-requests` and `-forge-credential-file`, and otherwise neither the forms nor their routes exist.
   They never fall back to a pull request without registration.
-  `margit-forge` also translates the four refusals that the pages have to explain into errors of the web UI, because the two packages don't import each other.
+  `margit-forge` also translates the refusals that the pages have to explain into errors of the web UI, because the two packages don't import each other.
 - These two forms have a deadline of 95 seconds in place of a page's 40, because storage can take a minute to register.
   `pulls.PostOpen` limits its own work to 90 seconds within that, which leaves 5 for the session's exchange.
   With 10 seconds to read the request and 10 to record a refusal, a form takes at most about 115 seconds, and the answer still fits the server's write timeout of 2 minutes.
   A form holds one of the 16 page slots all that time, so at most 4 of them run at once and any other gets 503 with its handle.
 - A page after a 409 keeps the handle if another login of the account sent the form first, or if the key of a form to open was used with other values.
   The registration can still be pending then, and a form with a new key could open a second pull request.
+- A page after a 409 for a close or a refresh also keeps the handle while a merge is pending, because the same key can succeed if the merge is cancelled.
+  `internal/forge/pulls` reports this as `ErrMerging`, and `margit-forge` turns it into `webui.ErrMerging`, because the import rules keep the two packages apart.
 - The same flag turns on a page per repository on which a writer lists themselves as a reviewer, renews or withdraws ([ADR 0095](adr/0095-browser-reviewer-assignment.md), [Spec 14](spec/14-forge-api.md#615-the-forms-of-the-listing-page)).
   Its forms call `reviewers.PostListing` and `reviewers.PostWithdrawal` in the same process, which make the checks of the API routes with the session's write access route.
   The form token takes the place of the consent value, because both depend on the CSRF key.

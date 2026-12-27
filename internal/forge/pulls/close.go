@@ -15,9 +15,20 @@ var (
 
 	// ErrStale means the version isn't the current one of the pull request.
 	ErrStale = errors.New("pulls: not the current version")
+
+	// ErrMerging means a merge of the pull request is pending. The pull request
+	// opens again if the merge is canceled, so the same request can succeed later.
+	ErrMerging = errors.New("pulls: a merge of the pull request is pending")
+
+	// ErrMerged means the pull request is merged, which is final.
+	ErrMerged = errors.New("pulls: pull request is merged")
 )
 
-const stateClosed = "closed"
+const (
+	stateClosed  = "closed"
+	stateMerging = "merging"
+	stateMerged  = "merged"
+)
 
 // CloseRequest is the input of Close. The pull request, the version and the key
 // come from the caller's request, and the repository ID and the closer from
@@ -31,7 +42,8 @@ type CloseRequest struct {
 // Close closes an open pull request, records who closed it, and returns it with
 // the version that was current. It moves no ref. It returns ErrNotFound if the
 // pull request or version isn't in the repository, ErrClosed if another request
-// closed the pull request, and ErrStale if it has another current version.
+// closed the pull request, ErrMerging or ErrMerged if it is in that state, and
+// ErrStale if it has another current version.
 //
 // On every request, retries included, the caller authenticates the person and
 // checks write access. The idempotency key belongs to the closer's account and
@@ -59,27 +71,62 @@ func Close(ctx context.Context, db *sql.DB, r CloseRequest) (PullRequest, error)
 
 		// If another request used the key, this is ErrConflict, which rolls the
 		// update back.
-		_, keyErr := k.result(ctx, tx)
-		if keyErr != nil && !errors.Is(keyErr, ErrNotFound) {
-			return keyErr
+		_, err = k.result(ctx, tx)
+		if errors.Is(err, ErrNotFound) {
+			// The key comes last, as in StartRefresh.
+			reason := v.unchanged(ctx, tx)
+			if _, err = k.result(ctx, tx); errors.Is(err, ErrNotFound) {
+				return reason
+			}
+		}
+		if err != nil {
+			return err
 		}
 		pr, err = scan(tx.QueryRowContext(ctx, selectVersion, v.RepositoryID, v.PullRequestID, v.VersionID))
-		switch {
-		case err != nil:
-			return err
-		case keyErr == nil:
-			pr.State = stateClosed
-			return nil
-		case pr.State == stateClosed:
-			return ErrClosed
-		default:
-			return ErrStale
-		}
+		pr.State = stateClosed
+		return err
 	})
 	if err != nil {
 		return PullRequest{}, err
 	}
 	return pr, nil
+}
+
+// open returns the pull request with the version v, if it is open at that
+// version, and otherwise ErrNotFound, ErrClosed, ErrMerging, ErrMerged or
+// ErrStale.
+func (v VersionRef) open(ctx context.Context, tx *sql.Tx) (PullRequest, error) {
+	// This read only tells an unknown version from one that isn't current. Another
+	// request can commit before the next read, so the result comes from that one.
+	if _, err := scan(tx.QueryRowContext(ctx, selectVersion, v.RepositoryID, v.PullRequestID, v.VersionID)); err != nil {
+		return PullRequest{}, err
+	}
+
+	current, err := scan(tx.QueryRowContext(ctx, selectCurrent, v.RepositoryID, v.PullRequestID))
+	if err != nil {
+		return PullRequest{}, err
+	}
+	switch {
+	case current.State == stateClosed:
+		return PullRequest{}, ErrClosed
+	case current.State == stateMerged:
+		return PullRequest{}, ErrMerged
+	case current.Version.ID != v.VersionID:
+		return PullRequest{}, ErrStale
+	case current.State == stateMerging:
+		return PullRequest{}, ErrMerging
+	}
+	return current, nil
+}
+
+// unchanged returns why a statement that requires the pull request to be open at
+// v changed nothing. Only a merging pull request can open again, so if it is open
+// by now, a merge was pending when the statement ran.
+func (v VersionRef) unchanged(ctx context.Context, tx *sql.Tx) error {
+	if _, err := v.open(ctx, tx); err != nil {
+		return err
+	}
+	return ErrMerging
 }
 
 func (r CloseRequest) digest() []byte {

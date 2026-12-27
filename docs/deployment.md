@@ -2490,10 +2490,13 @@ The forge commits the pending registration together with the idempotency key bef
   A retry gets the recorded result.
 
 The 503 doesn't say which of these happened, so keep the flag on until a retry is 201 or 409.
-Two 409s don't count, because the registration can still be pending after them:
+Three 409s don't count, because the registration can still be pending after them:
 
 - `another login of this account started the request, and only that login can finish it`.
   Retry with the login that sent the first request.
+- `a merge of the pull request is pending`, for a refresh.
+  Retry after the merge has ended.
+  Nothing starts a merge yet.
 - `intent value is stale`, which refuses only that send.
   [Spec 14](spec/14-forge-api.md#51-the-intent-value) says how to go on.
 
@@ -2508,18 +2511,18 @@ Two 409s don't count, because the registration can still be pending after them:
 
 Correct the cause, and send the same request with the same key again.
 If a branch has moved before storage registered the version, the request can stay 503, because storage refuses the recorded commits and the forge can't rule out that an earlier attempt registers them.
-Keep the same key for as long as the answer is 503, lost or one of the two 409s above, however long that takes.
+Keep the same key for as long as the answer is 503, lost or one of the three 409s above, however long that takes.
 A new key starts an independent request and leaves the first one unresolved.
 When opening, an overlapping request or a later retry with the first key can then still register and publish, which makes a second pull request for the same branches.
 The first request can no longer publish anything once a retry with its key is 409 with one of these messages:
 
 - `storage refused to register the version, so a new request needs a new Idempotency-Key`
-- `the pull request was closed or refreshed before the new version was published`, for a refresh
+- `the pull request was closed, merged or refreshed before the new version was published`, for a refresh
 
 To turn registration off, remove the flag from every forge pod.
 Registered versions stay eligible, and new ones aren't.
 A request whose registration is still pending is 503 until a pod has the flag again.
-The exception is a pending refresh when a close or another refresh has committed first, which is 409 with or without the flag.
+The exception is a pending refresh when a close, a merge or another refresh has committed first, which is 409 with or without the flag.
 Then take the grants back:
 
 ```sql
@@ -2750,7 +2753,9 @@ If the user enters the ID of another comment, the retry is refused and the form 
 
 After the same answers to a close, the pull request may be closed, and the page has a button that sends the same close again.
 A 409 means that this form closed nothing.
-Either the pull request was closed by another request or refreshed after the page was loaded, or the form's key was already used for another request, such as one through the API.
+If the page says that a merge is pending, it keeps the button, which works if the merge is cancelled.
+Nothing starts a merge yet.
+Otherwise the pull request was closed by another request, merged or refreshed after the page was loaded, or the form's key was already used for another request, such as one through the API.
 
 After the same answers to an edit of the description, the text may be stored, and the page links to the pull request, which shows it.
 It has no form, because an empty one would erase the text.

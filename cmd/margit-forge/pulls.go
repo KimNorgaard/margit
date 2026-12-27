@@ -177,7 +177,7 @@ func allowForms(auth *webui.Auth, db *sql.DB, reviewerSecret, forgeCredential st
 		return pulls.PostComment(ctx, db, c, pulls.CommentPost(p))
 	}
 	auth.ClosePull = func(ctx context.Context, c *client.Client, p webui.ClosePost) error {
-		return pulls.PostClose(ctx, db, c, pulls.ClosePost(p))
+		return formError(pulls.PostClose(ctx, db, c, pulls.ClosePost(p)))
 	}
 	auth.EditDescription = func(ctx context.Context, c *client.Client, p webui.DescriptionPost) (bool, error) {
 		return pulls.PostDescription(ctx, db, c, pulls.DescriptionPost(p))
@@ -217,6 +217,7 @@ func formError(err error) error {
 		{pulls.ErrOtherLogin, webui.ErrOtherLogin},
 		{pulls.ErrUnregistrable, webui.ErrUnregistrable},
 		{pulls.ErrUnchanged, webui.ErrUnchanged},
+		{pulls.ErrMerging, webui.ErrMerging},
 	} {
 		if errors.Is(err, e.from) {
 			return fmt.Errorf("%w: %w", e.to, err)

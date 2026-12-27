@@ -30,11 +30,11 @@ type RefreshRequest struct {
 //
 // It returns ErrConflict if the key was used for another request, ErrUnpublished
 // if the same request started a registration that isn't published, and otherwise
-// the ErrNotFound, ErrClosed and ErrStale of Refresh. A retry works after the
-// pull request was closed or refreshed again, or a branch was deleted. The
-// caller has authenticated the author and checked write access for this request.
-// If the schema doesn't match this build, it returns the errors of
-// collabdb.Check.
+// the ErrNotFound, ErrClosed, ErrMerging, ErrMerged and ErrStale of Refresh. A
+// retry works after the pull request was closed, merged or refreshed again, or a
+// branch was deleted. The caller has authenticated the author and checked write
+// access for this request. If the schema doesn't match this build, it returns the
+// errors of collabdb.Check.
 func StartRefresh(ctx context.Context, db *sql.DB, r RefreshRequest) (pr PullRequest, done bool, err error) {
 	if err := checkKey(r.IdempotencyKey); err != nil {
 		return PullRequest{}, false, err
@@ -42,7 +42,7 @@ func StartRefresh(ctx context.Context, db *sql.DB, r RefreshRequest) (pr PullReq
 	err = collabdb.Read(ctx, db, func(tx *sql.Tx) error {
 		// The key comes last. If another attempt with it commits in between, its
 		// result then replaces the ErrStale that the attempt caused.
-		expected, stateErr := r.expected(ctx, tx)
+		expected, stateErr := r.Version.open(ctx, tx)
 		recorded, err := r.recorded(ctx, tx)
 		if errors.Is(err, ErrNotFound) {
 			pr = expected
@@ -62,7 +62,8 @@ func StartRefresh(ctx context.Context, db *sql.DB, r RefreshRequest) (pr PullReq
 // expected version, and the opener stays. The commits can be the same as before.
 // The new version isn't registered in storage. Refresh returns ErrNotFound if
 // the pull request or version isn't in the repository, ErrClosed if the pull
-// request is closed, and ErrStale if it has another current version.
+// request is closed, ErrMerging or ErrMerged if it is in that state, and ErrStale
+// if it has another current version.
 //
 // On every request, retries included, the caller authenticates the author,
 // checks write access and calls StartRefresh first. The idempotency key belongs
@@ -93,45 +94,17 @@ func Refresh(ctx context.Context, db *sql.DB, r RefreshRequest) (PullRequest, er
 		// If another request used the key, this is ErrConflict, which rolls the
 		// new version back.
 		pr, err = r.recorded(ctx, tx)
-		if !errors.Is(err, ErrNotFound) {
-			return err
+		if errors.Is(err, ErrNotFound) {
+			// The key comes last, as in StartRefresh.
+			reason := v.unchanged(ctx, tx)
+			if pr, err = r.recorded(ctx, tx); errors.Is(err, ErrNotFound) {
+				return reason
+			}
 		}
-		pr, err = scan(tx.QueryRowContext(ctx, selectVersion, v.RepositoryID, v.PullRequestID, v.VersionID))
-		switch {
-		case err != nil:
-			return err
-		case pr.State == stateClosed:
-			return ErrClosed
-		default:
-			return ErrStale
-		}
+		return err
 	})
 	if err != nil {
 		return PullRequest{}, err
-	}
-	return pr, nil
-}
-
-// expected returns the pull request with the expected version, if it is open at
-// that version.
-func (r RefreshRequest) expected(ctx context.Context, tx *sql.Tx) (PullRequest, error) {
-	v := r.Version
-	pr, err := scan(tx.QueryRowContext(ctx, selectVersion, v.RepositoryID, v.PullRequestID, v.VersionID))
-	if err != nil {
-		return PullRequest{}, err
-	}
-
-	// A close can commit between the two reads, so the state comes from the
-	// second one.
-	current, err := scan(tx.QueryRowContext(ctx, selectCurrent, v.RepositoryID, v.PullRequestID))
-	if err != nil {
-		return PullRequest{}, err
-	}
-	if current.State == stateClosed {
-		return PullRequest{}, ErrClosed
-	}
-	if current.Version.ID != v.VersionID {
-		return PullRequest{}, ErrStale
 	}
 	return pr, nil
 }

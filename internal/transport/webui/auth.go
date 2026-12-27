@@ -150,8 +150,9 @@ type Auth struct {
 
 	// ClosePull closes a pull request, and is set or nil together with AddComment.
 	// The rules are the same, except that status 409 means that the form closed
-	// nothing, because the pull request is closed already or has another current
-	// version, or because the key was used for another request.
+	// nothing. The refusal wraps ErrMerging if a merge is pending, and the same form
+	// can then succeed later. Otherwise the pull request is closed or merged already
+	// or has another current version, or the key was used for another request.
 	ClosePull func(ctx context.Context, c *client.Client, p ClosePost) error
 
 	// EditDescription replaces the description of a pull request, and is set or nil
@@ -169,7 +170,7 @@ type Auth struct {
 	//
 	// The rules are those of AddComment, except that a refusal can wrap
 	// ErrNotPending, ErrOtherLogin or ErrUnregistrable, and one of RefreshPull also
-	// ErrUnchanged. Any other status 409 means that the form to refresh can never
+	// ErrUnchanged or ErrMerging. Any other status 409 means that the form to refresh can never
 	// succeed, or that the key of the form to open was used with other values, which
 	// can still open a pull request. They get 95 seconds less the time of the session
 	// exchange, and can take 10 seconds more to record a refusal.
