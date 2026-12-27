@@ -1,6 +1,6 @@
 # 0020. Authentication, authorization and admission seams
 
-- Status: accepted, the scope syntax and the order of authorization and name lookup superseded by [0021](0021-visibility-and-builtin-authorizer.md), the return values of `authn.Authenticator.Authenticate` superseded by [0088](0088-checked-account.md)
+- Status: accepted, the scope syntax and the order of authorization and name lookup superseded by [0021](0021-visibility-and-builtin-authorizer.md), the return values of `authn.Authenticator.Authenticate` superseded by [0088](0088-checked-account.md), the challenge in a 401 in "Smart HTTP", only where the wrapper of [0033](0033-storage-api-foundation.md#routes-and-authorization) uses it for the two routes for automatic versions, superseded by [0112](0112-automatic-pull-request-versions.md)
 - Date: 2026-12-12
 - Feature: Admission and read-authz interfaces (phase 1), [#18](https://github.com/KimNorgaard/margit/issues/18)
 

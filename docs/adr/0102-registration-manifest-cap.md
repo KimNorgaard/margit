@@ -1,6 +1,6 @@
 # 0102. Manifest size cap for registrations
 
-- Status: accepted
+- Status: accepted, the size check after the entry upload in "Check", and the record of sends, the lookup by exact IDs and the end of the attempt after a refusal as too large in "Refusal and unknown outcome", only for automatic versions, superseded by [0112](0112-automatic-pull-request-versions.md)
 - Date: 2026-12-26
 - Feature: [Approval attestations #39](https://github.com/KimNorgaard/margit/issues/39) and [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51)
 

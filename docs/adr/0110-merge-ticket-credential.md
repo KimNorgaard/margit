@@ -1,6 +1,6 @@
 # 0110. Credential and errors of the merge ticket route
 
-- Status: accepted
+- Status: accepted, the sentence in "What an answer means" that every other route keeps its credentials and challenges, only for the two routes for automatic versions, superseded by [0112](0112-automatic-pull-request-versions.md)
 - Date: 2026-12-27
 - Feature: [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51) and [Web UI #53](https://github.com/KimNorgaard/margit/issues/53)
 - Supersedes, only for the route that issues merge tickets:

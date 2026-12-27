@@ -1,6 +1,6 @@
 # 0107. Manifest size cap for merges and cancellations
 
-- Status: accepted
+- Status: accepted, the sentence in "Check" that registrations keep their order, only for automatic versions, superseded by [0112](0112-automatic-pull-request-versions.md)
 - Date: 2026-12-27
 - Feature: [Approval attestations #39](https://github.com/KimNorgaard/margit/issues/39) and [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51)
 
