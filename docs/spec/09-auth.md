@@ -1713,8 +1713,8 @@ That covers a rollback to an earlier public state, a losing writer's entry whose
 Operators MUST limit bucket write permissions to margit pods and authorized administrative hosts.
 
 Read access to any file in the token-key directory lets an attacker forge valid `AccessToken`, `BrowserSession` and `LoginState` payloads for any subject and any scope.
-It also lets an attacker forge `ReviewObservation` payloads ([Spec 4, Data formats](04-formats.md), section 3.5.7) and `ReviewConfirmation` payloads (Appendix A).
-Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.BrowserSession"`, `"margit.v1.LoginState"`, `"margit.v1.ReviewConfirmation"`, `"margit.v1.ReviewObservation"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
+It also lets an attacker forge `ReviewObservation` payloads ([Spec 4, Data formats](04-formats.md), section 3.5.7), `ReviewConfirmation` payloads (Appendix A) and `MergeTicket` payloads (Appendix B).
+Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.BrowserSession"`, `"margit.v1.LoginState"`, `"margit.v1.MergeTicket"`, `"margit.v1.ReviewConfirmation"`, `"margit.v1.ReviewObservation"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
 
 Clock skew affects both token acceptance and revocation cutoffs.
 Access token verification permits up to 1 minute of forward skew on the ULID issue time, and OIDC ID token verification accepts `iat` between 10 minutes in the past and 1 minute in the future while enforcing `exp` and `nbf` strictly with no leeway.
@@ -1825,6 +1825,83 @@ If the issuing pod's clock runs 1 minute ahead of the verifying pod's, the value
 It doesn't show that the person still has access, that their account is active, that the subject isn't revoked or that the version can still be approved.
 It doesn't show either that the form carried the right `form_token`, which the route must compare.
 
+## Appendix B. MergeTicket
+
+A `MergeTicket` shows that a forge client asked storage for one merge in the browser ([ADR 0092](../adr/0092-browser-merge.md#ticket)).
+The forge has reserved the merge in its own database, which storage can't read, so storage needs a statement of its own that the forge asked.
+A ticket merges nothing.
+A person has to sign in to storage and confirm the merge there.
+
+No route issues or accepts a ticket yet.
+
+### B.1. Message
+
+```protobuf
+message MergeTicket {
+  uint32 schema_version = 1;
+  string org = 2;
+  string repo = 3;
+  string repo_id = 4;
+  string pull_request_id = 5;
+  string version_id = 6;
+  string operation_id = 7;
+  string forge_client_id = 8;
+  google.protobuf.Timestamp deadline = 9;
+  bytes request_digest = 10;
+}
+```
+
+| Field | Content |
+| --- | --- |
+| `schema_version` | `1` |
+| `org`, `repo`, `repo_id` | The repository |
+| `pull_request_id`, `version_id` | The version to merge |
+| `operation_id` | The operation that the forge reserved |
+| `forge_client_id` | The client whose credential asked for the ticket |
+| `deadline` | When the merge can no longer be confirmed |
+| `request_digest` | The request digest of the merge ([Spec 13, Storage API](13-storage-api.md), section 17) |
+
+The digest covers the values of the merge binding that the ticket leaves out, such as the refs, the tips and the person.
+Storage can therefore compare them later without a longer ticket.
+
+These rules apply to the fields.
+
+- `org` and `repo` follow the name rules of [Spec 6, Names and repository creation](06-names.md).
+- Every ID except `forge_client_id` is a ULID of 26 uppercase characters.
+- `forge_client_id` is 1 to 64 bytes of `a-z`, `0-9` and `-`.
+- `request_digest` is 48 bytes.
+- `deadline` is a valid `Timestamp`.
+- No message in the ticket has an unknown field.
+
+The forge sets the deadline 15 minutes ahead, and a new ticket for the same operation keeps it.
+Storage allows one minute more for the forge's clock.
+
+- A pod MUST NOT seal a ticket that breaks these rules, or whose deadline isn't after the current time or is more than 16 minutes after it.
+  A later deadline would let an abandoned merge be confirmed long after the forge asked for it.
+
+### B.2. Encoding
+
+The ticket is encoded as the value of the login cookie is (Section 7.4), the unpadded base64url encoding of a `SignedToken` whose `token` is the serialized `MergeTicket`.
+`mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.MergeTicket" || 0x00 || SignedToken.token`.
+The prefix is its own, so a ticket never verifies as an access token, a login cookie or an approval confirmation, and none of them verifies as a ticket.
+
+A pod checks a ticket in this order.
+
+1. It is at most 1024 bytes and contains no CR or LF.
+1. It decodes as strict unpadded base64url, and the result as a `SignedToken` without unknown fields.
+1. `mac.algorithm` is `"HMAC-SHA-384"`, and `mac.key_id` names a key in the token-key directory.
+1. The MAC matches, compared in constant time.
+1. `SignedToken.token` decodes as a `MergeTicket` that follows the rules of Appendix B.1.
+1. The current time is before `deadline`.
+1. `deadline` is at most 17 minutes after the current time.
+   That is the limit for sealing and 1 minute for the clock of the issuing pod, as for access tokens.
+
+- A pod MUST refuse a ticket that fails any of these checks.
+  Nothing in the message can be trusted before the MAC has matched.
+
+A valid ticket doesn't show that the pull request is open, current or reserved, because storage takes the forge's word for that.
+It doesn't show either that the version is registered, that the digest matches the registration, or that the client may still use the repository.
+
 ## References
 
 This document relies on the specifications and companion documents below.
@@ -1854,6 +1931,7 @@ This document relies on the specifications and companion documents below.
 - [ADR 0075](../adr/0075-browser-sessions.md).
 - [ADR 0080](../adr/0080-account-provisioning.md).
 - [ADR 0091](../adr/0091-browser-approval.md).
+- [ADR 0092](../adr/0092-browser-merge.md).
 - [ADR 0093](../adr/0093-ref-policy.md).
 - [ADR 0101](../adr/0101-forge-cancellation-actor.md).
 - [ADR 0108](../adr/0108-merge-receipt-credentials.md).
