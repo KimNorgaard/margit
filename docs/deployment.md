@@ -2217,7 +2217,7 @@ The API needs all of these:
   Closing needs `UPDATE` on those three columns and sets them together.
   Refreshing needs it on `current_version_id`, and editing a description on the three description columns.
   The grant can't limit it to open pull requests, so whoever has the role's credentials can replace the recorded closer of a closed one with another account and subject, or open it again.
-  They can also set the states `merging` and `merged`, which margit doesn't use yet and which stop closing and refreshing.
+  They can also set the states `merging` and `merged`, which margit doesn't use yet and which stop closing, refreshing and changing the reviewers.
   They can also make another version of the same pull request the current one, and replace anyone's description.
   The role can't read the closer columns, and the API never returns them.
   The four columns of `pull_request_registrations` tell whether a version is registered, and every route that returns a pull request reads them.
@@ -3056,6 +3056,8 @@ The page of the pull request links to it for writers.
 - After a 401, 403, 404, 429, 503 or a lost reply, the change may have been made.
   The page asks for the reviewer's handle again, and sending the same one makes the change at most once, unless a restored database lacks the record of the first attempt.
   Another handle is refused and the form is gone, so the user starts again from the reviewers page.
+- While a merge is pending, both are a 409 that changes nothing, and the page keeps the form, which works if the merge is cancelled.
+  Nothing starts a merge yet.
 - After a new sign-in or a new CSRF key, a form from before is 403 and changes nothing.
   Its page asks for the handle again, and sending it is a new decision.
   After a restore it can repeat a change that was undone, so the page tells the user to look at who is assigned first.

@@ -222,10 +222,10 @@ func allowForms(auth *webui.Auth, db *sql.DB, reviewerSecret, forgeCredential st
 		return reviewers.ReadSessionPage(ctx, db, c, reviewerSecret, reviewers.PageRequest(q))
 	}
 	auth.AssignReviewer = func(ctx context.Context, c *client.Client, p webui.AssignmentPost) error {
-		return reviewers.PostAssignment(ctx, db, c, reviewerSecret, reviewers.AssignmentPost(p))
+		return formError(reviewers.PostAssignment(ctx, db, c, reviewerSecret, reviewers.AssignmentPost(p)))
 	}
 	auth.RemoveReviewer = func(ctx context.Context, c *client.Client, p webui.AssignmentPost) error {
-		return reviewers.PostRemoval(ctx, db, c, reviewers.AssignmentPost(p))
+		return formError(reviewers.PostRemoval(ctx, db, c, reviewers.AssignmentPost(p)))
 	}
 	if forgeCredential == "" {
 		return
@@ -248,6 +248,7 @@ func formError(err error) error {
 		{pulls.ErrUnregistrable, webui.ErrUnregistrable},
 		{pulls.ErrUnchanged, webui.ErrUnchanged},
 		{pulls.ErrMerging, webui.ErrMerging},
+		{pulls.ErrMerged, webui.ErrMerged},
 	} {
 		if errors.Is(err, e.from) {
 			return fmt.Errorf("%w: %w", e.to, err)

@@ -323,8 +323,9 @@ Two reads can both say `merging` for different merges, and `merged` can come fro
 The outcome of one merge is in the result that the forge records for that operation.
 How a client reads that result is not specified yet.
 
-A close, a refresh and a change of the reviewers need the state `open`, and only an open pull request can have the approval link (section 6.22).
-The refusal of a change of the reviewers (sections 6.14 and 6.17) doesn't tell the other states apart yet, and can call a pull request with a pending or finished merge closed.
+A close, a refresh and a change of the reviewers need the state `open`.
+In the API, the refusal of each says whether the pull request is closed or merged or has a pending merge.
+Only an open pull request can have the approval link (section 6.22).
 Comments and edits of the description work in every state.
 A merge moves the target branch, so a merged pull request is normally `outdated` (section 6.2), and that says nothing about whether the merge worked.
 No route starts a merge yet (section 9), so today every pull request is `open` or `closed`.
@@ -770,25 +771,32 @@ The DELETE needs an `Idempotency-Key` like a POST, and the rules of section 5 ap
 
 The body of the POST has one required field, `handle`, the whole handle of one person.
 A prefix selects nobody, even if only one handle starts with it.
-A value that isn't a JSON string, `null` included, is 400, and a missing field gets the same 422 as a handle that nobody has.
+A value that isn't a JSON string, `null` included, is 400, and a missing field gets the 422 of a malformed handle.
 The DELETE needs no body, and one that is sent follows the rules of section 3 for a POST and has no fields.
 
 Any writer can remove any assignment, whoever made it.
-A handle that belongs to nobody who is assigned is 404, whether or not somebody has it.
-A closed pull request keeps its reviewers, so both routes answer 409 for one.
+While the pull request is open, removing a handle that belongs to nobody who is assigned is 404, whether or not somebody has it.
+A pull request that is closed or merged keeps its reviewers, so both routes answer 409 for one.
+They also answer 409 while a merge is pending.
+If the merge is cancelled, the pull request is open again, and the same request with the same key can succeed.
+The 409 has a different `message` for a used key, a closed pull request, a pending merge and a merged pull request.
+The state comes before the person.
+If the pull request isn't open, a well-formed handle gets the 409 even if nobody has it, the person can't be assigned or the person to remove isn't assigned.
+The rules below for people who can't be assigned therefore apply only while it is open.
 A request that is refused before the commit doesn't record its key.
 A 401, 403, 429 or 503 can also come from the last check of write access and the repository ID, after the commit.
 The change and its key then stay in the repository that the request began with, and a retry gets the answer once the caller has access again (section 5).
 If the name led to another repository, the answer is 503, and a retry gets the first answer only when the name leads to the first repository again.
 
 A handle is 1 to 64 characters from `a-z`, `0-9`, `_` and `-`.
-A server answers any other handle like one that nobody has, without looking the key up.
+Any other handle is malformed.
+A server refuses it with 422 for an assignment and 404 for a removal, in every state of the pull request and without looking the key up.
 
 - A server MUST check write access and the repository ID again before it assigns the person, and once more after its last use of the database and before it answers, also with a refusal that says something about the pull request, because only writers may learn who is assigned.
 - A server MUST look the pull request up by the repository ID and the pull request ID together, and answer 404 unless both belong together, because the caller could otherwise change the reviewers of another repository.
   If the key was used for another request, the 409 of section 5 comes first.
 - A server MUST NOT assign a person without a listing in the repository that is unexpired by the database's clock, a person whom the active accounts route ([Spec 13, Storage API](13-storage-api.md), section 4.2) doesn't return, or the person who opened the pull request.
-- A server MUST give the same 422 for each of these people and for a handle that nobody has, because the caller has no right to know who is suspended or whose listing has ended.
+- While the pull request is open, a server MUST give the same 422 for each of these people and for a handle that nobody has, because the caller has no right to know who is suspended or whose listing has ended.
 - A server MUST ask the active accounts route about one account for each of them too, for example the caller's own, and MUST answer as section 7 says if that request fails, because storage can check write access while it can't read account states, and a failure for listed people alone would show who is listed.
 - A server MUST look the key up again before it refuses a person whom the active accounts route doesn't return, because another attempt can have assigned them since the first lookup.
 - A server MUST check that the pull request is open and that the handle still belongs to the listed person in the same atomic step that stores the assignment and its key, because the pull request can be closed or the listing withdrawn while storage answers.
@@ -920,13 +928,16 @@ It links to the reviewers page, except after a request from another site or for 
 | 403 | The request came from another site, or `context` doesn't match | No |
 | 403 | The form token is stale, or the visitor may not write | Yes |
 | 404 | Unknown repository or pull request, or the person to remove isn't assigned | Yes, unless the path is malformed |
-| 409 | The pull request is closed, or the key was used for another request | No |
+| 409 | A merge of the pull request is pending | Yes |
+| 409 | The pull request is closed or merged, or the key was used for another request | No |
 | 413 | The form is too large | No |
 | 422 | The person can't be assigned | Yes |
 | 429, 503 | Storage or the database can't answer, or the forge is busy | Yes |
 
 A form in such a page has an empty field for the handle, because the page can't repeat it.
 Another handle than the first one is a 403 without a form, and so is one that isn't well-formed.
+The page for a pending merge and the one for a merged pull request each say so, and never call the pull request closed.
+The form in the first one works again if the merge is cancelled.
 A 401, 403, 404, 429 or 503 can follow the commit, and the page says that the change may have been made.
 A retry changes nothing if an earlier attempt worked and the database still has its key, even if somebody made the opposite change since.
 A database restored from an older backup can lack that key, and the retry then can make the change again.
@@ -1131,7 +1142,7 @@ Storage makes every decision itself, and can refuse a version that the forge lin
 | 401 | No Bearer token, or storage refused it. The response has `WWW-Authenticate: Bearer realm="margit"` |
 | 403 | Storage denied the caller, or the caller of a POST or of a route in section 5.1, 6.11, 6.12, 6.13 or 6.14 is not a person with an account, or didn't open the pull request whose description to edit |
 | 404 | Unknown path, repository, pull request, version or parent comment, or nobody with the handle to remove is assigned |
-| 409 | The key was used for another request, or the pull request to close or refresh is closed or merged, or has a pending merge or another current version, or the registration of section 5.2 was refused or belongs to another login, or the pull request whose reviewers to change is closed, or the description to edit has another revision, or the intent value or the consent value is stale |
+| 409 | The key was used for another request, or the pull request to close or refresh is closed or merged, or has a pending merge or another current version, or the registration of section 5.2 was refused or belongs to another login, or the pull request whose reviewers to change is closed or merged or has a pending merge, or the description to edit has another revision, or the intent value or the consent value is stale |
 | 413, 415 | The body is too large or has the wrong content type |
 | 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12, 6.13 or 6.18, the person can't be assigned, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
 | 429 | Storage is busy |
@@ -1162,7 +1173,6 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
 - Comments on a line, changing or removing a comment, and naming its author are not specified yet.
 - Merging, and approving through this API, are not specified yet.
-- How the refusal of a change of the reviewers names a pending or finished merge is not specified yet.
 
 ## References
 

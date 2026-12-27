@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/KimNorgaard/margit/internal/forge/collabdb"
+	"github.com/KimNorgaard/margit/internal/forge/pulls"
 )
 
 var (
@@ -60,10 +61,11 @@ type Assignment struct {
 // nothing.
 //
 // It returns ErrConflict if the key was used for another request, and otherwise
-// the ErrNotFound, ErrClosed and ErrNotAssignable of Assign. Like Assign, it
-// refuses a malformed request before it looks up the key. A retry works after the
-// pull request was closed, or the reviewer was suspended or withdrew. If the
-// schema doesn't match this build, it returns the errors of collabdb.Check.
+// the errors of Assign for a pull request that is missing or not open, and
+// ErrNotAssignable. Like Assign, it refuses a malformed request before it looks up
+// the key. A retry works in every state of the pull request, and after the
+// reviewer was suspended or withdrew. If the schema doesn't match this build, it
+// returns the errors of collabdb.Check.
 //
 // On every request, retries included, the caller first authenticates the
 // assigner, checks write access and then checks the intent value of ADR 0099, or
@@ -96,10 +98,10 @@ func StartAssignment(ctx context.Context, db *sql.DB, r AssignRequest) (a Assign
 
 // Assign assigns the person as a reviewer of an open pull request, or keeps the
 // assignment if there is one. It grants no access. It returns ErrNotFound if the
-// pull request isn't in the repository, ErrClosed if it is closed, and
-// ErrNotAssignable if the handle and the account ID don't both belong to one
-// person with an unexpired listing in the repository, or if that account opened
-// the pull request.
+// pull request isn't in the repository, ErrClosed, pulls.ErrMerging or
+// pulls.ErrMerged if it is in that state, and ErrNotAssignable if the handle and
+// the account ID don't both belong to one person with an unexpired listing in the
+// repository, or if that account opened the pull request.
 //
 // On every request, retries included, the caller makes the checks that
 // StartAssignment requires and calls StartAssignment first. The idempotency key
@@ -208,22 +210,36 @@ func (r AssignRequest) digest() []byte {
 // candidate returns the account ID of the person with the handle, if they can be
 // assigned now.
 func (r AssignRequest) candidate(ctx context.Context, tx *sql.Tx) (string, error) {
-	var (
-		open              bool
-		opener, accountID string
-	)
-	err := tx.QueryRowContext(ctx, selectCandidate, r.RepositoryID, r.PullRequestID, r.Handle).Scan(&open, &opener, &accountID)
+	var state, opener, accountID string
+	err := tx.QueryRowContext(ctx, selectCandidate, r.RepositoryID, r.PullRequestID, r.Handle).Scan(&state, &opener, &accountID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return "", ErrNotFound
 	case err != nil:
 		return "", fmt.Errorf("reviewers: look up reviewer: %w", err)
-	case !open:
-		return "", ErrClosed
-	case accountID == "" || accountID == opener:
+	}
+	if err := requireOpen(state); err != nil {
+		return "", err
+	}
+	if accountID == "" || accountID == opener {
 		return "", ErrNotAssignable
 	}
 	return accountID, nil
+}
+
+// requireOpen returns why the reviewers of a pull request in state can't change, or
+// nil if it is open. A pending merge has an error of its own, because the same
+// request can succeed if the merge is canceled.
+func requireOpen(state string) error {
+	switch state {
+	case "open":
+		return nil
+	case "merging":
+		return pulls.ErrMerging
+	case "merged":
+		return pulls.ErrMerged
+	}
+	return ErrClosed
 }
 
 // recorded returns the result of the request that used r's idempotency key, and
@@ -286,7 +302,7 @@ RETURNING assignment_operation`
 // selectCandidate finds the pull request also if nobody listed has the handle.
 // The comment on selectListed explains the clock.
 const selectCandidate = `
-SELECT p.state = 'open', p.opener_account_id, coalesce(l.account_id, '')
+SELECT p.state, p.opener_account_id, coalesce(l.account_id, '')
 FROM margit_collaboration.pull_requests p
 LEFT JOIN margit_collaboration.profiles f ON f.handle = $3
 LEFT JOIN margit_collaboration.reviewer_listings l

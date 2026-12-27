@@ -1754,6 +1754,8 @@ No database transaction is open while storage answers, so `Assign` checks everyt
   That newer listing isn't locked, so it could be withdrawn before the assignment commits.
 - The pull request must be open, and the handle and the account ID must belong to one person with an unexpired listing in the same repository.
   The database's clock decides that after the locks are held.
+- The refusal says whether the pull request is closed or merged or has a pending merge.
+  The reservation of a merge and its end change the locked row, so the state can't change between the refusal and its reason.
 - The opener is refused by account ID, so another login of the same account doesn't help.
 - An unknown handle, a prefix, a missing or expired listing and the opener all get the same error.
   If the opener had an error of their own, a caller could tell a suspended opener's listing from no listing.
@@ -1770,7 +1772,7 @@ An assignment and its key record who made it:
   The same key for another pull request, another handle or another operation is a conflict and changes nothing.
 - A malformed pull request ID or handle is refused before the key is looked up, so it gets the error of an unknown one even if the key was used.
   A handle is malformed if it isn't 1 to 64 characters from `a-z`, `0-9`, `_` and `-`, so `Bob` is malformed.
-- A retry returns the first result and changes nothing, also after a close, a withdrawal, a removal or a changed handle, or through another login of the assigner's account.
+- A retry returns the first result and changes nothing, also after a close, a merge, a withdrawal, a removal or a changed handle, or through another login of the assigner's account.
 
 The code that removes an assignment must do these steps on every request, retries included:
 
@@ -1786,7 +1788,8 @@ Any writer can remove any assignment, whoever made it.
   An assignment can therefore be removed after the reviewer withdrew or was suspended.
 - It locks the pull request like `Assign`.
   One statement then inserts the key and deletes the assignment, or does neither.
-- The pull request must be open, as for an assignment, so a closed one keeps its reviewers.
+- The pull request must be open, as for an assignment, so a closed or merged one keeps its reviewers.
+  The refusals are those of an assignment.
 - If nobody with the handle is assigned, the request is refused with the same error whether or not somebody has the handle.
   It isn't a success that changed nothing, because the key would then record a removal that never happened.
 - A refusal doesn't record the key, and a key that an earlier request used stays used.
@@ -1794,7 +1797,7 @@ Any writer can remove any assignment, whoever made it.
   It is the only record of who removed the assignment.
 - The digest covers the operation, the pull request ID and the handle.
   The rules for conflicts and malformed requests are those of an assignment.
-  A retry succeeds and changes nothing, also after a close or a changed handle, and it leaves an assignment that was made after the removal.
+  A retry succeeds and changes nothing, also after a close, a merge or a changed handle, and it leaves an assignment that was made after the removal.
 
 `Assigned` returns the handles of a pull request's reviewers to a writer, in byte order ([ADR 0095](adr/0095-browser-reviewer-assignment.md#reading-assignments), [Spec 14](spec/14-forge-api.md#613-reading-assigned-reviewers)).
 
@@ -1924,8 +1927,9 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   A form holds one of the 16 page slots all that time, so at most 4 of them run at once and any other gets 503 with its handle.
 - A page after a 409 keeps the handle if another login of the account sent the form first, or if the key of a form to open was used with other values.
   The registration can still be pending then, and a form with a new key could open a second pull request.
-- A page after a 409 for a close or a refresh also keeps the handle while a merge is pending, because the same key can succeed if the merge is cancelled.
+- A page after a 409 for a close, a refresh or a change of the reviewers also keeps the handle while a merge is pending, because the same key can succeed if the merge is cancelled.
   `internal/forge/pulls` reports this as `ErrMerging`, and `margit-forge` turns it into `webui.ErrMerging`, because the import rules keep the two packages apart.
+  `internal/forge/reviewers` reports the same error, and `ErrMerged` for a merged pull request, which `margit-forge` turns into `webui.ErrMerged`.
 - The same flag turns on a page per repository on which a writer lists themselves as a reviewer, renews or withdraws ([ADR 0095](adr/0095-browser-reviewer-assignment.md), [Spec 14](spec/14-forge-api.md#615-the-forms-of-the-listing-page)).
   Its forms call `reviewers.PostListing` and `reviewers.PostWithdrawal` in the same process, which make the checks of the API routes with the session's write access route.
   The form token takes the place of the consent value, because both depend on the CSRF key.

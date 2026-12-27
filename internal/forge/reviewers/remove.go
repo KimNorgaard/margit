@@ -32,8 +32,9 @@ type RemoveRequest struct {
 
 // Remove removes the person's assignment to an open pull request, whoever made
 // it. The person needs no listing and no active account. It returns ErrNotFound
-// if the pull request isn't in the repository, ErrClosed if it is closed, and
-// ErrNotAssigned if nobody with the handle is assigned to it.
+// if the pull request isn't in the repository, ErrClosed, pulls.ErrMerging or
+// pulls.ErrMerged if it is in that state, and ErrNotAssigned if nobody with the
+// handle is assigned to it.
 //
 // On every request, retries included, the caller first authenticates the remover,
 // checks write access and then checks the intent value of ADR 0099, or the form
@@ -97,15 +98,16 @@ func (r RemoveRequest) unchanged(ctx context.Context, tx *sql.Tx) error {
 		return fmt.Errorf("reviewers: look up idempotency key: %w", err)
 	}
 
-	var open bool
-	err = tx.QueryRowContext(ctx, selectOpen, r.RepositoryID, r.PullRequestID).Scan(&open)
+	var state string
+	err = tx.QueryRowContext(ctx, selectState, r.RepositoryID, r.PullRequestID).Scan(&state)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return ErrNotFound
 	case err != nil:
 		return fmt.Errorf("reviewers: look up pull request: %w", err)
-	case !open:
-		return ErrClosed
+	}
+	if err := requireOpen(state); err != nil {
+		return err
 	}
 	return ErrNotAssigned
 }
@@ -149,7 +151,7 @@ DELETE FROM margit_collaboration.reviewer_assignments a
 USING claimed c
 WHERE a.repository_id = c.repository_id AND a.pull_request_id = c.pull_request_id AND a.account_id = c.assignment_account_id`
 
-const selectOpen = `
-SELECT state = 'open'
+const selectState = `
+SELECT state
 FROM margit_collaboration.pull_requests
 WHERE repository_id = $1 AND id = $2`

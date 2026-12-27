@@ -105,6 +105,8 @@ With the same flag on, the page of a pull request links a writer to its reviewer
 - Each person that a search finds has an Assign button, and each assigned reviewer a Remove button.
   Afterwards the visitor returns to the assigned reviewers.
 - If a person can't be assigned, the page says so without the reason.
+- While a merge is pending, neither button changes anything, and the page asks for the handle again for the case that the merge is cancelled.
+  A merged pull request keeps its reviewers, and the page says that it is merged.
 - If the outcome is unknown, the page asks for the reviewer's handle and sends the same request again.
   It never repeats the handle, and with another one the form is refused and lost.
 
