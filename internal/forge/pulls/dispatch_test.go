@@ -1,0 +1,572 @@
+package pulls_test
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json/v2"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/KimNorgaard/margit/internal/forge/pulls"
+	"github.com/KimNorgaard/margit/pkg/client"
+)
+
+const (
+	dispatchToken = "mgt_xQ"
+	reviewPath    = "/-/api/v1/repos/acme/app/review/pull-requests"
+)
+
+var forgeCredential = "forge:" + secret
+
+// registry answers storage's registration routes for one version.
+type registry struct {
+	t   *testing.T
+	reg pulls.Registration
+
+	mu             sync.Mutex
+	registered     bool
+	entries        int // in the WAL
+	lookups, sends int
+
+	// answers has the answer to each send, in order. Later ones commit.
+	answers []http.HandlerFunc
+}
+
+func (s *registry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "Bearer "+dispatchToken || r.Header.Get("Margit-Forge-Client") != forgeCredential {
+		s.t.Errorf("%s %s: wrong credentials", r.Method, r.URL.Path)
+	}
+	path, id := reviewPath, s.reg.Version.ID
+	if r.Method == http.MethodGet {
+		path += "/" + s.reg.PullRequestID + "/versions/" + id
+	} else if s.reg.ExpectedVersionID != "" {
+		path += "/" + s.reg.PullRequestID + "/versions"
+	}
+	if r.URL.Path != path {
+		s.t.Errorf("%s %s, want %s", r.Method, r.URL.Path, path)
+	}
+
+	s.mu.Lock()
+	answer := s.commit
+	if r.Method == http.MethodGet {
+		s.lookups++
+		if !s.registered {
+			answer = refuse(http.StatusNotFound, client.CodeNotRegistered)
+		}
+	} else {
+		var in struct {
+			VersionID string `json:"version_id"`
+		}
+		if err := json.UnmarshalRead(r.Body, &in); err != nil || in.VersionID != id {
+			s.t.Errorf("sent version %q, %v, want %s", in.VersionID, err, id)
+		}
+		if s.sends < len(s.answers) {
+			answer = s.answers[s.sends]
+		}
+		s.sends++
+	}
+	s.mu.Unlock()
+	answer(w, r)
+}
+
+// commit registers the version, unless it is registered, and answers with it.
+func (s *registry) commit(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	if !s.registered {
+		s.registered = true
+		s.entries++
+	}
+	s.mu.Unlock()
+	reply(w, http.StatusOK, answer(s.reg))
+}
+
+// commitLost is commit with an answer that a proxy replaced.
+func (s *registry) commitLost(_ http.ResponseWriter, r *http.Request) {
+	s.commit(httptest.NewRecorder(), r)
+	panic(http.ErrAbortHandler)
+}
+
+// want checks the requests so far and the number of entries.
+func (s *registry) want(name string, lookups, sends, entries int) {
+	s.t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lookups != lookups || s.sends != sends || s.entries != entries {
+		s.t.Errorf("%s: %d lookups, %d sends and %d entries, want %d, %d and %d", name, s.lookups, s.sends, s.entries, lookups, sends, entries)
+	}
+}
+
+// dispatch is one attempt with its storage.
+type dispatch struct {
+	*registry
+	d   pulls.Dispatcher
+	run func(pulls.Dispatcher) (pulls.PullRequest, error)
+}
+
+// eachDispatch is eachAttempt with a pending registration.
+func eachDispatch(t *testing.T, f func(t *testing.T, db *sql.DB, a attempt, x dispatch)) {
+	t.Helper()
+	t.Run("first version", func(t *testing.T) {
+		db, _ := newDatabase(t)
+		r := request()
+		a := opens(t, db, r)
+		f(t, db, a, newDispatch(t, a.mustStart(t), func(d pulls.Dispatcher) (pulls.PullRequest, error) {
+			return d.Open(t.Context(), db, r)
+		}))
+	})
+	t.Run("later version", func(t *testing.T) {
+		db, _ := newDatabase(t)
+		r := refreshing(mustOpenRegistered(t, db))
+		a := refreshes(t, db, r)
+		f(t, db, a, newDispatch(t, a.mustStart(t), func(d pulls.Dispatcher) (pulls.PullRequest, error) {
+			return d.Refresh(t.Context(), db, r)
+		}))
+	})
+}
+
+func newDispatch(t *testing.T, reg pulls.Registration, run func(pulls.Dispatcher) (pulls.PullRequest, error)) dispatch {
+	t.Helper()
+	s := &registry{t: t, reg: reg}
+	srv := httptest.NewTLSServer(s)
+	t.Cleanup(srv.Close)
+	return dispatch{s, pulls.Dispatcher{
+		Storage:    client.New(srv.URL, nil, srv.Client()).WithToken(dispatchToken),
+		Credential: forgeCredential, Org: "acme", Repo: "app",
+		CheckWrite: func(context.Context) error { return nil },
+	}, run}
+}
+
+// must publishes the registration.
+func (x dispatch) must(t *testing.T, db *sql.DB) pulls.PullRequest {
+	t.Helper()
+	pr, err := x.run(x.d)
+	if err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	wantPublished(t, db, pr, x.reg)
+	return pr
+}
+
+// fails checks the error of a dispatch, and that it holds no credential.
+func (x dispatch) fails(t *testing.T, name string, want error) {
+	t.Helper()
+	pr, err := x.run(x.d)
+	if pr != (pulls.PullRequest{}) || !errors.Is(err, want) {
+		t.Fatalf("%s: got %+v, %v, want %v", name, pr, err, want)
+	}
+	for _, s := range []string{dispatchToken, secret, "sentinel"} {
+		if strings.Contains(err.Error(), s) {
+			t.Errorf("%s: %q in the error %v", name, s, err)
+		}
+	}
+}
+
+type result struct {
+	pr  pulls.PullRequest
+	err error
+}
+
+// begin dispatches in the background, and returns once storage has closed
+// arrived.
+func (x dispatch) begin(t *testing.T, arrived <-chan struct{}) <-chan result {
+	t.Helper()
+	done := make(chan result, 1)
+	go func() {
+		pr, err := x.run(x.d)
+		done <- result{pr, err}
+	}()
+	select {
+	case <-arrived:
+	case r := <-done:
+		t.Fatalf("the send never arrived: %v", r.err)
+	}
+	return done
+}
+
+func TestDispatch(t *testing.T) {
+	eachDispatch(t, func(t *testing.T, db *sql.DB, _ attempt, x dispatch) {
+		t.Helper()
+		pr := x.must(t, db)
+		x.want("first try", 0, 1, 1)
+		wantSends(t, db, "published", x.reg, "published 1")
+		if got := x.must(t, db); got != pr {
+			t.Errorf("retry: got %+v, want %+v", got, pr)
+		}
+		x.want("retry", 0, 1, 1)
+	})
+}
+
+// Each case is the answer to the first send, and what a second try then does.
+func TestDispatchOutcomes(t *testing.T) {
+	for name, tt := range map[string]struct {
+		answer  http.HandlerFunc
+		sends   string // the state and the unresolved sends after the answer
+		lookups int    // of the second try
+	}{
+		"refused":          {refuse(http.StatusConflict, client.CodeRegistrationRefused), "refused 0", 0},
+		"too large":        {refuse(http.StatusConflict, client.CodeManifestTooLarge), "refused 0", 0},
+		"conflict":         {refuse(http.StatusConflict, client.CodeRegistrationConflict), "pending 0", 0},
+		"other values":     {refuse(http.StatusConflict, client.CodeRegistrationMismatch), "pending 0", 0},
+		"unknown":          {refuse(http.StatusServiceUnavailable, client.CodeOutcomeUnknown), "pending 1", 1},
+		"409 without code": {refuse(http.StatusConflict, ""), "pending 1", 1},
+		"token refused":    {refuse(http.StatusUnauthorized, ""), "pending 1", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachDispatch(t, func(t *testing.T, db *sql.DB, _ attempt, x dispatch) {
+				t.Helper()
+				x.answers = []http.HandlerFunc{tt.answer}
+				ended := tt.sends == "refused 0"
+				want := pulls.ErrUnpublished
+				if ended {
+					want = pulls.ErrNotPending
+				}
+				x.fails(t, "first try", want)
+				wantSends(t, db, "first try", x.reg, tt.sends)
+				wantHidden(t, db, x.reg)
+				if ended {
+					x.fails(t, "second try", want)
+					x.want("second try", 0, 1, 0)
+					return
+				}
+				x.must(t, db)
+				x.want("second try", tt.lookups, 2, 1)
+			})
+		})
+	}
+}
+
+// A request that the client refuses isn't sent, so it leaves no unresolved send.
+func TestDispatchNotSent(t *testing.T) {
+	eachDispatch(t, func(t *testing.T, db *sql.DB, _ attempt, x dispatch) {
+		t.Helper()
+		bad := x
+		bad.d.Credential = secret
+		bad.fails(t, "malformed credential", pulls.ErrUnpublished)
+		wantSends(t, db, "malformed credential", x.reg, "pending 0")
+		x.must(t, db)
+		x.want("repaired", 0, 1, 1)
+	})
+}
+
+// The retry finds the registration, so it sends nothing, and another login of the
+// account can finish it.
+func TestDispatchLostReply(t *testing.T) {
+	db, _ := newDatabase(t)
+	r := request()
+	run := func(d pulls.Dispatcher) (pulls.PullRequest, error) { return d.Open(t.Context(), db, r) }
+	x := newDispatch(t, opens(t, db, r).mustStart(t), run)
+	x.answers = []http.HandlerFunc{x.commitLost}
+	x.fails(t, "lost reply", pulls.ErrUnpublished)
+	wantSends(t, db, "lost reply", x.reg, "pending 1")
+	wantHidden(t, db, x.reg)
+
+	r.Opener.Subject = issuer + "alice-2"
+	x.must(t, db)
+	x.want("retry", 1, 1, 1)
+}
+
+func TestDispatchOtherLogin(t *testing.T) {
+	db, _ := newDatabase(t)
+	r := request()
+	reg := opens(t, db, r).mustStart(t)
+	r.Opener.Subject = issuer + "alice-2"
+	x := newDispatch(t, reg, func(d pulls.Dispatcher) (pulls.PullRequest, error) { return d.Open(t.Context(), db, r) })
+	x.fails(t, "another login", pulls.ErrOtherLogin)
+	x.want("another login", 0, 0, 0)
+	wantSends(t, db, "another login", reg, "pending 0")
+}
+
+// A lookup that fails says nothing about the registration, so nothing is sent.
+func TestDispatchLookupFails(t *testing.T) {
+	eachDispatch(t, func(t *testing.T, db *sql.DB, a attempt, x dispatch) {
+		t.Helper()
+		mustSend(t, db, a, x.reg)
+		down := x
+		srv := httptest.NewTLSServer(refuse(http.StatusConflict, ""))
+		defer srv.Close()
+		down.d.Storage = client.New(srv.URL, nil, srv.Client()).WithToken(dispatchToken)
+		down.fails(t, "lookup refused", pulls.ErrUnpublished)
+		wantSends(t, db, "lookup refused", x.reg, "pending 1")
+
+		x.must(t, db)
+		x.want("lookup finds nothing", 1, 1, 1)
+	})
+}
+
+// A refusal after an unknown outcome leaves the registration pending, because the
+// first send can still commit.
+func TestDispatchRefusedAfterUnknown(t *testing.T) {
+	eachDispatch(t, func(t *testing.T, db *sql.DB, _ attempt, x dispatch) {
+		t.Helper()
+		x.answers = []http.HandlerFunc{
+			refuse(http.StatusServiceUnavailable, client.CodeOutcomeUnknown),
+			refuse(http.StatusConflict, client.CodeManifestTooLarge),
+		}
+		x.fails(t, "unknown", pulls.ErrUnpublished)
+		x.fails(t, "too large", pulls.ErrUnpublished)
+		wantSends(t, db, "too large", x.reg, "pending 1")
+
+		// The first send lands.
+		x.commit(httptest.NewRecorder(), nil)
+		x.must(t, db)
+		x.want("landed", 2, 2, 1)
+	})
+}
+
+// Two pods send one registration, and storage holds the answer to the first until
+// the second pod is done.
+func TestDispatchOverlap(t *testing.T) {
+	tooLarge := refuse(http.StatusConflict, client.CodeManifestTooLarge)
+	for name, tt := range map[string]struct {
+		held, second          func(*registry) http.HandlerFunc
+		heldErr, secondErr    error
+		entries               int
+		afterSecond, atTheEnd string
+	}{
+		"the held one registers": {
+			held: func(s *registry) http.HandlerFunc { return s.commit }, second: func(*registry) http.HandlerFunc { return tooLarge },
+			secondErr: pulls.ErrUnpublished, entries: 1, afterSecond: "pending 1", atTheEnd: "published 1",
+		},
+		"both are refused": {
+			held: func(*registry) http.HandlerFunc { return tooLarge }, second: func(*registry) http.HandlerFunc { return tooLarge },
+			heldErr: pulls.ErrNotPending, secondErr: pulls.ErrUnpublished, afterSecond: "pending 1", atTheEnd: "refused 0",
+		},
+		"the held one is refused after the publication": {
+			held: func(*registry) http.HandlerFunc { return tooLarge }, second: func(s *registry) http.HandlerFunc { return s.commit },
+			entries: 1, afterSecond: "published 2", atTheEnd: "published 1",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachDispatch(t, func(t *testing.T, db *sql.DB, _ attempt, x dispatch) {
+				t.Helper()
+				arrived, release := make(chan struct{}), make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(release) })
+				defer unblock()
+				x.answers = []http.HandlerFunc{func(w http.ResponseWriter, r *http.Request) {
+					close(arrived)
+					<-release
+					tt.held(x.registry)(w, r)
+				}, tt.second(x.registry)}
+
+				held := x.begin(t, arrived)
+				if tt.secondErr != nil {
+					x.fails(t, "second pod", tt.secondErr)
+				} else {
+					x.must(t, db)
+				}
+				wantSends(t, db, "second pod", x.reg, tt.afterSecond)
+				unblock()
+
+				r := <-held
+				if !errors.Is(r.err, tt.heldErr) || (r.err == nil) != (r.pr.ID == x.reg.PullRequestID) {
+					t.Errorf("held pod: got %+v, %v, want %v", r.pr, r.err, tt.heldErr)
+				}
+				wantSends(t, db, "both pods", x.reg, tt.atTheEnd)
+				x.want("both pods", 1, 2, tt.entries)
+			})
+		})
+	}
+}
+
+// The second pod registers the version, but gets its answer only after the first
+// pod is refused.
+func TestDispatchRefusedBeforeAnswer(t *testing.T) {
+	eachDispatch(t, func(t *testing.T, db *sql.DB, _ attempt, x dispatch) {
+		t.Helper()
+		arrived, refuseFirst := make(chan struct{}), make(chan struct{})
+		committed, answerSecond := make(chan struct{}), make(chan struct{})
+		unblockFirst := sync.OnceFunc(func() { close(refuseFirst) })
+		unblockSecond := sync.OnceFunc(func() { close(answerSecond) })
+		defer unblockFirst()
+		defer unblockSecond()
+		x.answers = []http.HandlerFunc{func(w http.ResponseWriter, r *http.Request) {
+			close(arrived)
+			<-refuseFirst
+			refuse(http.StatusConflict, client.CodeManifestTooLarge)(w, r)
+		}, func(w http.ResponseWriter, r *http.Request) {
+			x.commit(httptest.NewRecorder(), r)
+			close(committed)
+			<-answerSecond
+			x.commit(w, r)
+		}}
+
+		first := x.begin(t, arrived)
+		second := x.begin(t, committed)
+		x.want("registered", 1, 2, 1)
+		wantSends(t, db, "registered", x.reg, "pending 2")
+
+		unblockFirst()
+		if r := <-first; r.pr != (pulls.PullRequest{}) || !errors.Is(r.err, pulls.ErrUnpublished) {
+			t.Errorf("first pod: got %+v, %v, want ErrUnpublished", r.pr, r.err)
+		}
+		wantSends(t, db, "first pod", x.reg, "pending 1")
+		wantHidden(t, db, x.reg)
+
+		unblockSecond()
+		r := <-second
+		if r.err != nil {
+			t.Fatalf("second pod: %v", r.err)
+		}
+		wantPublished(t, db, r.pr, x.reg)
+		if got := x.must(t, db); got != r.pr {
+			t.Errorf("retry: got %+v, want %+v", got, r.pr)
+		}
+		wantSends(t, db, "retry", x.reg, "published 1")
+		x.want("retry", 1, 2, 1)
+	})
+}
+
+// Another send ends the attempt right after this one recorded a conflict. The
+// conflict didn't end it, so it must not come with ErrNotPending.
+func TestDispatchEndedByOther(t *testing.T) {
+	eachDispatch(t, func(t *testing.T, db *sql.DB, a attempt, x dispatch) {
+		t.Helper()
+		mustSend(t, db, a, x.reg)
+		arrived, release := make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		x.answers = []http.HandlerFunc{func(w http.ResponseWriter, r *http.Request) {
+			close(arrived)
+			<-release
+			refuse(http.StatusConflict, client.CodeRegistrationConflict)(w, r)
+		}}
+		done := x.begin(t, arrived)
+
+		// The table lock queues behind the conflict and ahead of any later read, so
+		// the dispatch can't read the registration between the two refusals.
+		// RecordRefusal takes no such lock, so this makes its change directly.
+		conflictErr, endErr := inOrder(t, db, x.reg, func() error {
+			unblock()
+			return (<-done).err
+		}, func() error {
+			tx, err := db.BeginTx(t.Context(), nil)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback() }()
+			if _, err := tx.ExecContext(t.Context(), `LOCK TABLE margit_collaboration.pull_request_registrations IN ACCESS EXCLUSIVE MODE`); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(t.Context(), `
+UPDATE margit_collaboration.pull_request_registrations
+SET unresolved_sends = unresolved_sends - 1, state = 'refused'
+WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3 AND unresolved_sends = 1`,
+				x.reg.RepositoryID, x.reg.PullRequestID, x.reg.Version.ID); err != nil {
+				return err
+			}
+			return tx.Commit()
+		})
+		if endErr != nil {
+			t.Fatalf("end the attempt: %v", endErr)
+		}
+		if !errors.Is(conflictErr, pulls.ErrUnpublished) || errors.Is(conflictErr, pulls.ErrNotPending) {
+			t.Errorf("conflict: got %v, want only ErrUnpublished", conflictErr)
+		}
+		wantSends(t, db, "ended", x.reg, "refused 0")
+
+		// The retry learns that the attempt ended, without an error of storage.
+		_, err := x.run(x.d)
+		if _, ok := errors.AsType[*client.Error](err); ok || !errors.Is(err, pulls.ErrNotPending) {
+			t.Errorf("retry: got %v, want ErrNotPending without an error of the client", err)
+		}
+		x.want("retry", 1, 1, 0)
+	})
+}
+
+// The attempt ends after a pod has read it as pending and before that pod counts
+// its send.
+func TestDispatchEndedBeforeSend(t *testing.T) {
+	eachDispatch(t, func(t *testing.T, db *sql.DB, a attempt, x dispatch) {
+		t.Helper()
+		refused := mustSend(t, db, a, x.reg)
+		refusal, err := inOrder(t, db, x.reg, refusing(t, db, refused, true), func() error {
+			_, err := x.run(x.d)
+			return err
+		})
+		if refusal != nil || !errors.Is(err, pulls.ErrNotPending) {
+			t.Errorf("RecordRefusal got %v and the dispatch %v, want ErrNotPending", refusal, err)
+		}
+		x.want("ended", 1, 0, 0)
+		wantSends(t, db, "ended", x.reg, "refused 0")
+	})
+}
+
+// Access that ends while storage registers stops the publication, and a retry
+// with access finishes it.
+func TestDispatchAccessLost(t *testing.T) {
+	eachDispatch(t, func(t *testing.T, db *sql.DB, _ attempt, x dispatch) {
+		t.Helper()
+		lost := errors.New("access lost")
+		revoked := x
+		revoked.d.CheckWrite = func(context.Context) error { return lost }
+		revoked.fails(t, "access lost", lost)
+		x.want("access lost", 0, 1, 1)
+		wantHidden(t, db, x.reg)
+		wantSends(t, db, "access lost", x.reg, "pending 1")
+
+		revoked.fails(t, "access lost after the lookup", lost)
+		wantHidden(t, db, x.reg)
+		x.must(t, db)
+		x.want("access back", 2, 1, 1)
+	})
+}
+
+func TestDispatchSuperseded(t *testing.T) {
+	db, _ := newDatabase(t)
+	pr := mustOpenRegistered(t, db)
+	r := refreshing(pr)
+	x := newDispatch(t, refreshes(t, db, r).mustStart(t), func(d pulls.Dispatcher) (pulls.PullRequest, error) {
+		return d.Refresh(t.Context(), db, r)
+	})
+	x.answers = []http.HandlerFunc{func(w http.ResponseWriter, req *http.Request) {
+		if _, err := pulls.Close(req.Context(), db, closing(pr)); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+		x.commit(w, req)
+	}}
+	x.fails(t, "closed during the send", pulls.ErrSuperseded)
+	x.fails(t, "retry", pulls.ErrSuperseded)
+	x.want("retry", 0, 1, 1)
+	if got := mustGet(t, db, pr.ID); got.Version != pr.Version || got.State != "closed" {
+		t.Errorf("got %+v, want the closed pull request at its first version", got)
+	}
+}
+
+// Storage can't register a version of a pull request that it doesn't know.
+func TestDispatchUnregisteredPullRequest(t *testing.T) {
+	db, _ := newDatabase(t)
+	r := refreshing(mustOpen(t, db, request()))
+	x := newDispatch(t, refreshes(t, db, r).mustStart(t), func(d pulls.Dispatcher) (pulls.PullRequest, error) {
+		return d.Refresh(t.Context(), db, r)
+	})
+	x.fails(t, "unregistered pull request", pulls.ErrMismatch)
+	x.want("unregistered pull request", 0, 0, 0)
+}
+
+// Nothing is started or sent for a request without a registration.
+func TestDispatchNotStarted(t *testing.T) {
+	db, _ := newDatabase(t)
+	var d pulls.Dispatcher
+	if got, err := d.Open(t.Context(), db, request()); !errors.Is(err, pulls.ErrNotFound) {
+		t.Errorf("Open: got %+v, %v, want ErrNotFound", got, err)
+	}
+	r := refreshing(pulls.PullRequest{RepositoryID: repo, ID: repo, Version: pulls.Version{ID: repo}})
+	if got, err := d.Refresh(t.Context(), db, r); !errors.Is(err, pulls.ErrNotFound) {
+		t.Errorf("Refresh: got %+v, %v, want ErrNotFound", got, err)
+	}
+	wantKeys(t, db, 0)
+}
+
+func TestDispatchInvalid(t *testing.T) {
+	var d pulls.Dispatcher
+	if _, err := d.Open(t.Context(), nil, pulls.OpenRequest{}); !errors.Is(err, pulls.ErrInvalid) {
+		t.Errorf("Open: got %v, want ErrInvalid", err)
+	}
+	if _, err := d.Refresh(t.Context(), nil, pulls.RefreshRequest{}); !errors.Is(err, pulls.ErrInvalid) {
+		t.Errorf("Refresh: got %v, want ErrInvalid", err)
+	}
+}

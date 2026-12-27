@@ -34,6 +34,7 @@ var (
 const (
 	statePending    = "pending"
 	statePublished  = "published"
+	stateRefused    = "refused"
 	stateSuperseded = "superseded"
 )
 
@@ -189,30 +190,41 @@ func StartSend(ctx context.Context, db *sql.DB, r Registration, sender Actor) (*
 	return &Send{repositoryID: r.RepositoryID, pullRequestID: r.PullRequestID, versionID: r.Version.ID, recorded: new(atomic.Bool)}, nil
 }
 
-// RecordRefusal records that storage's answer proves that this send registered
-// nothing. Only the codes that Spec 13 lists for that are such an answer. For
-// any other answer, or a success, the caller records nothing, and the send keeps
-// a refusal of another one from ending the attempt.
+// RecordRefusal records that this send provably registered nothing. Only the
+// codes that Spec 13 lists for that prove it, or that the client refused the
+// request and sent nothing. For any other answer, or a success, the caller records
+// nothing, and the send keeps a refusal of another one from ending the attempt.
 //
 // final says that the refusal ends the attempt, as for a manifest that is too
 // large. It ends only if it is pending and no other send is unresolved or
 // registered the version. Without final it stays pending, as for a conflict that
 // a retry can win.
 //
+// It returns the state that its own transaction left the attempt in. A counted
+// send keeps every other one from ending the attempt as refused, so "refused"
+// means that this send ended it.
+//
 // Only the first call on s or a copy of it has an effect, even if it fails. Its commit may have
 // happened, and counting it twice could end the attempt while another send can
 // still register the version. After an error the send at worst stays unresolved.
-func (s *Send) RecordRefusal(ctx context.Context, db *sql.DB, final bool) error {
+func (s *Send) RecordRefusal(ctx context.Context, db *sql.DB, final bool) (state string, err error) {
 	if s.recorded.Swap(true) {
-		return errRecorded
+		return "", errRecorded
 	}
-	return collabdb.Write(ctx, db, func(tx *sql.Tx) error {
-		n, err := update(ctx, tx, resolveSend, s.repositoryID, s.pullRequestID, s.versionID, final)
-		if err == nil && n == 0 {
+	err = collabdb.Write(ctx, db, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx, resolveSend, s.repositoryID, s.pullRequestID, s.versionID, final).Scan(&state)
+		if errors.Is(err, sql.ErrNoRows) {
 			return errors.New("pulls: the registration of a send is gone")
 		}
-		return err
+		if err != nil {
+			return fmt.Errorf("pulls: record a refusal: %w", err)
+		}
+		return nil
 	})
+	if err != nil {
+		return "", err
+	}
+	return state, nil
 }
 
 func (r OpenRequest) keyUse() keyUse {
@@ -337,5 +349,6 @@ SELECT EXISTS (
 UPDATE margit_collaboration.pull_request_registrations
 SET unresolved_sends = unresolved_sends - 1,
 	state = CASE WHEN $4::boolean AND state = 'pending' AND unresolved_sends = 1 THEN 'refused' ELSE state END
-WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3`
+WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3
+RETURNING state`
 )

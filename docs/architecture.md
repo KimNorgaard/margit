@@ -611,7 +611,8 @@ The code that registers works as follows.
   It doesn't show that no other request registered the same IDs.
 
 `pkg/client` has a method of `Client` for each of the three routes that take a token, and `RegisterPullRequest` and `RegisterVersion` of `Sessions` for the two that take a browser session.
-The forge calls none of them yet.
+`internal/forge/pulls` calls those of `Client`, but no route of the forge does yet ([Forge pull requests](#forge-pull-requests)).
+Nothing calls those of `Sessions` yet.
 
 - The caller passes the whole registration it expects, and a method succeeds only if storage answers with every value of it.
   Ref names are compared by their raw bytes.
@@ -1364,7 +1365,7 @@ Refreshing adds a version, with these rules:
 - The commits can be the same as before.
   The new version isn't registered in storage.
 
-Registering in storage has database code, but no route calls it yet ([ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome)):
+Registering in storage has its code, but no route calls it yet ([ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome)):
 
 - One statement inserts the pending registration and its idempotency key, or nothing if the account already used the key in that repository.
   The digest is that of the same request without registration.
@@ -1383,6 +1384,32 @@ Registering in storage has database code, but no route calls it yet ([ADR 0102](
   Either the refusal sees the new send and leaves the registration pending, or the attempt has ended and the send isn't made.
 - A result is recorded once and never tried again, not even after a lost reply, because it could then subtract another send.
   At worst a send stays counted, and the registration pending.
+
+`Dispatcher` in `internal/forge/pulls` sends a pending registration to storage and publishes it, for one request with that person's token:
+
+- It never starts a registration, and never opens or refreshes without one.
+- If a send is counted, it first asks storage for the registration by its exact IDs.
+  Otherwise nothing can have registered the version, and it sends at once.
+- A lookup that finds every recorded value leads to publication without a send, for any login of the account.
+  Only a complete `not_registered` leads to another send, with the recorded IDs and values.
+  Any other answer to the lookup sends nothing and leaves the registration pending.
+- It sends at most once per request.
+
+| Result of a send | Send | Attempt |
+|---|---|---|
+| Every recorded value | Stays counted | Is published |
+| `registration_refused`, `manifest_too_large` | Subtracted | Ends if no other send is counted |
+| `registration_conflict`, `registration_mismatch`, and `not_registered` for a later version | Subtracted | Stays pending |
+| The client refused the request and sent nothing | Subtracted | Stays pending |
+| Anything else, or no answer | Stays counted | Stays pending |
+
+- A refusal is recorded even if the caller has gone, within 10 seconds, because an unrecorded one would keep the attempt from ending.
+- The statement that subtracts a refused send also returns the state it left.
+  A request reports storage's refusal as the end of the attempt only if its own send ended it.
+  If another pod has published the registration by then, the request returns that result.
+- It checks write access and the repository ID again after storage's answer and before publication.
+  If that check fails, the registration stays pending, and a later request finds it in storage.
+- Its caller has to set a deadline, because storage can take minutes to register.
 
 One transaction publishes a registration, once storage has answered with it ([ADR 0090](adr/0090-browser-review-actions.md#registration-and-retries)):
 
