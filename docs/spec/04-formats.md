@@ -801,7 +801,6 @@ That also takes the version, the introducers, any withdrawal and the state of th
 Section 3.5.13 has the rules that the index decides when a reviewer approves, and Section 3.5.14 those for a merge.
 [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies the commit that writes either record.
 [Spec 13, Storage API](13-storage-api.md), section 4.6, describes both routes, which require the caller's own access token.
-Section 3.5.14 describes how a merge checks the reviewer's account.
 
 #### 3.5.10. Merge bindings
 
@@ -1096,7 +1095,7 @@ The writer checks both parts in one copy of the directory, and checks them again
 A copy must be less than 10 seconds old.
 A merge can still count an approval if the reviewer was suspended after the copy was fetched.
 A reviewer who lost write access still counts, because storage can't look up another person's access.
-How a merge compares the number with the ref policy is not specified yet.
+[Spec 9, Authentication and authorization](09-auth.md), section 9.2, compares the number with the ref policy.
 The commit of a merge is in [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.7, and it applies the first three rules of this section to every merge.
 
 ### 3.6. Ref policy
@@ -1219,8 +1218,7 @@ The hash covers the decoded fields and not the stored bytes, because protobuf ca
 
 Each entry signs this hash in `ref_policy_sha384` (Section 4.2).
 A `SetRefPolicy` entry records each change of the policy (Section 4.10).
-[Spec 9, Authentication and authorization](09-auth.md), section 9.1, defines the check on a push.
-The check on a merge is not specified yet.
+[Spec 9, Authentication and authorization](09-auth.md), section 9.1, defines the check on a push, and section 9.2 the one on a merge.
 
 ## 4. Entries
 

@@ -418,6 +418,7 @@ A conflict or a manifest too large proves only that this attempt recorded nothin
 The merge can still commit, and so can another send of the cancellation, so the forge keeps the merge pending and sends the same cancellation again ([ADR 0107](../adr/0107-merge-manifest-cap.md#refusal-and-retries)).
 After an unknown outcome it does the same, and gets the receipt if one of them landed.
 Only a receipt with the whole binding ends the merge for the forge.
+Section 3.7.2 has the attempts of a cancellation, which are those of a merge.
 
 ### 3.7. Merges
 
@@ -449,7 +450,40 @@ The commit makes one attempt, because the winner of a lost compare-and-swap can 
 - After a lost compare-and-swap, the writer MUST repeat every check of this section on the newer manifest before it commits there, or report conflict.
 
 A conflict, a manifest too large or an unknown outcome leaves the merge pending for the forge, as Section 3.6 says for a cancellation.
-Which access and credentials a merge needs, and how the writer applies the ref policy, the approvals and the required checks in each attempt, are not specified yet.
+
+#### 3.7.1. Who may merge
+
+A person has to be allowed to move the branch, and only the forge knows whether the pull request is open and reserved for this merge.
+A merge therefore needs both of them, and neither credential stands in for the other ([ADR 0087](../adr/0087-review-storage.md#operations)).
+
+- A writer MUST refuse a merge unless the caller has a human account and may write to the repository, and the forge credential is valid for the repository.
+- Without a receipt, a writer MUST refuse a merge unless push admission and the ref policy allow its ref update ([Spec 9, Authentication and authorization](09-auth.md), sections 9 and 9.2).
+
+The first rule applies to a retry too, so a person who lost access gets no receipt.
+The second one doesn't, because the merge has committed and a newer policy can't undo it.
+It makes no difference whether the caller opened the pull request, pushed its commits or approved it.
+
+#### 3.7.2. Attempts
+
+As for an approval (Section 3.5.2), Git can run for most of a minute, and access can end meanwhile.
+A merge checks the credentials of the person and of the forge, and a cancellation only that of the forge.
+
+- The writer MUST check every credential of a merge or a cancellation in every attempt, first before it reads the manifest and again before it calls for the commit, and MUST end the request if a check fails or finds another account, subject, token or forge client than the request started with.
+- After a lost compare-and-swap, the writer MUST repeat admission, the ref policy check and the count of approvals on the newer manifest before it commits a merge there, or report conflict.
+  A push can keep its answer while the policy has the same revision (Section 6.1), but a withdrawal changes the answer for a merge and leaves the revision alone.
+- It MUST NOT retry a merge or a cancellation more than 5 times, and MUST NOT start a retry once 10 seconds have passed since the request's first attempt began.
+- It MUST stop an attempt whose preparation isn't done 60 seconds after it began.
+  The preparation is everything before the writer calls for the commit.
+  It covers the credential checks and the manifest read, and for a merge also the receipt lookup, admission, the ref policy check and the count of approvals.
+
+The commit looks for the receipt again, and for a merge checks the version, before it uploads anything.
+It has limits of its own for that and for the rest (Section 4), which start after the preparation.
+An attempt that used most of its 60 seconds can therefore still commit after they are over.
+
+The writer compares both branches with the binding before it runs Git, because the repository may lack the commits of a stale one.
+A merge into a branch without a rule runs no Git at all.
+All attempts share the review nodes they read ([Spec 4, Data formats](04-formats.md), section 3.5.6).
+An account can be suspended without a change to the manifest, so a merge can still commit if that happens after the count.
 
 ## 4. Time bounds
 
@@ -463,8 +497,9 @@ Once any pack uploads finish, the preparation of the index for each retry, the r
 A push that retries on a newer manifest (Section 6.1) runs every attempt under that same deadline, so a retry never extends it.
 A registration has no pack to upload first, so it prepares its index under that deadline too.
 Each attempt of a registration, an approval, a withdrawal, a merge or a merge cancellation has its own 60 seconds for this, which start once its checks are done (Sections 3.4.2 and 3.5 to 3.7).
-The lookup of a receipt and the check of an approval or a merge have 60 seconds before that.
 It uploads a new entry, so the entry is still never older than the commit bound at its read-back.
+An attempt of an approval, a withdrawal, a merge or a merge cancellation has two separate limits before that.
+Its preparation has 60 seconds, and then the lookup of the receipt and the check of the index, which are the first steps of its commit, have another 60 seconds.
 Each individual object-store request inside that phase, and each review node GET of the first preparation, MUST carry its own 10-second timeout, which for a GET covers the body too.
 These requests are each review node GET and PUT, the signed entry PUT, each manifest PUT, and each manifest GET during read-back.
 A 10-second per-request timeout stops one stalled network request from consuming the whole 60-second budget and leaves time for read-back to determine whether a compare-and-swap landed.
@@ -482,7 +517,8 @@ Without this bound, a writer that woke up after that could commit a manifest tha
 | --- | --- | --- |
 | Pack data and pack index PUTs | Caller request deadline | Large packs can take longer than metadata timeouts |
 | Preparation of the review index for the first attempt | 60 seconds, or caller's deadline if earlier | Stops a hung Git command or node read before any upload |
-| Checks of a registration, an approval, a withdrawal, a merge or a merge cancellation, for each attempt | 60 seconds, or caller's deadline if earlier | Stops a hung access check, Git command or node read before any upload |
+| Preparation of a registration, an approval, a withdrawal, a merge or a merge cancellation, for each attempt | 60 seconds, or caller's deadline if earlier | Stops a hung access check, Git command or node read before any upload |
+| Receipt lookup and index check at the start of the commit of an approval, a withdrawal, a merge or a merge cancellation, for each attempt | 60 seconds, or caller's deadline if earlier | Stops a hung node read before any upload |
 | Preparation of the review index for each retry, review node PUTs, entry PUT, manifest CAS, and read-back combined, across every retry, except for a registration, an approval, a withdrawal, a merge or a merge cancellation | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
 | The same for a registration, an approval, a withdrawal, a merge or a merge cancellation, with the preparation of its review index, for each attempt | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
 | Each review node GET or PUT, entry PUT, manifest PUT, or manifest GET, with the body of a GET | 10 seconds | Leaves time inside the 60-second window after a hung request |

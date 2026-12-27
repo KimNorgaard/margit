@@ -118,3 +118,58 @@ func TestCheckRefsInvalidPolicy(t *testing.T) {
 		}
 	}
 }
+
+// Each merge row of the rules table in docs/adr/0093-ref-policy.md. A branch with
+// required checks accepts no merge while nothing looks up their results.
+func TestCheckMerge(t *testing.T) {
+	boom := errors.New("boom")
+	emptied, invalid := refPolicy(), refPolicy()
+	emptied.Rules = nil
+	invalid.Rules[1].Ref = []byte("refs/heads/*")
+	both := refPolicy()
+	both.Rules[0].RequiredApprovals = 1
+	const needsApproval = "\"refs/heads/reviewed\" requires 1 approvals, and "
+	for name, tc := range map[string]struct {
+		p      *margitv1.RefPolicy
+		u      *margitv1.RefUpdate
+		n      int
+		err    error  // The error that comes with n.
+		denied string // Part of the denial.
+		want   error  // Any other error.
+	}{
+		"no policy":                       {p: nil, u: ref("new", "old", "refs/heads/reviewed")},
+		"emptied policy":                  {p: emptied, u: ref("new", "old", "refs/heads/reviewed")},
+		"no rule":                         {p: refPolicy(), u: ref("new", "old", "refs/heads/other")},
+		"0 approvals, fast-forward":       {p: refPolicy(), u: ref("old", "new", "refs/heads/open")},
+		"0 approvals, not a fast-forward": {p: refPolicy(), u: ref("new", "old", "refs/heads/open"), denied: "only a fast-forward"},
+		"0 approvals, create":             {p: refPolicy(), u: ref("", "new", "refs/heads/open"), denied: "can only be moved"},
+		"0 approvals, delete":             {p: refPolicy(), u: ref("old", "", "refs/heads/open"), denied: "can only be moved"},
+		"1 approval":                      {p: refPolicy(), u: ref("old", "new", "refs/heads/reviewed"), n: 1},
+		"1 approval, more":                {p: refPolicy(), u: ref("old", "new", "refs/heads/reviewed"), n: 2},
+		"1 approval, none":                {p: refPolicy(), u: ref("old", "new", "refs/heads/reviewed"), denied: needsApproval + "0 count"},
+		"1 approval, negative":            {p: refPolicy(), u: ref("old", "new", "refs/heads/reviewed"), n: -1, denied: needsApproval},
+		"1 approval, not a fast-forward":  {p: refPolicy(), u: ref("new", "old", "refs/heads/reviewed"), n: 1, denied: "only a fast-forward"},
+		"1 approval, unknown":             {p: refPolicy(), u: ref("old", "new", "refs/heads/reviewed"), n: 1, err: boom, want: boom},
+		"check":                           {p: refPolicy(), u: ref("old", "new", "refs/heads/checked"), n: 1, denied: "requires checks"},
+		"check and 1 approval":            {p: both, u: ref("old", "new", "refs/heads/checked"), n: 1, denied: "requires checks"},
+		"invalid policy":                  {p: invalid, u: ref("old", "new", "refs/heads/other"), n: 1, want: manifest.ErrRefPolicy},
+	} {
+		err := policy.RefChecker{}.CheckMerge(t.Context(), tc.p, tc.u, ancestry, func(context.Context) (int, error) { return tc.n, tc.err })
+		switch {
+		case tc.denied != "":
+			if !errors.Is(err, admission.ErrDenied) || !strings.Contains(err.Error(), tc.denied) {
+				t.Errorf("%s: CheckMerge = %v, want ErrDenied with %q", name, err, tc.denied)
+			}
+		case !errors.Is(err, tc.want) || errors.Is(err, admission.ErrDenied):
+			t.Errorf("%s: CheckMerge = %v, want %v", name, err, tc.want)
+		}
+	}
+
+	for _, answer := range []bool{false, true} {
+		err := policy.RefChecker{}.CheckMerge(t.Context(), refPolicy(), ref("old", "new", "refs/heads/open"),
+			func(context.Context, string, string) (bool, error) { return answer, boom }, nil)
+		if !errors.Is(err, boom) || errors.Is(err, admission.ErrDenied) {
+			t.Errorf("unknown ancestry, answer %t: CheckMerge = %v, want only %v", answer, err, boom)
+		}
+	}
+}
