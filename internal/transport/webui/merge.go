@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 
 	"github.com/KimNorgaard/margit/pkg/client"
 )
@@ -125,4 +126,96 @@ func mergeFailure(status int, err error) *view {
 		return page("Storage busy", "The storage server is busy. Wait a few seconds."+maybe)
 	}
 	return page("Merge not confirmed", "The server is busy, or storage or the database didn't answer as expected. Wait a few seconds."+maybe)
+}
+
+// MergeContinuation is a request to confirm a reserved merge on storage's page. Its
+// strings come from the visitor. It holds a secret, so never log it.
+type MergeContinuation struct {
+	Org, Repo, PullRequestID string
+
+	// Continuation is the last segment of the path. It has the right form, but only
+	// Auth.MergeTicket can tell whether it is that of the pending merge.
+	Continuation string
+
+	// CSRFKey is Auth.CSRFKey, which the continuation is made with.
+	CSRFKey [32]byte
+
+	// WriteAccess is that of CommentPost.
+	WriteAccess func(ctx context.Context) (repositoryID string, err error)
+}
+
+var errMergeLink = errors.New("webui: merge link from another site")
+
+// mergeLinkSite reports whether a link on the forge's own page started r, or no site did,
+// as for a bookmark. A missing header shows nothing, so it is refused
+// (docs/adr/0113-browser-merge-handoff.md#the-link-and-the-get).
+func mergeLinkSite(r *http.Request) bool {
+	site := r.Header.Values("Sec-Fetch-Site")
+	return len(site) == 1 && (site[0] == sameOriginSite || site[0] == "none")
+}
+
+// continueMerge sends the visitor to storage's page with a ticket for the merge that they
+// reserved. The ticket is only in the Location header. http.Redirect would also write it
+// into a body.
+func (h *handler) continueMerge(w http.ResponseWriter, r *http.Request) {
+	if !validPullPath(r) {
+		h.fail(w, r, errNotFound)
+		return
+	}
+	continuation := r.PathValue("continuation")
+	var err error
+	switch {
+	case !mergeLinkSite(r):
+		err = errMergeLink
+	case r.URL.RawQuery != "" || r.URL.ForceQuery || !retryContext.MatchString(continuation):
+		err = errNotFound
+	}
+	ticket := ""
+	if err == nil {
+		// The request has no form, so nothing calls the confirm of its access.
+		err = h.submit(r, submission{}, func(ctx context.Context, c *client.Client, a formAccess) (err error) {
+			ticket, err = h.auth.MergeTicket(ctx, c, MergeContinuation{
+				Org: r.PathValue("org"), Repo: r.PathValue("repo"), PullRequestID: r.PathValue("id"),
+				Continuation: continuation, CSRFKey: h.auth.CSRFKey, WriteAccess: a.writeAccess,
+			})
+			return err
+		})
+	}
+	if err != nil {
+		status, v := continuationFailure(err)
+		v.Restart = requestPullURL(r)
+		h.failForm(w, r, formFailure{"merge continuation", status, v, v.Restart}, err)
+		return
+	}
+	redirect(w, h.auth.StorageOrigin+"/-/review/merge?"+url.Values{"ticket": {ticket}}.Encode())
+}
+
+// continuationFailure returns the status and the page for an error of continueMerge,
+// which never changes the merge.
+func continuationFailure(err error) (int, *view) {
+	status := listingStatus(err)
+	switch {
+	case errors.Is(err, errMergeLink):
+		status = http.StatusForbidden
+	case errors.Is(err, errNotFound):
+		status = http.StatusNotFound
+	}
+	v := &view{Template: errorPage, Title: "Merge not confirmed"}
+	switch {
+	case errors.Is(err, errMergeLink):
+		v.Message = "The link was opened from another site, or the browser or a proxy left out the Sec-Fetch-Site header, which merging needs. Open the pull request and continue from there."
+	case status == http.StatusUnauthorized:
+		v.Title, v.Message, v.OfferSignIn = "Session ended", "Sign in again, and then continue from the pull request.", true
+	case status == http.StatusForbidden:
+		v.Message, v.OfferSignIn = "Merging needs an account with write access. If you have both, sign in again, and then continue from the pull request.", true
+	case status == http.StatusNotFound:
+		v.Title, v.Message = "No merge to confirm", "This link leads to no pending merge that you can confirm. The merge may have ended or passed its deadline, or you reserved it with another sign-in. Open the pull request to see its current state."
+	case status == http.StatusConflict:
+		v.Message = "Storage doesn't let this merge continue. Open the pull request to see its current state."
+	case status == http.StatusTooManyRequests:
+		v.Title, v.Message = "Storage busy", "The storage server is busy. Wait a few seconds, and then continue from the pull request."
+	default:
+		v.Message = "The server is busy, or storage or the database didn't answer as expected. Wait a few seconds, and then continue from the pull request."
+	}
+	return status, v
 }

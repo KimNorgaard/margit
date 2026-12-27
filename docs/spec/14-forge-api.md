@@ -1287,7 +1287,7 @@ A 401, 403 or 429 from storage on the merge itself is a 503 too, because it can 
 
 A person can also merge from the browser, and then confirms the merge on a page of storage ([ADR 0092](../adr/0092-browser-merge.md), [ADR 0113](../adr/0113-browser-merge-handoff.md)).
 The forge only reserves it, so a compromised forge can't merge in the name of its visitors.
-margit has the reservation but doesn't serve the form yet.
+margit has the reservation and the request for a ticket, but serves neither yet.
 
 The form names the version that the page showed, and has a key of its own.
 The forge checks the form token in place of the intent value of section 5.1.
@@ -1304,7 +1304,8 @@ Another login of the account can repeat the form, but can't confirm the merge.
 - A forge MUST store the kind of request with the key of a merge, and MUST refuse with 409 a key that the form used when the API sends it, and the reverse, also after that merge has ended, because the API sends a merge at most once and a confirmation in the browser would be another try.
 - A forge MUST NOT let a visitor continue a pending merge in the browser unless the form reserved it, its account ID and subject are the visitor's and its deadline hasn't passed, because storage shows the confirmation to no other login and none after the deadline, and a merge that the API reserved can have been refused already.
 
-The link on the page of the pull request and the request that asks storage for a ticket are not specified yet.
+The link on the page of the pull request is not specified yet.
+Section 6.24.2 specifies where it leads.
 
 #### 6.24.1. The merge form
 
@@ -1341,6 +1342,45 @@ Every other answer is a page.
 A 401, 403, 404, 429 or 503 can follow the reservation, and the page says that the merge may be reserved.
 After a restore the operator has replaced the CSRF key, so a form from before it gets 403 and reserves nothing.
 Sending the form of that page is a new decision, and the forge then asks storage for the registration again unless the key has a reservation.
+
+#### 6.24.2. Continuing to storage
+
+The person continues to storage with a link and not with the form, because a browser can block a redirect to another origin that follows a form (section 6.24.1).
+The link leads to `GET /{org}/{repo}/pulls/{id}/merge/{continuation}` on the forge, which asks storage for a ticket ([Spec 13, Storage API](13-storage-api.md), section 4.7.2) and redirects to storage's page with it ([Spec 9, Authentication and authorization](09-auth.md), section 8.9).
+No page shows the link yet, and no release serves the route.
+
+The continuation names one merge without showing its operation ID.
+It is HMAC-SHA-384 under the CSRF key, as 64 characters of unpadded base64url.
+It covers the text `margit-browser-merge-v1`, the visitor's account ID, the repository ID and the operation ID, separated by NUL.
+The forge doesn't store it, and a new CSRF key makes old links stale.
+It grants nothing, so the forge checks the visitor and the merge again on every GET.
+
+The forge checks the organization, repository and pull request ID in the path first.
+If one of them is malformed, it answers 404 whatever `Sec-Fetch-Site` says, and asks storage and the database nothing, because no pull request can have that path.
+
+- A forge MUST refuse a GET whose path has a well-formed organization, repository and pull request ID with 403, before it asks storage or the database anything, unless the request has exactly one `Sec-Fetch-Site` header, with the value `same-origin` or `none`, because the session cookie also comes with a link on another site, and a missing header doesn't show where the link was.
+- A forge MUST answer 404 to a GET that passes the `Sec-Fetch-Site` check but has a query or a continuation that isn't 64 characters of unpadded base64url, before it asks storage or the database anything, because only the path names the merge.
+- A forge MUST make the checks of section 4 for every GET with a read token of the session, and MUST ask storage's session route for write access, before it looks for the merge, because the link proves nothing about the visitor.
+- A forge MUST compare the continuation in constant time with the value for the pending merge that this visitor can confirm, and MUST answer a wrong one with 404, as it does without such a merge, because an old link could otherwise continue a later merge.
+- A forge MUST take every value of the ticket request from the recorded merge, and MUST NOT change the merge or its deadline when it handles this GET, because recovery cancels with the recorded values after the recorded deadline.
+- A forge MUST put the ticket only into the `Location` header of a 303 without a body, and MUST NOT write it to a page, a cookie, a log or the database, because whoever has it can open the sign-in for the merge until the deadline.
+- A forge MUST take the origin of that redirect only from the operator's configuration, and MUST NOT serve this GET without one, because a request or an answer could otherwise send the ticket to another host.
+- A forge MUST NOT show the operation ID in a page, a link or an error message, because its API doesn't return the ID either.
+- A forge MUST answer 503 when storage refuses the forge's own credential for the ticket, because that says nothing about the visitor.
+
+Opening the link again gets another ticket for the same merge and the same deadline.
+A failed GET leaves the merge pending, and recovery ends it as in section 6.23.
+
+The redirect is a 303 to `/-/review/merge?ticket=<ticket>` on storage's origin.
+Every other answer is a page with a link to the pull request, unless the path is malformed.
+
+| Status | Meaning |
+| --- | --- |
+| 401 | There is no session, or storage refused it |
+| 403 | The request came from another site or has no `Sec-Fetch-Site`, or the visitor may not write |
+| 404 | The path or the continuation is malformed, the request has a query, the repository or pull request is unknown, or the link names no pending merge that this visitor can confirm |
+| 409 | Storage refused the ticket, for example after a restore or because the deadline passed on the way |
+| 429, 503 | Storage or the database can't answer, or the forge is busy |
 
 ## 7. Failures
 
