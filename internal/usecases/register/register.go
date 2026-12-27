@@ -287,7 +287,13 @@ func (r Registrar) prepare(ctx context.Context, by Caller, repoID string, id ID,
 	if err := by.authorize(ctx); err != nil {
 		return fail(err)
 	}
-	if err := ctx.Err(); err != nil {
+	err = ctx.Err()
+
+	// A timer ends the context, and it can run late.
+	if deadline, _ := ctx.Deadline(); err == nil && !time.Now().Before(deadline) {
+		err = context.DeadlineExceeded
+	}
+	if err != nil {
 		return fail(fmt.Errorf("register: prepare the commit: %w", err))
 	}
 	return snap, want, registered, nil
