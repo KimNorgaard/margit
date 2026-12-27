@@ -405,19 +405,22 @@ func TestServeRegisters(t *testing.T) {
 	exec(documented("profiles TO forge_serve"))
 	exec(grants)
 
-	// check runs the documented query, with the lines for a forge that registers.
-	check := func(name string, registers bool, want ...string) {
+	// excess runs the documented query with the given lines added.
+	registerLines := documented("('pull_requests', 'INSERT', '{created_at}')")
+	excess := func(lines string) []string {
 		t.Helper()
 		query := documented("has_column_privilege('forge_serve'")
-		if registers {
-			const first = "('schema_migrations', 'SELECT', '{*}'::text[]),\n"
-			if !strings.Contains(query, first) {
-				t.Fatalf("the documented query lacks %s", first)
-			}
-			query = strings.Replace(query, first, first+documented("('pull_requests', 'INSERT', '{created_at}')"), 1)
+		const first = "('schema_migrations', 'SELECT', '{*}'::text[]),\n"
+		if !strings.Contains(query, first) {
+			t.Fatalf("the documented query lacks %s", first)
 		}
+		query = strings.Replace(query, first, first+lines, 1)
 		query = "SELECT object || ' ' || privilege FROM (" + strings.TrimSuffix(strings.TrimSpace(query), ";") + ") AS c"
-		if got := queryStrings(t, db, query); !slices.Equal(got, want) {
+		return queryStrings(t, db, query)
+	}
+	check := func(name, lines string, want ...string) {
+		t.Helper()
+		if got := excess(lines); !slices.Equal(got, want) {
 			t.Errorf("%s: the documented query lists %q, want %q", name, got, want)
 		}
 	}
@@ -489,9 +492,9 @@ func TestServeRegisters(t *testing.T) {
 	stopClean(stop)
 
 	exec(register)
-	check("grants to register", true)
+	check("grants to register", registerLines)
 	exec("GRANT UPDATE (expected_version_id) ON margit_collaboration.pull_request_registrations TO " + role)
-	check("another grant", true, "column pull_request_registrations.expected_version_id UPDATE")
+	check("another grant", registerLines, "column pull_request_registrations.expected_version_id UPDATE")
 	exec("REVOKE UPDATE (expected_version_id) ON margit_collaboration.pull_request_registrations FROM " + role)
 
 	// While storage refuses the forge, nothing is opened, not even unregistered.
@@ -522,7 +525,7 @@ func TestServeRegisters(t *testing.T) {
 
 	base, stop = startForge(t, without)
 	exec(documented("REVOKE INSERT (created_at)"))
-	check("grants taken back", false)
+	check("grants taken back", "")
 	if _, eligible := send(apiRequest{method: http.MethodGet, path: "/pulls/" + registered}, http.StatusOK); !eligible {
 		t.Error("a registered version isn't eligible after the flag is gone")
 	}
@@ -531,4 +534,59 @@ func TestServeRegisters(t *testing.T) {
 	}
 	storage.wantSends("flag gone", 0, false)
 	stopClean(stop)
+
+	// The block to merge adds only what its lines allow, and running the first block
+	// again takes one of its grants back.
+	merge := documented("merge_operations TO forge_serve")
+	mergeLines := registerLines + documented("('merge_operations', 'UPDATE', '{state}')")
+	readsKey := func(name, want string) {
+		t.Helper()
+		if got := queryStrings(t, db, `
+SELECT has_column_privilege($1, 'margit_collaboration.idempotency_keys', 'merge_operation_id', 'SELECT')::text`, role); !slices.Equal(got, []string{want}) {
+			t.Errorf("%s: SELECT on merge_operation_id is %q, want %s", name, got, want)
+		}
+	}
+	exec(register)
+	readsKey("grants to register", "false")
+	exec(merge)
+	check("grants to merge", mergeLines)
+	readsKey("grants to merge", "true")
+	exec("GRANT UPDATE (deadline) ON margit_collaboration.merge_operations TO " + role)
+	check("another grant to merge", mergeLines, "column merge_operations.deadline UPDATE")
+	exec("REVOKE UPDATE (deadline) ON margit_collaboration.merge_operations FROM " + role)
+	exec(grants)
+	readsKey("first block again", "false")
+	exec(register)
+	exec(merge)
+	check("all blocks again", mergeLines)
+	readsKey("all blocks again", "true")
+
+	// Taking back only the grants to register leaves those to merge, which the query
+	// without added lines shows.
+	unregister := documented("REVOKE INSERT (created_at)")
+	exec(unregister)
+	left := excess("")
+	for _, want := range []string{
+		"column idempotency_keys.merge_operation_id SELECT", "column merge_operations.marker INSERT",
+		"column merge_operations.marker SELECT", "column merge_operations.state UPDATE",
+	} {
+		if !slices.Contains(left, want) {
+			t.Errorf("only the grants to register taken back: the documented query lists %q, want also %q", left, want)
+		}
+	}
+
+	exec(register)
+	exec(documented("REVOKE INSERT ON margit_collaboration.merge_operations"))
+	if left := excess(registerLines); slices.ContainsFunc(left, func(s string) bool { return strings.HasSuffix(s, " INSERT") }) ||
+		!slices.Contains(left, "column merge_operations.state UPDATE") {
+		t.Errorf("new merges stopped: the documented query lists %q, want no INSERT but UPDATE of the state", left)
+	}
+	exec(documented("LOCK TABLE margit_collaboration.merge_operations"))
+	check("grants to merge taken back", registerLines)
+	exec(unregister)
+	check("all grants taken back", "")
+
+	// A restore of a forge that neither registers nor merges runs only the first block.
+	exec(grants)
+	check("first block after all grants were taken back", "")
 }

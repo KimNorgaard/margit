@@ -1830,7 +1830,8 @@ Only a forge that [registers](#register-pull-requests-in-storage) writes them, b
 Existing pull requests stay unregistered.
 Version 12 adds the `merge_operations` table, the column `merge_operation_id` to `idempotency_keys`, and the states `merging` and `merged` for pull requests.
 The column is null on every existing key, and existing pull requests keep their state.
-Nothing writes any of them yet, and they need no new grant.
+Nothing writes any of them yet, so no role needs a new grant for them.
+A later build that merges needs the [grants to merge](#grants-to-merge).
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after the migration, before you start the new `serve` pods.
 Also run it if the schema already has version 9 or later but an earlier build served the API, because older blocks have no grants on the reviewer tables.
@@ -2448,6 +2449,7 @@ COMMIT;
 ```
 
 - Run this block again each time after the block above, whose first `REVOKE` also takes back the grant on `created_at`.
+  If the role is to keep the [grants to merge](#grants-to-merge), run that block again too.
 - The role can't change what a registration names, insert one that is already published, or delete one.
   It still has no `UPDATE` on `idempotency_keys`.
 - Whoever has the role's credentials can mark a pending registration as published, which makes `independent_review_eligible` true.
@@ -2519,11 +2521,16 @@ The first request can no longer publish anything once a retry with its key is 40
 - `storage refused to register the version, so a new request needs a new Idempotency-Key`
 - `the pull request was closed, merged or refreshed before the new version was published`, for a refresh
 
-To turn registration off, remove the flag from every forge pod.
+To turn registration off, first check whether the role has any of the [grants to merge](#grants-to-merge), also if no build ever used them.
+If it does, [take them back](#take-back-the-grants-to-merge) while every forge pod still has the flag.
+The forge needs its credential to get the receipt of a pending merge or to cancel it.
+Without the credential the pull request stays `merging`, and nobody can close or refresh it.
+
+Then remove the flag from every forge pod.
 Registered versions stay eligible, and new ones aren't.
 A request whose registration is still pending is 503 until a pod has the flag again.
 The exception is a pending refresh when a close, a merge or another refresh has committed first, which is 409 with or without the flag.
-Then take the grants back:
+Then take the grants to register back:
 
 ```sql
 BEGIN;
@@ -2533,6 +2540,123 @@ GRANT SELECT (repository_id, pull_request_id, version_id, state)
   ON margit_collaboration.pull_request_registrations TO forge_serve;
 COMMIT;
 ```
+
+This block leaves the grants to merge in place.
+Run the query of the [pull request API](#pull-request-api) without any added lines.
+It must return no rows, and it lists the grants to merge if the role still has them.
+
+#### Grants to merge
+
+A forge that merges records each merge in `merge_operations` before it asks storage for it, and settles it with storage's receipt ([ADR 0092](adr/0092-browser-merge.md#reservation)).
+No build of `serve` does this yet, so no role needs these grants today.
+You can give them ahead of a build that merges, but only to the role of a forge that will merge and that already has the [grants to register](#register-pull-requests-in-storage).
+Reserving a merge reads the marker of the registration, which those grants cover.
+
+Run this as the owner of the tables:
+
+```sql
+BEGIN;
+GRANT
+  SELECT (repository_id, operation_id, org, repo, request_digest, marker, forge_client_id, pull_request_id, version_id,
+    source_ref, target_ref, source_oid, target_oid, merge_base_oid, actor_account_id, actor_subject, deadline, state),
+  INSERT (repository_id, operation_id, org, repo, request_digest, marker, forge_client_id, pull_request_id, version_id,
+    source_ref, target_ref, source_oid, target_oid, merge_base_oid, actor_account_id, actor_subject, deadline),
+  UPDATE (state)
+  ON margit_collaboration.merge_operations TO forge_serve;
+GRANT SELECT (merge_operation_id) ON margit_collaboration.idempotency_keys TO forge_serve;
+COMMIT;
+```
+
+| Step | Privileges it uses, besides those of the API and of registration |
+|---|---|
+| Reserve a merge | `INSERT` and `SELECT` on `merge_operations`, and `SELECT` on `merge_operation_id` |
+| Answer a retry with the recorded merge | `SELECT` on both |
+| Read pending merges | `SELECT` on `merge_operations` |
+| Settle a merge | `SELECT` on `merge_operations` and `UPDATE` on its `state` |
+
+- The role can't insert a merge that is already settled, change what a merge names or its deadline, or delete one.
+  It still has no `UPDATE` on `idempotency_keys`, so a key always names the same merge.
+- Whoever has the role's credentials can mark a pending merge as committed or cancelled without a receipt.
+  The forge then shows a wrong state, but storage still decides alone whether the branch moves.
+
+To check the grants, run the query of the [pull request API](#pull-request-api) with the lines for registration and these lines added after the one for `schema_migrations`.
+It must return no rows.
+It lists only privileges beyond the blocks, so it doesn't show that one is missing:
+
+```sql
+    ('merge_operations', 'SELECT',
+      '{repository_id, operation_id, org, repo, request_digest, marker, forge_client_id, pull_request_id, version_id,
+        source_ref, target_ref, source_oid, target_oid, merge_base_oid, actor_account_id, actor_subject, deadline, state}'),
+    ('merge_operations', 'INSERT',
+      '{repository_id, operation_id, org, repo, request_digest, marker, forge_client_id, pull_request_id, version_id,
+        source_ref, target_ref, source_oid, target_oid, merge_base_oid, actor_account_id, actor_subject, deadline}'),
+    ('merge_operations', 'UPDATE', '{state}'),
+    ('idempotency_keys', 'SELECT', '{merge_operation_id}'),
+```
+
+To add the grants to a role that already registers:
+
+1. [Migrate the forge database](#forge-database) to version 12, which creates the table and the column.
+1. Run only the block above.
+   It takes nothing back, so the grants to register stay.
+   Don't run the block of the pull request API for this, because it takes back `INSERT` on `created_at` and `SELECT` on `merge_operation_id`.
+1. Run the query with both sets of lines.
+
+If you run the block of the pull request API later for another reason, run the block to register and then this one again after it.
+
+#### Take back the grants to merge
+
+Do this before you turn [registration](#register-pull-requests-in-storage) off, or to stop merging and keep registration.
+Until the last step, keep all of these, because the forge needs them to settle a pending merge ([ADR 0092](adr/0092-browser-merge.md#rollout)):
+
+- `-forge-credential-file` on every forge pod, with the same client ID.
+- The [forge client](#forge-clients) on storage, with every repository that has a pending merge.
+- The grants of the pull request API, and the grants to register, which a forge with that flag needs for its other requests.
+
+1. Stop new merges, as the owner of the tables:
+
+   ```sql
+   REVOKE INSERT ON margit_collaboration.merge_operations FROM forge_serve;
+   ```
+
+   The role can still read and settle the merges that it has reserved.
+   An attempt to reserve another one fails and changes nothing.
+
+1. Wait until this query returns no rows:
+
+   ```sql
+   SELECT org, repo, pull_request_id, operation_id, deadline
+   FROM margit_collaboration.merge_operations WHERE state = 'pending';
+   ```
+
+   A merge that has passed its deadline is still pending until storage's receipt settles it.
+   Don't change its state by hand, because storage can still commit it.
+   After a [restore](recovery.md#restore-with-the-pull-request-api), storage refuses to cancel, so a merge without a receipt stays pending until an operator reconciles it.
+   No procedure for that exists yet, so stop here and keep everything in the list above.
+
+1. Take the other grants back.
+   The block waits for transactions that use the table, and fails without a change if a merge is pending:
+
+   ```sql
+   BEGIN;
+   LOCK TABLE margit_collaboration.merge_operations IN SHARE MODE;
+   DO $$
+   BEGIN
+     IF EXISTS (SELECT FROM margit_collaboration.merge_operations WHERE state = 'pending') THEN
+       RAISE EXCEPTION 'a merge is pending';
+     END IF;
+   END
+   $$;
+   REVOKE SELECT, INSERT, UPDATE ON margit_collaboration.merge_operations FROM forge_serve;
+   REVOKE SELECT (merge_operation_id) ON margit_collaboration.idempotency_keys FROM forge_serve;
+   COMMIT;
+   ```
+
+1. Run the query of the pull request API with the lines for registration, but without those for merging.
+   It must return no rows.
+
+Merged pull requests stay `merged`.
+A retry of an earlier merge request can't read its result without these grants.
 
 #### Reviewers
 

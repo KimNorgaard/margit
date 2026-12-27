@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
@@ -329,4 +331,158 @@ WHERE datname = current_database() AND state = 'idle in transaction'`)
 		t.Errorf("the rows changed from %s to %s", before, after)
 	}
 	mustSettle(t, db, got)
+}
+
+// The grants to merge in docs/deployment.md, on top of those to register, are
+// enough to reserve, retry, read and settle a merge, and the role still registers.
+func TestMergeWithDocumentedGrants(t *testing.T) {
+	db, cfg := newDatabase(t)
+	serve := registeringRole(t, db, cfg)
+	pr := mustOpenFastForward(t, serve)
+	denied := func(name string, err error) {
+		t.Helper()
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != "42501" {
+			t.Errorf("%s: got %v, want insufficient_privilege", name, err)
+		}
+	}
+	before := mergeRows(t, db)
+	denied("reserve with only the grants to register", reserve(t.Context(), serve, pr))
+	if after := mergeRows(t, db); after != before {
+		t.Errorf("the rows changed from %s to %s", before, after)
+	}
+	grantDocumented(t, db, serve, "GRANT\n  SELECT (repository_id, operation_id, ")
+
+	// Recovery reads the pending merges in the order of their index.
+	wantPending := func(name, want string) {
+		t.Helper()
+		var got string
+		if err := serve.QueryRowContext(t.Context(), `
+SELECT coalesce(string_agg(operation_id, ' ' ORDER BY repository_id DESC, pull_request_id DESC), '')
+FROM margit_collaboration.merge_operations
+WHERE state = 'pending' AND (repository_id, pull_request_id) < ('~', '')`).Scan(&got); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got != want {
+			t.Errorf("%s: pending merges are %q, want %q", name, got, want)
+		}
+	}
+	op := mustReserveMerge(t, serve, merging(pr))
+	if got := mustReserveMerge(t, serve, merging(pr)); !reflect.DeepEqual(got, op) {
+		t.Errorf("retry: got %+v, want %+v", got, op)
+	}
+	wantPending("reserved", op.Binding.OperationId)
+	mustSettle(t, serve, receipt(op, receiptCanceled))
+	op.State = string(receiptCanceled)
+	if got := mustReserveMerge(t, serve, merging(pr)); !reflect.DeepEqual(got, op) {
+		t.Errorf("retry after the cancellation: got %+v, want %+v", got, op)
+	}
+	wantPending("canceled", "")
+
+	a := refreshes(t, serve, refreshing(pr))
+	current := mustPublish(t, a, answer(a.mustStart(t)))
+	r := merging(current)
+	r.IdempotencyKey = "merge-2"
+	second := mustReserveMerge(t, serve, r)
+	wantPending("second merge", second.Binding.OperationId)
+
+	const operations = "margit_collaboration.merge_operations"
+	queries := map[string]string{
+		"insert a state":       `INSERT INTO ` + operations + ` (state) VALUES ('committed')`,
+		"insert a time":        `INSERT INTO ` + operations + ` (created_at) VALUES (now())`,
+		"read a time":          `SELECT created_at FROM ` + operations,
+		"delete a merge":       `DELETE FROM ` + operations,
+		"truncate the merges":  `TRUNCATE ` + operations,
+		"change a key's merge": `UPDATE margit_collaboration.idempotency_keys SET merge_operation_id = NULL`,
+		"delete a key":         `DELETE FROM margit_collaboration.idempotency_keys`,
+	}
+	for _, column := range []string{
+		"repository_id", "operation_id", "org", "repo", "request_digest", "marker", "forge_client_id", "pull_request_id",
+		"version_id", "source_ref", "target_ref", "source_oid", "target_oid", "merge_base_oid", "actor_account_id",
+		"actor_subject", "deadline", "created_at",
+	} {
+		queries["change "+column] = `UPDATE ` + operations + ` SET ` + column + ` = DEFAULT`
+	}
+	for name, query := range queries {
+		_, err := serve.ExecContext(t.Context(), query)
+		denied(name, err)
+	}
+
+	mustSettle(t, serve, receipt(second, storageapiv1.Committed))
+	wantPending("committed", "")
+	if got := mustGet(t, serve, pr.ID); got.State != "merged" || got.Version != current.Version {
+		t.Errorf("got %+v, want it merged at %+v", got, current.Version)
+	}
+}
+
+// Taking the grants to merge back in the documented order stops new merges first,
+// and leaves the rest until no merge is pending.
+func TestTakeBackMergeGrants(t *testing.T) {
+	db, cfg := newDatabase(t)
+	serve := registeringRole(t, db, cfg)
+	pr := mustOpenFastForward(t, serve)
+	grantDocumented(t, db, serve, "GRANT\n  SELECT (repository_id, operation_id, ")
+	op := mustReserveMerge(t, serve, merging(pr))
+	r := fastForward()
+	r.IdempotencyKey = "key-2"
+	a := opens(t, serve, r)
+	other := mustPublish(t, a, answer(a.mustStart(t)))
+	next := merging(other)
+	next.IdempotencyKey = "merge-2"
+	denied := func(name string, err error) {
+		t.Helper()
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != "42501" {
+			t.Errorf("%s: got %v, want insufficient_privilege", name, err)
+		}
+	}
+
+	exec(t, db, documentedFor(t, serve, "REVOKE INSERT ON margit_collaboration.merge_operations "))
+	before := mergeRows(t, db)
+	_, err := pulls.ReserveMerge(t.Context(), serve, next)
+	denied("reserve after new merges were stopped", err)
+	if after := mergeRows(t, db); after != before {
+		t.Errorf("the rows changed from %s to %s", before, after)
+	}
+	if got := mustReserveMerge(t, serve, merging(pr)); !reflect.DeepEqual(got, op) {
+		t.Errorf("retry: got %+v, want %+v", got, op)
+	}
+
+	// The block fails while the merge is pending. It leaves its connection in a failed
+	// transaction, which the rollback ends.
+	revoke := documentedFor(t, serve, "BEGIN;\nLOCK TABLE margit_collaboration.merge_operations ")
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_, err = conn.ExecContext(t.Context(), revoke)
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Message != "a merge is pending" {
+		t.Fatalf("take back with a pending merge: got %v, want a refusal", err)
+	}
+	if _, err := conn.ExecContext(t.Context(), "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+
+	mustSettle(t, serve, receipt(op, storageapiv1.Committed))
+
+	// A promoted standby can still have every grant. Setting its grants for a forge that
+	// registers but no longer merges takes back only those to merge.
+	grantDocumented(t, db, serve, "GRANT\n  SELECT (repository_id, operation_id, ")
+	grantDocumented(t, db, serve, "REVOKE SELECT, INSERT ON margit_collaboration.pull_requests ")
+	grantDocumented(t, db, serve, "GRANT INSERT (created_at) ON ")
+	exec(t, db, revoke)
+	r.IdempotencyKey = "key-4"
+	a = opens(t, serve, r)
+	mustPublish(t, a, answer(a.mustStart(t)))
+
+	grantDocumented(t, db, serve, "REVOKE INSERT (created_at) ON ")
+	denied("settle without the grants", pulls.SettleMerge(t.Context(), serve, receipt(op, storageapiv1.Committed)))
+	if got := mustGet(t, serve, pr.ID); got.State != "merged" {
+		t.Errorf("the state is %q, want merged", got.State)
+	}
+	if got := mustGet(t, serve, other.ID); got.State != "open" {
+		t.Errorf("the state of the other pull request is %q, want open", got.State)
+	}
+	open := request()
+	open.IdempotencyKey = "key-3"
+	mustOpen(t, serve, open)
 }

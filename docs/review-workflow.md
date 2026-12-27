@@ -539,7 +539,6 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       Nothing calls it.
       Its caller has to check the deadline and get no receipt first.
     - Built so far: schema version 12 of the forge database, with `merge_operations`, the key column that names an operation, and the states `merging` and `merged` (`TestUpgradeKeepsRegistrations`, `TestMergeOperationConstraints`, `TestMergeStates` and `TestMergeKeyConstraints` in `internal/forge/collabdb`).
-      No role has a grant on the table yet.
     - Built so far: close, refresh and the publication of a pending refresh require `open` and say that a merge is pending or done.
       A pending merge leaves a registration pending, and only a close, a finished merge or another refresh supersedes it.
       `TestMergeRacesChange`, `TestMergeCanceledBeforeReason`, `TestMergeCanceledSameKey`, `TestStartRefreshMergeCanceled`, `TestMergeStatesRefuse`, `TestDispatchMerging`, `TestDispatchMergingDuringSend`, `TestDispatchMergingDuringFailure`, `TestDispatchMergingDuringLookup` and `TestHandlerMergeStates` in `internal/forge/pulls` cover this.
@@ -556,13 +555,18 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestPendingMerges`, `TestPendingMergesProgress`, `TestPendingMergesArrivals`, `TestPendingMergesIndex` and `TestPendingMergesError` cover it.
       Nothing calls it.
       Recovery still has to get their receipts, cancel after the deadline, and retry with a backoff.
+    - Built so far: [deployment.md](deployment.md#grants-to-merge) has the additional grants for a role that merges, with the lines for the check query and the upgrade order.
+      `TestMergeWithDocumentedGrants` in `internal/forge/pulls` reserves, retries, reads and settles merges with only the documented grants, still registers a version, and checks what the role can't do.
+      `TestDocumentedGrants` there checks that a role without them can't use the table, and `TestServeRegisters` in `cmd/margit-forge` runs the check query.
+      `TestUpgradeKeepsRegisteringRole` in `internal/forge/collabdb` upgrades a populated version 11 whose role registers, and adds only the grants to merge.
+      `TestTakeBackMergeGrants` in `internal/forge/pulls` takes the grants back with a merge pending, and then still registers a version.
+      `TestServeRegisters` runs the check query after each step.
     - Built so far: the page after a refused close or refresh in the browser names a pending or finished merge.
       While the merge is pending, the page keeps the form and its key (`TestCloseMerging` and `TestRefreshMerging` in `internal/transport/webui`, `TestFormError`, `TestServeComment` and `TestServeRegistrationForms` in `cmd/margit-forge`).
     - Before a route reserves a merge:
         - The web UI shows `merging` and `merged` as such, because it shows every state except `open` as "Closed".
           The `state` in [Spec 14](spec/14-forge-api.md#63-the-pull-request-body) gets both values.
         - Assigning and removing reviewers say that a merge is pending or done, and not that the pull request is closed.
-        - The role of `serve` gets grants for `merge_operations`, with `UPDATE` of only `state`, and `SELECT` on `merge_operation_id`, with the check query and the upgrade order in [deployment.md](deployment.md#pull-request-api).
         - The code keeps the rules that the tables don't ([architecture.md](architecture.md#forge-database-migrations)).
     - Gate: no production build serves the merge route of the Forge API without the [intent value and the registration check of ADR 0099](adr/0099-forge-writes-after-restore.md#merge).
     - Done when close, refresh and merge can't both win, and recovery finishes from the row alone after the forge stops at any step.

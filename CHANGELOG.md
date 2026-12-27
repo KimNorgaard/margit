@@ -19,6 +19,9 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   Version 10 adds the columns `description`, `description_revision` and `description_edited_at` to `pull_requests`.
   Version 11 adds `pull_request_registrations` and two columns for it to `idempotency_keys`, which only a forge with the optional `-forge-credential-file` writes.
   Version 12 adds `merge_operations`, one column for it to `idempotency_keys`, and two states for pull requests, which nothing writes yet, and needs no new grant.
+  A later build that merges needs the [grants to merge](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#grants-to-merge).
+  If you add them early, do it after the migration and only for a role that has the grants to register, which stay in place.
+  [Take them back](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#take-back-the-grants-to-merge) before you turn registration off.
   If the pull request API is on, run the [updated SQL block for the role of `margit-forge serve`](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#pull-request-api) after the migration.
   Skip the block, here and wherever this entry says to run it again, if the role already has the [grants to register pull requests](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#register-pull-requests-in-storage).
   Such a role has every grant of the block, and the block would take back `INSERT` on `created_at`.
