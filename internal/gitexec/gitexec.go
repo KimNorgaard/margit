@@ -119,7 +119,7 @@ func Run(cmd *exec.Cmd) error {
 		err = Wait(cmd)
 	}
 	if err != nil {
-		return fmt.Errorf("gitexec: %v: %w: %s", gitArgs(cmd.Args), err, bytes.TrimSpace(stderr.Bytes()))
+		return fmt.Errorf("gitexec: %v: %w: %s", gitArgs(cmd.Args), err, bytes.TrimSpace(stderr.buf.Bytes()))
 	}
 	return nil
 }
@@ -207,12 +207,13 @@ func (b *Buffer) Bytes() []byte {
 	return b.buf.Bytes()
 }
 
-// capped keeps the first maxStderr bytes written to it.
-type capped struct{ bytes.Buffer }
+// capped keeps the first maxStderr bytes written to it. It doesn't embed the
+// buffer, because io.Copy would then call the buffer's ReadFrom, not Write.
+type capped struct{ buf bytes.Buffer }
 
 func (c *capped) Write(p []byte) (int, error) {
-	if n := maxStderr - c.Len(); n > 0 {
-		c.Buffer.Write(p[:min(len(p), n)])
+	if n := maxStderr - c.buf.Len(); n > 0 {
+		c.buf.Write(p[:min(len(p), n)])
 	}
 	return len(p), nil
 }

@@ -71,6 +71,21 @@ func TestRunError(t *testing.T) {
 	}
 }
 
+// Run's error holds only the first 64 KiB of a longer stderr, and Run reads the
+// rest. The script exits 4 if a write to stderr fails, as it does when Run
+// closes the pipe at the limit.
+func TestRunErrorCapped(t *testing.T) {
+	fakeGit(t, "{ head -c 65536 /dev/zero | tr '\\0' a && head -c 200000 /dev/zero | tr '\\0' b; } >&2 || exit 4\nexit 3\n")
+	err := gitexec.Run(gitexectest.PassThrough(t).Command(t.Context(), "", gitexec.NoAccess, nil, "status"))
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 3 {
+		t.Fatalf("Run failed with %T (%v), want exit status 3", err, exit)
+	}
+	if msg := err.Error(); !strings.HasSuffix(msg, ": "+strings.Repeat("a", 64<<10)) {
+		t.Fatalf("Run's error has %d bytes and doesn't end with the first 64 KiB of stderr", len(msg))
+	}
+}
+
 // A git that prints past a Buffer's limit fails Run, whether the broken pipe
 // kills it or it exits 0 anyway.
 func TestBuffer(t *testing.T) {
