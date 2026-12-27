@@ -551,12 +551,15 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestSettleMerge`, `TestSettleMergeReplay`, `TestSettleMergeMismatch`, `TestSettleMergeInconsistent`, `TestSettleMergeRaces`, `TestSettleMergeThenChange`, `TestSettleMergeLostReply` and `TestSettleMergeStopped` cover it.
     - Built so far: `PendingMerges` in `internal/forge/pulls`, which lists the pending operations page by page and moves on whether or not they could be settled.
       `TestPendingMerges`, `TestPendingMergesProgress`, `TestPendingMergesArrivals`, `TestPendingMergesIndex` and `TestPendingMergesError` cover it.
-      Nothing calls it.
     - Built so far: `RecoverMerge` in `internal/forge/pulls`, one attempt to end one pending operation from its row.
       It gets the receipt, cancels only if storage has none after the deadline, and passes the receipt to `SettleMerge`.
-      `TestStoredReceipt` covers each answer of storage without a database, and `TestRecoverMerge` the deadline, the rows, a restore with and without the receipt, a later merge and a second pod.
-      Nothing calls it.
-      Recovery still needs the loop on every pod that takes the pages of `PendingMerges`, limits the time of each attempt and retries with a backoff.
+      `TestStoredReceipt` covers each answer of storage and `TestReceiptTimeouts` the time limits of the two requests, both without a database, and `TestRecoverMerge` the deadline, the rows, a restore with and without the receipt, a later merge and a second pod.
+    - Built so far: `MergeRecovery` in `internal/forge/pulls`, the loop that every pod runs over the pages of `PendingMerges`.
+      It calls `RecoverMerge`, which limits the time of each step, and retries with a backoff.
+      `TestRecoveryBackoff`, `TestRecoveryProgress`, `TestRecoveryBounds`, `TestRecoveryOverflow`, `TestRecoveryForgets`, `TestRecoveryListFails`, `TestRecoveryStops`, `TestRecoveryPodsSpread` and `TestRecoveryLog` cover the schedule and the log without a database.
+      `TestMergeRecoveryPods` runs three pods on one database and holds each merge until all three have asked for its receipt, and `TestMergeRecoveryRestart` stops a pod during a cancellation.
+      `margit-forge` doesn't start it yet.
+      It has to start before a route reserves a merge, and to run without the forge's `-browser-merge` too.
     - Built so far: [deployment.md](deployment.md#grants-to-merge) has the additional grants for a role that merges, with the lines for the check query and the upgrade order.
       `TestMergeWithDocumentedGrants` in `internal/forge/pulls` reserves, retries, reads and settles merges with only the documented grants, still registers a version, and checks what the role can't do.
       `TestDocumentedGrants` there checks that a role without them can't use the table, and `TestServeRegisters` in `cmd/margit-forge` runs the check query.

@@ -1535,9 +1535,35 @@ If there is an operation, the route skips only the registration check.
 - `pkg/client` compares every value of the binding before it returns a receipt, and `SettleMerge` compares them again with the row that it locked.
 - It holds no transaction while it waits for storage.
   Several pods can recover one operation, because storage records one outcome and the second settlement finds the first one's.
-- It uses only the forge credential, and sets no time limit and doesn't retry, so its caller has to do both.
+- Each step has its own time limit, so a slow lookup takes no time from the cancellation after it.
+  The read of the row and the settlement have 30 seconds each, and the lookup has 90 seconds.
+  The cancellation has 4 minutes, because one attempt in storage can take three times 60 seconds ([Spec 5](spec/05-wal.md), section 4).
+- It uses only the forge credential and doesn't retry, so its caller has to.
 
-No production code calls `PendingMerges`, `ReplayMerge` or `RecoverMerge` yet, so nothing recovers an operation in the background.
+`pulls.MergeRecovery` runs `PendingMerges` and `RecoverMerge` in the background, with these rules:
+
+- Every pod runs its own loop over all pending operations.
+  The pods don't coordinate, because several can recover one operation.
+- A round goes through every page, and the next one starts 5 to 10 seconds after it.
+  If the read of a page fails, the round goes on at the same page after the same wait.
+- An operation that stays pending is tried again after a backoff that doubles from 10 seconds to 2 minutes.
+  Every wait is shortened by up to half at random and the first round starts at a random time, so pods don't stay in step after a rollout or an outage.
+- At most 8 attempts run at once, which also bounds its connections to the database.
+  Each takes at most 6 minutes and 30 seconds, the sum of the limits of `RecoverMerge`, and the read of a page takes at most 30 seconds.
+  An attempt that hangs holds only its own worker, and the round goes on with the others.
+  If all 8 hang, the round waits for one of them.
+- A pod remembers the backoff of at most 10,000 operations, in memory only, and forgets those that a round no longer lists.
+  An operation that finds the memory full is tried in every round, still at most 8 at once, and never replaces a remembered one.
+  A restart forgets every backoff.
+- The end of the loop's context cancels the running attempts, and `Run` returns after the last one.
+  The operations stay pending, and another pod or the next start continues from their rows.
+- A panic in an attempt is logged with its stack, without the panic value, and counts as a failure.
+- A failed attempt is logged with a fixed text for its cause, the status and known code of storage's answer, and the wait before the next one.
+  A missing receipt before the deadline isn't, because it is normal until somebody confirms the merge.
+- The log holds no ID, no value of a binding and no text of an error from the database or storage ([ADR 0101](adr/0101-forge-cancellation-actor.md#wal-read), [ADR 0108](adr/0108-merge-receipt-credentials.md#decision)).
+  An operator finds the pending operations in `merge_operations`.
+
+No production code starts `MergeRecovery` or calls `ReplayMerge` yet, so nothing recovers an operation in the background.
 
 The routes to open and refresh register in storage only if the handler has the forge's own credential ([Spec 14](spec/14-forge-api.md#52-registering-in-storage)).
 `margit-forge` passes the one in `-forge-credential-file`, and none without that flag.
