@@ -24,8 +24,8 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   The block also grants `UPDATE` on `state` and the two closer columns, and without it closing a pull request is 503.
   It grants `UPDATE` on `current_version_id` too, and without it refreshing a pull request is 503.
   It grants the three description columns, and without them every route that returns a pull request or a diff is 503.
-  It also grants `SELECT` on four columns of `pull_request_registrations` and on the two new columns of `idempotency_keys`.
-  Without them, a retry of a request that started a registration is 503, so run the block again even if the schema already had version 11.
+  It also grants `SELECT` on four columns of `pull_request_registrations`, and without it the same routes are 503, so run the block again even if the schema already had version 11.
+  It grants `SELECT` on the two new columns of `idempotency_keys` too, which a retry of a request that started a registration needs.
   Run it again if you ran it with an earlier build that already had version 5.
   It grants `SELECT` and `INSERT` on `idempotency_keys` and `pull_request_comments`, which are new in version 4.
   Without the grant on `idempotency_keys`, every attempt to open, refresh or close a pull request or to comment is 503, retries included, but reads still work and don't reveal the missing grant.

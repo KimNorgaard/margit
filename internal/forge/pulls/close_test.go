@@ -356,14 +356,18 @@ func documentedRole(t *testing.T, db *sql.DB, cfg *pgx.ConnConfig) *sql.DB {
 
 // The SQL block in docs/deployment.md is enough for every read and write of a forge
 // without the credential to register, also for a role with the grants of an earlier
-// version. The role can retry the requests that registered a version, but can't
-// register one or change a key. It can't read a closer or insert a pull request that
-// has one. Its UPDATE grant still lets it replace the closer of a closed pull request.
+// version. The role can tell which versions are registered and retry the requests
+// that registered them, but can't register one or change a key. It can't read a
+// closer or insert a pull request that has one. Its UPDATE grant still lets it
+// replace the closer of a closed pull request.
 func TestDocumentedGrants(t *testing.T) {
 	db, cfg := newDatabase(t)
 	serve := documentedRole(t, db, cfg)
 
-	pr := mustOpen(t, serve, request())
+	// The API can't send the branch name of request in JSON, so no list could show it.
+	open := request()
+	open.SourceRef = topic
+	pr := mustOpen(t, serve, open)
 	mustComment(t, serve, comment(pr))
 	mustClose(t, serve, closing(mustRefresh(t, serve, refreshing(pr))))
 	mustEdit(t, serve, editing(pr, "Why"))
@@ -374,13 +378,25 @@ func TestDocumentedGrants(t *testing.T) {
 	_, second := idsOf(t, owner.want(owner.refresh(aliceToken, "registered-2", id, first), http.StatusCreated))
 
 	a := newAPI(t, serve)
-	open := a.request("mgt_alice", pullsPath, openBody)
-	open.Header.Set("Idempotency-Key", "registered-1")
-	for version, retry := range map[string]*http.Request{first: open, second: a.refresh("mgt_alice", "registered-2", id, first)} {
-		if gotID, got := idsOf(t, a.want(retry, http.StatusCreated)); gotID != id || got != version {
-			t.Errorf("retry: got the version %s of %s, want %s of %s", got, gotID, version, id)
-		}
+	a.wantShown("unregistered", pr.ID, false)
+	a.wantShown("registered", id, true)
+	if got, err := pulls.GetVersion(t.Context(), serve, repo, id, first); err != nil || !got.Registered {
+		t.Errorf("first version: got %+v, %v, want a registered one", got, err)
 	}
+	reopen := a.request("mgt_alice", pullsPath, openBody)
+	reopen.Header.Set("Idempotency-Key", "registered-1")
+	for version, retry := range map[string]*http.Request{first: reopen, second: a.refresh("mgt_alice", "registered-2", id, first)} {
+		got := a.want(retry, http.StatusCreated)
+		if gotID, gotVersion := idsOf(t, got); gotID != id || gotVersion != version {
+			t.Errorf("retry: got the version %s of %s, want %s of %s", gotVersion, gotID, version, id)
+		}
+		a.wantEligible("retry of "+version, got, true)
+	}
+	a.wantEligible("edit", a.want(a.edit("mgt_alice", "edit", id, "Why", 1), http.StatusOK), true)
+	refreshed := a.want(a.refresh("mgt_alice", "unregistered", id, second), http.StatusCreated)
+	a.wantEligible("refresh", refreshed, false)
+	_, third := idsOf(t, refreshed)
+	a.wantEligible("close", a.want(a.close("mgt_alice", "close", id, third), http.StatusOK), false)
 
 	for name, query := range map[string]string{
 		"read the closer":               `SELECT closer_subject FROM margit_collaboration.pull_requests`,

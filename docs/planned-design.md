@@ -210,7 +210,7 @@ The Storage API gains rename, transfer, provenance, ref policy, getting and list
 [ADR 0078](adr/0078-forge-persistence.md) separates collaboration records from indexes that the forge can rebuild.
 
 - Besides the [profiles](architecture.md#forge-profiles) and the [pull requests with their versions and comments](architecture.md#forge-pull-requests) it has today, the forge stores line comments and operation records in PostgreSQL.
-  Today's pull requests aren't registered in storage, so they never qualify for independent review.
+  `margit-forge` can't register pull requests in storage yet, so they never qualify for independent review.
   Back up these records separately from the bucket.
   If PostgreSQL is unavailable, affected operations return 503.
   Git and lightweight browsing continue through storage.
