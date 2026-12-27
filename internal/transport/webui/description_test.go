@@ -163,7 +163,9 @@ func TestDescriptionRefused(t *testing.T) {
 		"too long":        {func(_ *formEnv, f url.Values) { f.Set("description", strings.Repeat("\n", 9<<10)) }, 413, nothing},
 		"changed":         {func(e *formEnv, _ url.Values) { e.edits.before = refused(409) }, 409, nothing},
 		"NUL":             {func(e *formEnv, _ url.Values) { e.edits.before = refused(422) }, 422, nothing},
-		"signed out":      {func(e *formEnv, _ url.Values) { delete(e.b, sessionCookie) }, 401, maybe},
+		"signed out":      {func(e *formEnv, _ url.Values) { delete(e.b, sessionCookie) }, 401, nothing},
+		"session refused": {func(e *formEnv, _ url.Values) { e.store.exchangeStatus = 401 }, 401, nothing},
+		"token refused":   {func(e *formEnv, _ url.Values) { e.edits.after = refused(401) }, 401, maybe},
 		"access lost":     {func(e *formEnv, _ url.Values) { e.edits.after = refused(403) }, 403, maybe},
 		"repository gone": {func(e *formEnv, _ url.Values) { e.edits.after = refused(404) }, 404, maybe},
 		"storage busy":    {func(e *formEnv, _ url.Values) { e.edits.after = refused(429) }, 429, maybe},
@@ -178,6 +180,9 @@ func TestDescriptionRefused(t *testing.T) {
 			tt.change(e, form)
 			body := e.sendDescription(t, form, tt.status)
 			contains(t, body, tt.want)
+			if tt.want == nothing && strings.Contains(body, maybe) {
+				t.Errorf("the page says that the text may have been stored:\n%s", body)
+			}
 			if descriptionForm(t, body) != nil || strings.Contains(body, key) || strings.Contains(body, handle) ||
 				href(t, body, "Show the current version") != secretPull {
 				t.Errorf("want a link to the pull request and no handle:\n%s", body)

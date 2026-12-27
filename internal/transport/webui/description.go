@@ -144,12 +144,14 @@ func descriptionFailure(err error) (int, *view) {
 		return page(http.StatusRequestEntityTooLarge, "Description too long", "A description can have about 16,000 characters, and fewer if it has quotes, line breaks or characters outside ASCII."+nothing+back)
 	case errors.Is(err, errBusy), errors.Is(err, errUnavailable):
 		return page(http.StatusServiceUnavailable, "Edit refused", "The server is busy or can't check your sign-in."+nothing+back)
+	case errors.Is(err, errSession):
+		// Only submit returns it, before the edit starts. A 401 below can follow the commit.
+		status, v := page(http.StatusUnauthorized, "Session ended", "Sign in again."+nothing+back)
+		v.OfferSignIn = true
+		return status, v
 	}
 
 	code := statusCode(err)
-	if errors.Is(err, errSession) {
-		code = http.StatusUnauthorized
-	}
 	switch code {
 	case http.StatusUnauthorized:
 		status, v := page(code, "Session ended", "Sign in again."+maybe+back)

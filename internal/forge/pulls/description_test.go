@@ -239,7 +239,7 @@ func TestHandlerRefusesEdit(t *testing.T) {
 		"no text":         {`{"description_revision":1}`, 422},
 		"null text":       {`{"description":null,"description_revision":1}`, 422},
 		"no revision":     {`{"description":""}`, 422},
-		"null revision":   {`{"description":"","description_revision":null}`, 422},
+		"null revision":   {`{"description":"","description_revision":null}`, 400},
 		"zero":            {`{"description":"","description_revision":0}`, 422},
 		"fraction":        {`{"description":"","description_revision":1.5}`, 422},
 		"string revision": {`{"description":"","description_revision":"1"}`, 400},

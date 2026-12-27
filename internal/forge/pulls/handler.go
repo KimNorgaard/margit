@@ -806,7 +806,7 @@ func readEdit(r *http.Request) (EditRequest, error) {
 	if err != nil {
 		return EditRequest{}, err
 	}
-	if k := in.Revision.Kind(); k == jsontext.KindNull || k == jsontext.KindInvalid { // A missing field has no kind.
+	if k := in.Revision.Kind(); k == jsontext.KindInvalid { // A missing field has no kind, but null has one.
 		return EditRequest{}, &refusal{http.StatusUnprocessableEntity, "description_revision is required"}
 	} else if k != jsontext.KindNumber {
 		return EditRequest{}, &refusal{http.StatusBadRequest, "invalid JSON: description_revision must be a number"}
