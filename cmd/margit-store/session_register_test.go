@@ -36,6 +36,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/wal"
 	"github.com/KimNorgaard/margit/internal/wal/waltest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
@@ -373,6 +374,78 @@ func TestSessionRegistration(t *testing.T) {
 			t.Errorf("%s again: seq %d, want %d", r.path, now, seq)
 		}
 	}
+}
+
+// pkg/client and the routes agree on the requests, the answers and the codes.
+func TestSessionRegistrationClient(t *testing.T) {
+	p := newRegisterPod(t)
+	sessions := client.NewSessions(p.srv.URL, forgeSecret(1), p.srv.Client())
+	by := func(credential string) client.SessionRegistration {
+		return client.SessionRegistration{ID: newWriteSession(t, p.srv, p.idp, true), Digest: digestOf("x"), Org: "acme", Repo: "app", Credential: credential}
+	}
+	forge, subject := "forge:"+forgeSecret(7), authn.HumanSubject(p.idp.URL, "alice")
+	first := storageapiv1.Registration{
+		RepositoryId: p.repo, Marker: sessionMarker, PullRequestId: "01ARYZ6S41TSV4RRFFQ69G5FA1",
+		VersionId: "01ARYZ6S41TSV4RRFFQ69G5FA2", FirstVersionId: "01ARYZ6S41TSV4RRFFQ69G5FA2",
+		OpenerAccountId: p.alice.account, OpenerSubject: subject, AuthorAccountId: p.alice.account, AuthorSubject: subject,
+		SourceRefRaw: []byte("refs/heads/dev"), TargetRefRaw: []byte("refs/heads/main"),
+		SourceOid: p.dev, TargetOid: p.main, MergeBase: p.main,
+	}
+	later := first
+	later.VersionId = "01ARYZ6S41TSV4RRFFQ69G5FA3"
+
+	refused := func(name string, err error, unknown bool, status int, code string) {
+		t.Helper()
+		e, ok := errors.AsType[*client.Error](err)
+		if errors.Is(err, client.ErrOutcomeUnknown) != unknown || !ok || e.StatusCode != status || e.Code != code {
+			t.Errorf("%s: %v, want status %d with code %q and an unknown outcome: %t", name, err, status, code, unknown)
+		}
+	}
+	refused("version of an unregistered pull request", sessions.RegisterVersion(t.Context(), by(forge), later), false, http.StatusNotFound, client.CodeNotRegistered)
+
+	for name, call := range map[string]struct {
+		send func(context.Context, client.SessionRegistration, storageapiv1.Registration) error
+		want storageapiv1.Registration
+	}{"open": {sessions.RegisterPullRequest, first}, "version": {sessions.RegisterVersion, later}} {
+		refused(name+", wrong forge credential", call.send(t.Context(), by("forge:"+forgeSecret(1)), call.want), true, http.StatusForbidden, client.CodeInvalidForgeClient)
+		p.alice.denied = true
+		refused(name+", no write access", call.send(t.Context(), by(forge), call.want), true, http.StatusForbidden, client.CodeWriteDenied)
+		p.alice.denied = false
+		ended := by(forge)
+		if err := sessions.End(t.Context(), ended.ID, ended.Digest); err != nil {
+			t.Fatal(err)
+		}
+		refused(name+", ended session", call.send(t.Context(), ended, call.want), true, http.StatusUnauthorized, "")
+	}
+
+	if err := sessions.RegisterPullRequest(t.Context(), by(forge), first); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.RegisterVersion(t.Context(), by(forge), later); err != nil {
+		t.Fatal(err)
+	}
+
+	// Another session of the same person gets the registration that exists, and the
+	// session's read token finds it.
+	seq := p.read().Manifest.GetSeq()
+	again := by(forge)
+	if err := sessions.RegisterVersion(t.Context(), again, later); err != nil {
+		t.Error(err)
+	}
+	if now := p.read().Manifest.GetSeq(); now != seq {
+		t.Errorf("sent again: seq %d, want %d", now, seq)
+	}
+	tok, err := sessions.Token(t.Context(), again.ID, again.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.New(p.srv.URL, nil, p.srv.Client()).WithToken(tok).GetRegistration(t.Context(), "acme", "app", forge, later); err != nil {
+		t.Error(err)
+	}
+
+	moved := later
+	moved.SourceOid = p.main
+	refused("other values", sessions.RegisterVersion(t.Context(), by(forge), moved), false, http.StatusConflict, client.CodeRegistrationMismatch)
 }
 
 // Access that is lost while git runs, or while the index is read for a registration

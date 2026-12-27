@@ -57,10 +57,6 @@ const (
 	// forge secret is a 403 too, with another message (Spec 13 section 14).
 	refusedMessage = "sign-in refused"
 
-	// writeDeniedCode is the code of the 403 for a person without write access.
-	// A wrong forge secret is a 403 without it (ADR 0090).
-	writeDeniedCode = "write_denied"
-
 	// noRepositoryMessage is the message of the 404 for a missing repository. A
 	// pod without the route that was called is a 404 too, with another message
 	// (Spec 13 section 14.1).
@@ -200,6 +196,101 @@ func (s *Sessions) ActiveAccounts(ctx context.Context, q SessionActiveQuery) (*s
 	return &out, nil
 }
 
+// SessionRegistration is the browser session that a registration is sent for. It
+// holds secrets, so never log it.
+type SessionRegistration struct {
+	// ID and Digest are those of the session.
+	ID, Digest string
+
+	Org, Repo string
+
+	// Credential is the forge's own, as for Client.GetRegistration.
+	Credential string
+}
+
+// RegisterPullRequest is Client.RegisterPullRequest for a person who has a browser
+// session and no token that can write. The opener and author in want are the
+// account and subject of the session's person, and storage refuses a session of
+// another account.
+//
+// The outcomes are the same, so check an error for ErrOutcomeUnknown first. It
+// covers an ended session, a person without write access (CodeWriteDenied) and a
+// storage server without the route too, because an earlier request can have
+// registered the version. The same person can send the request again with another
+// session. To look the registration up, use Client.GetRegistration with a token
+// from Token.
+func (s *Sessions) RegisterPullRequest(ctx context.Context, by SessionRegistration, want storageapiv1.Registration) error {
+	in, err := openingRequest(&want)
+	if err != nil {
+		return err
+	}
+	one, err := s.forRegistration(ctx, by)
+	if err != nil {
+		return err
+	}
+	return one.sendRegistration(ctx, "/-/sessions/register-pull-request", &want, struct {
+		registrationSession
+		storageapiv1.RegisterPullRequestRequest
+	}{by.fields(&want), in}, registrationRefusals)
+}
+
+// RegisterVersion is Client.RegisterVersion in the way that RegisterPullRequest is
+// Client.RegisterPullRequest.
+func (s *Sessions) RegisterVersion(ctx context.Context, by SessionRegistration, want storageapiv1.Registration) error {
+	in, err := versionRequest(&want)
+	if err != nil {
+		return err
+	}
+	one, err := s.forRegistration(ctx, by)
+	if err != nil {
+		return err
+	}
+	return one.sendRegistration(ctx, "/-/sessions/register-version", &want, struct {
+		registrationSession
+		PullRequestID string `json:"pull_request_id"`
+		storageapiv1.RegisterVersionRequest
+	}{by.fields(&want), want.PullRequestId, in}, versionRefusals)
+}
+
+// registrationSession holds the fields that only the session routes have.
+type registrationSession struct {
+	ID        string `json:"id"`
+	Digest    string `json:"digest"`
+	Org       string `json:"org"`
+	Repo      string `json:"repo"`
+	AccountID string `json:"account_id"`
+}
+
+func (r SessionRegistration) fields(want *storageapiv1.Registration) registrationSession {
+	return registrationSession{r.ID, r.Digest, r.Org, r.Repo, want.AuthorAccountId}
+}
+
+// forRegistration returns a client that sends both secrets of the forge. It refuses
+// what storage would refuse for its form, because that answer would leave the
+// registration pending.
+func (s *Sessions) forRegistration(ctx context.Context, by SessionRegistration) (*Client, error) {
+	if s.api == nil {
+		return nil, fmt.Errorf("%w: the server must be https://host[:port]", ErrRegistrationRequest)
+	}
+	if err := checkForgeClient(by.Credential); err != nil {
+		return nil, err
+	}
+	if _, err := registrationPath(by.Org, by.Repo, ""); err != nil {
+		return nil, err
+	}
+	secret, err := s.api.readToken(ctx, ErrRegistrationRequest)
+	if err != nil {
+		return nil, err
+	}
+
+	// The digest and the secret for the session routes have the form of the
+	// reviewer secret.
+	if !ulidForm.MatchString(by.ID) || !validReviewerSecret(by.Digest) || !validReviewerSecret(secret) {
+		return nil, fmt.Errorf("%w: malformed session or session secret", ErrRegistrationRequest)
+	}
+	return s.api.withForgeClient(by.Credential, secret), nil
+}
+
 // End returns nil only after storage confirms logout.
 func (s *Sessions) End(ctx context.Context, id, digest string) error {
 	return s.post(ctx, "/-/sessions/end", map[string]any{idField: id, digestField: digest}, nil)
@@ -218,7 +309,7 @@ func (s *Sessions) post(ctx context.Context, path string, in map[string]any, out
 			switch {
 			case path == createPath && e.StatusCode == http.StatusForbidden && e.Message == refusedMessage:
 				return fmt.Errorf("%w: %w", ErrSignInRefused, safe)
-			case (path == writeAccessPath || path == sessionActivePath) && e.StatusCode == http.StatusForbidden && e.Code == writeDeniedCode:
+			case (path == writeAccessPath || path == sessionActivePath) && e.StatusCode == http.StatusForbidden && e.Code == CodeWriteDenied:
 				return fmt.Errorf("%w: %w", ErrWriteDenied, safe)
 			case path == sessionActivePath && e.StatusCode == http.StatusForbidden && e.Code == CodeInvalidReviewerClient:
 				safe.Code = CodeInvalidReviewerClient

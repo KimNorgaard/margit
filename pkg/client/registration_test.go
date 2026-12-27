@@ -28,9 +28,14 @@ const (
 	regPath  = "/-/api/v1/repos/acme/app/review/pull-requests"
 	regAlice = "oidc-0123456789abcdef0123456789abcdef:alice"
 	regBob   = "oidc-0123456789abcdef0123456789abcdef:bob"
+
+	regSession = "01JF000000000000000000000S"
 )
 
-var regCredential = "forge-1:" + activeSecret
+var (
+	regCredential = "forge-1:" + activeSecret
+	regDigest     = strings.Repeat("Q", 42) + "A"
+)
 
 // regVersion is a later version, by someone else than the opener. The source
 // branch isn't valid UTF-8.
@@ -71,6 +76,24 @@ func regCalls() []regCall {
 	}
 }
 
+// regSessionCalls are the calls of Sessions, on the server and transport of c. The
+// forge's session secret takes the place of its token.
+func regSessionCalls() []regCall {
+	by := func(cred string) SessionRegistration {
+		return SessionRegistration{ID: regSession, Digest: regDigest, Org: "acme", Repo: "app", Credential: cred}
+	}
+	return []regCall{
+		{"session open", regOpened(), func(ctx context.Context, c *Client, cred string, r storageapiv1.Registration) error {
+			return NewSessions(c.baseURL, activeSecret, c.hc).RegisterPullRequest(ctx, by(cred), r)
+		}, true},
+		{"session version", regVersion(), func(ctx context.Context, c *Client, cred string, r storageapiv1.Registration) error {
+			return NewSessions(c.baseURL, activeSecret, c.hc).RegisterVersion(ctx, by(cred), r)
+		}, true},
+	}
+}
+
+func regAllCalls() []regCall { return append(regCalls(), regSessionCalls()...) }
+
 func regJSON(t *testing.T, r storageapiv1.Registration) string {
 	t.Helper()
 	b, err := json.Marshal(r)
@@ -91,7 +114,7 @@ func checkRegFailure(t *testing.T, err error, unknown bool) {
 	if err == nil || errors.Is(err, ErrOutcomeUnknown) != unknown {
 		t.Fatalf("err %v, want an unknown outcome: %t", err, unknown)
 	}
-	if strings.Contains(err.Error(), "mgt_xQ") || strings.Contains(err.Error(), activeSecret) {
+	if strings.Contains(err.Error(), "mgt_xQ") || strings.Contains(err.Error(), activeSecret) || strings.Contains(err.Error(), regDigest) {
 		t.Errorf("err holds a credential: %v", err)
 	}
 }
@@ -243,6 +266,114 @@ func TestRegistrationNotSent(t *testing.T) {
 	}
 }
 
+// The body has the session, the account of the author and the fields of the route
+// that takes a token, and the headers have both secrets of the forge.
+func TestSessionRegistrationRequests(t *testing.T) {
+	commits := `"merge_base":"` + strings.Repeat("c", 40) + `","org":"acme","pull_request_id":"` + regPull + `","repo":"app","repository_id":"` + activeRepo +
+		`","source_oid":"` + strings.Repeat("a", 40) + `",`
+	want := map[string]struct{ path, body string }{
+		"session open": {"/-/sessions/register-pull-request", `{"account_id":"` + activeA + `","digest":"` + regDigest + `","id":"` + regSession + `","marker":"` + regMark + `",` + commits +
+			`"source_ref_raw":"cmVmcy9oZWFkcy9jYWbp","target_oid":"` + strings.Repeat("b", 40) + `","target_ref_raw":"cmVmcy9oZWFkcy9tYWlu","version_id":"` + regFirst + `"}`},
+		"session version": {"/-/sessions/register-version", `{"account_id":"` + activeB + `","digest":"` + regDigest + `","id":"` + regSession + `","marker":"` + regMark + `",` + commits +
+			`"target_oid":"` + strings.Repeat("b", 40) + `","version_id":"` + regLater + `"}`},
+	}
+	for _, call := range regSessionCalls() {
+		c, reqs := serveActive(t, http.StatusOK, regJSON(t, call.want))
+		if err := call.send(t.Context(), c, regCredential, call.want); err != nil {
+			t.Errorf("%s: %v", call.name, err)
+		}
+		if len(*reqs) != 1 {
+			t.Fatalf("%s: %d requests, want 1", call.name, len(*reqs))
+		}
+		r := (*reqs)[0]
+		var body map[string]string
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Fatal(err)
+		}
+		got, err := json.Marshal(body, json.Deterministic(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w := want[call.name]; r.Method != http.MethodPost || r.URL.RequestURI() != w.path || string(got) != w.body {
+			t.Errorf("%s: %s %s %s, want %+v", call.name, r.Method, r.URL.RequestURI(), got, w)
+		}
+		if !slices.Equal(r.Header.Values("Authorization"), []string{"Bearer " + activeSecret}) || !slices.Equal(r.Header.Values("Margit-Forge-Client"), []string{regCredential}) {
+			t.Errorf("%s: header %v", call.name, r.Header)
+		}
+	}
+}
+
+// The forge credential stays out of the other calls of the same Sessions.
+func TestSessionRegistrationCredentialStays(t *testing.T) {
+	var got [][]string
+	s := NewSessions("https://git.example", activeSecret, &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		got = append(got, r.Header.Values("Margit-Forge-Client"))
+		return nil, errors.New("down")
+	})})
+	_ = s.RegisterVersion(t.Context(), SessionRegistration{ID: regSession, Digest: regDigest, Org: "acme", Repo: "app", Credential: regCredential}, regVersion())
+	_, _ = s.Token(t.Context(), regSession, regDigest)
+	if len(got) != 2 || !slices.Equal(got[0], []string{regCredential}) || len(got[1]) != 0 {
+		t.Errorf("forge credentials sent: %v, want one on the first request only", got)
+	}
+}
+
+// Nothing is sent for what storage would refuse for its form, so the outcome is
+// known.
+func TestSessionRegistrationNotSent(t *testing.T) {
+	type input struct {
+		base, secret string
+		by           SessionRegistration
+		reg          storageapiv1.Registration
+		later        bool
+	}
+	for name, tt := range map[string]struct {
+		change func(*input)
+		want   error
+	}{
+		"plain HTTP":      {func(in *input) { in.base = "http://git.example" }, ErrRegistrationRequest},
+		"path":            {func(in *input) { in.base = "https://git.example/sub" }, ErrRegistrationRequest},
+		"no secret":       {func(in *input) { in.secret = "" }, ErrRegistrationRequest},
+		"short secret":    {func(in *input) { in.secret = activeSecret[1:] }, ErrRegistrationRequest},
+		"secret newline":  {func(in *input) { in.secret += "\n" }, ErrRegistrationRequest},
+		"no session":      {func(in *input) { in.by.ID = "" }, ErrRegistrationRequest},
+		"session form":    {func(in *input) { in.by.ID = strings.ToLower(regSession) }, ErrRegistrationRequest},
+		"no digest":       {func(in *input) { in.by.Digest = "" }, ErrRegistrationRequest},
+		"digest padding":  {func(in *input) { in.by.Digest += "=" }, ErrRegistrationRequest},
+		"no credential":   {func(in *input) { in.by.Credential = "" }, ErrRegistrationRequest},
+		"secret alone":    {func(in *input) { in.by.Credential = activeSecret }, ErrRegistrationRequest},
+		"no organization": {func(in *input) { in.by.Org = "" }, ErrName},
+		"repository":      {func(in *input) { in.by.Repo = "a/b" }, ErrName},
+		"no author":       {func(in *input) { in.reg.AuthorAccountId = "" }, ErrRegistrationRequest},
+		"zero merge base": {func(in *input) { in.reg.MergeBase = strings.Repeat("0", 40) }, ErrRegistrationRequest},
+		"the other method": {func(in *input) {
+			if in.reg = regOpened(); !in.later {
+				in.reg = regVersion()
+			}
+		}, ErrRegistrationRequest},
+	} {
+		for _, later := range []bool{false, true} {
+			in := input{"https://git.example", activeSecret, SessionRegistration{ID: regSession, Digest: regDigest, Org: "acme", Repo: "app", Credential: regCredential}, regOpened(), later}
+			if later {
+				in.reg = regVersion()
+			}
+			tt.change(&in)
+			s := NewSessions(in.base, in.secret, &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) {
+				t.Errorf("%s, later %t: request sent", name, later)
+				return nil, errors.New("sent")
+			})})
+			send := s.RegisterPullRequest
+			if later {
+				send = s.RegisterVersion
+			}
+			err := send(t.Context(), in.by, in.reg)
+			checkRegFailure(t, err, false)
+			if !errors.Is(err, tt.want) {
+				t.Errorf("%s, later %t: err %v, want %v", name, later, err, tt.want)
+			}
+		}
+	}
+}
+
 // A token of exactly the largest size that storage accepts is sent.
 func TestRegistrationLongestToken(t *testing.T) {
 	tok := "mgt_" + strings.Repeat("a", 4092)
@@ -313,7 +444,7 @@ func TestRegistrationLongValues(t *testing.T) {
 		"pull request": func(r *storageapiv1.Registration) { r.PullRequestId = long },
 		"version":      func(r *storageapiv1.Registration) { r.VersionId = long },
 	} {
-		for _, call := range regCalls() {
+		for _, call := range regAllCalls() {
 			want := call.want
 			change(&want)
 			var before, after runtime.MemStats
@@ -332,7 +463,7 @@ func TestRegistrationLongValues(t *testing.T) {
 
 // A custom transport can return a status of 0, which no code belongs to.
 func TestRegistrationUnlistedCode(t *testing.T) {
-	for _, call := range regCalls() {
+	for _, call := range regAllCalls() {
 		c := New("https://git.example", static("mgt_xQ"), &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) {
 			return &http.Response{Header: http.Header{}, Body: io.NopCloser(strings.NewReader(regError("mgt_xQ")))}, nil
 		})})
@@ -362,6 +493,7 @@ func TestRegisterOutcomes(t *testing.T) {
 		{"not registered", regError(CodeNotRegistered), CodeNotRegistered, 404, []string{"version"}},
 		{"unknown", regError(CodeOutcomeUnknown), CodeOutcomeUnknown, 503, nil},
 		{"forge refused", regError(CodeInvalidForgeClient), CodeInvalidForgeClient, 403, nil},
+		{"write denied", regError(CodeWriteDenied), CodeWriteDenied, 403, nil},
 
 		// A proxy changed the status or the body.
 		{"codeless 409", `{"message":"m","request_id":"` + activeB + `"}`, "", 409, nil},
@@ -385,18 +517,22 @@ func TestRegisterOutcomes(t *testing.T) {
 	for _, status := range statuses {
 		answers = append(answers, answer{fmt.Sprintf("codeless %d", status), `{"message":"m","request_id":"` + activeB + `"}`, "", status, nil})
 	}
-	for _, call := range regCalls() {
+	for _, call := range regAllCalls() {
 		if !call.write {
 			continue
 		}
 		for _, a := range answers {
+			code := a.code
+			if code == CodeWriteDenied && !strings.HasPrefix(call.name, "session ") {
+				code = "" // Only the session routes send it.
+			}
 			t.Run(call.name+" "+a.name, func(t *testing.T) {
 				c, reqs := serveActive(t, a.status, a.body)
 				err := call.send(t.Context(), c, regCredential, call.want)
-				checkRegFailure(t, err, !slices.Contains(a.proof, call.name))
+				checkRegFailure(t, err, !slices.Contains(a.proof, strings.TrimPrefix(call.name, "session ")))
 				e, ok := errors.AsType[*Error](err)
-				if !ok || e.StatusCode != a.status || e.Code != a.code || e.Message != http.StatusText(a.status) {
-					t.Errorf("got %+v, want status %d with code %q", e, a.status, a.code)
+				if !ok || e.StatusCode != a.status || e.Code != code || e.Message != http.StatusText(a.status) {
+					t.Errorf("got %+v, want status %d with code %q", e, a.status, code)
 				}
 				if a.code != "" && e.RequestID != activeB {
 					t.Errorf("request ID %q", e.RequestID)
@@ -434,7 +570,7 @@ func TestRegistrationExactMatch(t *testing.T) {
 		"target commit": func(r *storageapiv1.Registration) { r.TargetOid = strings.Repeat("d", 40) },
 		"merge base":    func(r *storageapiv1.Registration) { r.MergeBase = strings.Repeat("d", 40) },
 	}
-	for _, call := range regCalls() {
+	for _, call := range regAllCalls() {
 		check := func(name, body string, want error) {
 			t.Helper()
 			c, _ := serveActive(t, http.StatusOK, body)
@@ -471,6 +607,7 @@ func TestGetRegistrationErrors(t *testing.T) {
 	}{
 		{"absent", regError(CodeNotRegistered), CodeNotRegistered, 404},
 		{"forge refused", regError(CodeInvalidForgeClient), CodeInvalidForgeClient, 403},
+		{"write denied", regError(CodeWriteDenied), "", 403},
 		{"missing repository", `{"message":"m","request_id":"` + activeB + `"}`, "", 404},
 		{"older pod", "404 page not found", "", 404},
 		{"absent with another status", regError(CodeNotRegistered), "", 502},
@@ -510,7 +647,7 @@ func TestRegistrationLostReply(t *testing.T) {
 		{"deadline", t.Context(), fmt.Errorf("%w: %w", echo, context.DeadlineExceeded), context.DeadlineExceeded},
 		{"canceled with a cause", canceled, echo, context.Canceled},
 	} {
-		for _, call := range regCalls() {
+		for _, call := range regAllCalls() {
 			for _, status := range []int{0, 200, 404, 409} {
 				n := 0
 				c := New("https://git.example", static("mgt_xQ"), &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) {
@@ -540,7 +677,7 @@ func TestRegistrationLostReply(t *testing.T) {
 }
 
 func TestRegistrationTimeout(t *testing.T) {
-	for _, call := range regCalls() {
+	for _, call := range regAllCalls() {
 		c := New("https://git.example", static("mgt_xQ"), &http.Client{
 			Timeout: time.Millisecond,
 			Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
@@ -563,7 +700,7 @@ func TestRegistrationMalformedLocation(t *testing.T) {
 		w.WriteHeader(http.StatusTemporaryRedirect)
 	}))
 	defer srv.Close()
-	for _, call := range regCalls() {
+	for _, call := range regAllCalls() {
 		err := call.send(t.Context(), New(srv.URL, static("mgt_xQ"), srv.Client()), regCredential, call.want)
 		checkRegFailure(t, err, call.write)
 		if e, ok := errors.AsType[*Error](err); !ok || e.StatusCode != http.StatusTemporaryRedirect {
@@ -575,7 +712,7 @@ func TestRegistrationMalformedLocation(t *testing.T) {
 // http.Transport would send a POST again after REFUSED_STREAM, although an
 // intermediary can have passed the first request on.
 func TestRegisterNoHTTP2Replay(t *testing.T) {
-	for _, call := range regCalls() {
+	for _, call := range regAllCalls() {
 		if !call.write {
 			continue
 		}
@@ -598,7 +735,7 @@ func FuzzRegistrationError(f *testing.F) {
 	f.Add(http.StatusConflict, []byte(`{"message":"m","request_id":"`+activeB+`"}`))
 	f.Add(http.StatusConflict, []byte("<html>"))
 	f.Fuzz(func(t *testing.T, status int, b []byte) {
-		e := registrationError(status, http.Header{}, b)
+		e := registrationError("/-/sessions/register-version", status, http.Header{}, b)
 		if e.StatusCode != status || e.Message != http.StatusText(status) {
 			t.Fatalf("got %+v for status %d", e, status)
 		}
@@ -610,6 +747,13 @@ func FuzzRegistrationError(f *testing.F) {
 		}
 		if e.RequestID != "" && (!whole || e.RequestID != body.RequestId) {
 			t.Fatalf("request ID %q for body %q", e.RequestID, b)
+		}
+		byToken := registrationError(regPath, status, http.Header{}, b)
+		if e.Code == CodeWriteDenied {
+			e.Code = ""
+		}
+		if *byToken != *e {
+			t.Fatalf("got %+v from a token route, want %+v", byToken, e)
 		}
 	})
 }

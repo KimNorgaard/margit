@@ -32,6 +32,11 @@ const (
 	CodeRegistrationConflict = "registration_conflict"
 	CodeManifestTooLarge     = "manifest_too_large"
 	CodeOutcomeUnknown       = "outcome_unknown"
+
+	// CodeWriteDenied means that the person of a browser session has no account or
+	// no write access, or isn't the author. Only the methods of Sessions report it,
+	// and it doesn't tell what became of the registration (Spec 13 section 14.3).
+	CodeWriteDenied = "write_denied"
 )
 
 var (
@@ -57,13 +62,17 @@ var registrationStatus = map[string]int{
 	CodeRegistrationConflict: http.StatusConflict,
 	CodeManifestTooLarge:     http.StatusConflict,
 	CodeOutcomeUnknown:       http.StatusServiceUnavailable,
+	CodeWriteDenied:          http.StatusForbidden,
 }
 
 // registrationRefusals are the codes that prove that a request registered
-// nothing. RegisterVersion has CodeNotRegistered too.
-var registrationRefusals = []string{
-	CodeRegistrationRefused, CodeRegistrationMismatch, CodeRegistrationConflict, CodeManifestTooLarge,
-}
+// nothing. A later version has CodeNotRegistered too.
+var (
+	registrationRefusals = []string{
+		CodeRegistrationRefused, CodeRegistrationMismatch, CodeRegistrationConflict, CodeManifestTooLarge,
+	}
+	versionRefusals = append([]string{CodeNotRegistered}, registrationRefusals...)
+)
 
 const (
 	branchPrefix  = "refs/heads/"
@@ -76,11 +85,22 @@ const (
 
 var (
 	forgeClientID = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+	orgName       = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$`)
+	repoName      = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,99}$`)
 	reviewMarker  = regexp.MustCompile(`^(initial|restored)-[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
 
 	// badRefName matches a full ref name that git check-ref-format refuses.
 	badRefName = regexp.MustCompile(`\.\.|@\{|[\x00-\x20\x7f~^:?*\[\\]|//|/\.|\.lock(/|$)|[./]$`)
 )
+
+// registrationPath is repoPath for names that storage accepts (Spec 6 section 2).
+// The answer to any other name would leave the registration pending.
+func registrationPath(org, repo, suffix string) (string, error) {
+	if !orgName.MatchString(org) || org == "api" || !repoName.MatchString(repo) || strings.HasSuffix(repo, ".git") {
+		return "", fmt.Errorf("%w: malformed or reserved organization or repository", ErrName)
+	}
+	return repoPath(org, repo, suffix)
+}
 
 // GetRegistration returns nil only if storage holds the version that want names
 // with every value of want. SourceRef and TargetRef don't count, because two
@@ -101,7 +121,7 @@ func (c *Client) GetRegistration(ctx context.Context, org, repo, credential stri
 	if err := checkRegistration(&want); err != nil {
 		return err
 	}
-	path, err := repoPath(org, repo, "/review/pull-requests/"+want.PullRequestId+"/versions/"+want.VersionId)
+	path, err := registrationPath(org, repo, "/review/pull-requests/"+want.PullRequestId+"/versions/"+want.VersionId)
 	if err != nil {
 		return err
 	}
@@ -120,7 +140,7 @@ func (c *Client) GetRegistration(ctx context.Context, org, repo, credential stri
 		return fmt.Errorf("%w: %w", noAnswer(ctx, errRegistrationFailed, err), statusError(resp.StatusCode, resp.Header))
 	}
 	if resp.StatusCode != http.StatusOK {
-		return registrationError(resp.StatusCode, resp.Header, b)
+		return registrationError(path, resp.StatusCode, resp.Header, b)
 	}
 	return matchRegistration(b, &want)
 }
@@ -148,17 +168,11 @@ func (c *Client) GetRegistration(ctx context.Context, org, repo, credential stri
 // As for GetRegistration, the errors hold no text from the response, the
 // transport or the token source.
 func (c *Client) RegisterPullRequest(ctx context.Context, org, repo, credential string, want storageapiv1.Registration) error {
-	if want.FirstVersionId != want.VersionId || want.AuthorAccountId != want.OpenerAccountId || want.AuthorSubject != want.OpenerSubject {
-		return fmt.Errorf("%w: the opener must be the author of the first version", ErrRegistrationRequest)
-	}
-	if err := checkRegistration(&want); err != nil {
+	in, err := openingRequest(&want)
+	if err != nil {
 		return err
 	}
-	return c.register(ctx, org, repo, credential, "/review/pull-requests", &want, storageapiv1.RegisterPullRequestRequest{
-		RepositoryId: want.RepositoryId, Marker: want.Marker, PullRequestId: want.PullRequestId, VersionId: want.VersionId,
-		SourceRefRaw: want.SourceRefRaw, TargetRefRaw: want.TargetRefRaw,
-		SourceOid: want.SourceOid, TargetOid: want.TargetOid, MergeBase: want.MergeBase,
-	}, registrationRefusals)
+	return c.register(ctx, org, repo, credential, "/review/pull-requests", &want, in, registrationRefusals)
 }
 
 // RegisterVersion registers a later version of a registered pull request. The
@@ -167,22 +181,47 @@ func (c *Client) RegisterPullRequest(ctx context.Context, org, repo, credential 
 // is as for RegisterPullRequest, and CodeNotRegistered also proves that this
 // request registered nothing, because the pull request isn't registered.
 func (c *Client) RegisterVersion(ctx context.Context, org, repo, credential string, want storageapiv1.Registration) error {
-	if want.FirstVersionId == want.VersionId {
-		return fmt.Errorf("%w: a later version needs an ID of its own", ErrRegistrationRequest)
-	}
-	if err := checkRegistration(&want); err != nil {
+	in, err := versionRequest(&want)
+	if err != nil {
 		return err
 	}
-	return c.register(ctx, org, repo, credential, "/review/pull-requests/"+want.PullRequestId+"/versions", &want, storageapiv1.RegisterVersionRequest{
-		RepositoryId: want.RepositoryId, Marker: want.Marker, VersionId: want.VersionId,
-		SourceOid: want.SourceOid, TargetOid: want.TargetOid, MergeBase: want.MergeBase,
-	}, append([]string{CodeNotRegistered}, registrationRefusals...))
+	return c.register(ctx, org, repo, credential, "/review/pull-requests/"+want.PullRequestId+"/versions", &want, in, versionRefusals)
 }
 
-// register sends in once. refusals are the codes that prove that it registered
-// nothing.
+// openingRequest checks want as checkRegistration does, and returns the request
+// that registers it with its first version.
+func openingRequest(want *storageapiv1.Registration) (storageapiv1.RegisterPullRequestRequest, error) {
+	if want.FirstVersionId != want.VersionId || want.AuthorAccountId != want.OpenerAccountId || want.AuthorSubject != want.OpenerSubject {
+		return storageapiv1.RegisterPullRequestRequest{}, fmt.Errorf("%w: the opener must be the author of the first version", ErrRegistrationRequest)
+	}
+	if err := checkRegistration(want); err != nil {
+		return storageapiv1.RegisterPullRequestRequest{}, err
+	}
+	return storageapiv1.RegisterPullRequestRequest{
+		RepositoryId: want.RepositoryId, Marker: want.Marker, PullRequestId: want.PullRequestId, VersionId: want.VersionId,
+		SourceRefRaw: want.SourceRefRaw, TargetRefRaw: want.TargetRefRaw,
+		SourceOid: want.SourceOid, TargetOid: want.TargetOid, MergeBase: want.MergeBase,
+	}, nil
+}
+
+// versionRequest is openingRequest for a later version.
+func versionRequest(want *storageapiv1.Registration) (storageapiv1.RegisterVersionRequest, error) {
+	if want.FirstVersionId == want.VersionId {
+		return storageapiv1.RegisterVersionRequest{}, fmt.Errorf("%w: a later version needs an ID of its own", ErrRegistrationRequest)
+	}
+	if err := checkRegistration(want); err != nil {
+		return storageapiv1.RegisterVersionRequest{}, err
+	}
+	return storageapiv1.RegisterVersionRequest{
+		RepositoryId: want.RepositoryId, Marker: want.Marker, VersionId: want.VersionId,
+		SourceOid: want.SourceOid, TargetOid: want.TargetOid, MergeBase: want.MergeBase,
+	}, nil
+}
+
+// register checks the names and the credentials, and sends in as
+// sendRegistration does.
 func (c *Client) register(ctx context.Context, org, repo, credential, route string, want *storageapiv1.Registration, in any, refusals []string) error { //nolint:revive // argument-limit: the repository, the credential and both forms of the request.
-	path, err := repoPath(org, repo, route)
+	path, err := registrationPath(org, repo, route)
 	if err != nil {
 		return err
 	}
@@ -190,7 +229,14 @@ func (c *Client) register(ctx context.Context, org, repo, credential, route stri
 	if err != nil {
 		return err
 	}
-	resp, err := one.roundTrip(ctx, http.MethodPost, path, "application/json", in)
+	return one.sendRegistration(ctx, path, want, in, refusals)
+}
+
+// sendRegistration sends in once and returns nil only for an answer with every
+// value of want. refusals are the codes that prove that it registered nothing. c
+// is a copy from withForgeClient.
+func (c *Client) sendRegistration(ctx context.Context, path string, want *storageapiv1.Registration, in any, refusals []string) error {
+	resp, err := c.roundTrip(ctx, http.MethodPost, path, "application/json", in)
 	if err != nil {
 		return noAnswer(ctx, ErrOutcomeUnknown, err)
 	}
@@ -200,7 +246,7 @@ func (c *Client) register(ctx context.Context, org, repo, credential, route stri
 		return fmt.Errorf("%w: %w", noAnswer(ctx, ErrOutcomeUnknown, err), statusError(resp.StatusCode, resp.Header))
 	}
 	if resp.StatusCode != http.StatusOK {
-		e := registrationError(resp.StatusCode, resp.Header, b)
+		e := registrationError(path, resp.StatusCode, resp.Header, b)
 		if slices.Contains(refusals, e.Code) {
 			return e
 		}
@@ -221,9 +267,8 @@ func (c *Client) forRegistration(ctx context.Context, credential string) (*Clien
 	if !c.httpsOrigin() {
 		return nil, fmt.Errorf("%w: the server must be https://host[:port]", ErrRegistrationRequest)
 	}
-	id, secret, _ := strings.Cut(credential, ":")
-	if !forgeClientID.MatchString(id) || !validReviewerSecret(secret) {
-		return nil, fmt.Errorf("%w: malformed forge credential", ErrRegistrationRequest)
+	if err := checkForgeClient(credential); err != nil {
+		return nil, err
 	}
 	tok, err := c.readToken(ctx, ErrRegistrationRequest)
 	if err != nil {
@@ -232,14 +277,27 @@ func (c *Client) forRegistration(ctx context.Context, credential string) (*Clien
 	if !decodableToken(tok) {
 		return nil, fmt.Errorf("%w: missing or malformed access token", ErrRegistrationRequest)
 	}
+	return c.withForgeClient(credential, tok), nil
+}
 
+func checkForgeClient(credential string) error {
+	id, secret, _ := strings.Cut(credential, ":")
+	if !forgeClientID.MatchString(id) || !validReviewerSecret(secret) {
+		return fmt.Errorf("%w: malformed forge credential", ErrRegistrationRequest)
+	}
+	return nil
+}
+
+// withForgeClient returns a copy of c that sends credential, and bearer in
+// Authorization, and never sends a request twice.
+func (c *Client) withForgeClient(credential, bearer string) *Client {
 	one := *c
 	one.forgeClient = credential
-	one.token = func(context.Context) (string, error) { return tok, nil }
+	one.token = func(context.Context) (string, error) { return bearer, nil }
 	hc := *c.hc
 	hc.Transport = singleSend{hc.Transport}
 	one.hc = &hc
-	return &one, nil
+	return &one
 }
 
 // checkRegistration refuses a malformed r and replaces its refs with copies,
@@ -302,14 +360,18 @@ func matchRegistration(b []byte, want *storageapiv1.Registration) error {
 	return nil
 }
 
-// registrationError returns the *Error for a response other than 200. It has a
-// Code only if b is a whole error body from storage and the status is the one
-// that storage sends the code with, because a proxy can replace either.
-func registrationError(status int, h http.Header, b []byte) *Error {
-	return codedError(status, h, b, registrationStatus)
+// registrationError returns the *Error for a response other than 200 from path. It
+// has a Code only if b is a whole error body from storage, and the route sends the
+// code with that status, because a proxy can replace either.
+func registrationError(path string, status int, h http.Header, b []byte) *Error {
+	e := codedError(status, h, b, registrationStatus)
+	if e.Code == CodeWriteDenied && !strings.HasPrefix(path, createPath+"/") {
+		e.Code = ""
+	}
+	return e
 }
 
-// codedError is registrationError for a route with other codes.
+// codedError is registrationError for a route that sends exactly codes.
 func codedError(status int, h http.Header, b []byte, codes map[string]int) *Error {
 	e := statusError(status, h)
 	var body storageapiv1.Error
