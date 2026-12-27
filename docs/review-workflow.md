@@ -484,7 +484,9 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestApprovalCallback`, `TestApprovalCallbackRefused`, `TestApprovalCallbackAuditReplyLost`, `TestOrdinaryLoginBesideApprovals` and `TestSignInAccountsFail` in `internal/authn/oidc` cover the callback.
       `TestBrowserNoRedeem`, `TestBrowserMalformedQuery`, `TestBrowserExchangeNoLeaks` and `TestBrowserExchangeTimeout` there run for both kinds of sign-in.
       `TestReviewForgeURLFlag`, `TestReviewOwnOrigin`, `TestWithReview`, `TestApprovalError`, `TestReviewSignIn`, `TestReviewSignInRefused`, `TestReviewSignInDeadline`, `TestReviewOff` and `TestReviewAccountsClosed` in `cmd/margit-store` cover the flag and the wiring, and the tests in `internal/origin` the form of the URLs.
-    - Left: a test of the whole flow through storage's handlers, and the forge's links behind `-storage-public-url`.
+      `TestReviewApproval` there takes one approval through storage's handlers on several pods, from the link to the entry in the log, with an outcome that the first pod doesn't learn and a revocation of the ID in the `ReviewGrant`.
+      `TestReviewFirstSignIn` there covers the audit events of a first sign-in in `automatic` mode, also after a lost race and with an email address as `sub`.
+    - Left: a test with a forge that holds all its secrets and a visitor's session, and the forge's links behind `-storage-public-url`.
     - Built so far: the `ReviewGrant` audit event of [ADR 0109](adr/0109-review-grant-event.md) and its body in the Storage API.
       `TestReviewGrantAudit` in `internal/transport/storageapi` covers it.
       The callback writes it for an approval, and B4 and B6 own the ADR's tests of their sign-ins.
