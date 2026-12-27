@@ -93,7 +93,7 @@
 {{end}}</details>
 <script src="/-/assets/refs.js" defer></script>{{end}}
 
-{{define "ref"}}<span class="ref"><svg role="img" aria-label="{{.RefKind}}" viewBox="0 0 16 16">{{template "icon-path" .RefKind}}</svg> <bdi>{{.Ref}}</bdi>{{if .RefQuoted}} <code>{{.RefQuoted}}</code>{{end}}</span>{{end}}
+{{define "ref"}}<span class="ref"><svg role="img" viewBox="0 0 16 16"><title>{{.RefKind}}</title>{{template "icon-path" .RefKind}}</svg>{{if .NameKind}} {{.RefKind}}{{end}} <bdi>{{.Ref}}</bdi>{{if .RefQuoted}} <code>{{.RefQuoted}}</code>{{end}}</span>{{end}}
 
 {{define "signature"}}{{with .}}{{if .Label}} <button type="button" class="tag signature{{if .Handle}} verified{{end}}" popovertarget="{{.ID}}">{{.Label}}{{if .Handle}} · {{.Handle}}{{end}}</button>
 <div class="popover" id="{{.ID}}" popover aria-label="Signature">

@@ -440,11 +440,11 @@ func TestPages(t *testing.T) {
 			`</svg><bdi>vendored</bdi> <span class="tag">Submodule</span></td><td></td>`,
 		}},
 		{"/acme/app/tree/?ref=refs/tags/v1", []string{
-			`aria-label="Tag"`, `</svg> <bdi>v1</bdi>`, `href="/acme/app/tree/old?ref=refs%2Ftags%2Fv1"`,
+			`<title>Tag</title>`, `</svg> <bdi>v1</bdi>`, `href="/acme/app/tree/old?ref=refs%2Ftags%2Fv1"`,
 			`<a href="/acme/app/branches/?ref=refs%2Ftags%2Fv1"><svg`, `<a href="/acme/app/tags/?ref=refs%2Ftags%2Fv1"><svg`,
 		}},
 		{"/acme/app/branches/", []string{
-			"<title>Branches · acme/app · margit</title>", `aria-label="Branch"`, `</svg> <bdi>main</bdi>`,
+			"<title>Branches · acme/app · margit</title>", `<title>Branch</title>`, `</svg> <bdi>main</bdi>`,
 			`<a href="/acme/app/tree/?ref=refs%2Fheads%2Ffeature%2Fx"><bdi>feature/x</bdi></a></li>`,
 			`<a href="/acme/app/tree/?ref=refs%2Fheads%2Fmain" aria-current="true"><bdi>main</bdi></a> <span class="tag">Default</span> <span class="tag">Selected</span></li>`,
 			`<a href="/acme/app/tags/?ref=refs%2Fheads%2Fmain"><svg`,
@@ -455,7 +455,7 @@ func TestPages(t *testing.T) {
 			"Each name opens <bdi>src</bdi>",
 		}},
 		{"/acme/app/tags/?ref=" + oid(1), []string{
-			"<title>Tags · acme/app · margit</title>", `aria-label="Commit"`, `</svg> <bdi>` + oid(1) + `</bdi>`,
+			"<title>Tags · acme/app · margit</title>", `</svg> Commit <bdi>` + oid(1) + `</bdi>`,
 			`<a href="/acme/app/tree/?ref=refs%2Ftags%2Fv1"><bdi>v1</bdi></a></li>`,
 		}},
 		{"/acme/empty/branches/", []string{"No branches found."}},
@@ -986,7 +986,9 @@ func TestHostileRefs(t *testing.T) {
 
 	// A branch can't pass for the tag that its short name spells.
 	_, body := get(t, h, "/acme/app?ref=refs/heads/refs/tags/v1")
-	contains(t, body, `aria-label="Branch"`, "</svg> <bdi>refs/tags/v1</bdi>")
+	contains(t, body, "</svg> Branch <bdi>refs/tags/v1</bdi>")
+	_, body = get(t, h, "/acme/app/branches/?ref=refs/pull/1")
+	contains(t, body, "</svg> Ref <bdi>refs/pull/1</bdi>")
 }
 
 func TestRefDisplay(t *testing.T) {
@@ -1029,7 +1031,7 @@ func TestRefPages(t *testing.T) {
 			}
 			seen++
 		}
-		contains(t, body, `aria-label="Tag"`, "</svg> <bdi>v1</bdi>")
+		contains(t, body, `<title>Tag</title>`, "</svg> <bdi>v1</bdi>")
 		first := hrefs(body, "First")
 		if (len(first) == 1) != (pages > 0) {
 			t.Errorf("page %d: links to the first page %q", pages, first)

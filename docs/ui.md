@@ -14,7 +14,10 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 - With the pull request API on, every page of a repository except an error page has two tabs, Files and Pull requests.
   Files keeps the branch, tag or commit of the page, and opens the default branch from a pull request page.
   Without that API there are no tabs, because Files would be the only one.
-- Directory, file and history pages link to the pages of branches and tags, and say how many there are, up to "100+".
+- Directory, file and history pages link to the pages of branches and tags.
+  Where they have the menu below, they say how many there are, up to "100+".
+- An icon and its tooltip say whether a page shows a branch, a tag or a commit.
+  The word is there too if the name could pass for another kind, such as a branch named `refs/tags/v1`.
   Each of those two pages links to the other.
 - Directory and file pages have a bar with the last commit that changed them and a link to their history.
   If that commit can't be read, only the link is there.

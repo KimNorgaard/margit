@@ -214,8 +214,10 @@ type view struct {
 	Repos []storageapiv1.Repository
 
 	// RefKind is "Branch", "Tag", "Commit" or "Ref", and Ref is the name
-	// without the prefix that RefKind stands for.
+	// without the prefix that RefKind stands for. NameKind is set when Ref could
+	// pass for another kind, so the page has the word and not only an icon.
 	RefKind   string
+	NameKind  bool
 	RefQuoted string
 	Ref       string
 
@@ -558,6 +560,7 @@ func (h *handler) open(ctx context.Context, r *http.Request) (*storageapiv1.Repo
 	kind, name := splitRef(ref)
 	v.RefKind, v.Ref = kind, v.plain(display(name))
 	v.RefQuoted = quotedRef(name)
+	v.NameKind = kind == "Ref" || strings.HasPrefix(name, "refs/") || objectID.MatchString(name)
 	if path != "" {
 		v.Title = v.plain(display(path)) + " · " + v.Title
 		for i := range v.Crumbs {

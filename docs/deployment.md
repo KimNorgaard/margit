@@ -1895,6 +1895,8 @@ Releases don't include it, so build it with `just build`.
   It waits at most a second and works without an answer.
   Storage sees them all coming from the forge.
   Opening the file page of a directory makes one more.
+  The last commit of a file or directory comes from its history.
+  Git reads the whole history of the ref if only one commit changed that path, and the page waits at most 3 seconds for it.
 - Leave room for 512 MiB of memory and 2 more processes with their threads in each pod.
   The forge starts its own binary to format Markdown and color code, at most twice at a time.
   Without that room the kernel can stop the whole container.

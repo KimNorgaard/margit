@@ -107,7 +107,7 @@ func TestRefMenuFailure(t *testing.T) {
 	if w.Code != http.StatusOK || menuOf(body) != "" || strings.Contains(w.Body.String(), "<script") {
 		t.Errorf("status %d:\n%s", w.Code, body)
 	}
-	contains(t, body, `aria-label="Branch" viewBox="0 0 16 16">`, "</svg> <bdi>main</bdi>", "</svg> Branches</a>", "</svg> Tags</a>", "<bdi>README.md</bdi>")
+	contains(t, body, "<title>Branch</title>", "</svg> <bdi>main</bdi>", "</svg> Branches</a>", "</svg> Tags</a>", "<bdi>README.md</bdi>")
 }
 
 func TestRefMenuUnborn(t *testing.T) {
