@@ -89,6 +89,8 @@ func policyError(err error) error {
 // loginStatus returns the status of a failed storage login or token exchange.
 func loginStatus(err error) int {
 	switch {
+	case errors.Is(err, ErrNoAccess):
+		return http.StatusNotFound
 	case errors.Is(err, ErrRefused):
 		return http.StatusForbidden
 	case errors.Is(err, ErrInvalid):

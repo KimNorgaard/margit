@@ -63,18 +63,26 @@ type HandlerConfig struct {
 	SealLogin func(*margitv1.LoginState) (string, error)
 	OpenLogin func(string) (*margitv1.LoginState, error)
 	// SealApprovalLogin MACs the state of a sign-in for an approval. Only
-	// StartApproval calls it, and the callback refuses its result.
+	// StartApproval calls it.
 	SealApprovalLogin func(*margitv1.LoginState) (string, error)
-	Now               func() time.Time
-	Log               *slog.Logger
+	// Approvals lets the callback complete a sign-in for an approval, which also
+	// needs Config.Accounts. If it is nil, the callback refuses every one.
+	Approvals *ApprovalConfig
+	Now       func() time.Time
+	Log       *slog.Logger
 }
 
-type handler struct{ HandlerConfig }
+type handler struct {
+	HandlerConfig
+	// approval is set while the callback serves a sign-in for an approval. The
+	// error page then has no link to the login that shows an access token.
+	approval bool
+}
 
 // NewHandler serves the OIDC endpoints under /-/auth/. They ignore the
 // Authorization header.
 func NewHandler(cfg HandlerConfig) http.Handler {
-	h := &handler{cfg}
+	h := &handler{HandlerConfig: cfg}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /-/auth/config", h.config)
 	mux.HandleFunc("POST /-/auth/token", h.exchange)

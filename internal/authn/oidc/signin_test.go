@@ -53,6 +53,8 @@ type signInFlow struct {
 	run func(t *testing.T, p AccountPolicy, iat time.Time) signInResult
 	// unavailable is the status when there is no decision.
 	unavailable int
+	// success is the status of a sign-in.
+	success int
 }
 
 // signInFlows are all the flows that turn an ID token into a credential.
@@ -66,7 +68,7 @@ var signInFlows = map[string]signInFlow{
 		c, q := e.login(t)
 		w := e.callback(t, c, "code=c1&state="+url.QueryEscape(q.Get("state")))
 		return signInResult{w, e.log.String(), e.is.URL, e.issued, now}
-	}, http.StatusInternalServerError},
+	}, http.StatusInternalServerError, http.StatusOK},
 	"CLI exchange": {func(t *testing.T, p AccountPolicy, iat time.Time) signInResult {
 		t.Helper()
 		e := newExchange(t, nil)
@@ -76,7 +78,15 @@ var signInFlows = map[string]signInFlow{
 		c["iat"] = iat.Unix()
 		w := e.post(t, "/-/auth/token", urlencoded, exchangeForm(sign(t, keys[0], "", c)))
 		return signInResult{w, e.log.String(), e.is.URL, e.issued, now}
-	}, http.StatusInternalServerError},
+	}, http.StatusInternalServerError, http.StatusOK},
+	"approval": {func(t *testing.T, p AccountPolicy, iat time.Time) signInResult {
+		t.Helper()
+		e := newApprovals(t)
+		e.provider.cfg.Accounts = p
+		e.idClaims["iat"] = iat.Unix()
+		w := e.signIn(t)
+		return signInResult{w, e.log.String(), e.is.URL, len(e.grants(t)), now}
+	}, http.StatusInternalServerError, http.StatusSeeOther},
 	"browser session": {func(t *testing.T, p AccountPolicy, iat time.Time) signInResult {
 		t.Helper()
 		e := newSessions(t, b64(1))
@@ -84,11 +94,12 @@ var signInFlows = map[string]signInFlow{
 		raw := e.idToken(t, map[string]any{"iat": iat.Unix()})
 		w := e.post(t, sessionsPath, createBody(raw, sessionNonce, b64(9)))
 		return signInResult{w, e.log.String(), e.is.URL, e.calls, ulid.Time(sessionULID)}
-	}, http.StatusServiceUnavailable},
+	}, http.StatusServiceUnavailable, http.StatusOK},
 }
 
-func holdsCredential(body string) bool {
-	return strings.Contains(body, token.Prefix) || strings.Contains(body, sessionULID)
+func holdsCredential(w *httptest.ResponseRecorder) bool {
+	body := w.Body.String()
+	return strings.Contains(body, token.Prefix) || strings.Contains(body, sessionULID) || confirmationCookie(w) != nil
 }
 
 // Both checks see the verified login, and Confirm the credential's issue time.
@@ -98,7 +109,7 @@ func TestSignInAccounts(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := &fakePolicy{}
 			got := flow.run(t, p, iat)
-			if got.w.Code != http.StatusOK || !holdsCredential(got.w.Body.String()) || got.credentials != 1 {
+			if got.w.Code != flow.success || !holdsCredential(got.w) || got.credentials != 1 {
 				t.Fatalf("%d with %d credentials\n%s", got.w.Code, got.credentials, got.w.Body)
 			}
 			if len(p.admitted) != 1 || len(p.confirmed) != 1 {
@@ -197,7 +208,7 @@ func TestSignInAccountsFail(t *testing.T) {
 				if errors.Is(tc.logged, ErrRefused) {
 					status = http.StatusForbidden
 				}
-				if got.w.Code != status || holdsCredential(got.w.Body.String()) {
+				if got.w.Code != status || holdsCredential(got.w) {
 					t.Errorf("%d, want %d without a credential\n%s", got.w.Code, status, got.w.Body)
 				}
 				if got.credentials != tc.credentials || len(p.confirmed) != tc.credentials {
@@ -265,7 +276,7 @@ func TestClosed(t *testing.T) {
 		if !tc.clear && w.Header().Get("Set-Cookie") != "" {
 			t.Errorf("%s: callback changed the login cookie", name)
 		}
-		if w.Code != tc.status || cleared(w) != tc.clear || holdsCredential(w.Body.String()) {
+		if w.Code != tc.status || cleared(w) != tc.clear || holdsCredential(w) {
 			t.Errorf("%s: callback: %d, cleared %v, want %d, cleared %v\n%s", name, w.Code, cleared(w), tc.status, tc.clear, w.Body)
 		}
 	}

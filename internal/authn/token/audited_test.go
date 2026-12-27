@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/KimNorgaard/margit/internal/audit"
+	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -257,5 +260,100 @@ func TestRevokeAuditedClientGone(t *testing.T) {
 	}
 	if !slices.Contains(r.GetTokenIds(), id) {
 		t.Errorf("revocations %v, want %s", r, id)
+	}
+}
+
+// unfinished returns what the callback of a sign-in sets in a confirmation.
+func unfinished(sub string) *margitv1.ReviewConfirmation {
+	return &margitv1.ReviewConfirmation{
+		Org: "acme", Repo: "app",
+		RepoId:              "01JF0000000000000000000001",
+		PullRequestId:       "01JF0000000000000000000002",
+		VersionId:           "01JF0000000000000000000003",
+		LatestWithdrawalSeq: 7,
+		Subject:             authn.HumanSubject("https://idp.example", sub),
+	}
+}
+
+// The event holds the cookie's token ID, subject, scope and expiry, and nothing else
+// of it.
+func TestIssueConfirmation(t *testing.T) {
+	k, keys := newKey(t)
+	now := time.Date(2026, 12, 12, 12, 0, 0, 123456789, time.UTC)
+	st := fake.New(nil)
+	aw := audit.NewWriter(st, signingtest.Signer(), time.Now)
+	cookie, id, err := token.IssueConfirmation(t.Context(), aw, k, unfinished("alice"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, err := token.OpenConfirmation(keys, cookie, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := unfinished("alice")
+	want.SchemaVersion, want.OperationId, want.TokenId = 1, rc.GetOperationId(), id
+	want.IssuedAt, want.FormToken, want.Scope = rc.GetIssuedAt(), rc.GetFormToken(), "acme/app:write"
+	if !proto.Equal(rc, want) || rc.GetOperationId() == id || !rc.GetIssuedAt().AsTime().Equal(now.Truncate(time.Millisecond)) {
+		t.Errorf("confirmation %v, want %v", rc, want)
+	}
+
+	es := auditEvents(t, st)
+	if len(es) != 1 {
+		t.Fatalf("%d events, want 1", len(es))
+	}
+	g := es[0].GetReviewGrant()
+	if es[0].GetActor() != rc.GetSubject() || es[0].GetActorTokenId() != "" ||
+		g.GetTokenId() != id || g.GetSubject() != rc.GetSubject() || !slices.Equal(g.GetScopes(), []string{rc.GetScope()}) ||
+		!g.GetExpires().AsTime().Equal(rc.GetIssuedAt().AsTime().Add(30*time.Minute)) ||
+		g.GetPurpose() != margitv1.ReviewGrantPurpose_REVIEW_GRANT_PURPOSE_APPROVAL {
+		t.Errorf("event %v, want the grant of %v", es[0], rc)
+	}
+	b, err := proto.Marshal(es[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{rc.GetRepoId(), rc.GetPullRequestId(), rc.GetVersionId(), rc.GetOperationId(), rc.GetFormToken(), cookie} {
+		if bytes.Contains(b, []byte(v)) {
+			t.Errorf("the event holds %s", v)
+		}
+	}
+
+	again, _, err := token.IssueConfirmation(t.Context(), aw, k, unfinished("alice"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := token.OpenConfirmation(keys, again, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.GetTokenId() == id || other.GetOperationId() == rc.GetOperationId() || other.GetFormToken() == rc.GetFormToken() {
+		t.Error("two confirmations share a random value")
+	}
+}
+
+func TestIssueConfirmationFails(t *testing.T) {
+	k, _ := newKey(t)
+	boom := errors.New("boom")
+	for name, tc := range map[string]struct {
+		subject string
+		fault   *fake.Fault
+		want    error
+		events  int
+	}{
+		"subject too long": {strings.Repeat("a", 256), nil, token.ErrInvalid, 0},
+		"audit fails":      {"alice", new(fake.Fail(boom)), boom, 0},
+		"reply lost":       {"alice", new(fake.DropResponse()), nil, 1},
+	} {
+		st := fake.New(nil)
+		if tc.fault != nil {
+			st.Add(fake.Rule{Op: fake.OpPut, Key: "audit/*", Fault: *tc.fault})
+		}
+		cookie, id, err := token.IssueConfirmation(t.Context(), audit.NewWriter(st, signingtest.Signer(), time.Now), k, unfinished(tc.subject), time.Now())
+		if !errors.Is(err, tc.want) || (cookie != "") != (tc.want == nil) || (id != "") != (tc.want == nil) {
+			t.Errorf("%s: cookie %q, ID %q, %v, want %v", name, cookie, id, err, tc.want)
+		}
+		if n := len(auditEvents(t, st)); n != tc.events {
+			t.Errorf("%s: %d events, want %d", name, n, tc.events)
+		}
 	}
 }

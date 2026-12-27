@@ -2,6 +2,7 @@ package token
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/names"
+	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -39,6 +41,42 @@ func IssueAudited(ctx context.Context, aw *audit.Writer, a wal.Actor, k Key, c C
 		return "", "", time.Time{}, fmt.Errorf("record token: %w", err)
 	}
 	return tok, id, expires, nil
+}
+
+// IssueConfirmation returns the cookie value of a new confirmation, signed with k,
+// and its token ID, after it has written one ReviewGrant to aw. The caller has
+// checked the person's access, and sets the version, the subject and the latest
+// withdrawal in rc. IssueConfirmation sets every other field. It writes no event for
+// a confirmation that SealConfirmation refuses. See
+// docs/adr/0109-review-grant-event.md.
+func IssueConfirmation(ctx context.Context, aw *audit.Writer, k Key, rc *margitv1.ReviewConfirmation, now time.Time) (cookie, id string, err error) {
+	id = ulid.New(now)
+	issued := ulid.Time(id)
+	formToken := make([]byte, formTokenSize)
+	_, _ = rand.Read(formToken) // It never returns an error.
+
+	rc.SchemaVersion = ConfirmationSchemaVersion
+	rc.OperationId = ulid.New(now)
+	rc.TokenId = id
+	rc.IssuedAt = timestamppb.New(issued)
+	rc.FormToken = encoding.EncodeToString(formToken)
+	rc.Scope = rc.GetOrg() + "/" + rc.GetRepo() + ":write"
+	cookie, err = SealConfirmation(k, rc)
+	if err != nil {
+		return "", "", err
+	}
+	err = aw.Write(ctx, &margitv1.AuditEvent{
+		Actor: rc.GetSubject(), RequestId: requestid.FromContext(ctx),
+		Body: &margitv1.AuditEvent_ReviewGrant{ReviewGrant: &margitv1.ReviewGrant{
+			TokenId: id, Subject: rc.GetSubject(), Scopes: []string{rc.GetScope()},
+			Expires: timestamppb.New(issued.Add(ConfirmationLifetime)),
+			Purpose: margitv1.ReviewGrantPurpose_REVIEW_GRANT_PURPOSE_APPROVAL,
+		}},
+	})
+	if err != nil {
+		return "", "", fmt.Errorf("record review grant: %w", err)
+	}
+	return cookie, id, nil
 }
 
 // RevokeAudited records the revocation of the token id, or of every token of

@@ -236,13 +236,13 @@ func TestBrowserAccessRefused(t *testing.T) {
 		"revocations unreadable": {func(b *browser, _ *authn.Principal) {
 			b.revocations.Add(fake.Rule{Op: fake.OpGet, Key: token.RevocationsKey, Fault: fake.Fail(errBoom)})
 		}, errBoom, "revocations", ""},
-		"suspended": {func(b *browser, _ *authn.Principal) { b.d.suspend(b.bob) }, authn.ErrUnauthenticated, "account", ""},
+		"suspended": {func(b *browser, _ *authn.Principal) { b.d.suspend(b.bob) }, decide.ErrAccountRefused, "account", ""},
 		"issued before cutoff": {func(b *browser, _ *authn.Principal) {
 			b.d.reactivate(b.bob, b.d.suspend(b.bob))
 
 			// The cutoff is about a minute ahead. Only the issue time may count.
 			b.late = 3 * time.Minute
-		}, authn.ErrUnauthenticated, "account", ""},
+		}, decide.ErrAccountRefused, "account", ""},
 		"directory unreadable": {func(b *browser, _ *authn.Principal) {
 			b.d.live.Add(fake.Rule{Op: fake.OpGet, Key: accounts.Key, Fault: fake.Fail(errBoom)})
 
@@ -320,7 +320,7 @@ func TestBrowserAccessRefused(t *testing.T) {
 				if tc.want == decide.ErrNoAccess && err.Error() != decide.ErrNoAccess.Error() { //nolint:errorlint // The answer may not say more than ErrNoAccess.
 					t.Errorf("%s: %v tells more than ErrNoAccess", op, err)
 				}
-				for _, other := range []error{authn.ErrUnauthenticated, decide.ErrNoAccount, decide.ErrNoAccess} {
+				for _, other := range []error{authn.ErrUnauthenticated, decide.ErrAccountRefused, decide.ErrNoAccount, decide.ErrNoAccess} {
 					if !errors.Is(tc.want, other) && errors.Is(err, other) {
 						t.Errorf("%s: %v, want only %v", op, err, tc.want)
 					}
@@ -347,7 +347,7 @@ func TestBrowserAccessLostBeforeRetry(t *testing.T) {
 		"Read":      {func(b *browser) { b.denied[authz.Read] = true }, decide.ErrNoAccess},
 		"Write":     {func(b *browser) { b.denied[authz.Write] = true }, decide.ErrNoAccess},
 		"ReadSelf":  {func(b *browser) { b.denied[authz.ReadSelf] = true }, decide.ErrNoAccess},
-		"suspended": {func(b *browser) { b.d.suspend(b.bob) }, authn.ErrUnauthenticated},
+		"suspended": {func(b *browser) { b.d.suspend(b.bob) }, decide.ErrAccountRefused},
 		"expired":   {func(b *browser) { b.late = token.ConfirmationLifetime }, authn.ErrUnauthenticated},
 	} {
 		t.Run(name, func(t *testing.T) {

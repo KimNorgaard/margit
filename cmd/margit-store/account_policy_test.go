@@ -19,6 +19,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -244,6 +245,31 @@ func TestAccountPolicyBinds(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// No directory can hold a subject of over 255 bytes, so no mode admits one. Only
+// automatic tries to bind it, which fails without a decision and before any write.
+func TestAccountPolicyLongSubject(t *testing.T) {
+	const issuer = "https://idp.example.com"
+	for _, mode := range []accounts.Mode{accounts.ModeRestricted, accounts.ModeAutomatic, accounts.ModeDisabled} {
+		t.Run(string(mode), func(t *testing.T) {
+			b, live, _ := newDirectory(t, issuer)
+			before := len(auditEvents(t, live))
+			err := accountPolicy{newResolver(t, b, mode)}.Admit(t.Context(), oidc.Login{
+				Issuer: issuer, Subject: strings.Repeat("a", accounts.MaxSubjectSize+1), RequestID: ulid.New(time.Now()),
+			})
+			want := oidc.ErrRefused
+			if mode == accounts.ModeAutomatic {
+				want = accounts.ErrIntent
+			}
+			if !errors.Is(err, want) || errors.Is(err, oidc.ErrRefused) == (mode == accounts.ModeAutomatic) || errors.Is(err, oidc.ErrInvalid) {
+				t.Errorf("%v, want only %v", err, want)
+			}
+			if n := len(auditEvents(t, live)) - before; n != 0 || len(loadPinned(t, b).Directory().GetBindings()) != 0 {
+				t.Errorf("%d new audit events, want none and no binding", n)
+			}
+		})
 	}
 }
 

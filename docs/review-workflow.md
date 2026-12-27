@@ -417,17 +417,21 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 - [ ] **B4. Approval page.** Storage serves `/-/review/approve` and `/-/review/confirm`, and the forge links to them.
   [#39], [#53], ADR [0091].
     - Needs S13 and B1.
-    - Built so far, with no route that calls any of it:
+    - Built so far, and `main` turns none of it on:
         - The messages `LoginState` version 2 and `ReviewConfirmation`.
         - Sealing and opening the values of both cookies in `internal/authn/token`.
         - `StartApproval` in `internal/authn/oidc`, which starts the sign-in for one version.
         - `BrowserAccess` in `internal/usecases/decide`, which checks access and looks up the latest withdrawal.
+        - The callback in `internal/authn/oidc`, behind `HandlerConfig.Approvals`, and `IssueConfirmation` in `internal/authn/token`, which writes the `ReviewGrant` event.
 
       `TestLoginKindsNotInterchangeable` in `internal/authn/token` and `TestBrowserApprovalState` in `internal/authn/oidc` check that the ordinary login refuses version 2.
       `TestBrowserAccessRefused`, `TestBrowserAccessLostBeforeRetry`, `TestBrowserAccessExpiresDuringPreparation`, `TestBrowserAccessClockBehind`, `TestBrowserAccessCanceled`, `TestLatestWithdrawal`, `TestLatestWithdrawalCutoff` and `TestLatestWithdrawalUnknown` in `internal/usecases/decide` cover the access check.
+      `TestApprovalCallback`, `TestApprovalCallbackRefused`, `TestApprovalCallbackAuditReplyLost`, `TestOrdinaryLoginBesideApprovals` and `TestSignInAccountsFail` in `internal/authn/oidc` cover the callback.
+      `TestBrowserNoRedeem`, `TestBrowserMalformedQuery`, `TestBrowserExchangeNoLeaks` and `TestBrowserExchangeTimeout` there run for both kinds of sign-in.
+    - Left: the two routes, the page, `-review-forge-url`, the forge's links, and the wiring in `cmd/margit-store`.
     - Built so far: the `ReviewGrant` audit event of [ADR 0109](adr/0109-review-grant-event.md) and its body in the Storage API.
       `TestReviewGrantAudit` in `internal/transport/storageapi` covers it.
-      Nothing writes the event yet, and B4 and B6 own the ADR's tests of their sign-ins.
+      No pod writes the event yet, and B4 and B6 own the ADR's tests of their sign-ins.
     - Done when the tests of ADR 0091 pass, including a forge that holds all its secrets and still can't approve.
       The changed forge database test of ADR 0086 passes too.
 - [x] **B10. Intent value for Forge API writes.** GET `{repo}/write-intent`, and the `Margit-Write-Intent` header on the open, refresh, comment and close routes.
