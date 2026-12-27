@@ -240,8 +240,9 @@ func replyCookie(r reply, name string) *http.Cookie {
 	return nil
 }
 
-// signInToApprove opens the link and returns the reply of the callback.
-func (p *registerPod) signInToApprove() reply {
+// signInToApprove opens the link on p's pod and returns the reply of the callback on srv,
+// which can be another pod.
+func (p *registerPod) signInToApprove(srv *httptest.Server) reply {
 	p.t.Helper()
 	start := p.get(p.approveURL())
 	login := replyCookie(start, loginCookie)
@@ -253,7 +254,7 @@ func (p *registerPod) signInToApprove() reply {
 	if got := q.Get("redirect_uri"); got != "https://git.example.com/-/auth/callback" {
 		p.t.Errorf("redirect URI %q", got)
 	}
-	return p.get(p.srv.URL+"/-/auth/callback?"+url.Values{"state": {q.Get("state")}, "code": {q.Get("nonce")}}.Encode(), login)
+	return p.get(srv.URL+"/-/auth/callback?"+url.Values{"state": {q.Get("state")}, "code": {q.Get("nonce")}}.Encode(), login)
 }
 
 func (p *registerPod) grants() []*margitv1.ReviewGrant {
@@ -271,7 +272,7 @@ func (p *registerPod) grants() []*margitv1.ReviewGrant {
 // version isn't registered, which the page tells only somebody with access.
 func TestReviewSignIn(t *testing.T) {
 	p := reviewPod(t, reviewForge, io.Discard)
-	got := p.signInToApprove()
+	got := p.signInToApprove(p.srv)
 	c := replyCookie(got, reviewCookie)
 	if got.status != http.StatusSeeOther || got.location != "/-/review/confirm" || c == nil {
 		t.Fatalf("callback: %d to %q with %v, want the page\n%s", got.status, got.location, got.cookies, got.body)
@@ -318,7 +319,7 @@ func TestReviewSignInRefused(t *testing.T) {
 			var log bytes.Buffer
 			p := reviewPod(t, reviewForge, &log)
 			tc.change(p)
-			got := p.signInToApprove()
+			got := p.signInToApprove(p.srv)
 
 			// Close waits for the handler, which writes the log.
 			p.srv.Close()

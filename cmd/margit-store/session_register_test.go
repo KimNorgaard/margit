@@ -147,7 +147,7 @@ func newRegisterPod(t *testing.T, change ...func(*podOptions)) *registerPod {
 	t.Helper()
 	p := &registerPod{t: t, idp: newForgeIdP(t), st: newSessionStore(t), alice: &sessionPerson{account: "01ARYZ6S41TSV4RRFFQ69G5FA0"}, gitRan: filepath.Join(t.TempDir(), "ran")}
 	p.repo = createApp(t, p.st)
-	p.push()
+	p.push(wal.Actor{})
 	waltest.EnableReview(t, p.st, signingtest.Signer(), p.repo, sessionMarker)
 
 	clients, err := loadForgeClients(writeFile(t, "clients", strings.Replace(clientsJSON(strings.Repeat("\x07", 32)), markerRepo, p.repo, 1)))
@@ -181,8 +181,9 @@ func newRegisterPod(t *testing.T, change ...func(*podOptions)) *registerPod {
 	return p
 }
 
-// push gives acme/app its two branches.
-func (p *registerPod) push() {
+// push gives acme/app its two branches. dev adds a file. If review is on, by introduced
+// both commits.
+func (p *registerPod) push(by wal.Actor) {
 	p.t.Helper()
 	dir := p.t.TempDir()
 	git := func(stdin string, args ...string) string {
@@ -200,7 +201,8 @@ func (p *registerPod) push() {
 	git("", "init", "-q", "--bare")
 	tree := git("", "mktree")
 	p.main = git("", "commit-tree", tree, "-m", "main")
-	p.dev = git("", "commit-tree", tree, "-m", "dev", "-p", p.main)
+	blob := git("hello\n", "hash-object", "-w", "--stdin")
+	p.dev = git("", "commit-tree", git("100644 blob "+blob+"\thello.txt\n", "mktree"), "-m", "dev", "-p", p.main)
 	base := filepath.Join(p.t.TempDir(), "p")
 	name := base + "-" + git(p.dev+"\n", "pack-objects", "-q", "--revs", base)
 	data, err := os.ReadFile(name + ".pack") // #nosec G304 -- The test wrote the file.
@@ -212,7 +214,10 @@ func (p *registerPod) push() {
 		p.t.Fatal(err)
 	}
 	updates := []*margitv1.RefUpdate{{Ref: []byte("refs/heads/dev"), NewOid: p.dev}, {Ref: []byte("refs/heads/main"), NewOid: p.main}}
-	if _, err := p.writer().Push(p.t.Context(), wal.Actor{}, p.repo, p.read(), updates, &wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)}, nil); err != nil {
+	review := wal.Review{Introduced: func(context.Context, *margitv1.Manifest, []*margitv1.RefUpdate) ([]wal.IntroducedCommit, error) {
+		return []wal.IntroducedCommit{{OID: p.main}, {OID: p.dev}}, nil
+	}}
+	if _, err := p.writer().PushReview(p.t.Context(), by, p.repo, p.read(), updates, &wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)}, nil, review); err != nil {
 		p.t.Fatal(err)
 	}
 }
