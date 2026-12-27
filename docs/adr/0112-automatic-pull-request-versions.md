@@ -1,14 +1,17 @@
 # 0112. Automatic pull request versions
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-27
 - Feature: [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51) and [Web UI #53](https://github.com/KimNorgaard/margit/issues/53), for [#1122](https://github.com/KimNorgaard/margit/issues/1122) and [#1123](https://github.com/KimNorgaard/margit/issues/1123)
 - Supersedes, only for the two routes and automatic versions below:
     - Who requests, authors and resends a version in [0076](0076-pull-request-versions.md), [0078](0078-forge-persistence.md#ownership-and-availability), [0087](0087-review-storage.md#operations) and [0090](0090-browser-review-actions.md#session-routes), and 0076 giving the forge credential no registration.
-    - The resend lookup in [0090](0090-browser-review-actions.md#registration-and-retries), and the late size check and record of sends in [0102](0102-registration-manifest-cap.md).
+    - The forge looking up the registration after a lost reply or before a resend in [0076](0076-pull-request-versions.md), [0087](0087-review-storage.md#operations), [0090](0090-browser-review-actions.md#registration-and-retries) and [0102](0102-registration-manifest-cap.md#refusal-and-unknown-outcome).
+    - What ends an attempt after a refusal, and the write check before publication, in [0090](0090-browser-review-actions.md#registration-and-retries).
+    - The late size check in [0102](0102-registration-manifest-cap.md#check), registrations keeping that order in [0107](0107-merge-manifest-cap.md#check), and 0102's record of sends and end of an attempt after `manifest_too_large` in ["Refusal and unknown outcome"](0102-registration-manifest-cap.md#refusal-and-unknown-outcome).
     - The client file in [0087](0087-review-storage.md#forge-credential) and nine record kinds in [0098](0098-required-status-checks.md#storage).
     - For a repository with an automatic version, manifest versions 3 and 4 in [0087](0087-review-storage.md#formats), [0089](0089-review-index.md#signed-root) and [0093](0093-ref-policy.md#storage), and only version 4 having `ref_policy`.
     - Only `CancelMerge` having a `forge:` actor in [0101](0101-forge-cancellation-actor.md#signed-entry), the `actor` values in [0026](0026-audit-log.md#who-acted), and WAL read returning it unchanged in [0035](0035-storage-api-wal-audit-read.md#wal-entries).
+    - The actor taken from the principal in [0033](0033-storage-api-foundation.md#endpoints), only for `automatic-versions`, because `moved-versions` writes no entry.
     - The wrapper's checks and 404 in [0033](0033-storage-api-foundation.md#routes-and-authorization), the challenge in [0020](0020-authn-authz-admission.md#smart-http), the decoder's error text in [0038](0038-storage-api-openapi.md#wire-changes), and other routes keeping credentials and challenges in [0101](0101-forge-cancellation-actor.md#decision), [0108](0108-merge-receipt-credentials.md#decision) and [0110](0110-merge-ticket-credential.md#what-an-answer-means).
 
 ## Context
@@ -38,6 +41,8 @@ Two POST routes under `/-/api/v1/repos/{org}/{repo}/review/` take only `Margit-F
 - `pull-requests/{id}/automatic-versions` takes new and previous version IDs and the observed `source_seq`, and returns both tips and the merge base.
 - Both name the repository ID and marker, need a complete index, and return no ref name, account ID or subject.
 - Neither accepts a person, ref or commit, because storage takes refs from its record and tips from the manifest that the CAS replaces.
+- Both answer 400 with the same fixed message to every body that the JSON decoder refuses, such as malformed JSON or an unknown or duplicate field.
+  The decoder's own text can repeat what the body holds.
 
 | State, first match on every CAS attempt | Answer to `automatic-versions` |
 |---|---|
@@ -69,6 +74,8 @@ With `margit-forge serve -automatic-versions`, every pod polls and compares stat
   If that merge is cancelled, the forge resumes the row and compares the source again, so it finds a move made in the meantime.
   A close, completed merge, `superseded` or a version registered after the move ends it.
 - After any other refusal or an unknown outcome, it resends the same request, with a stored wait that doubles from 10 seconds to 15 minutes.
+  This includes `manifest_too_large`, because compaction can make room.
+  It doesn't look up the registration first, because that needs a person's token, and storage gives the first answer again if the version was registered.
 - After a [restore](0087-review-storage.md#restore), storage refuses the marker.
   If a row is lost otherwise, storage refuses a second ID for that move, and Refresh or the next push continues.
 

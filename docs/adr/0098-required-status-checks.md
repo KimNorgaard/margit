@@ -1,6 +1,6 @@
 # 0098. Required status checks
 
-- Status: accepted
+- Status: accepted, the nine record kinds in "Storage" superseded by [0112](0112-automatic-pull-request-versions.md)
 - Date: 2026-12-25
 - Feature: [Required status checks #40](https://github.com/KimNorgaard/margit/issues/40)
 - Supersedes:
