@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
@@ -77,6 +80,32 @@ func TestRefreshDigest(t *testing.T) {
 	got := RefreshRequest{Version: VersionRef{RepositoryID: "repository", PullRequestID: "pull", VersionID: "version"}, SourceOID: "x"}.digest()
 	if !bytes.Equal(got, want[:]) {
 		t.Errorf("got %x, want %x", got, want)
+	}
+}
+
+// As in TestOpenDigest. The names and the login can differ in a retry.
+func TestMergeDigest(t *testing.T) {
+	want := sha512.Sum384([]byte("merge\x00pull\x00version"))
+	r := MergeRequest{
+		Version: VersionRef{RepositoryID: "repository", PullRequestID: "pull", VersionID: "version"},
+		Actor:   Actor{AccountID: "account", Subject: "subject"}, Org: "org", Repo: "repo", ForgeClientID: "forge",
+	}
+	if got := r.digest(); !bytes.Equal(got, want[:]) {
+		t.Errorf("got %x, want %x", got, want)
+	}
+}
+
+// The API's limits on refs keep every binding below the limit, so no request can
+// show this.
+func TestCheckBinding(t *testing.T) {
+	b := &margitv1.MergeBinding{SourceRef: make([]byte, 3000)}
+	b.TargetRef = make([]byte, maxBinding-proto.Size(b)-3) // The tag and the length take 3 bytes.
+	if n, err := proto.Size(b), checkBinding(b); n != maxBinding || err != nil {
+		t.Errorf("%d bytes: got %v, want no error at %d", n, err, maxBinding)
+	}
+	b.TargetRef = append(b.TargetRef, 0)
+	if n, err := proto.Size(b), checkBinding(b); n != maxBinding+1 || !errors.Is(err, ErrBindingTooLarge) {
+		t.Errorf("%d bytes: got %v, want ErrBindingTooLarge", n, err)
 	}
 }
 

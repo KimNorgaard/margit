@@ -8,28 +8,23 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/KimNorgaard/margit/internal/forge/collabdb"
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
-var errNotReserved = errors.New("the pull request isn't open at the version")
+func merging(pr pulls.PullRequest) pulls.MergeRequest {
+	return pulls.MergeRequest{
+		Version:        pulls.VersionRef{RepositoryID: pr.RepositoryID, PullRequestID: pr.ID, VersionID: pr.Version.ID},
+		Actor:          pulls.Actor{AccountID: bob, Subject: issuer + "bob\x00\\000"},
+		IdempotencyKey: "merge-1",
+		Org:            "acme", Repo: "app", ForgeClientID: "forge-1",
+	}
+}
 
-// reserve changes pr as the reservation of a merge has to. It stands in for one,
-// because no code reserves a merge yet.
+// reserve is ReserveMerge for a caller that needs only the error.
 func reserve(ctx context.Context, db *sql.DB, pr pulls.PullRequest) error {
-	return collabdb.Write(ctx, db, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `
-UPDATE margit_collaboration.pull_requests SET state = 'merging'
-WHERE repository_id = $1 AND id = $2 AND current_version_id = $3 AND state = 'open'`, pr.RepositoryID, pr.ID, pr.Version.ID)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			return errors.Join(errNotReserved, err)
-		}
-		return nil
-	})
+	_, err := pulls.ReserveMerge(ctx, db, merging(pr))
+	return err
 }
 
 func mustReserve(t *testing.T, db *sql.DB, pr pulls.PullRequest) {
@@ -39,11 +34,22 @@ func mustReserve(t *testing.T, db *sql.DB, pr pulls.PullRequest) {
 	}
 }
 
-// settle ends the pending merge of a pull request. state is open for a canceled
-// one.
+// settle ends the pending merge of a pull request, as recovery has to. state is
+// open for a canceled one.
 func settle(t *testing.T, db *sql.DB, id, state string) {
 	t.Helper()
-	exec(t, db, `UPDATE margit_collaboration.pull_requests SET state = $2 WHERE id = $1 AND state = 'merging'`, id, state)
+	outcome := "committed"
+	if state == "open" {
+		outcome = "cancelled" //nolint:misspell // The receipt's spelling.
+	}
+	exec(t, db, `
+WITH settled AS (
+	UPDATE margit_collaboration.merge_operations SET state = $3
+	WHERE pull_request_id = $1 AND state = 'pending'
+	RETURNING pull_request_id
+)
+UPDATE margit_collaboration.pull_requests SET state = $2
+WHERE id = (SELECT pull_request_id FROM settled) AND state = 'merging'`, id, state, outcome)
 	if got := mustGet(t, db, id); got.State != state {
 		t.Fatalf("state %s, want %s", got.State, state)
 	}
@@ -80,6 +86,7 @@ var changes = map[string]func(t *testing.T, db *sql.DB, pr pulls.PullRequest) fu
 // each order, and only the first one succeeds. A change that lost can succeed
 // with the same key after the merge is canceled.
 func TestMergeRacesChange(t *testing.T) {
+	lost := map[string]error{"close": pulls.ErrClosed, "refresh": pulls.ErrStale, "publication": pulls.ErrStale}
 	for name, prepare := range changes {
 		for order, mergeFirst := range map[string]bool{"merge first": true, "change first": false} {
 			t.Run(name+", "+order, func(t *testing.T) {
@@ -91,20 +98,22 @@ func TestMergeRacesChange(t *testing.T) {
 				run := func() error { return change(db) }
 				if !mergeFirst {
 					changeErr, mergeErr := inOrderAfter(t, db, lock, run, merge)
-					if changeErr != nil || !errors.Is(mergeErr, errNotReserved) {
+					if changeErr != nil || !errors.Is(mergeErr, lost[name]) {
 						t.Errorf("got %v and %v, want only the change", changeErr, mergeErr)
 					}
+					wantOperations(t, db, "")
 					return
 				}
 				mergeErr, changeErr := inOrderAfter(t, db, lock, merge, run)
 				if mergeErr != nil || !errors.Is(changeErr, pulls.ErrMerging) {
 					t.Fatalf("got %v and %v, want only the merge", mergeErr, changeErr)
 				}
-				merging := pr
-				merging.State = "merging"
-				if got := mustGet(t, db, pr.ID); got != merging {
-					t.Errorf("got %+v, want %+v", got, merging)
+				want := pr
+				want.State = "merging"
+				if got := mustGet(t, db, pr.ID); got != want {
+					t.Errorf("got %+v, want %+v", got, want)
 				}
+				wantOperations(t, db, "pending")
 				wantVersions(t, db, 1)
 
 				settle(t, db, pr.ID, "open")
@@ -206,7 +215,7 @@ func TestMergeCanceledSameKey(t *testing.T) {
 			if err := change(connect(t, traced)); err != nil || !succeeded {
 				t.Errorf("got %v, other pod succeeded %v, want its result", err, succeeded)
 			}
-			wantKeys(t, db, 2)
+			wantKeys(t, db, 3)
 			wantVersions(t, db, versions)
 		})
 	}
@@ -220,7 +229,8 @@ func TestMergeStatesRefuse(t *testing.T) {
 			db, _ := newDatabase(t)
 			first := mustOpenRegistered(t, db)
 			earlier := refreshing(first)
-			pr := mustRefresh(t, db, earlier)
+			a := refreshes(t, db, earlier)
+			pr := mustPublish(t, a, answer(a.mustStart(t)))
 			mustReserve(t, db, pr)
 			if state == "merged" {
 				settle(t, db, pr.ID, state)
@@ -243,7 +253,7 @@ func TestMergeStatesRefuse(t *testing.T) {
 			if got := mustRefresh(t, db, earlier); got != pr {
 				t.Errorf("retry: got %+v, want %+v", got, pr)
 			}
-			wantKeys(t, db, 2)
+			wantKeys(t, db, 3)
 			wantVersions(t, db, 2)
 			wantRegistrations(t, db, 0)
 			if state == "merged" {
