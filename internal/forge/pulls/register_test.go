@@ -282,6 +282,95 @@ func TestHandlerRegisters(t *testing.T) {
 	})
 }
 
+// wantEligible checks independent_review_eligible in the response got.
+func (a *api) wantEligible(name string, got map[string]any, want bool) {
+	a.t.Helper()
+	if got["independent_review_eligible"] != want {
+		a.t.Errorf("%s: independent_review_eligible is %v, want %v", name, got["independent_review_eligible"], want)
+	}
+}
+
+// wantShown is wantEligible for both routes that read the pull request id.
+func (a *api) wantShown(name, id string, want bool) {
+	a.t.Helper()
+	a.wantEligible(name+", GET", a.want(a.request("mgt_alice", pullsPath+"/"+id, ""), http.StatusOK), want)
+	list, ok := a.want(a.request("mgt_alice", pullsPath, ""), http.StatusOK)["pull_requests"].([]any)
+	if !ok {
+		a.t.Fatalf("%s: no list", name)
+	}
+	for _, item := range list {
+		if pr, ok := item.(map[string]any); ok && pr["id"] == id {
+			a.wantEligible(name+", list", pr, want)
+			return
+		}
+	}
+	a.t.Errorf("%s: the list lacks %s", name, id)
+}
+
+// The field is true only for a version that was registered.
+func TestHandlerEligible(t *testing.T) {
+	db, _ := newDatabase(t)
+	a, _ := newRegistering(t, db)
+	want, shown := a.wantEligible, a.wantShown
+	open := func(key string) *http.Request {
+		r := a.request(aliceToken, pullsPath, openBody)
+		r.Header.Set("Idempotency-Key", key)
+		return r
+	}
+
+	// Without a registration, the rows are those of a pull request from before
+	// registrations existed. Review that starts later changes nothing.
+	a.review = reviewOff
+	opened := a.want(open("eligible-1"), http.StatusCreated)
+	id, version := idsOf(t, opened)
+	want("unregistered, open", opened, false)
+	a.review = reviewOn
+	want("unregistered, retry", a.want(open("eligible-1"), http.StatusCreated), false)
+	shown("unregistered", id, false)
+	want("unregistered, refresh", a.want(a.refresh(aliceToken, "eligible-2", id, version), http.StatusCreated), false)
+	shown("unregistered, refreshed", id, false)
+
+	opened = a.want(open("eligible-3"), http.StatusCreated)
+	id, version = idsOf(t, opened)
+	want("registered, open", opened, true)
+	shown("registered", id, true)
+	want("registered, edit", a.want(a.edit(aliceToken, "eligible-4", id, "Why", 1), http.StatusOK), true)
+	refreshed := a.want(a.refresh(aliceToken, "eligible-5", id, version), http.StatusCreated)
+	want("registered, refresh", refreshed, true)
+	shown("registered, refreshed", id, true)
+
+	// Review has ended, so the third version isn't registered. Retries return the
+	// versions from before.
+	a.review = reviewOff
+	_, second := idsOf(t, refreshed)
+	refreshed = a.want(a.refresh(aliceToken, "eligible-6", id, second), http.StatusCreated)
+	_, third := idsOf(t, refreshed)
+	want("review ended, refresh", refreshed, false)
+	shown("review ended", id, false)
+	want("review ended, retry of open", a.want(open("eligible-3"), http.StatusCreated), true)
+	want("review ended, retry of refresh", a.want(a.refresh(aliceToken, "eligible-5", id, version), http.StatusCreated), true)
+	want("review ended, close", a.want(a.close(aliceToken, "eligible-7", id, third), http.StatusOK), false)
+
+	a.review = reviewOn
+	id, version = idsOf(t, a.want(open("eligible-8"), http.StatusCreated))
+	want("registered, close", a.want(a.close(aliceToken, "eligible-9", id, version), http.StatusOK), true)
+	shown("registered, closed", id, true)
+
+	// A forge without the credential registers no version, but one that has it again
+	// does.
+	id, version = idsOf(t, a.want(open("eligible-10"), http.StatusCreated))
+	a.forge = ""
+	a.useKey(db, csrfKey)
+	shown("no credential", id, true)
+	refreshed = a.want(a.refresh(aliceToken, "eligible-11", id, version), http.StatusCreated)
+	want("no credential, refresh", refreshed, false)
+	a.forge = forgeCredential
+	a.useKey(db, csrfKey)
+	_, second = idsOf(t, refreshed)
+	want("credential again, refresh", a.want(a.refresh(aliceToken, "eligible-12", id, second), http.StatusCreated), true)
+	want("credential again, retry of refresh", a.want(a.refresh(aliceToken, "eligible-11", id, version), http.StatusCreated), false)
+}
+
 // Another pod starts the same request during the comparison, and its send gets no
 // certain answer. This request then makes all nine calls to storage.
 func TestHandlerRegisterRacesSameKey(t *testing.T) {

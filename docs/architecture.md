@@ -1223,8 +1223,9 @@ Version 11 adds `pull_request_registrations`, and `registration_pull_request_id`
   On `pull_requests` it needs `UPDATE` of `state`, `current_version_id`, the closer columns and the description columns, and of no other column.
   It can't read the closer columns or insert into them or `state`.
   On `pull_request_registrations` it needs only `SELECT` of `repository_id`, `pull_request_id`, `version_id` and `state`.
+  Every read of a pull request or a version uses them, to tell whether the version is registered.
   The columns that it reads in `idempotency_keys` include the two registration columns, because a retry finds a registration only through them, also in a forge without the credential to register.
-  They are enough to answer a retry with the published version, or with a 409 if the registration was refused or superseded.
+  Together they are enough to answer a retry with the published version, or with a 409 if the registration was refused or superseded.
 - Registering needs more privileges, which come with the flag for the forge's credential.
   `UPDATE` on `idempotency_keys` must not be one of them.
   Publication doesn't need it, and with it the role could make a retry return another pull request.
@@ -1357,7 +1358,10 @@ To open a pull request, the handler makes these calls to storage with the caller
   They make the same checks, except that storage confirms write access through a session route and not through the active accounts route, and that the web UI checks its form token in place of an intent value.
   `pulls.PostDescription` also reports whether a failed edit can have been stored.
   It says no only if the edit failed before the commit or the error proves that the commit was never sent.
-- Responses hold no account ID or subject, so a comment doesn't say who wrote it, and they say that the pull request isn't eligible for independent review.
+- Responses hold no account ID or subject, so a comment doesn't say who wrote it.
+- Every response with a pull request says in `independent_review_eligible` whether its version has a `published` registration.
+  The same statement reads both, so the answer belongs to that version.
+  It never changes for a version, so a retry returns the first answer.
 - The log names the failed step and a status, without text from storage or the database.
 
 The database code keeps these rules:
@@ -1424,7 +1428,9 @@ With the credential, the routes differ in these ways:
   `Dispatcher` reads that after it has recorded what the failure proves, so an unresolved send stays counted and the attempt stays pending.
 - With the credential, a refused attempt is 409, and so is one that only another login can send.
   Every 409 comes after the last check of read access.
-- Responses say `independent_review_eligible: false` for a registered pull request too.
+- A registered pull request can still get a version without registration, if review has ended in the repository or the handler has no credential.
+  `independent_review_eligible` is then false for that version.
+  A retry that returns an earlier version has the value of that version.
 
 Registering keeps these rules ([ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome)):
 

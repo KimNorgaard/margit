@@ -7,7 +7,7 @@
 
 This document specifies the Forge API, the HTTP interface through which clients open, list, read, refresh, describe and close pull requests, read their diffs, comment on them, list and find reviewers, and assign, read and remove the reviewers of a pull request, on a margit forge.
 It defines who may call it, how the forge asks storage about that person, what a retry returns, and what a response may reveal.
-A pull request opened through this version of the API never counts for independent review.
+margit's forge registers no pull request in storage yet, so none of them counts for independent review.
 
 ## 1. Introduction
 
@@ -296,12 +296,20 @@ It belongs to the pull request and not to a version.
 `description_edited_at` is the time of the last edit, and missing before the first one.
 The server stores the text as sent and doesn't interpret it, so a client that shows it in a page has to escape it.
 
-`independent_review_eligible` says whether approvals of the pull request can ever count as independent review.
-For that, storage has to record who opened the pull request at the moment it is opened (section 5.2).
-Registering it later would rest on the forge's word alone.
-The field is false for every pull request for now, also for a registered one.
+`independent_review_eligible` says whether the server published the version in the response with its registration in storage (section 5.2).
+Without one, no approval of the version can count as independent review.
+Storage has to record who opened the pull request at the moment it is opened, and every later version too.
+Registering a pull request later would rest on the forge's word alone, so one that was opened without registration stays false.
+A registered pull request gets a version without registration when storage says that review has ended in the repository, or when the forge has no credential anymore.
+The field is false for that version, and can be true again for a later one that is registered.
+
+A true value doesn't promise that an approval can count.
+Storage registers a version even if it can't tell which person introduced one of the commits, for example because a service account pushed it, and then refuses every approval.
+Review can also have ended since, a branch can have moved, and the reader may be the one who opened the pull request.
+Storage decides about each approval itself, and never asks the forge.
 
 - A server MUST set `independent_review_eligible` to false for a pull request that was opened without registration in storage.
+- A server MUST set it to true only for a version that it published with its registration in storage, because storage refuses every approval of an unregistered version.
 - A server MUST NOT put an account ID or a subject in a response.
   A subject identifies a person at the identity provider, and reading a repository gives no right to it.
 
@@ -466,7 +474,7 @@ The server answers so without a comparison if it is true before one.
 
 An earlier version stays readable under its ID, with its diff (section 6.5) and its comments (section 6.6).
 No route lists the versions of a pull request, so a client keeps the IDs it needs.
-A new version is registered in storage only as section 5.2 says, and a refresh never makes a pull request eligible for independent review.
+A new version is registered in storage only as section 5.2 says, and a refresh never makes a pull request that was opened without registration eligible for independent review.
 
 - A server MUST look the expected version up by the repository ID, the pull request ID and the version ID together, and answer 404 unless all three belong together or section 5 requires 409, because a refresh could otherwise reach another repository.
 - A server MUST take both branch names from the expected version and never from the request, because a pull request that moves to other branches is another request.
@@ -975,7 +983,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - Forms to open and refresh a pull request are not specified yet.
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
 - Comments on a line, changing or removing a comment, and naming its author are not specified yet.
-- An `independent_review_eligible` of true, approvals and merging are not specified yet.
+- Approvals and merging are not specified yet.
 
 ## References
 

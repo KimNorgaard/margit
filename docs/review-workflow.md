@@ -431,12 +431,15 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
           With room, the reply is lost and a retry finds the registration with a lookup.
 
       The case of an attempt that ends before another pod records its send never reaches storage, so `TestDispatchEndedBeforeSend` covers it.
-    - Left: the flag of `margit-forge` for the credential, the grants of the database role to register and `independent_review_eligible`.
+    - Built so far: `independent_review_eligible` is true for a version that was published with its registration, in every route that returns a pull request.
+      It needs no further grant, because the four columns tell whether a version is registered.
+      `TestHandlerEligible` in `internal/forge/pulls` covers the field on PostgreSQL, against a fake of storage's routes.
+      `TestDocumentedGrants` there reads registered and unregistered versions with only the documented grants.
+    - Left: the flag of `margit-forge` for the credential, and the grants of the database role to register.
       The grants have to include `INSERT` on `pull_requests.created_at`, which publication sets, and `SELECT` on all of `pull_request_registrations`.
       On `pull_request_registrations`, `INSERT` covers only `repository_id`, `pull_request_id`, `version_id`, `author_account_id`, `author_subject`, `source_ref`, `target_ref`, `source_oid`, `target_oid`, `merge_base_oid`, `expected_version_id` and `marker`, and `UPDATE` only `state` and `unresolved_sends`.
       With `UPDATE` on the whole table, the role could change `expected_version_id` of a pending refresh, and publication would replace a version that the request never named.
       Publication never changes a key, so the role needs no `UPDATE` on `idempotency_keys`.
-      The field needs no further grant, because the four columns tell whether a version is registered.
 - [x] **B2. Close form.** POST `/{org}/{repo}/pulls/{id}/close` behind `-browser-pull-requests`.
   [#51], [#53], ADR [0090].
     - Evidence: the pull request from branch `feat/browser-close`.

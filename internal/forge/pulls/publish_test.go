@@ -73,7 +73,7 @@ func wantHidden(t *testing.T, db *sql.DB, reg pulls.Registration) {
 func wantPublished(t *testing.T, db *sql.DB, pr pulls.PullRequest, reg pulls.Registration) {
 	t.Helper()
 	if pr.RepositoryID != reg.RepositoryID || pr.ID != reg.PullRequestID || pr.Version != reg.Version ||
-		pr.Opener != request().Opener || pr.Title != request().Title || pr.State != "open" {
+		pr.Opener != request().Opener || pr.Title != request().Title || pr.State != "open" || !pr.Registered {
 		t.Errorf("published %+v, want the values of %+v", pr, reg)
 	}
 	if got := mustGet(t, db, pr.ID); got != pr {

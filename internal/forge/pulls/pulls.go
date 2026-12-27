@@ -80,6 +80,11 @@ type PullRequest struct {
 	DescriptionEditedAt sql.NullTime
 
 	Version Version
+
+	// Registered means that Version was published with its registration in storage.
+	// It never changes. Storage can still refuse every approval of Version, for
+	// example because nobody knows who introduced one of its commits.
+	Registered bool
 }
 
 // OpenRequest is the input of Open and Replay. The title, the refs and the key
@@ -378,8 +383,8 @@ SELECT request_digest, coalesce(pull_request_id, ''), coalesce(version_id, ''), 
 FROM margit_collaboration.idempotency_keys
 WHERE repository_id = $1 AND account_id = $2 AND idempotency_key = $3`
 
-// selectPublished is separate from selectKey so that only a request that started a
-// registration needs to read the table of registrations.
+// selectPublished is separate from selectKey so that a comment doesn't need to read
+// the table of registrations.
 const selectPublished = `
 SELECT r.pull_request_id, r.version_id
 FROM margit_collaboration.idempotency_keys k
@@ -424,7 +429,11 @@ SELECT p.repository_id, p.id, p.opener_account_id, p.opener_subject, p.title, p.
 	`
 	selectAfter = `, p.description_revision, p.description_edited_at,
 	v.id, v.author_account_id, v.author_subject, v.source_ref, v.target_ref,
-	v.source_oid, v.target_oid, v.merge_base_oid, v.created_at
+	v.source_oid, v.target_oid, v.merge_base_oid, v.created_at,
+	EXISTS (
+		SELECT FROM margit_collaboration.pull_request_registrations r
+		WHERE r.repository_id = v.repository_id AND r.pull_request_id = v.pull_request_id AND r.version_id = v.id
+			AND r.state = 'published')
 FROM margit_collaboration.pull_requests p
 JOIN margit_collaboration.pull_request_versions v ON v.repository_id = p.repository_id AND v.pull_request_id = p.id
 `
@@ -443,7 +452,7 @@ func scan(row interface{ Scan(dest ...any) error }) (PullRequest, error) {
 	err := row.Scan(&pr.RepositoryID, &pr.ID, &pr.Opener.AccountID, &pr.Opener.Subject, &pr.Title, &pr.State, &pr.CreatedAt,
 		&pr.Description, &pr.DescriptionRevision, &pr.DescriptionEditedAt,
 		&v.ID, &v.Author.AccountID, &v.Author.Subject, &v.SourceRef, &v.TargetRef,
-		&v.SourceOID, &v.TargetOID, &v.MergeBaseOID, &v.CreatedAt)
+		&v.SourceOID, &v.TargetOID, &v.MergeBaseOID, &v.CreatedAt, &pr.Registered)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PullRequest{}, ErrNotFound
 	}

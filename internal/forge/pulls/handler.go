@@ -991,8 +991,9 @@ type pullBody struct {
 	DescriptionRevision int64      `json:"description_revision"`
 	DescriptionEditedAt *time.Time `json:"description_edited_at,omitzero"`
 
-	// ponytail: IndependentReviewEligible is false also for a registered pull
-	// request. Set it from the registration before margit-forge can register.
+	// IndependentReviewEligible is about Version. A registered pull request gets a
+	// version without registration if review has ended in the repository, or if the
+	// forge has no credential.
 	IndependentReviewEligible bool `json:"independent_review_eligible"`
 
 	Version versionBody `json:"version"`
@@ -1023,6 +1024,7 @@ func body(pr PullRequest) pullBody {
 	return pullBody{
 		ID: pr.ID, RepositoryID: pr.RepositoryID, Title: pr.Title, State: pr.State, CreatedAt: pr.CreatedAt.UTC(),
 		Description: &pr.Description, DescriptionRevision: pr.DescriptionRevision, DescriptionEditedAt: editedAt,
+		IndependentReviewEligible: pr.Registered,
 		Version: versionBody{
 			ID: v.ID, SourceRef: v.SourceRef, TargetRef: v.TargetRef,
 			SourceOID: v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID, CreatedAt: v.CreatedAt.UTC(),
