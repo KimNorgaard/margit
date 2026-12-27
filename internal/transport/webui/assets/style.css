@@ -74,6 +74,11 @@ button:hover{background:var(--soft)}
 .error{margin-top:8px;color:var(--error)}
 .notice{margin-bottom:12px;overflow-wrap:anywhere}
 
+.signature{height:auto;font-family:inherit;background:none}
+.verified{color:var(--plus);border-color:currentColor}
+.popover{position-area:bottom span-right;position-try:flip-block,flip-inline;inset:auto;width:min(400px,calc(100vw - 32px));margin:4px 0;padding:12px;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:6px;box-shadow:0 4px 16px #0003;overflow-wrap:anywhere}
+.popover dl{margin:12px 0}
+
 .repos{padding:0;list-style:none;border-top:1px solid var(--line)}
 .repos li{border-bottom:1px solid var(--line)}
 .repos a{display:block;padding:8px;overflow-wrap:anywhere}

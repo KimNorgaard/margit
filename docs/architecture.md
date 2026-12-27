@@ -886,7 +886,7 @@ A cancellation keeps the Bearer challenge in its 401.
 ### Signer keys
 
 `auth/signer-keys` says which SSH key belongs to which account, so that the Storage API can say who signed a commit or a tag ([ADR 0104](adr/0104-ssh-commit-signatures.md)).
-The web UI doesn't show it yet.
+The [web UI](#web-ui) shows it as a label.
 
 - `internal/sshsig` parses public keys and verifies the signatures that `ssh-keygen -Y sign` writes, for a fixed list of key types.
 - `internal/signerkeys` reads and changes the one signed object that holds every key.
@@ -1195,6 +1195,7 @@ Code that uses collaboration tables runs in a `collabdb.Read` or `collabdb.Write
 
 The browser and Git paths do not call the migrator.
 With [profiles](#forge-profiles) on, a sign-in and the profile page open PostgreSQL connections, and so do the [pull request API](#forge-pull-requests), its [reviewer routes](#forge-reviewer-listings) and the web UI's pull request pages when that API is on.
+A page with signed commits or tags opens one too, for the handles of the signers, when the visitor is signed in.
 Apart from them, only the [forge database commands](deployment.md#forge-database) do.
 
 ## Forge profiles
@@ -1233,6 +1234,7 @@ The sign-in callback assigns the profile after storage has created the session a
 - The steps share the same limit of two seconds.
 - An invalid session is a 401 page, a denial by storage 403, a caller without an account or a profile 404, and an unavailable storage or database 503.
 - There is no page for another person's profile and no list of profiles.
+  Signed-in visitors see the handle of a person beside the commits and tags signed with that person's [signer keys](#signer-keys).
 - Without a database the route doesn't exist and the header has no link to it.
 
 `cmd/margit-forge` reads the profile settings, opens the connection pool and passes the functions that assign and look up a profile to the web UI, which knows nothing of PostgreSQL.
@@ -1563,7 +1565,14 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - A ref page shows at most 100 refs, marks the default branch and the selected ref, and follows storage's cursor with the same check as a history.
   Its links use the raw bytes of ref names, and it shows a name as a quoted string too when replaced or invisible characters could hide a difference.
 - An annotated tag opens the commit it tags, which storage resolves.
-  The API doesn't say which tags are annotated, so the page doesn't either.
+- History, commit and pull request pages and the page of tags have a label on each signed commit or tag ([ADR 0104](adr/0104-ssh-commit-signatures.md#web-ui)).
+    - "Verified" comes with the signer's handle, because anyone can write any author name in a commit.
+      Without a handle, a valid signature by a registered key is only "Signed".
+      Every other signature that storage could check is "Unverified".
+    - The label opens a popover with the result, the key and its type, without a script.
+    - The forge looks up the handles of a page in one query of at most a second.
+      Without an answer the page has the labels without handles.
+    - If storage doesn't answer with the signatures of the tags within 5 seconds, or answers with an error, the page lists the tags as plain refs.
 - Bidirectional control characters in ref names are replaced on every page that shows them.
 - History and commit pages replace bidirectional control characters as a file page does.
   They cut long names and subjects, list at most 100 parents and show at most 1 MiB of a message.

@@ -103,6 +103,11 @@ type Auth struct {
 	// are logged, so the rule for those of AssignProfile holds for them too.
 	LookupProfile func(ctx context.Context, accountID string) (string, error)
 
+	// LookupProfiles returns the handles of the accounts that have a profile, by
+	// account ID. It is nil when profiles are off. The rule for errors is that of
+	// LookupProfile.
+	LookupProfiles func(ctx context.Context, accountIDs []string) (map[string]string, error)
+
 	// ListPulls and ReadPull read pull requests, and are nil when the pull
 	// request API is off. c has the read token of the visitor's session. They make
 	// every access check of the API, and errors with a method HTTPStatus carry

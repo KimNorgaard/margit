@@ -16,6 +16,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/forge/collabdb"
 	"github.com/KimNorgaard/margit/internal/forge/profiles"
+	"github.com/KimNorgaard/margit/internal/transport/webui"
 )
 
 const (
@@ -81,6 +82,11 @@ func TestOpenProfilesWithoutDatabase(t *testing.T) {
 	}
 	if got, err := off.lookup(t.Context(), testAccount); err == nil || strings.Contains(err.Error(), "127.0.0.1") {
 		t.Errorf("lookup: got %q, %v, want an error that doesn't name the server", got, err)
+	}
+	var auth webui.Auth
+	off.show(&auth)
+	if got, err := auth.LookupProfiles(t.Context(), []string{testAccount}); err == nil || strings.Contains(err.Error(), "127.0.0.1") {
+		t.Errorf("LookupProfiles: got %v, %v, want an error that doesn't name the server", got, err)
 	}
 
 	c.assign = true
@@ -348,6 +354,9 @@ func TestProfileSettings(t *testing.T) {
 	off := mustOpenProfiles(t, c)
 	if got, err := profiles.Lookup(t.Context(), off.db, testAccount); err != nil || got != "kn_netic_dk" {
 		t.Errorf("lookup while off: got %q, %v, want kn_netic_dk", got, err)
+	}
+	if got, err := off.lookupAll(t.Context(), []string{testAccount}); err != nil || got[testAccount] != "kn_netic_dk" {
+		t.Errorf("lookupAll while off: got %v, %v, want kn_netic_dk", got, err)
 	}
 	const newAccount = "01JF0000000000000000000002"
 	if got, err := off.assign(t.Context(), newAccount, claims); !errors.Is(err, errAssignmentOff) {

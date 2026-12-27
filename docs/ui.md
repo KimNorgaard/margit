@@ -23,6 +23,9 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
   The page of a Markdown file has a link to its source.
 - Images in Markdown are shown as links, and Mermaid diagrams as code.
 - Text that can't be formatted in time is shown as it is, with a notice.
+- History, commit and pull request pages and the list of tags have a label on each signed commit or tag ([ADR 0104](adr/0104-ssh-commit-signatures.md#web-ui)).
+  It says "Verified" with the signer's handle, "Signed" where the visitor can't see a handle, or "Unverified".
+  It opens a popover with the result, the key's fingerprint and type, and a note that the author isn't checked.
 - An organization page marks private repositories.
 - A repository the visitor can't read gives the same page as a missing one.
 - The session cookie expires with the session after 8 hours, and the user then browses anonymously.

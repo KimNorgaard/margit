@@ -276,6 +276,10 @@ type view struct {
 
 	Commit *commitDetails
 
+	// signatures are those of the page's commits or tags. nameSigners adds the
+	// handles.
+	signatures []*signature
+
 	// Diff is the patch that the page shows, file by file. Patch has the whole
 	// patch in its place if it is too large for that, and then LargeDiff is set,
 	// or isn't in git's format. Uncolored is set when it has too many parts to
@@ -306,6 +310,7 @@ type run struct{ Kind, Text string }
 type refRow struct {
 	Name, Quoted, URL, Root string
 	Default, Selected       bool
+	Signature               *signature
 }
 
 // refMenu is the menu of branches and tags. Branches and Tags are the paths of
@@ -327,6 +332,7 @@ type refGroup struct {
 type commitRow struct {
 	Subject, URL, ShortOID string
 	Author                 person
+	Signature              *signature
 }
 
 // commitDetails is the commit of a commit page. MoreParents counts the parents
@@ -336,6 +342,7 @@ type commitDetails struct {
 	Author, Committer person
 	Parents           []crumb
 	MoreParents       int
+	Signature         *signature
 }
 
 // person is a commit's author or committer.
@@ -460,6 +467,7 @@ func (h *handler) page(fn func(*handler, context.Context, *http.Request) (*view,
 			http.Redirect(w, r, v.Redirect, http.StatusFound)
 			return
 		}
+		visitor.nameSigners(ctx, v)
 		h.format(r, v)
 		h.render(w, r, http.StatusOK, v)
 	}
@@ -634,7 +642,7 @@ func (h *handler) refs(ctx context.Context, r *http.Request, prefix string) (*vi
 	if kind != viewFile && kind != viewHistory && kind != viewFileHistory {
 		kind = ""
 	}
-	page, err := h.client.ListRefs(ctx, repo.Org, repo.Name, client.RefQuery{Prefix: prefix + search, Cursor: cursor})
+	page, signed, err := h.listRefs(ctx, repo, client.RefQuery{Prefix: prefix + search, Cursor: cursor})
 	if err != nil {
 		return nil, err
 	}
@@ -666,7 +674,12 @@ func (h *handler) refs(ctx context.Context, r *http.Request, prefix string) (*vi
 	}
 	v.Refs = make([]refRow, 0, len(page.Refs))
 	for _, item := range page.Refs {
-		v.Refs = append(v.Refs, v.refRow(repo, place{kind, ref, path}, string(item.NameRaw)))
+		full := string(item.NameRaw)
+		row := v.refRow(repo, place{kind, ref, path}, full)
+		if s, ok := signed[full]; ok {
+			row.Signature = v.signature(&s, "tag")
+		}
+		v.Refs = append(v.Refs, row)
 	}
 	return v, nil
 }
@@ -909,7 +922,7 @@ func (h *handler) history(ctx context.Context, r *http.Request) (*view, error) {
 		v.History = first
 	}
 	v.linkRefs(repo, kind, ref, path)
-	page, err := h.client.ListCommits(ctx, repo.Org, repo.Name, client.CommitQuery{Ref: ref, Path: path, Cursor: cursor})
+	page, err := h.client.ListCommits(ctx, repo.Org, repo.Name, client.CommitQuery{Ref: ref, Path: path, Cursor: cursor, Signatures: true})
 	// Spec 13 uses 422 for both invalid queries and oversized commits.
 	// Only the latter should get a size notice.
 	var apiErr *client.Error
@@ -973,6 +986,7 @@ func (h *handler) openCommit(ctx context.Context, r *http.Request) (*storageapiv
 			MoreParents: len(c.Parents) - len(shown),
 		},
 	}
+	v.Commit.Signature = v.signature(c.Signature, "commit")
 	v.linkRefs(repo, "", oid, "")
 	for _, p := range shown {
 		v.Commit.Parents = append(v.Commit.Parents, crumb{Name: short(p), URL: commitURL(repo, p)})
@@ -1172,7 +1186,10 @@ func (v *view) subject(msg string) string {
 }
 
 func (v *view) commitRow(repo *storageapiv1.Repository, c storageapiv1.Commit) commitRow {
-	return commitRow{Subject: v.subject(c.Message), URL: commitURL(repo, c.Oid), ShortOID: short(c.Oid), Author: v.person(c.Author)}
+	return commitRow{
+		Subject: v.subject(c.Message), URL: commitURL(repo, c.Oid), ShortOID: short(c.Oid), Author: v.person(c.Author),
+		Signature: v.signature(c.Signature, "commit"),
+	}
 }
 
 func (v *view) person(s storageapiv1.Signature) person {

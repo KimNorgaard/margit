@@ -41,7 +41,7 @@ type DiffRequest struct {
 // is that of the version or of one commit in it. Changes is nil and Patch is
 // empty if they can't be read, and Err says why.
 type Review struct {
-	Changes *storageapiv1.Comparison
+	Changes *storageapiv1.Comparison // with signature results
 	Patch   []byte
 	Err     error
 }
@@ -63,7 +63,7 @@ func ReadReview(ctx context.Context, db *sql.DB, storage *client.Client, r DiffR
 	diffCtx, cancel := context.WithTimeout(ctx, reviewTimeout)
 	defer cancel()
 	var v Review
-	v.Changes, v.Err = c.changes(diffCtx, pr.Version)
+	v.Changes, v.Err = c.changes(diffCtx, pr.Version, c.client.CompareSigned)
 	found := true
 	switch {
 	case v.Err != nil:
@@ -96,7 +96,7 @@ func ReadChanges(ctx context.Context, db *sql.DB, storage *client.Client, r Diff
 	if err != nil {
 		return nil, err
 	}
-	cmp, err := c.changes(ctx, pr.Version)
+	cmp, err := c.changes(ctx, pr.Version, c.client.Compare)
 	if err := c.recheck(ctx, pr.RepositoryID, err); err != nil {
 		return nil, err
 	}
@@ -208,10 +208,13 @@ func (c call) version(ctx context.Context, db *sql.DB, id, version string) (Pull
 	return pr, databaseError(err)
 }
 
+// compareFunc is client.Client.Compare or CompareSigned.
+type compareFunc func(ctx context.Context, org, repo, base, head string) (*storageapiv1.Comparison, error)
+
 // changes compares the recorded commits of v.
-func (c call) changes(ctx context.Context, v Version) (*storageapiv1.Comparison, error) {
+func (c call) changes(ctx context.Context, v Version, compare compareFunc) (*storageapiv1.Comparison, error) {
 	// Compare refuses an answer about other commits than these two.
-	cmp, err := c.client.Compare(ctx, c.org, c.repo, v.TargetOID, v.SourceOID)
+	cmp, err := compare(ctx, c.org, c.repo, v.TargetOID, v.SourceOID)
 	if err != nil {
 		return nil, diffError(err)
 	}

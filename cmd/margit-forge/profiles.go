@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/KimNorgaard/margit/internal/forge/profiles"
+	"github.com/KimNorgaard/margit/internal/transport/webui"
 )
 
 // profileMaxConns bounds one pod's share of the server's connection limit.
@@ -95,6 +96,11 @@ func openProfiles(c profileConfig) (*profileStore, error) {
 	return &profileStore{db: db, handles: handles, canAdd: c.assign}, nil
 }
 
+// show turns on the profiles of the web UI.
+func (p *profileStore) show(auth *webui.Auth) {
+	auth.AssignProfile, auth.LookupProfile, auth.LookupProfiles = p.assignAtSignIn, p.lookup, p.lookupAll
+}
+
 // assign is profiles.Handles.Assign, or errAssignmentOff without using the
 // database. Other errors can name the database's host and user, so the caller
 // must not log their text.
@@ -126,4 +132,13 @@ func (p *profileStore) lookup(ctx context.Context, accountID string) (string, er
 		return "", databaseError(ctx, err)
 	}
 	return handle, nil
+}
+
+// lookupAll implements webui.Auth.LookupProfiles, as lookup does LookupProfile.
+func (p *profileStore) lookupAll(ctx context.Context, accountIDs []string) (map[string]string, error) {
+	handles, err := profiles.LookupAll(ctx, p.db, accountIDs)
+	if err != nil {
+		return nil, databaseError(ctx, err)
+	}
+	return handles, nil
 }

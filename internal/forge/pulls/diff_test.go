@@ -307,6 +307,9 @@ func TestReadReview(t *testing.T) {
 		if q.Get("base") != target || q.Get("head") != source {
 			t.Errorf("compared %s, want the recorded commits", r.URL.RawQuery)
 		}
+		if q.Get("signatures") != "true" {
+			t.Error("a review was compared without signatures")
+		}
 		reply(w, http.StatusOK, map[string]any{
 			"base_oid": target, "head_oid": source, "merge_base": mergeBase, "ahead_by": 3, "behind_by": 1, "files": []any{}, "truncated": false,
 			"commits": []any{

@@ -84,6 +84,13 @@
 
 {{define "ref"}}<span class="ref"><svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="5" r="1.5"/><path d="M4 5v6M12 6.5C12 9 4 8 4 11"/></svg> {{.RefKind}} <bdi>{{.Ref}}</bdi>{{if .RefQuoted}} <code>{{.RefQuoted}}</code>{{end}}</span>{{end}}
 
+{{define "signature"}}{{with .}}{{if .Label}} <button type="button" class="tag signature{{if .Handle}} verified{{end}}" popovertarget="{{.ID}}">{{.Label}}{{if .Handle}} · {{.Handle}}{{end}}</button>
+<div class="popover" id="{{.ID}}" popover aria-label="Signature">
+  <p>{{.Text}}</p>
+  {{if .Fingerprint}}<dl>{{if .Handle}}<dt>Signed by</dt><dd>{{.Handle}}</dd>{{end}}<dt>Key</dt><dd><code>{{.Fingerprint}}</code></dd><dt>Type</dt><dd>{{.Algorithm}}</dd></dl>
+  {{end}}<p class="muted">{{if eq .Kind "tag"}}The tagger{{else}}The author{{end}} isn't checked, because a signer can write any name there.</p>
+</div>{{end}}{{end}}{{end}}
+
 {{define "refs"}}{{template "head" .}}
 <div class="bar"><h1>{{.Heading}}</h1></div>
 {{template "bidi" .}}<p class="notice">Selected: {{template "ref" .}}{{if .Current}} · <a href="{{.Current}}">Back to it</a>{{end}}</p>
@@ -93,6 +100,7 @@
 {{range .Refs}}  <li><a href="{{.URL}}"{{if .Selected}} aria-current="true"{{end}}><bdi>{{.Name}}</bdi>{{if .Quoted}} <code>{{.Quoted}}</code>{{end}}</a>
 {{- if .Default}} <span class="tag">Default</span>{{end}}
 {{- if .Selected}} <span class="tag">Selected</span>{{end}}
+{{- template "signature" .Signature}}
 {{- if .Root}} <span><a href="{{.Root}}" aria-label="Root of {{.Name}}">Root</a></span>{{end}}</li>
 {{end}}</ul>
 {{else}}<p>{{if eq .Heading "Tags"}}No tags found.{{else}}No branches found.{{end}}</p>
@@ -135,7 +143,7 @@
 {{template "path" .}}
 {{if .Unborn}}<p>The default branch has no commits yet.</p>
 {{else if .Commits}}<ol class="commits" aria-label="Commits, newest first">
-{{range .Commits}}  <li><a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a> <span class="muted"><bdi>{{.Author.Name}}</bdi> · {{.Author.Date}} · <code>{{.ShortOID}}</code></span></li>
+{{range .Commits}}  <li><a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a>{{template "signature" .Signature}} <span class="muted"><bdi>{{.Author.Name}}</bdi> · {{.Author.Date}} · <code>{{.ShortOID}}</code></span></li>
 {{end}}</ol>
 {{else}}<p>No commits found.</p>
 {{end}}{{if or .First .Next}}<nav class="bar" aria-label="History pages">{{if .First}}<a href="{{.First}}">Newest</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Older</a>{{end}}</nav>
@@ -148,6 +156,9 @@
 {{end}}<dl>
   <dt>Author</dt><dd><bdi>{{.Commit.Author.Name}}</bdi> · {{.Commit.Author.Date}}</dd>
   <dt>Committer</dt><dd><bdi>{{.Commit.Committer.Name}}</bdi> · {{.Commit.Committer.Date}}</dd>
+{{- with .Commit.Signature}}
+  <dt>Signature</dt><dd>{{if .Label}}{{template "signature" .}}{{else}}{{.Text}}{{end}}</dd>
+{{- end}}
   <dt>Commit</dt><dd><code>{{.Commit.OID}}</code></dd>
   <dt>Parents</dt><dd>{{range .Commit.Parents}}<a href="{{.URL}}"><code>{{.Name}}</code></a> {{else}}None{{end}}{{if .Commit.MoreParents}}and {{.Commit.MoreParents}} more{{end}}</dd>
 </dl>
@@ -247,7 +258,7 @@
 <div>
 {{if .Pull.Commits}}<ol class="commits select" tabindex="0" aria-label="Commits to show, newest first">
   <li{{if not .Pull.Selected}} class="current"{{end}}><a href="{{.Pull.AllCommits}}"{{if not .Pull.Selected}} aria-current="true"{{end}}>All commits</a></li>
-{{range .Pull.Commits}}  <li{{if .Current}} class="current"{{end}}><a href="{{.SelectURL}}"{{if .Current}} aria-current="true"{{end}}><bdi>{{.Subject}}</bdi></a> <span class="muted"><bdi>{{.Author.Name}}</bdi> · {{.Author.Date}} · <a href="{{.URL}}"><code>{{.ShortOID}}</code></a></span></li>
+{{range .Pull.Commits}}  <li{{if .Current}} class="current"{{end}}><a href="{{.SelectURL}}"{{if .Current}} aria-current="true"{{end}}><bdi>{{.Subject}}</bdi></a>{{template "signature" .Signature}} <span class="muted"><bdi>{{.Author.Name}}</bdi> · {{.Author.Date}} · <a href="{{.URL}}"><code>{{.ShortOID}}</code></a></span></li>
 {{end}}{{if .Pull.MoreCommits}}  <li class="muted">{{.Pull.MoreCommits}} older commits aren't listed. Read them with git.</li>
 {{end}}</ol>
 {{end}}{{with .Pull.Selected}}{{if gt .Parents 1}}<p class="notice"><strong>Merge commit.</strong> The diff compares it with its first parent only.</p>

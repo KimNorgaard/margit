@@ -172,10 +172,27 @@ func TestMethods(t *testing.T) {
 			want: &CommitPage{Commits: []storageapiv1.Commit{}},
 		},
 		{
-			name: "GetCommit", method: "GET", path: "/-/api/v1/repos/acme/app/commits/a1",
+			name: "GetCommit", method: "GET", path: "/-/api/v1/repos/acme/app/commits/a1?signatures=true",
 			resp: `{"oid":"a1","parents":[],"author":{},"committer":{},"message":"m"}`,
 			call: func(c *Client) (any, error) { return c.GetCommit(ctx, "acme", "app", "a1") },
 			want: &storageapiv1.Commit{Oid: "a1", Parents: []string{}, Message: "m"},
+		},
+		{
+			name: "GetCommit signed", method: "GET", path: "/-/api/v1/repos/acme/app/commits/a1?signatures=true",
+			resp: `{"oid":"a1","parents":[],"author":{},"committer":{},"message":"m","signature":{"state":"unknown_key","fingerprint":"SHA256:x"}}`,
+			call: func(c *Client) (any, error) { return c.GetCommit(ctx, "acme", "app", "a1") },
+			want: &storageapiv1.Commit{Oid: "a1", Parents: []string{}, Message: "m", Signature: &storageapiv1.SignatureResult{State: "unknown_key", Fingerprint: ptr("SHA256:x")}},
+		},
+		{
+			name: "ListTags page", method: "GET",
+			path: "/-/api/v1/repos/acme/app/tags?cursor=refs%2Ftags%2Fa%26%FF&limit=100&prefix=refs%2Ftags%2F",
+			resp: `{"tags":[{"name":"refs/tags/b","name_raw":"cmVmcy90YWdzL2I=","oid":"a1","target_oid":"c3","signature":{"state":"none"}}]}`,
+			call: func(c *Client) (any, error) {
+				return c.ListTags(ctx, "acme", "app", RefQuery{Prefix: "refs/tags/", Cursor: "refs/tags/a&\xff"})
+			},
+			want: &TagPage{Tags: []storageapiv1.Tag{{
+				Name: "refs/tags/b", NameRaw: []byte("refs/tags/b"), Oid: "a1", TargetOid: ptr("c3"), Signature: storageapiv1.SignatureResult{State: "none"},
+			}}},
 		},
 		{
 			name: "ListRefs", method: "GET", path: "/-/api/v1/repos/acme/app/refs?limit=100",
@@ -1150,5 +1167,38 @@ func TestTransportError(t *testing.T) {
 	srv.Close()
 	if _, err := c.GetOrg(context.Background(), "acme"); err == nil {
 		t.Fatal("no error")
+	}
+}
+
+// A link must keep the parameter, except the one of a server that is too old for
+// it.
+func TestListCommitsSignatures(t *testing.T) {
+	const signed, plain = `{"commits":[{"oid":"a1","signature":{"state":"none"}}]}`, `{"commits":[{"oid":"a1"}]}`
+	const kept, dropped = "?cursor=c&limit=30&signatures=true", "?cursor=c&limit=30"
+	for _, tt := range []struct {
+		body, link string
+		ok         bool
+	}{{signed, kept, true}, {signed, dropped, false}, {plain, dropped, true}, {plain, kept, false}} {
+		c, rec, _ := serve(t, http.StatusOK, tt.body, http.Header{"Link": {"</-/api/v1/repos/acme/app/commits" + tt.link + `>; rel="next"`}})
+		page, err := c.ListCommits(t.Context(), "acme", "app", CommitQuery{Signatures: true})
+		if rec.path != "/-/api/v1/repos/acme/app/commits?limit=30&signatures=true" {
+			t.Errorf("request %s", rec.path)
+		}
+		if tt.ok && (err != nil || page.Next != "c") || !tt.ok && !errors.Is(err, ErrLink) {
+			t.Errorf("%s with the link %s: %+v, %v", tt.body, tt.link, page, err)
+		}
+	}
+}
+
+func TestCompareSigned(t *testing.T) {
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	c, rec, _ := serve(t, http.StatusOK, `{"base_oid":"`+a+`","head_oid":"`+b+`","merge_base":"`+a+`","ahead_by":1,"behind_by":0,"files":[],"truncated":false,
+		"commits":[{"oid":"`+b+`","parents":[],"signature":{"state":"invalid"}}]}`, nil)
+	got, err := c.CompareSigned(t.Context(), "acme", "app", a, b)
+	if err != nil || len(got.Commits) != 1 || got.Commits[0].Signature == nil || got.Commits[0].Signature.State != "invalid" {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	if want := "/-/api/v1/repos/acme/app/compare?base=" + a + "&head=" + b + "&signatures=true"; rec.path != want {
+		t.Errorf("request %s, want %s", rec.path, want)
 	}
 }
