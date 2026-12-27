@@ -8,7 +8,7 @@
 This document specifies the Storage API, the HTTP interface through which clients manage organizations and repositories on a margit storage pod.
 It defines the paths, the JSON encoding, errors, pagination, and the authorization check that every route passes before it does anything.
 The CLI and the forge use only this interface, so its shape is their contract.
-It also defines the five routes through which the forge starts, uses and ends browser sessions.
+It also defines the seven routes through which the forge starts, uses and ends browser sessions.
 
 ## 1. Introduction
 
@@ -307,7 +307,7 @@ A server whose account settings don't match its OIDC settings answers 500 and ch
 
 Some review operations are only for the forge, such as registering a pull request that it created ([ADR 0087](../adr/0087-review-storage.md#operations)).
 The forge proves itself with a credential in the `Margit-Forge-Client` header, because `Authorization` holds the token of the person it acts for.
-Only the routes of section 4.5 take it so far.
+Only the routes of section 4.5 and the two of section 14.3 take it so far.
 
 The header's value is the client ID, a colon and the client's secret, 32 random bytes as 43 characters of unpadded base64url.
 The server holds only digests of the secret, two while it rotates, and a list of repository IDs for each client.
@@ -452,7 +452,7 @@ It proves nothing about another request for the same IDs that is still running (
 - After such an answer, a client MUST keep the registration pending until it gets the registration by its IDs, or until the same request, sent again, returns it.
   Only the same login can send it again, because the account and the subject are among the values.
 
-Registering with a browser session is not specified yet (section 14.3).
+Section 14.3 has the same two operations for a person who has a browser session and no token that can write.
 
 ## 5. Organizations
 
@@ -1051,6 +1051,8 @@ An operator turns the forge's sign-in on only after every storage pod serves the
 | `POST /-/sessions/end` | `id`, `digest` | 204 without a body |
 | `POST /-/sessions/write-access` | `id`, `digest`, `org`, `repo` | 200 with `repository_id` |
 | `POST /-/sessions/active-accounts` | `id`, `digest`, `org`, `repo`, `account_ids` | 200 with `repository_id` and `account_ids` |
+| `POST /-/sessions/register-pull-request` | `id`, `digest`, `org`, `repo`, `account_id` and the fields of section 14.3 | 200 and a `Registration` |
+| `POST /-/sessions/register-version` | The same, without the refs | 200 and a `Registration` |
 
 Every field except `write` and `account_ids` is a required string.
 `account_ids` is a required list, which section 14.2 describes.
@@ -1070,11 +1072,12 @@ Storage never sees the secret itself.
   A session that is absent or already ended is a success.
 - `POST /-/sessions/write-access` says whether the session's person may write to a repository, and returns the ID of the repository it checked.
 - `POST /-/sessions/active-accounts` makes the same decision, and also says which of the given accounts are active.
+- `POST /-/sessions/register-pull-request` and `POST /-/sessions/register-version` register a pull request or a later version for the session's person.
 
 A server checks a request in this order.
-Section 14.2 adds a check between steps 3 and 4 for its route.
+Section 14.2 adds a check between steps 3 and 4 for its route, and section 14.3 says what follows step 4 for its two.
 
-1. The path is exactly one of the five, and anything else is 404.
+1. The path is exactly one of the seven, and anything else is 404.
    A server MUST NOT redirect a session request, because the client would send its secret again.
 1. The method is `POST`, and any other is 405 with `Allow: POST`.
 1. Exactly one `Authorization` header holds the `Bearer` scheme and the secret, 32 random bytes as 43 characters of unpadded base64url.
@@ -1164,9 +1167,53 @@ The answer says nothing about what the accounts may access, and it holds no toke
 The client compares `repository_id` as in section 14.1.
 A pod of an older version answers 404 with the message `not found`, so an operator upgrades every storage pod before turning on a forge that needs the route.
 
-### 14.3. Not specified yet
+### 14.3. Registering
 
-Registering a pull request or a version with a session is not specified yet.
+A pull request opened in the browser can get independent review only if storage registered it, and the person who opens it has no token that can write.
+So these two routes take the session in place of the token and register what the routes of section 4.5.1 register ([ADR 0090](../adr/0090-browser-review-actions.md)).
+Storage still takes the opener and the author from the session, so the forge can't choose either.
+
+The request carries two secrets of the forge.
+`Authorization` holds the one for the session routes, and `Margit-Forge-Client` holds the credential of section 4.4.
+
+Besides `id`, `digest`, `org` and `repo`, the body has these fields, all required.
+
+| Field | Route | Content |
+| --- | --- | --- |
+| `account_id` | Both | The account that the forge recorded as the opener or the author |
+| `repository_id`, `marker`, `version_id`, `source_oid`, `target_oid`, `merge_base` | Both | As in section 4.5.1 |
+| `pull_request_id` | Both | The pull request's ULID, which the second route of section 4.5.1 has in its path |
+| `source_ref_raw`, `target_ref_raw` | `register-pull-request` | As in section 4.5.1 |
+
+After steps 1 to 4 of section 14, the server checks these in order.
+Step 4 covers the form of every ID, of the names and of the digest, and that `marker` isn't empty.
+
+1. The session, its account, its write access and the repository pass section 14.1, with the same refusals.
+1. The session's account is the one in `account_id`.
+   A server MUST refuse a registration for another account with 403 and the code `write_denied`.
+   The person signed in as someone else since the forge recorded the registration, and only the first account can finish it.
+1. The forge credential is valid for the repository, as in section 4.5.
+   The refusal is 403 with the code `invalid_forge_client`.
+1. Every ref and commit has its form.
+   A malformed one is 400, like every other malformed body on the session routes.
+1. The registration passes the checks of [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.
+
+A visitor can sign out, be suspended or lose their access while Git runs or between two attempts.
+
+- In every attempt, and also when the registration exists already, a server MUST repeat steps 1 and 2 where [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.2, requires a check of the caller.
+- A server MUST answer a check that fails during a session's registration as it answers the same failure before it, and never as a conflict or an unknown outcome.
+  If the name leads to another repository by then, the answer is 409 with the code `registration_refused`.
+- A server MUST NOT return a token from either route, because the session of a visitor would then let a compromised forge push as that visitor.
+
+The entry records the session's subject and account, with the session's ID as the token ID.
+The answer is that of section 4.5.1, with the same outcomes, codes and read slots.
+What each outcome proves is also the same, so the forge keeps a registration pending after any answer that proves nothing.
+None of 401, `write_denied` and `invalid_forge_client` says anything about an earlier request, which can have registered the version.
+
+The session isn't among the values of a registration.
+The same account and subject can therefore send the request again after a new sign-in, and get the registration that exists.
+
+A pod of an older version answers 404 with the message `not found`, which has no code and so proves nothing either.
 
 ## 15. Status codes
 
@@ -1229,6 +1276,8 @@ That holds for the session routes too, because the forge sends its own secret an
 The forge's secret alone starts and uses no session.
 Its holder also needs an ID token issued to the forge, or the ID and secret of a session.
 The write access route tells such a holder where a person may write, and lets nobody write.
+The two routes that register let a compromised forge register versions as any visitor whose session can write, for the repositories in its client's list.
+It can't push as that visitor, because no session route returns a token that can write.
 The active accounts route of the sessions also needs the reviewer secret.
 A compromised forge holds both secrets, so with the session of a visitor who may write it can check any account ID it knows or guesses.
 

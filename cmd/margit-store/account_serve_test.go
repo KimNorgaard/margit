@@ -211,7 +211,7 @@ func TestServePinMismatchConfig(t *testing.T) {
 		if err != nil || strings.Contains(log, "secret") {
 			t.Fatalf("%s: open accounts: %v, log %q", name, err, log)
 		}
-		auth, _, err := f.handlers(t.Context(), nil, nil, nil, slog.New(slog.DiscardHandler))
+		auth, _, err := f.handlers(t.Context(), nil, nil, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}

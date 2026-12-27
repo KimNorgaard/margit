@@ -1,6 +1,6 @@
 # 0082. Forge profiles and automatic handles
 
-- Status: accepted
+- Status: accepted, the rule that others see a handle only beside a collaboration record, only for signers, superseded by [0104](0104-ssh-commit-signatures.md)
 - Date: 2026-12-23
 - Feature: [Forge profiles and automatic username assignment #720](https://github.com/KimNorgaard/margit/issues/720)
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,10 +30,15 @@ type crashStore struct {
 	*fake.Store
 	n       int
 	applied bool
+	// cancel, when set, ends the push at its first read after the crash, which
+	// it would otherwise retry until its deadline.
+	cancel context.CancelFunc
 
 	mu      sync.Mutex
 	puts    int
 	crashed bool
+	// key is the key of the crashing Put.
+	key string
 	// landed reports that the crashing Put reached the store.
 	landed bool
 }
@@ -43,6 +49,9 @@ func (c *crashStore) Put(ctx context.Context, key string, body io.ReadSeeker, si
 	crash := c.crashed || c.puts == c.n
 	first := !c.crashed && crash
 	c.crashed = crash
+	if first {
+		c.key = key
+	}
 	c.mu.Unlock()
 	if !crash {
 		return c.Store.Put(ctx, key, body, size, cond)
@@ -63,17 +72,62 @@ func (c *crashStore) Get(ctx context.Context, key string, v objectstore.Version)
 	crashed := c.crashed
 	c.mu.Unlock()
 	if crashed {
+		if c.cancel != nil {
+			c.cancel()
+		}
 		return nil, errCrashed
 	}
 	return c.Store.Get(ctx, key, v)
 }
 
+// checkCrash checks that err comes from the crash, that it hit the Put of
+// step, which was the writer's last, and that the Put landed only if applied.
+func (c *crashStore) checkCrash(t *testing.T, step string, err error) {
+	t.Helper()
+	part := map[string]string{"pack data": ".pack", "pack index": ".idx", "entry": "/wal/", "manifest": "/manifest"}[step]
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !errors.Is(err, errCrashed) || !strings.Contains(c.key, part) || c.puts != c.n || c.landed != c.applied {
+		t.Fatalf("Push: %v, crashed at %q with landed=%v after %d Puts, want a crash at the %s with landed=%v after %d", err, c.key, c.landed, c.puts, step, c.applied, c.n)
+	}
+}
+
+// committed returns the entries of m, with those on the checkpoint chain, and
+// checks that they have every seq from 1 to m's once, in order.
+func committed(t *testing.T, s objectstore.Getter, m *margitv1.Manifest) []*margitv1.Entry {
+	t.Helper()
+	refs := m.GetEntries()
+	for ref := m.GetCheckpoint(); ref != nil; {
+		c, err := checkpoint.Read(t.Context(), s, repo, ref)
+		if err != nil {
+			t.Fatalf("checkpoint: %v", err)
+		}
+		refs = append(slices.Clone(c.GetEntries()), refs...)
+		ref = c.GetPrevious()
+	}
+	if uint64(len(refs)) != m.GetSeq() {
+		t.Fatalf("the log has %d entries at seq %d", len(refs), m.GetSeq())
+	}
+	v := signingtest.Verifier(t, fake.New(time.Now))
+	entries := make([]*margitv1.Entry, 0, len(refs))
+	for i, ref := range refs {
+		_, e, err := wal.Read(t.Context(), s, v, repo, ref)
+		if err != nil {
+			t.Fatalf("entry: %v", err)
+		}
+		if seq := uint64(i) + 1; e.GetSeq() != seq {
+			t.Fatalf("entry %s has seq %d, want %d", ref.GetKey(), e.GetSeq(), seq)
+		}
+		entries = append(entries, e)
+	}
+	return entries
+}
+
 // verify checks that the manifest names only objects that exist and match
 // their descriptors, that its entries, with those on the checkpoint chain,
-// have consecutive seqs ending at the
-// manifest's, that their pushes to main chain and end where main points, and
-// that the packs are exactly those the entries add. It returns where
-// refs/heads/main points.
+// have every seq from 1 to the manifest's, that their pushes to main chain and
+// end where main points, and that the packs are exactly those the entries add.
+// It returns where refs/heads/main points.
 func verify(t *testing.T, s objectstore.Getter) string {
 	t.Helper()
 	snap, err := manifest.Read(t.Context(), s, repo)
@@ -81,34 +135,15 @@ func verify(t *testing.T, s objectstore.Getter) string {
 		t.Fatalf("manifest: %v", err)
 	}
 	m := snap.Manifest
-	entries := m.GetEntries()
-	for ref := m.GetCheckpoint(); ref != nil; {
-		c, err := checkpoint.Read(t.Context(), s, repo, ref)
-		if err != nil {
-			t.Fatalf("checkpoint: %v", err)
-		}
-		entries = append(slices.Clone(c.GetEntries()), entries...)
-		ref = c.GetPrevious()
-	}
-	v := signingtest.Verifier(t, fake.New(time.Now))
-	seq := m.GetSeq() - uint64(len(entries))
 	main := ""
 	var packs []string
-	for _, ref := range entries {
-		_, e, err := wal.Read(t.Context(), s, v, repo, ref)
-		if err != nil {
-			t.Fatalf("entry: %v", err)
-		}
-		seq++
-		if e.GetSeq() != seq {
-			t.Fatalf("entry %s has seq %d, want %d", ref.GetKey(), e.GetSeq(), seq)
-		}
+	for _, e := range committed(t, s, m) {
 		for _, u := range e.GetPush().GetUpdates() {
 			if string(u.GetRef()) != "refs/heads/main" {
 				continue
 			}
 			if main != "" && u.GetOldOid() != main {
-				t.Fatalf("entry %d moves main from %s, but the entry before left it at %s", seq, u.GetOldOid(), main)
+				t.Fatalf("entry %d moves main from %s, but the entry before left it at %s", e.GetSeq(), u.GetOldOid(), main)
 			}
 			main = u.GetNewOid()
 		}
@@ -157,8 +192,9 @@ func TestCrash(t *testing.T) {
 				snap := setup(t, s)
 				cs := &crashStore{Store: s, n: i + 1, applied: applied}
 
-				ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
+				cs.cancel = cancel
 				_, err := wal.NewWriter(cs, guard(t, cs), signingtest.Signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB),
 					fakePack(""), nil)
 
@@ -166,6 +202,7 @@ func TestCrash(t *testing.T) {
 				if err == nil || errors.Is(err, wal.ErrUnknownOutcome) != casSent {
 					t.Fatalf("Push: %v, want ErrUnknownOutcome only after the CAS was sent", err)
 				}
+				cs.checkCrash(t, step, err)
 
 				want := oidA
 				if casSent && applied {
