@@ -666,6 +666,10 @@ Only `internal/usecases/decide` calls it.
 - It doesn't check the registration, because the forge must be able to cancel a merge that storage refused or never received.
 - A cancellation that would grow the manifest past 2 MiB gives `ErrManifestTooLarge` ([ADR 0107](adr/0107-merge-manifest-cap.md)).
   Unlike for an approval, this check comes before the uploads, because the forge repeats a refused cancellation without a limit.
+  A manifest with fewer than 256 entries and fewer than 16 packs can stay full even when maintenance is healthy.
+  Deleting unused refs can free space, or a withdrawal can bring the entry count to the compaction threshold.
+  Storage only refuses and leaves no receipt.
+  Keeping the pull request reserved until a receipt exists is the forge's part, which isn't built yet.
 - Its caller checks the forge credential and calls again after a conflict, with the same request ID.
   It passes the same `ReviewReads` to every call, so a retry reuses the nodes that earlier ones read.
 

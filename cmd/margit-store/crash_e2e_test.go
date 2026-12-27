@@ -75,6 +75,10 @@ type crashSeed struct {
 	// state has one.
 	policy *margitv1.RefPolicy
 
+	// target is the target branch of the pull request that a test registers, or empty
+	// for main.
+	target string
+
 	// flags are extra flags of every pod, and env the extra environment of every
 	// child process.
 	flags, env []string
@@ -221,7 +225,7 @@ func (s *crashSeed) review(t *testing.T) *crashSeed {
 
 // withPolicy returns the seed, which has review state, with a ref policy on top.
 // The policy allows the fast-forwards of main that the tests push, and refuses
-// every push to release.
+// every push to release. A merge into topic needs one approval.
 func (s *crashSeed) withPolicy(t *testing.T) *crashSeed {
 	t.Helper()
 	p := *s
@@ -231,6 +235,7 @@ func (s *crashSeed) withPolicy(t *testing.T) *crashSeed {
 			Ref: []byte("refs/heads/release"), RequiredApprovals: 1,
 			RequiredChecks: []*margitv1.RequiredCheck{{Context: "ci/build", Reporter: "serviceaccount:ci"}},
 		},
+		{Ref: []byte("refs/heads/topic"), RequiredApprovals: 1},
 	}}
 	_, store := s.store(t)
 	waltest.SetRefPolicy(t, store, s.signer, s.repoID, p.policy)
@@ -794,6 +799,18 @@ func (e *crashEnv) checkIndex(m *margitv1.Manifest, refs []*margitv1.ObjectRef, 
 			})
 		}
 
+		// A merge and its cancellation have the same key. The updates below give the
+		// ref record of a merge.
+		binding, outcome := entry.GetPush().GetMerge(), margitv1.ReviewOutcome_REVIEW_OUTCOME_COMMITTED
+		if c := entry.GetCancelMerge(); c != nil {
+			binding, outcome = c.GetMerge(), margitv1.ReviewOutcome_REVIEW_OUTCOME_CANCELLED //nolint:misspell // the spelling of ADR 0087
+		}
+		if binding != nil {
+			register(key(reviewindex.ForgeOperationKey(binding.GetForgeClientId(), binding.GetOperationId())), entry.GetSeq(), &margitv1.ReviewOperation{
+				Outcome: outcome, EntryKey: refs[i].GetKey(), Merge: binding,
+			})
+		}
+
 		// The record of a pull request has no seq.
 		if r := entry.GetRegisterPullRequest(); r != nil {
 			register(key(reviewindex.PullRequestKey(r.GetPullRequestId())), 0, r.GetPullRequest())
@@ -1010,8 +1027,9 @@ func (e *crashEnv) rival(oid string) faultproxy.Rule {
 }
 
 // TestCrash kills a process at every point of docs/adr/0059-crash-failpoints.md,
-// and around the writes of a settings change, a registration, an approval and a
-// withdrawal, and checks that readers see a whole state and that a restart recovers.
+// and around the writes of a settings change, a registration, an approval, a
+// withdrawal, a merge and its cancellation, and checks that readers see a whole state
+// and that a restart recovers.
 // It also restores manifests with review state, which ends review.
 func TestCrash(t *testing.T) {
 	isolate(t)
@@ -1040,6 +1058,9 @@ func TestCrash(t *testing.T) {
 	// A decision doesn't read the ref policy, so one seed keeps the suite short.
 	crashDecide(t, protected)
 	restoreDecide(t, protected)
+
+	// A merge does, and the rule of its target makes it count approvals.
+	crashMerge(t, protected)
 }
 
 // crashPush kills a pod around every store request of a push, and at each step

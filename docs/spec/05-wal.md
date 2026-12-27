@@ -229,6 +229,17 @@ No limit may stop a withdrawal ([ADR 0087](../adr/0087-review-storage.md#index))
 A refused push, registration, approval, merge or cancellation reports manifest too large and sends no further compare-and-swap.
 For all of them except a push, this says only that this commit attempt committed nothing.
 Another attempt to commit the same registration, approval, merge or cancellation can still land.
+
+Waiting doesn't always make room, even if maintenance is healthy.
+Compaction goes by the number of entries and packs, never by the size of the manifest in bytes (Section 8.4).
+Once 256 entries are old enough, compaction folds them, but that doesn't always make enough room.
+Withdrawals committed since then can leave the manifest above the cap with fewer than 256 entries.
+With fewer than 256 entries in total, whatever their age, and either fewer than 16 packs or no packs to merge, time alone never makes room.
+A withdrawal can add the 256th entry, allowing compaction once enough entries have aged.
+Another way to free space is to push a deletion of unused refs.
+That push has to free room for its own entry and for the entry of the cancellation or other write that waits, about 300 bytes together, plus any bytes by which the manifest already exceeds the cap.
+Another write can take the room first.
+
 A pack, review node or entry uploaded before the refusal stays unreferenced until garbage collection removes it, as after a lost compare-and-swap.
 10,000 refs of typical length encode to about 609 KiB, so the cap leaves room for about 33,000.
 
@@ -418,6 +429,8 @@ A conflict or a manifest too large proves only that this attempt recorded nothin
 The merge can still commit, and so can another send of the cancellation, so the forge keeps the merge pending and sends the same cancellation again ([ADR 0107](../adr/0107-merge-manifest-cap.md#refusal-and-retries)).
 After an unknown outcome it does the same, and gets the receipt if one of them landed.
 Only a receipt with the whole binding ends the merge for the forge.
+The wait for room has no time limit (Section 3.3).
+How the forge keeps a merge pending is not specified yet ([Spec 14, Forge API](14-forge-api.md), section 9).
 Section 3.7.2 has the attempts of a cancellation, which are those of a merge.
 
 ### 3.7. Merges

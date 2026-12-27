@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/x509"
 	"encoding/json/v2"
 	"encoding/pem"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -163,9 +165,10 @@ type registration struct {
 	want storageapiv1.Registration
 }
 
-// first returns the registration of a pull request from dev, at next, to main.
+// first returns the registration of a pull request from dev, at next, to the target of
+// the seed.
 func (by registrant) first(s *crashSeed) registration {
-	source, target := "refs/heads/dev", "refs/heads/main"
+	source, target := "refs/heads/dev", cmp.Or(s.target, "refs/heads/main")
 	want := storageapiv1.Registration{
 		RepositoryId: s.repoID, Marker: crashMarker, PullRequestId: crashPullRequest,
 		VersionId: "01JF00000000000000000000V1", FirstVersionId: "01JF00000000000000000000V1",
@@ -227,12 +230,16 @@ func roundTrip(req *http.Request) (int, []byte, error) {
 	return resp.StatusCode, b, err
 }
 
-// checkAnswer sends req and checks that the answer is exactly want.
+// checkAnswer sends req and checks that the answer is exactly want. If want is a
+// func() any, its result is what the answer must be, and it runs after the answer.
 func (e *crashEnv) checkAnswer(req *http.Request, want any) {
 	e.Helper()
 	status, b, err := roundTrip(req)
 	if err != nil || status != http.StatusOK {
 		e.Fatalf("%s %s: %d %s, %v", req.Method, req.URL.Path, status, b, err)
+	}
+	if after, ok := want.(func() any); ok {
+		want = after()
 	}
 	got := reflect.New(reflect.TypeOf(want))
 	if err := json.Unmarshal(b, got.Interface()); err != nil {
@@ -263,9 +270,9 @@ func (e *crashEnv) lookup(by registrant, addr string, r storageapiv1.Registratio
 	return e.reviewRequest(by, addr, "/"+r.PullRequestId+"/versions/"+r.VersionId+"?"+q.Encode(), nil)
 }
 
-// checkOneCommit checks that the manifest is before with one more entry and a new
-// root of a complete review index, and nothing else.
-func (e *crashEnv) checkOneCommit(before *margitv1.Manifest) {
+// checkOneCommit checks that the manifest is before with one more entry, a new root of
+// a complete review index and the branches in moved updated, and nothing else.
+func (e *crashEnv) checkOneCommit(before *margitv1.Manifest, moved ...*margitv1.RefUpdate) {
 	e.Helper()
 	got, want := e.manifest().Manifest, proto.CloneOf(before)
 	n := len(before.GetEntries())
@@ -275,11 +282,18 @@ func (e *crashEnv) checkOneCommit(before *margitv1.Manifest) {
 	want.Seq++
 	want.Review.ThroughSeq, want.Review.Root = want.GetSeq(), got.GetReview().GetRoot()
 	want.Entries = append(want.Entries, got.GetEntries()[n])
+	for _, u := range moved {
+		i := slices.IndexFunc(want.GetRefs(), func(r *margitv1.Ref) bool { return bytes.Equal(r.GetName(), u.GetRef()) })
+		if i < 0 || want.GetRefs()[i].GetOid() != u.GetOldOid() {
+			e.Fatalf("%s wasn't at %s before the commit", u.GetRef(), u.GetOldOid())
+		}
+		want.Refs[i].Oid = u.GetNewOid()
+	}
 
 	// Every write has its own token and checksum.
 	want.WriterToken, want.Sha384 = got.GetWriterToken(), got.GetSha384()
 	if !proto.Equal(got, want) {
-		e.Fatalf("the commit changed more than the log and the index, with seq %d and review state %v, want %d and %v", got.GetSeq(), got.GetReview(), want.GetSeq(), want.GetReview())
+		e.Fatalf("the commit changed more or less than the log, the index and %v, with seq %d and review state %v, want %d and %v", moved, got.GetSeq(), got.GetReview(), want.GetSeq(), want.GetReview())
 	}
 }
 
@@ -297,7 +311,7 @@ func (e *crashEnv) checkNoWrites(start time.Time) {
 	}
 }
 
-// reviewCrash is a fault at one write of a commit that has no pack and moves no ref.
+// reviewCrash is a fault at one write of a commit that has no pack.
 type reviewCrash struct {
 	name string
 	rule faultproxy.Rule
@@ -323,9 +337,10 @@ func reviewCrashes() []reviewCrash {
 }
 
 // crashReview sends req to the child with the fault p, and checks that the manifest
-// has the commit only if it landed. want is the answer of a pod that commits. It
-// returns the address of the pod that the client asks next.
-func (e *crashEnv) crashReview(p reviewCrash, req *http.Request, want any) string {
+// has the commit only if it landed. want is the answer of a pod that commits, and moved
+// what the commit does to the branches. It returns the address of the pod that the
+// client asks next.
+func (e *crashEnv) crashReview(p reviewCrash, req *http.Request, want any, moved ...*margitv1.RefUpdate) string {
 	e.Helper()
 	before, addr := e.manifest(), e.second
 	if p.lost {
@@ -351,7 +366,7 @@ func (e *crashEnv) crashReview(p reviewCrash, req *http.Request, want any) strin
 		e.checkCache(e.seed.base)
 	}
 	if p.landed {
-		e.checkOneCommit(before.Manifest)
+		e.checkOneCommit(before.Manifest, moved...)
 	} else if e.manifest().Version != before.Version {
 		e.Fatal("the manifest changed without a commit")
 	}
