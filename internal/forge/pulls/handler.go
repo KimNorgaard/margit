@@ -67,6 +67,8 @@ type handler struct {
 	log        *slog.Logger
 	mux        *http.ServeMux
 	slots      chan struct{}
+
+	forgeCredential string // "" never starts a registration
 }
 
 // NewHandler returns the handler for the paths under PathPrefix. It calls
@@ -74,9 +76,13 @@ type handler struct {
 // credential is the forge's secret for client.ActiveAccounts, which checks the
 // caller's write access. csrfKey makes the intent values, so every pod needs the
 // same one.
-func NewHandler(db *sql.DB, storage *client.Client, credential string, csrfKey [32]byte, log *slog.Logger) http.Handler {
+//
+// forgeCredential is the forge's own, as for client.GetRegistration. With it, a new
+// pull request and the versions of a registered one are registered in storage before
+// they are published, wherever storage names a review marker. With "" none is.
+func NewHandler(db *sql.DB, storage *client.Client, credential, forgeCredential string, csrfKey [32]byte, log *slog.Logger) http.Handler { //nolint:revive // argument-limit: both credentials of the forge and its key.
 	h := &handler{
-		db: db, storage: storage, credential: credential, csrfKey: csrfKey, log: log,
+		db: db, storage: storage, credential: credential, forgeCredential: forgeCredential, csrfKey: csrfKey, log: log,
 		mux: http.NewServeMux(), slots: make(chan struct{}, maxRequests),
 	}
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/write-intent", h.route(h.getIntent))
@@ -184,14 +190,22 @@ func (h *handler) openPull(r *http.Request, c call) (int, any, error) {
 		return 0, nil, err
 	}
 
+	// Every lookup and write below can find that the key has started a registration.
+	answer := func(pr PullRequest, err error) (int, any, error) {
+		if !errors.Is(err, ErrUnpublished) {
+			return c.created(ctx, req.RepositoryID, body(pr), err)
+		}
+		return h.register(ctx, c, req.RepositoryID, func(d Dispatcher) (PullRequest, error) { return d.Open(ctx, h.db, req) })
+	}
+
 	// The lookup comes before the comparison, so a retry works after a branch
 	// was deleted.
 	pr, err := Replay(ctx, h.db, req)
 	if !errors.Is(err, ErrNotFound) {
-		return c.created(ctx, req.RepositoryID, body(pr), err)
+		return answer(pr, err)
 	}
 
-	cmpErr := c.compare(ctx, &req)
+	marker, cmpErr := c.compare(ctx, &req, h.forgeCredential != "")
 	ref, refused := errors.AsType[*refusal](cmpErr)
 	refused = refused && ref.status == http.StatusUnprocessableEntity
 	if cmpErr != nil && !refused {
@@ -210,10 +224,15 @@ func (h *handler) openPull(r *http.Request, c call) (int, any, error) {
 		if errors.Is(err, ErrNotFound) {
 			return 0, nil, cmpErr
 		}
-		return c.created(ctx, req.RepositoryID, body(pr), err)
+		return answer(pr, err)
 	}
-	pr, err = Open(ctx, h.db, req)
-	return c.created(ctx, req.RepositoryID, body(pr), err)
+	if marker == "" {
+		return answer(Open(ctx, h.db, req))
+	}
+	if _, err := StartOpenRegistration(ctx, h.db, req, marker); err != nil && !errors.Is(err, ErrPublished) {
+		return answer(PullRequest{}, err)
+	}
+	return answer(Replay(ctx, h.db, req))
 }
 
 // listPulls returns what the database records. It leaves outdated out, because
@@ -351,14 +370,28 @@ func (h *handler) refreshPull(r *http.Request, c call) (int, any, error) {
 		return 0, nil, databaseError(ErrNotFound)
 	}
 
+	answer := func(pr PullRequest, err error) (int, any, error) {
+		if !errors.Is(err, ErrUnpublished) {
+			return c.refreshed(ctx, req.Version.RepositoryID, pr, err)
+		}
+		return h.register(ctx, c, req.Version.RepositoryID, func(d Dispatcher) (PullRequest, error) { return d.Refresh(ctx, h.db, req) })
+	}
+
 	// The lookup comes before the comparison, as in openPull.
 	pr, done, err := StartRefresh(ctx, h.db, req)
 	if err != nil || done {
-		return c.refreshed(ctx, req.Version.RepositoryID, pr, err)
+		return answer(pr, err)
 	}
 
+	// A pull request opened without registration never gets one.
+	registers := false
+	if h.forgeCredential != "" {
+		if registers, err = openedRegistered(ctx, h.db, pr.RepositoryID, pr.ID); err != nil {
+			return 0, nil, databaseError(err)
+		}
+	}
 	branches := OpenRequest{SourceRef: pr.Version.SourceRef, TargetRef: pr.Version.TargetRef}
-	cmpErr := c.compare(ctx, &branches)
+	marker, cmpErr := c.compare(ctx, &branches, registers)
 	ref, refused := errors.AsType[*refusal](cmpErr)
 	refused = refused && ref.status == http.StatusUnprocessableEntity
 	if cmpErr != nil && !refused {
@@ -374,7 +407,7 @@ func (h *handler) refreshPull(r *http.Request, c call) (int, any, error) {
 		// first lookup, before a branch was deleted.
 		pr, done, err = StartRefresh(ctx, h.db, req)
 		if err != nil || done {
-			return c.refreshed(ctx, req.Version.RepositoryID, pr, err)
+			return answer(pr, err)
 		}
 
 		// The refusal tells the caller about the branches of the pull request.
@@ -384,8 +417,14 @@ func (h *handler) refreshPull(r *http.Request, c call) (int, any, error) {
 		return 0, nil, cmpErr
 	}
 	req.SourceOID, req.TargetOID, req.MergeBaseOID = branches.SourceOID, branches.TargetOID, branches.MergeBaseOID
-	pr, err = Refresh(ctx, h.db, req)
-	return c.refreshed(ctx, req.Version.RepositoryID, pr, err)
+	if marker == "" {
+		return answer(Refresh(ctx, h.db, req))
+	}
+	if _, err := StartRefreshRegistration(ctx, h.db, req, marker); err != nil && !errors.Is(err, ErrPublished) {
+		return answer(PullRequest{}, err)
+	}
+	pr, _, err = StartRefresh(ctx, h.db, req)
+	return answer(pr, err)
 }
 
 // refreshed is created for a refresh. ErrClosed, ErrStale and ErrSuperseded tell
@@ -599,18 +638,30 @@ func (h *handler) checkWrite(ctx context.Context, c call, repositoryID string) e
 
 // compare sets the OIDs of req from one comparison of its branches.
 // Branches that can't be compared are a 422 refusal.
-func (c call) compare(ctx context.Context, req *OpenRequest) error {
-	cmp, err := c.client.Compare(ctx, c.org, c.repo, req.TargetRef, req.SourceRef)
+//
+// With register it also returns the review marker of the same manifest, or "" if
+// storage says that it can't register in the repository. An answer that doesn't say
+// so, as from a storage pod that predates the marker, is an error, because a pull
+// request opened without registration can never get one.
+func (c call) compare(ctx context.Context, req *OpenRequest, register bool) (marker string, err error) {
+	compare := c.client.Compare
+	if register {
+		compare = c.client.CompareForRegistration
+	}
+	cmp, err := compare(ctx, c.org, c.repo, req.TargetRef, req.SourceRef)
 	switch {
 	case status(err) == http.StatusNotFound:
-		return &refusal{http.StatusUnprocessableEntity, "a branch doesn't exist, or the branches have no common history"}
+		return "", &refusal{http.StatusUnprocessableEntity, "a branch doesn't exist, or the branches have no common history"}
 	case status(err) == http.StatusUnprocessableEntity, errors.Is(err, client.ErrTooLarge):
-		return &refusal{http.StatusUnprocessableEntity, "these branches can't be compared"}
+		return "", &refusal{http.StatusUnprocessableEntity, "these branches can't be compared"}
 	case err != nil:
-		return storageError("comparison", err)
+		return "", storageError("comparison", err)
 	}
 	req.SourceOID, req.TargetOID, req.MergeBaseOID = cmp.HeadOid, cmp.BaseOid, cmp.MergeBase
-	return nil
+	if cmp.Review != nil && cmp.Review.Marker != nil {
+		marker = *cmp.Review.Marker
+	}
+	return marker, nil
 }
 
 // outdated reports whether a branch of v no longer points at its recorded
@@ -940,8 +991,8 @@ type pullBody struct {
 	DescriptionRevision int64      `json:"description_revision"`
 	DescriptionEditedAt *time.Time `json:"description_edited_at,omitzero"`
 
-	// IndependentReviewEligible is false for every pull request, because none
-	// is registered in storage and registration can't be added later.
+	// ponytail: IndependentReviewEligible is false also for a registered pull
+	// request. Set it from the registration before margit-forge can register.
 	IndependentReviewEligible bool `json:"independent_review_eligible"`
 
 	Version versionBody `json:"version"`

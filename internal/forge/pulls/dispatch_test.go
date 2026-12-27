@@ -269,6 +269,39 @@ func TestDispatchLostReply(t *testing.T) {
 	x.want("retry", 1, 1, 1)
 }
 
+// Without the forge's credential nothing is sent, so nothing may be counted either.
+// Every write on this connection fails.
+func TestDispatchWithoutCredential(t *testing.T) {
+	db, cfg := newDatabase(t)
+	readOnly := cfg.Copy()
+	readOnly.RuntimeParams["default_transaction_read_only"] = "on"
+	serve := connect(t, readOnly)
+
+	r := request()
+	a := opens(t, db, r)
+	x := newDispatch(t, a.mustStart(t), func(d pulls.Dispatcher) (pulls.PullRequest, error) { return d.Open(t.Context(), serve, r) })
+	x.d.Credential = ""
+	x.fails(t, "pending open", pulls.ErrUnpublished)
+	wantSends(t, db, "pending open", x.reg, "pending 0")
+	mustRefuse(t, db, mustSend(t, db, a, x.reg), true)
+	x.fails(t, "refused open", pulls.ErrNotPending)
+	x.want("open", 0, 0, 0)
+
+	r.IdempotencyKey = "open-registered"
+	a = opens(t, db, r)
+	pr := mustPublish(t, a, answer(a.mustStart(t)))
+	next := refreshing(pr)
+	b := refreshes(t, db, next)
+	y := newDispatch(t, b.mustStart(t), func(d pulls.Dispatcher) (pulls.PullRequest, error) { return d.Refresh(t.Context(), serve, next) })
+	y.d.Credential = ""
+	mustSend(t, db, b, y.reg)
+	y.fails(t, "pending refresh", pulls.ErrUnpublished)
+	mustClose(t, db, closing(pr))
+	y.fails(t, "closed", pulls.ErrSuperseded)
+	wantSends(t, db, "closed", y.reg, "pending 1")
+	y.want("refresh", 0, 0, 0)
+}
+
 func TestDispatchOtherLogin(t *testing.T) {
 	db, _ := newDatabase(t)
 	r := request()
@@ -490,7 +523,7 @@ func TestDispatchEndedBeforeSend(t *testing.T) {
 		if refusal != nil || !errors.Is(err, pulls.ErrNotPending) {
 			t.Errorf("RecordRefusal got %v and the dispatch %v, want ErrNotPending", refusal, err)
 		}
-		x.want("ended", 1, 0, 0)
+		x.want("ended", 0, 0, 0)
 		wantSends(t, db, "ended", x.reg, "refused 0")
 	})
 }
@@ -513,6 +546,293 @@ func TestDispatchAccessLost(t *testing.T) {
 		x.must(t, db)
 		x.want("access back", 2, 1, 1)
 	})
+}
+
+// Another pod changes the row while this one waits to count its send. The other
+// pod's send commits and loses its reply, so this one has to look it up and send
+// nothing.
+func TestDispatchLooksUpOverlappingSend(t *testing.T) {
+	for name, tt := range map[string]struct {
+		earlier bool // an unresolved send that this pod reads before it waits
+
+		// started is added to the count. 0 is one send refused and another started.
+		started int
+		want    string
+	}{
+		"first send":                       {false, 1, "published 1"},
+		"another send":                     {true, 1, "published 2"},
+		"one refused and another one sent": {true, 0, "published 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachDispatch(t, func(t *testing.T, db *sql.DB, a attempt, x dispatch) {
+				t.Helper()
+				if tt.earlier {
+					mustSend(t, db, a, x.reg)
+				}
+				tx, err := db.BeginTx(t.Context(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = tx.Rollback() }()
+				if _, err := tx.ExecContext(t.Context(), `
+UPDATE margit_collaboration.pull_request_registrations
+SET unresolved_sends = unresolved_sends + $4
+WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3`,
+					x.reg.RepositoryID, x.reg.PullRequestID, x.reg.Version.ID, tt.started); err != nil {
+					t.Fatal(err)
+				}
+
+				done := make(chan result, 1)
+				go func() {
+					pr, err := x.run(x.d)
+					done <- result{pr, err}
+				}()
+				waitForLocks(t, db, 1)
+				x.commit(httptest.NewRecorder(), nil)
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				r := <-done
+				if r.err != nil {
+					t.Fatalf("dispatch: %v", r.err)
+				}
+				wantPublished(t, db, r.pr, x.reg)
+				wantSends(t, db, "looked up", x.reg, tt.want)
+				x.want("looked up", 1, 0, 1)
+			})
+		})
+	}
+}
+
+// duringLookup makes storage run f before it answers a lookup.
+func (x *dispatch) duringLookup(t *testing.T, f func(context.Context)) {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			f(r.Context())
+		}
+		x.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	x.d.Storage = client.New(srv.URL, nil, srv.Client()).WithToken(dispatchToken)
+}
+
+// The earlier send is refused for good while this pod looks it up. This pod's own
+// send is counted by then, so the attempt doesn't end under it.
+func TestDispatchRefusedDuringLookup(t *testing.T) {
+	eachDispatch(t, func(t *testing.T, db *sql.DB, a attempt, x dispatch) {
+		t.Helper()
+		earlier := mustSend(t, db, a, x.reg)
+		x.duringLookup(t, func(ctx context.Context) {
+			if state, err := earlier.RecordRefusal(ctx, db, true); state != "pending" || err != nil {
+				t.Errorf("RecordRefusal: got %q, %v, want pending", state, err)
+			}
+		})
+		x.must(t, db)
+		x.want("refused during the lookup", 1, 1, 1)
+		wantSends(t, db, "refused during the lookup", x.reg, "published 1")
+	})
+}
+
+// newRefreshDispatch returns the dispatch of a pending refresh of pr.
+func newRefreshDispatch(t *testing.T, db *sql.DB, pr pulls.PullRequest) (attempt, dispatch) {
+	t.Helper()
+	r := refreshing(pr)
+	a := refreshes(t, db, r)
+	return a, newDispatch(t, a.mustStart(t), func(d pulls.Dispatcher) (pulls.PullRequest, error) {
+		return d.Refresh(t.Context(), db, r)
+	})
+}
+
+// After a close or another refresh, every retry fails and sends nothing. A first
+// try with an unknown outcome stays pending until a lookup finds it.
+func TestDispatchSupersededBeforeRetry(t *testing.T) {
+	for change, commit := range map[string]func(*testing.T, *sql.DB, pulls.PullRequest){
+		"close": func(t *testing.T, db *sql.DB, pr pulls.PullRequest) {
+			t.Helper()
+			mustClose(t, db, closing(pr))
+		},
+		"refresh": func(t *testing.T, db *sql.DB, pr pulls.PullRequest) {
+			t.Helper()
+			r := refreshing(pr)
+			r.IdempotencyKey = "refresh-2"
+			mustRefresh(t, db, r)
+		},
+	} {
+		for name, tt := range map[string]struct {
+			answer  http.HandlerFunc
+			sends   string
+			lookups int // of each retry
+			landed  string
+		}{
+			"conflict": {refuse(http.StatusConflict, client.CodeRegistrationConflict), "pending 0", 0, "pending 0"},
+			"unknown":  {refuse(http.StatusServiceUnavailable, client.CodeOutcomeUnknown), "pending 1", 1, "superseded 1"},
+		} {
+			t.Run(change+" after "+name, func(t *testing.T) {
+				db, _ := newDatabase(t)
+				pr := mustOpenRegistered(t, db)
+				_, x := newRefreshDispatch(t, db, pr)
+				x.answers = []http.HandlerFunc{tt.answer}
+				x.fails(t, "first try", pulls.ErrUnpublished)
+				commit(t, db, pr)
+				before := mustGet(t, db, pr.ID)
+				for range 2 {
+					x.fails(t, "retry", pulls.ErrSuperseded)
+				}
+				x.want("retries", 2*tt.lookups, 1, 0)
+				wantSends(t, db, "retries", x.reg, tt.sends)
+
+				// An outage of storage doesn't change the answer.
+				down := x
+				srv := httptest.NewTLSServer(refuse(http.StatusServiceUnavailable, ""))
+				defer srv.Close()
+				down.d.Storage = client.New(srv.URL, nil, srv.Client()).WithToken(dispatchToken)
+				down.fails(t, "storage down", pulls.ErrSuperseded)
+				wantSends(t, db, "storage down", x.reg, tt.sends)
+
+				if tt.lookups > 0 {
+					x.commit(httptest.NewRecorder(), nil) // The first send lands.
+				}
+				for range 2 {
+					x.fails(t, "landed", pulls.ErrSuperseded)
+				}
+				x.want("landed", 3*tt.lookups, 1, tt.lookups)
+				wantSends(t, db, "landed", x.reg, tt.landed)
+				wantHidden(t, db, x.reg)
+				if got := mustGet(t, db, pr.ID); got != before {
+					t.Errorf("a retry changed %+v to %+v", before, got)
+				}
+			})
+		}
+	}
+}
+
+// The close commits while storage answers the lookup, which finds nothing.
+func TestDispatchSupersededDuringLookup(t *testing.T) {
+	db, _ := newDatabase(t)
+	pr := mustOpenRegistered(t, db)
+	a, x := newRefreshDispatch(t, db, pr)
+	mustSend(t, db, a, x.reg)
+	x.duringLookup(t, func(ctx context.Context) {
+		if _, err := pulls.Close(ctx, db, closing(pr)); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	x.fails(t, "closed during the lookup", pulls.ErrSuperseded)
+	x.want("closed during the lookup", 1, 0, 0)
+	wantSends(t, db, "closed during the lookup", x.reg, "pending 1")
+}
+
+// The attempt ends while another login looks it up, which finds nothing. The
+// answer is what became of the attempt, because the recorded login has nothing to
+// finish.
+func TestDispatchEndedDuringLookupOfOtherLogin(t *testing.T) {
+	start := func(t *testing.T) (*sql.DB, attempt, *pulls.Send, dispatch) {
+		t.Helper()
+		db, _ := newDatabase(t)
+		r := request()
+		a := opens(t, db, r)
+		reg := a.mustStart(t)
+		earlier := mustSend(t, db, a, reg)
+		r.Opener.Subject = issuer + "alice-2"
+		return db, a, earlier, newDispatch(t, reg, func(d pulls.Dispatcher) (pulls.PullRequest, error) { return d.Open(t.Context(), db, r) })
+	}
+	t.Run("refused", func(t *testing.T) {
+		db, _, earlier, x := start(t)
+		x.duringLookup(t, func(ctx context.Context) {
+			if state, err := earlier.RecordRefusal(ctx, db, true); state != "refused" || err != nil {
+				t.Errorf("RecordRefusal: got %q, %v, want refused", state, err)
+			}
+		})
+		x.fails(t, "refused during the lookup", pulls.ErrNotPending)
+		x.want("refused during the lookup", 1, 0, 0)
+		wantSends(t, db, "refused during the lookup", x.reg, "refused 0")
+	})
+	t.Run("published", func(t *testing.T) {
+		db, a, _, x := start(t)
+		x.duringLookup(t, func(context.Context) {
+			if _, err := a.publish(answer(x.reg)); err != nil {
+				t.Errorf("publish: %v", err)
+			}
+		})
+		x.must(t, db)
+		x.want("published during the lookup", 1, 0, 0)
+	})
+}
+
+// A close or another refresh commits while storage refuses a request, fails to
+// answer it or finds nothing. No retry can publish the version then, but an
+// unresolved send stays counted, because it can still register the version.
+func TestDispatchSupersededDuringFailure(t *testing.T) {
+	conflict := refuse(http.StatusConflict, client.CodeRegistrationConflict)
+	unknown := refuse(http.StatusServiceUnavailable, client.CodeOutcomeUnknown)
+	missing := refuse(http.StatusNotFound, client.CodeNotRegistered)
+	for change, commit := range map[string]func(context.Context, *sql.DB, pulls.PullRequest) error{
+		"close": func(ctx context.Context, db *sql.DB, pr pulls.PullRequest) error {
+			_, err := pulls.Close(ctx, db, closing(pr))
+			return err
+		},
+		"refresh": func(ctx context.Context, db *sql.DB, pr pulls.PullRequest) error {
+			r := refreshing(pr)
+			r.IdempotencyKey = "refresh-2"
+			_, err := pulls.Refresh(ctx, db, r)
+			return err
+		},
+	} {
+		for name, tt := range map[string]struct {
+			earlier bool   // an unresolved send of another pod
+			login   string // of the request, if it isn't the recorded one
+			method  string // of the request that fails
+			answer  http.HandlerFunc
+			sends   string // the state and the unresolved sends, also after a retry
+			lookups int    // that storage answered, with the one of the retry
+		}{
+			"conflict":                       {false, "", http.MethodPost, conflict, "pending 0", 0},
+			"unknown":                        {false, "", http.MethodPost, unknown, "pending 1", 1},
+			"no answer":                      {false, "", http.MethodPost, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, "pending 1", 1},
+			"conflict after an earlier send": {true, "", http.MethodPost, conflict, "pending 1", 2},
+			"unknown after an earlier send":  {true, "", http.MethodPost, unknown, "pending 2", 2},
+			"failed lookup":                  {true, "", http.MethodGet, unknown, "pending 1", 1},
+			"failed lookup of another login": {true, issuer + "bob-2", http.MethodGet, unknown, "pending 1", 1},
+			"empty lookup of another login":  {true, issuer + "bob-2", http.MethodGet, missing, "pending 1", 1},
+		} {
+			t.Run(change+" during "+name, func(t *testing.T) {
+				db, _ := newDatabase(t)
+				pr := mustOpenRegistered(t, db)
+				r := refreshing(pr)
+				a := refreshes(t, db, r)
+				reg := a.mustStart(t)
+				if tt.earlier {
+					mustSend(t, db, a, reg)
+				}
+				if tt.login != "" {
+					r.Author.Subject = tt.login
+				}
+				x := newDispatch(t, reg, func(d pulls.Dispatcher) (pulls.PullRequest, error) { return d.Refresh(t.Context(), db, r) })
+
+				failing := x
+				srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					if req.Method != tt.method {
+						x.ServeHTTP(w, req)
+						return
+					}
+					if err := commit(req.Context(), db, pr); err != nil {
+						t.Errorf("%s: %v", change, err)
+					}
+					tt.answer(w, req)
+				}))
+				defer srv.Close()
+				failing.d.Storage = client.New(srv.URL, nil, srv.Client()).WithToken(dispatchToken)
+				failing.fails(t, "first try", pulls.ErrSuperseded)
+				wantSends(t, db, "first try", reg, tt.sends)
+
+				x.fails(t, "retry", pulls.ErrSuperseded)
+				wantSends(t, db, "retry", reg, tt.sends)
+				x.want("retry", tt.lookups, 0, 0)
+				wantHidden(t, db, reg)
+			})
+		}
+	}
 }
 
 func TestDispatchSuperseded(t *testing.T) {
@@ -550,13 +870,15 @@ func TestDispatchUnregisteredPullRequest(t *testing.T) {
 // Nothing is started or sent for a request without a registration.
 func TestDispatchNotStarted(t *testing.T) {
 	db, _ := newDatabase(t)
-	var d pulls.Dispatcher
-	if got, err := d.Open(t.Context(), db, request()); !errors.Is(err, pulls.ErrNotFound) {
-		t.Errorf("Open: got %+v, %v, want ErrNotFound", got, err)
-	}
-	r := refreshing(pulls.PullRequest{RepositoryID: repo, ID: repo, Version: pulls.Version{ID: repo}})
-	if got, err := d.Refresh(t.Context(), db, r); !errors.Is(err, pulls.ErrNotFound) {
-		t.Errorf("Refresh: got %+v, %v, want ErrNotFound", got, err)
+	for _, credential := range []string{"", forgeCredential} {
+		d := pulls.Dispatcher{Credential: credential}
+		if got, err := d.Open(t.Context(), db, request()); !errors.Is(err, pulls.ErrNotFound) {
+			t.Errorf("Open: got %+v, %v, want ErrNotFound", got, err)
+		}
+		r := refreshing(pulls.PullRequest{RepositoryID: repo, ID: repo, Version: pulls.Version{ID: repo}})
+		if got, err := d.Refresh(t.Context(), db, r); !errors.Is(err, pulls.ErrNotFound) {
+			t.Errorf("Refresh: got %+v, %v, want ErrNotFound", got, err)
+		}
 	}
 	wantKeys(t, db, 0)
 }

@@ -397,24 +397,34 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Built so far: with `review=true`, storage's [compare](spec/13-storage-api.md#86-compare) tells a signed-in caller the marker to register with, or null where review is off or has ended.
       The client method is `CompareForRegistration`, and `Compare` never asks for the marker.
       `TestCompareReview`, `TestCompareReviewOptIn` and `TestCompareReviewSnapshot` in `internal/transport/storageapi`, `TestReviewMarker` in `internal/wal`, and `TestCompareForRegistration`, `TestCompareForRegistrationRefusesReview`, `TestCompareForRegistrationLimit` and `FuzzCompareForRegistration` in `pkg/client` cover it.
-      The forge doesn't use it yet, and must not take `ErrTooLarge` from this method for a branch that moved.
+      The forge must not take `ErrTooLarge` from this method for a branch that moved.
     - Built so far: schema version 11 of the forge database, with the table for pending registrations (`TestUpgradeLeavesVersionsUnregistered`, `TestRegistrationConstraints`, `TestRegistrationSends` and `TestRegistrationKeyConstraints` in `internal/forge/collabdb`).
-      `internal/forge/pulls` starts and loads a pending registration and accounts for its sends, but no route calls that code yet.
+      `internal/forge/pulls` starts and loads a pending registration and accounts for its sends.
       `TestStartOpenRegistration`, `TestStartRefreshRegistration`, `TestConcurrentRegistrationStart`, `TestRegistrationRacesOpen` and `TestRegistrationLostReplies` cover the start and retries.
       `TestSends`, `TestCopiedSend`, `TestSendRacesRefusal` and `TestRefusalRacesPublication` cover the accounting on PostgreSQL in both orders, for a first and a later version, without storage.
-      `PublishOpen` and `PublishRefresh` compare storage's answer with the registration and publish it in one transaction, but no route calls them yet.
+      `PublishOpen` and `PublishRefresh` compare storage's answer with the registration and publish it in one transaction.
       `TestPublish`, `TestPublishMismatch`, `TestPublishKeyBinding`, `TestPublishUnregisteredPullRequest` and `TestPublishRefusesOtherRefs` cover the exact match.
       `TestPublishRollsBack`, `TestPublishHiddenUntilCommit`, `TestConcurrentPublish`, `TestPublishRacesChange`, `TestPublishRacesSameKey`, `TestPublishReplay`, `TestPublishRefused` and `TestPublishLostReply` cover the transaction, races and retries on PostgreSQL.
       `TestPublishDelayed` covers the creation times and the order of the list, and `TestRefreshedSuperseded` the last access check before a 409.
-    - Built so far: `Dispatcher` in `internal/forge/pulls` sends a pending registration, looks it up after an unknown outcome and publishes it, but no route calls it yet.
+    - Built so far: `Dispatcher` in `internal/forge/pulls` sends a pending registration, looks it up after an unknown outcome and publishes it.
       `TestSendRefused` covers what each answer of storage proves, with the real client.
-      `TestDispatch`, `TestDispatchOutcomes`, `TestDispatchNotSent`, `TestDispatchLostReply`, `TestDispatchLookupFails`, `TestDispatchRefusedAfterUnknown`, `TestDispatchOverlap`, `TestDispatchRefusedBeforeAnswer`, `TestDispatchEndedByOther`, `TestDispatchEndedBeforeSend`, `TestDispatchAccessLost`, `TestDispatchOtherLogin`, `TestDispatchSuperseded`, `TestDispatchUnregisteredPullRequest`, `TestDispatchNotStarted` and `TestDispatchInvalid` cover the forge's side of the ADR 0102 tests on PostgreSQL, against a fake of storage's routes.
+      `TestDispatch`, `TestDispatchOutcomes`, `TestDispatchNotSent`, `TestDispatchLostReply`, `TestDispatchLookupFails`, `TestDispatchRefusedAfterUnknown`, `TestDispatchOverlap`, `TestDispatchRefusedBeforeAnswer`, `TestDispatchEndedByOther`, `TestDispatchEndedBeforeSend`, `TestDispatchAccessLost`, `TestDispatchOtherLogin`, `TestDispatchSuperseded`, `TestDispatchLooksUpOverlappingSend`, `TestDispatchSupersededBeforeRetry`, `TestDispatchRefusedDuringLookup`, `TestDispatchSupersededDuringLookup`, `TestDispatchSupersededDuringFailure`, `TestDispatchWithoutCredential`, `TestDispatchUnregisteredPullRequest`, `TestDispatchNotStarted` and `TestDispatchInvalid` cover the forge's side of the ADR 0102 tests on PostgreSQL, against a fake of storage's routes.
       The fake counts entries and has no WAL or manifest, so the same tests against storage's own code are left.
-    - Left: the routes that start a registration and dispatch it, the ADR 0102 tests against storage's own code, the grants of the database role and `independent_review_eligible`.
-      The grants have to include `INSERT` on `pull_requests.created_at`, which publication sets, `SELECT` on `pull_request_registrations`, and `SELECT` on the registration columns of `idempotency_keys`.
+    - Built so far: the routes to open and refresh start a registration and dispatch it, if `pulls.NewHandler` gets the forge's own credential.
+      `margit-forge` passes none, so production registers nothing.
+      `TestRegisterAnswers` and `TestCompareForRegistration` in `internal/forge/pulls` cover the answers and the marker without a database.
+      `TestHandlerRegisters`, `TestHandlerRegisterRacesSameKey`, `TestHandlerRegistersNothing`, `TestHandlerRegisterCompareFails`, `TestHandlerRegisterLostReply`, `TestHandlerRegisterRefused`, `TestHandlerRegisterOtherLogin`, `TestHandlerRegisterLosesAccess`, `TestHandlerRegisterSuperseded` and `TestHandlerRegisterSupersededBeforeRetry` there cover both routes on PostgreSQL, against a fake of storage's routes.
+    - Built so far: a forge without the credential answers a retry of a registration from the database and changes nothing.
+      The documented database role gets `SELECT` on four columns of `pull_request_registrations` and on the two registration columns of `idempotency_keys` for it, and no grant to register.
+      `TestDocumentedGrants` in `internal/forge/pulls` retries published registrations with only the documented grants, and checks that the role can't register or change a key.
+      `TestHandlerRegisterOutcomeWithDocumentedGrants` there expects the same 409 with only those grants as from a pod that registers, after a refusal, a close or another refresh, and 503 while the registration can still be published.
+      `TestServeReviewers` in `cmd/margit-forge` checks the query that lists any other privilege.
+    - Left: the flag of `margit-forge` for the credential, the grants of the database role to register, `independent_review_eligible`, and the ADR 0102 tests against storage's own code.
+      The grants have to include `INSERT` on `pull_requests.created_at`, which publication sets, and `SELECT` on all of `pull_request_registrations`.
       On `pull_request_registrations`, `INSERT` covers only `repository_id`, `pull_request_id`, `version_id`, `author_account_id`, `author_subject`, `source_ref`, `target_ref`, `source_oid`, `target_oid`, `merge_base_oid`, `expected_version_id` and `marker`, and `UPDATE` only `state` and `unresolved_sends`.
       With `UPDATE` on the whole table, the role could change `expected_version_id` of a pending refresh, and publication would replace a version that the request never named.
       Publication never changes a key, so the role needs no `UPDATE` on `idempotency_keys`.
+      The field needs no further grant, because the four columns tell whether a version is registered.
 - [x] **B2. Close form.** POST `/{org}/{repo}/pulls/{id}/close` behind `-browser-pull-requests`.
   [#51], [#53], ADR [0090].
     - Evidence: the pull request from branch `feat/browser-close`.

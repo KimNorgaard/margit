@@ -23,7 +23,8 @@ type Dispatcher struct {
 	// Storage has the token of the person who makes the request, and an https URL.
 	Storage *client.Client
 
-	// Credential is the forge's own, as for client.GetRegistration.
+	// Credential is the forge's own, as for client.GetRegistration. Without it, Open
+	// and Refresh only read what became of the attempt.
 	Credential string
 
 	Org, Repo string
@@ -46,7 +47,8 @@ type Dispatcher struct {
 // request can count as independent review.
 //
 // If an earlier send can have registered the version, Open looks it up first and
-// sends it again only if storage doesn't have it. It sends at most once.
+// sends it again only if storage doesn't have it. That includes every send that
+// another pod recorded before Open recorded its own. It sends at most once.
 //
 // These errors tell what became of the attempt:
 //
@@ -56,7 +58,7 @@ type Dispatcher struct {
 //     attempt needs a new key. The error wraps that of the client only for the
 //     request that ended the attempt.
 //   - ErrOtherLogin: storage doesn't have it, and only the recorded login can send
-//     it.
+//     it. The attempt was still pending after storage said so.
 //   - ErrMismatch: the recorded values can't be those of a registration, as for a
 //     new version of a pull request that was opened without one.
 //
@@ -64,11 +66,18 @@ type Dispatcher struct {
 // Whatever the error, the caller must never open the pull request without
 // registration instead, because storage can have the registration.
 //
+// Without d.Credential, Open calls neither storage nor CheckWrite and writes
+// nothing. It returns ErrUnpublished for every pending attempt, also in place of
+// ErrOtherLogin and ErrMismatch.
+//
 // The errors of the client hold no credential. Open sets no deadline for storage,
 // which can take minutes, so ctx has to have one.
 func (d Dispatcher) Open(ctx context.Context, db *sql.DB, r OpenRequest) (PullRequest, error) {
 	if err := r.check(); err != nil {
 		return PullRequest{}, err
+	}
+	if d.Credential == "" {
+		return r.keyUse().outcome(ctx, db, "", func(tx *sql.Tx) (PullRequest, error) { return byKey(ctx, tx, r) })
 	}
 	return d.dispatch(ctx, db, r.keyUse(), r.Opener, func(got storageapiv1.Registration) (PullRequest, error) {
 		return PublishOpen(ctx, db, r, got)
@@ -76,45 +85,108 @@ func (d Dispatcher) Open(ctx context.Context, db *sql.DB, r OpenRequest) (PullRe
 }
 
 // Refresh is Open for StartRefreshRegistration and PublishRefresh. It also
-// returns ErrSuperseded, after which no retry can succeed.
+// returns ErrSuperseded, after which no retry can succeed. If a close or another
+// refresh came first, it sends nothing, and only looks up an earlier send. If one
+// commits during a request to storage that fails or finds nothing, Refresh returns
+// ErrSuperseded in place of ErrUnpublished or ErrOtherLogin. The attempt then stays
+// pending with its unresolved sends, because storage can have the registration.
+// Without d.Credential, a close or another refresh also gives ErrSuperseded and
+// leaves the attempt pending.
 func (d Dispatcher) Refresh(ctx context.Context, db *sql.DB, r RefreshRequest) (PullRequest, error) {
 	if err := checkKey(r.IdempotencyKey); err != nil {
 		return PullRequest{}, err
 	}
-	return d.dispatch(ctx, db, r.keyUse(), r.Author, func(got storageapiv1.Registration) (PullRequest, error) {
+	outcome := func() (PullRequest, error) {
+		return r.keyUse().outcome(ctx, db, r.Version.VersionID, func(tx *sql.Tx) (PullRequest, error) { return r.recorded(ctx, tx) })
+	}
+	if d.Credential == "" {
+		return outcome()
+	}
+	pr, err := d.dispatch(ctx, db, r.keyUse(), r.Author, func(got storageapiv1.Registration) (PullRequest, error) {
 		return PublishRefresh(ctx, db, r, got)
 	})
+	if errors.Is(err, ErrUnpublished) {
+		// If this read fails, the retry that ErrUnpublished allows makes it again.
+		if _, outcomeErr := outcome(); errors.Is(outcomeErr, ErrSuperseded) {
+			return PullRequest{}, ErrSuperseded
+		}
+	}
+	return pr, err
 }
+
+// outcome returns what result reads if the attempt of k was published, and
+// otherwise ErrNotPending, ErrSuperseded or ErrUnpublished. expectedVersionID is
+// the version that a refresh replaces, and "" to open.
+//
+// It reads only columns that docs/deployment.md grants to a forge without the
+// credential, which don't include expected_version_id of the registration.
+func (k keyUse) outcome(ctx context.Context, db *sql.DB, expectedVersionID string, result func(*sql.Tx) (PullRequest, error)) (PullRequest, error) {
+	var pr PullRequest
+	err := collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+		var (
+			state    string
+			replaced bool
+		)
+		err := tx.QueryRowContext(ctx, selectOutcome, k.repositoryID, k.accountID, k.key, expectedVersionID).Scan(&state, &replaced)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("pulls: read the outcome of a registration: %w", err)
+		}
+
+		// The result comes second, so it includes a publication between the two reads.
+		// It also checks that the key belongs to this request.
+		pr, err = result(tx)
+		switch {
+		case !errors.Is(err, ErrUnpublished):
+			return err
+		case state == stateRefused:
+			return ErrNotPending
+		case state == stateSuperseded || replaced:
+			return ErrSuperseded
+		}
+		return err
+	})
+	if err != nil {
+		return PullRequest{}, err
+	}
+	return pr, nil
+}
+
+// selectOutcome reads the state and the pull request in one statement, because a
+// publication changes both. A closed pull request never opens again and a replaced
+// version never becomes current again, so a pending refresh that finds either can
+// never be published.
+const selectOutcome = `
+SELECT r.state, $4::text <> '' AND NOT EXISTS (
+	SELECT FROM margit_collaboration.pull_requests p
+	WHERE p.repository_id = r.repository_id AND p.id = r.pull_request_id
+		AND p.current_version_id = $4::text AND p.state = 'open')
+FROM margit_collaboration.idempotency_keys k
+JOIN margit_collaboration.pull_request_registrations r
+	ON r.repository_id = k.repository_id AND r.pull_request_id = k.registration_pull_request_id
+	AND r.version_id = k.registration_version_id
+WHERE k.repository_id = $1 AND k.account_id = $2 AND k.idempotency_key = $3`
 
 func (d Dispatcher) dispatch(ctx context.Context, db *sql.DB, k keyUse, sender Actor, publish func(storageapiv1.Registration) (PullRequest, error)) (PullRequest, error) {
 	// An attempt never becomes pending again. Publishing one that has ended only
 	// reads its result and ignores storage's answer.
 	ended := func() (PullRequest, error) { return publish(storageapiv1.Registration{}) }
 
-	reg, want, sent, err := k.pending(ctx, db)
-	if errors.Is(err, ErrPublished) || err == nil && reg.State != statePending {
+	a, err := k.pending(ctx, db)
+	if errors.Is(err, ErrPublished) || err == nil && a.reg.State != statePending {
 		return ended()
 	}
 	if err != nil {
 		return PullRequest{}, err
 	}
-
-	found := false
-	if sent {
-		found, err = d.lookup(ctx, want)
-		if err != nil {
-			return PullRequest{}, fmt.Errorf("%w: %w", ErrUnpublished, err)
-		}
+	s, err := d.prepare(ctx, db, a, sender)
+	if errors.Is(err, ErrNotPending) {
+		return ended()
 	}
-	if !found {
-		s, err := StartSend(ctx, db, reg, sender)
-		if errors.Is(err, ErrNotPending) {
-			return ended()
-		}
-		if err != nil {
-			return PullRequest{}, err
-		}
-		if err := d.send(ctx, reg, want); err != nil {
+	if err != nil {
+		return PullRequest{}, err
+	}
+	if s != nil {
+		if err := d.send(ctx, a.reg, a.want); err != nil {
 			state, recordErr := s.settle(ctx, db, err)
 			switch {
 			case recordErr != nil:
@@ -132,8 +204,58 @@ func (d Dispatcher) dispatch(ctx context.Context, db *sql.DB, k keyUse, sender A
 		return PullRequest{}, err
 	}
 
-	// The client returns no error only for an answer with every value of want.
-	return publish(want)
+	// The client returns no error only for an answer with every value of a.want.
+	return publish(a.want)
+}
+
+// prepare counts a send, and then looks the registration up if an earlier send can
+// have made it. s is nil if storage has it, and the caller otherwise has to make
+// the send. Its errors are those of StartSend, and ErrUnpublished.
+//
+// Counting comes first, so of two pods that send at once, the later one sees the
+// send of the other and looks it up.
+func (d Dispatcher) prepare(ctx context.Context, db *sql.DB, a pendingAttempt, sender Actor) (s *Send, err error) {
+	s, startErr := StartSend(ctx, db, a.reg, sender)
+	switch {
+	case startErr == nil && !s.earlier:
+		return s, nil
+	case startErr == nil:
+	case !a.sent || !errors.Is(startErr, ErrOtherLogin) && !errors.Is(startErr, ErrSuperseded):
+		return nil, startErr
+	}
+
+	found, err := d.lookup(ctx, a.want)
+	if err != nil {
+		err = fmt.Errorf("%w: %w", ErrUnpublished, err)
+	}
+	if s == nil {
+		if err == nil && !found && errors.Is(startErr, ErrOtherLogin) {
+			// The attempt can have ended, or been superseded, during the lookup. The
+			// recorded login can't finish it then either.
+			if err := checkSend(ctx, db, a.reg, sender); err != nil {
+				return nil, err
+			}
+		}
+
+		// This request may not send. Without proof that storage has the registration,
+		// it stays pending, but after a close or another refresh the answer is certain.
+		if found || err != nil && !errors.Is(startErr, ErrSuperseded) {
+			return nil, err
+		}
+		return nil, startErr
+	}
+	if err == nil && !found {
+		// The attempt can have ended, or been superseded, during the lookup.
+		if err = checkSend(ctx, db, a.reg, sender); err == nil {
+			return s, nil
+		}
+	}
+
+	// The send is never made, so it must not stay counted.
+	if _, recordErr := s.record(ctx, db, false); recordErr != nil {
+		return nil, recordErr
+	}
+	return nil, err
 }
 
 // lookup reports whether storage has the registration want. That it doesn't have
@@ -161,9 +283,12 @@ func (s *Send) settle(ctx context.Context, db *sql.DB, sendErr error) (state str
 	if !refused {
 		return statePending, nil
 	}
+	return s.record(ctx, db, final)
+}
 
-	// Without the record, the send would keep every later refusal from ending the
-	// attempt. So it is made even if the caller has gone.
+// record is RecordRefusal even if the caller has gone. Without the record, the
+// send would keep every later refusal from ending the attempt.
+func (s *Send) record(ctx context.Context, db *sql.DB, final bool) (state string, err error) {
 	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer cancel()
 	return s.RecordRefusal(recordCtx, db, final)
@@ -190,25 +315,32 @@ func sendRefused(err error) (refused, final bool) {
 	return false, false
 }
 
-// pending returns the registration of k. If it is pending, want is what storage
-// has to answer for it, and sent tells whether an earlier send can have
-// registered it. Its errors are those of registration, and ErrMismatch.
-func (k keyUse) pending(ctx context.Context, db *sql.DB) (reg Registration, want storageapiv1.Registration, sent bool, err error) {
+// pendingAttempt is what pending read. If reg is pending, want is what storage has
+// to answer for it, and sent tells whether an earlier send can have registered it.
+type pendingAttempt struct {
+	reg  Registration
+	want storageapiv1.Registration
+	sent bool
+}
+
+// pending returns the attempt of k. Its errors are those of registration, and
+// ErrMismatch.
+func (k keyUse) pending(ctx context.Context, db *sql.DB) (a pendingAttempt, err error) {
 	err = collabdb.Read(ctx, db, func(tx *sql.Tx) error {
 		var err error
-		reg, err = k.registration(ctx, tx)
-		if err != nil || reg.State != statePending {
+		a.reg, err = k.registration(ctx, tx)
+		if err != nil || a.reg.State != statePending {
 			return err
 		}
-		if want, err = reg.wanted(ctx, tx); err != nil {
+		if a.want, err = a.reg.wanted(ctx, tx); err != nil {
 			return err
 		}
-		if err := tx.QueryRowContext(ctx, selectSent, reg.RepositoryID, reg.PullRequestID, reg.Version.ID).Scan(&sent); err != nil {
+		if err := tx.QueryRowContext(ctx, selectSent, a.reg.RepositoryID, a.reg.PullRequestID, a.reg.Version.ID).Scan(&a.sent); err != nil {
 			return fmt.Errorf("pulls: read the sends of a registration: %w", err)
 		}
 		return nil
 	})
-	return reg, want, sent, err
+	return a, err
 }
 
 const selectSent = `

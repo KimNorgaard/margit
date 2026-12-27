@@ -73,6 +73,11 @@ type fakeStorage struct {
 	afterRefs    func()
 	afterCompare func()
 	calls        map[string]int
+
+	// review is what a comparison with review=true says, and nil for a server that
+	// predates it. registrations answers the registration routes, without mu.
+	review        any
+	registrations http.Handler
 }
 
 func newStorage(t *testing.T) (*fakeStorage, *client.Client) {
@@ -119,6 +124,10 @@ func refuse(status int, code string) http.HandlerFunc {
 }
 
 func (f *fakeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if f.registrations != nil && strings.HasPrefix(r.URL.Path, reviewPath) {
+		f.registrations.ServeHTTP(w, r)
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -179,10 +188,17 @@ func (f *fakeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			refuse(http.StatusNotFound, "")(w, r)
 			return
 		}
-		reply(w, http.StatusOK, map[string]any{
+		cmp := map[string]any{
 			"base_oid": base, "head_oid": head, "merge_base": strings.Repeat("3", 40),
 			"ahead_by": 1, "behind_by": 1, "commits": []any{map[string]any{"oid": head}}, "files": []any{}, "truncated": false,
-		})
+		}
+		if q.Has("review") {
+			f.calls["review"]++
+			if f.review != nil {
+				cmp["review"] = f.review
+			}
+		}
+		reply(w, http.StatusOK, cmp)
 		if f.afterCompare != nil {
 			f.afterCompare()
 		}
@@ -217,6 +233,7 @@ type api struct {
 	client  *client.Client
 	handler http.Handler
 	key     [32]byte // the CSRF key of handler
+	forge   string   // the forge's own credential of handler
 	log     bytes.Buffer
 	link    string // the Link header of the last response
 }
@@ -241,7 +258,7 @@ func newAPI(t *testing.T, db *sql.DB) *api {
 // useKey replaces the pod with one that has another database or CSRF key.
 func (a *api) useKey(db *sql.DB, key [32]byte) {
 	a.key = key
-	a.handler = pulls.NewHandler(db, a.client, secret, key, slog.New(slog.NewJSONHandler(&a.log, nil)))
+	a.handler = pulls.NewHandler(db, a.client, secret, a.forge, key, slog.New(slog.NewJSONHandler(&a.log, nil)))
 }
 
 // setIntent gives r the current intent value of tok's account for the repository

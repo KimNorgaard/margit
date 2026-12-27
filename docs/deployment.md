@@ -1825,11 +1825,12 @@ Version 10 adds the columns `description`, `description_revision` and `descripti
 Existing pull requests get an empty description.
 Version 11 adds the `pull_request_registrations` table, and the columns `registration_pull_request_id` and `registration_version_id` to `idempotency_keys`, for registering pull requests in storage.
 The columns are null on every existing key.
-Nothing writes the table or the columns yet, and they need no new grant.
+`margit-forge` has no setting to register yet, so nothing writes them, but a retry can read four columns of the table and both new columns of `idempotency_keys`, and needs new grants for that.
 Existing pull requests stay unregistered.
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after the migration, before you start the new `serve` pods.
 Also run it if the schema already has version 9 or later but an earlier build served the API, because older blocks have no grants on the reviewer tables.
+Run it again if the schema already has version 11 too, because older blocks have no grants for registrations.
 
 - Earlier instructions granted `SELECT` and `INSERT` on the whole `pull_requests` table, and such a grant also covers columns added later.
   Until you revoke it, the role can insert a pull request that is already closed and name anyone as its closer.
@@ -1839,6 +1840,7 @@ Also run it if the schema already has version 9 or later but an earlier build se
   Without `UPDATE` on `state` and the closer columns, only closing is 503.
   Without `UPDATE` on `current_version_id`, only refreshing is 503.
   Without those on the three description columns, every route that returns a pull request or a diff is 503.
+  Without `SELECT` on the four columns of `pull_request_registrations` or on the two registration columns of `idempotency_keys`, only a retry of a request that started a registration is 503, and `margit-forge` starts none yet.
   Without those on `reviewer_listings` and `reviewer_assignments`, the reviewer routes are 503, except `GET {repo}/reviewers/self`, which returns the consent value without using the database.
   Earlier builds with version 5 had a block without one or both of these grants, so run the block again if you used it.
   Successful reads therefore don't show that the upgrade is complete.
@@ -2180,10 +2182,13 @@ The API needs all of these:
     ON margit_collaboration.pull_requests TO forge_serve;
   GRANT SELECT, INSERT ON margit_collaboration.pull_request_versions TO forge_serve;
   GRANT SELECT, INSERT ON margit_collaboration.pull_request_comments TO forge_serve;
+  GRANT SELECT (repository_id, pull_request_id, version_id, state)
+    ON margit_collaboration.pull_request_registrations TO forge_serve;
   REVOKE SELECT ON margit_collaboration.idempotency_keys FROM forge_serve;
   GRANT
     SELECT (repository_id, account_id, idempotency_key, request_digest, pull_request_id, version_id, comment_id,
-      listing_expires_at, listing_subject, assignment_operation, assignment_account_id),
+      listing_expires_at, listing_subject, assignment_operation, assignment_account_id,
+      registration_pull_request_id, registration_version_id),
     INSERT
     ON margit_collaboration.idempotency_keys TO forge_serve;
   GRANT
@@ -2206,6 +2211,10 @@ The API needs all of these:
   The grant can't limit it to open pull requests, so whoever has the role's credentials can replace the recorded closer of a closed one with another account and subject, or open it again.
   They can also make another version of the same pull request the current one, and replace anyone's description.
   The role can't read the closer columns, and the API never returns them.
+  It reads the two registration columns of `idempotency_keys` because the key of a registered version names only its registration, and a retry finds the version through it.
+  With the four columns of `pull_request_registrations`, that is also enough to answer a retry with 409 after storage refused the registration, or after a close or another refresh came first.
+  The role can't read the rest of a registration, and can't insert, change or delete one, because `margit-forge` has no setting to register yet.
+  A key never changes after its insert, and the role has no `UPDATE` on `idempotency_keys`, so it can't make a retry return another pull request or version.
   On the reviewer tables, the role can't change whom a listing or an assignment names.
   It can't read the assigner in `reviewer_assignments`, or the subject that assigned or removed a reviewer in `idempotency_keys`.
   It can still find out which account did either, because `idempotency_keys` names that account, the reviewer and the pull request, and a retry has to read them.
@@ -2239,9 +2248,11 @@ The API needs all of these:
     ('pull_request_versions', 'INSERT', '{*}'),
     ('pull_request_comments', 'SELECT', '{*}'),
     ('pull_request_comments', 'INSERT', '{*}'),
+    ('pull_request_registrations', 'SELECT', '{repository_id, pull_request_id, version_id, state}'),
     ('idempotency_keys', 'SELECT',
       '{repository_id, account_id, idempotency_key, request_digest, pull_request_id, version_id, comment_id,
-        listing_expires_at, listing_subject, assignment_operation, assignment_account_id}'),
+        listing_expires_at, listing_subject, assignment_operation, assignment_account_id,
+        registration_pull_request_id, registration_version_id}'),
     ('idempotency_keys', 'INSERT', '{*}'),
     ('reviewer_listings', 'SELECT', '{repository_id, account_id, acting_subject, expires_at}'),
     ('reviewer_listings', 'INSERT', '{repository_id, account_id, acting_subject, expires_at}'),
