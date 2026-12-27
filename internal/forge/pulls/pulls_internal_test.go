@@ -139,13 +139,13 @@ func TestRefreshedSuperseded(t *testing.T) {
 			defer srv.Close()
 
 			c := call{client: client.New(srv.URL, nil, srv.Client()), org: "acme", repo: "app"}
-			_, v, err := c.refreshed(t.Context(), repositoryID, PullRequest{}, ErrSuperseded)
+			pr, err := c.refreshed(t.Context(), repositoryID, PullRequest{}, ErrSuperseded)
 			got := 0
 			if ref, ok := errors.AsType[*refusal](err); ok {
 				got = ref.status
 			}
-			if err == nil || v != nil || got != tt.want {
-				t.Errorf("got %v, %v, want no body and status %d", v, err, tt.want)
+			if err == nil || pr != (PullRequest{}) || got != tt.want {
+				t.Errorf("got %+v, %v, want no pull request and status %d", pr, err, tt.want)
 			}
 			if reads != 1 {
 				t.Errorf("storage got %d requests, want 1", reads)

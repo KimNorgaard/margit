@@ -78,6 +78,10 @@ type fakeStorage struct {
 	// predates it. registrations answers the registration routes, without mu.
 	review        any
 	registrations http.Handler
+
+	// sessions answers the session routes, without mu.
+	sessions http.Handler
+	srv      *httptest.Server
 }
 
 func newStorage(t *testing.T) (*fakeStorage, *client.Client) {
@@ -103,6 +107,7 @@ func newStorage(t *testing.T) (*fakeStorage, *client.Client) {
 	}
 	srv := httptest.NewTLSServer(f)
 	t.Cleanup(srv.Close)
+	f.srv = srv
 	return f, client.New(srv.URL, nil, srv.Client())
 }
 
@@ -126,6 +131,10 @@ func refuse(status int, code string) http.HandlerFunc {
 func (f *fakeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f.registrations != nil && strings.HasPrefix(r.URL.Path, reviewPath) {
 		f.registrations.ServeHTTP(w, r)
+		return
+	}
+	if f.sessions != nil && strings.HasPrefix(r.URL.Path, sessionPath) {
+		f.sessions.ServeHTTP(w, r)
 		return
 	}
 	f.mu.Lock()

@@ -62,8 +62,8 @@ func TestRegisterAnswers(t *testing.T) {
 				t.Fatal("NewHandler returned another type")
 			}
 			c := call{client: storage.WithToken("mgt_xQ"), org: "acme", repo: "app"}
-			_, v, err := h.register(t.Context(), c, repositoryID, func(d Dispatcher) (PullRequest, error) {
-				if d.Storage != c.client || d.Credential != "forge:secret" || d.Org != "acme" || d.Repo != "app" {
+			pr, err := c.register(t.Context(), repositoryID, h.dispatcher(c, repositoryID), func(d Dispatcher) (PullRequest, error) {
+				if d.Storage != c.client || d.Sessions != nil || d.Credential != "forge:secret" || d.Org != "acme" || d.Repo != "app" {
 					t.Errorf("got the dispatcher %+v", d)
 				}
 				if tt.err != nil {
@@ -71,13 +71,31 @@ func TestRegisterAnswers(t *testing.T) {
 				}
 				return PullRequest{}, d.CheckWrite(context.WithoutCancel(t.Context()))
 			})
-			if err == nil || v != nil || refusalStatus(err) != tt.want {
-				t.Fatalf("got %v, %v, want no body and status %d", v, err, tt.want)
+			if err == nil || pr != (PullRequest{}) || refusalStatus(err) != tt.want {
+				t.Fatalf("got %+v, %v, want no pull request and status %d", pr, err, tt.want)
+			}
+			for _, reason := range []error{ErrNotPending, ErrOtherLogin} {
+				if want := errors.Is(tt.err, reason) && tt.want == http.StatusConflict; errors.Is(err, reason) != want {
+					t.Errorf("%v wraps %v: %t, want %t", err, reason, !want, want)
+				}
 			}
 			if !strings.Contains(err.Error(), tt.log) || strings.Contains(err.Error(), "sentinel") {
 				t.Errorf("got the error %q, want one with %q", err, tt.log)
 			}
 		})
+	}
+}
+
+// Only a browser session refuses to go on without registration.
+func TestCheckMarker(t *testing.T) {
+	token, session := Dispatcher{}, Dispatcher{Sessions: &client.Sessions{}}
+	for _, err := range []error{token.checkMarker(""), token.checkMarker("initial"), session.checkMarker("initial")} {
+		if err != nil {
+			t.Errorf("got %v, want no error", err)
+		}
+	}
+	if err := session.checkMarker(""); !errors.Is(err, ErrUnregistrable) || refusalStatus(err) != http.StatusUnprocessableEntity {
+		t.Errorf("got %v, want ErrUnregistrable with status 422", err)
 	}
 }
 

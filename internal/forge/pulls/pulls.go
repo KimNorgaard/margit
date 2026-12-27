@@ -320,6 +320,9 @@ func newID(t time.Time) string {
 // check covers what the caller's request holds. Git's other rules for branch
 // names are left to storage, which finds both branches in the comparison before
 // Open. The table's constraints refuse malformed values from storage.
+//
+// No error holds a value from the request, because the web UI logs the error of a
+// form (docs/adr/0090-browser-review-actions.md#registration-and-retries).
 func (r OpenRequest) check() error {
 	if err := checkText("title", r.Title); err != nil {
 		return err
@@ -336,7 +339,7 @@ func (r OpenRequest) check() error {
 	for _, ref := range []string{r.SourceRef, r.TargetRef} {
 		name, ok := strings.CutPrefix(ref, "refs/heads/")
 		if !ok || name == "" || strings.Contains(name, "\x00") {
-			return fmt.Errorf("%w: %q isn't refs/heads/<name> without NUL", ErrInvalid, ref)
+			return fmt.Errorf("%w: a branch must be refs/heads/<name> without NUL", ErrInvalid)
 		}
 	}
 	return nil
