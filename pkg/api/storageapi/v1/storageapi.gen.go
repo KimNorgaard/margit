@@ -129,6 +129,36 @@ type ActiveAccountsRequest struct {
 	AccountIds []string `json:"account_ids"`
 }
 
+// ApproveRequest The body of a request to approve a version. It holds the comparison that the reviewer saw.
+type ApproveRequest struct {
+	// LatestWithdrawalSeq The seq in the receipt of the latest withdrawal of the caller's approval of this version, or 0 to state that there is none.
+	LatestWithdrawalSeq *uint64 `json:"latest_withdrawal_seq"`
+
+	// Marker The review marker that the client expects the repository to have.
+	Marker string `json:"marker"`
+
+	// MergeBase The merge base of both commits. Lowercase hex.
+	MergeBase string `json:"merge_base"`
+
+	// OperationId A ULID that the client chose for this request and stored before it sent it.
+	OperationId string `json:"operation_id"`
+
+	// RepositoryId The ULID of the repository that the client means. It must be that of the repository in the path.
+	RepositoryId string `json:"repository_id"`
+
+	// SourceOid The source commit. Lowercase hex.
+	SourceOid string `json:"source_oid"`
+
+	// SourceRefRaw The full name of the source branch, at most 1000 bytes. Standard base64.
+	SourceRefRaw []byte `json:"source_ref_raw"`
+
+	// TargetOid The target commit. Lowercase hex.
+	TargetOid string `json:"target_oid"`
+
+	// TargetRefRaw The full name of the target branch, as source_ref_raw.
+	TargetRefRaw []byte `json:"target_ref_raw"`
+}
+
 // AuditAccountDirectoryIntent A proposed directory change. Only a bind includes issuer and subject. Only a bind, a suspension or a reactivation includes account_id.
 type AuditAccountDirectoryIntent struct {
 	AccountId   *string `json:"account_id,omitempty"`
@@ -580,6 +610,30 @@ type RepositoryList struct {
 	Repositories []Repository `json:"repositories"`
 }
 
+// ReviewReceipt What an approval or a withdrawal recorded.
+type ReviewReceipt struct {
+	// Marker The review marker of the request.
+	Marker string `json:"marker"`
+
+	// OperationId The operation ID of the request.
+	OperationId string `json:"operation_id"`
+
+	// PullRequestId The ULID of the pull request.
+	PullRequestId string `json:"pull_request_id"`
+
+	// RepositoryId The ULID of the repository.
+	RepositoryId string `json:"repository_id"`
+
+	// ReviewerAccountId The account ID of the reviewer whose approval was given or withdrawn.
+	ReviewerAccountId string `json:"reviewer_account_id"`
+
+	// Seq The sequence number of the commit that recorded it.
+	Seq uint64 `json:"seq"`
+
+	// VersionId The ULID of the version.
+	VersionId string `json:"version_id"`
+}
+
 // Revocation A revocation that took effect.
 type Revocation struct {
 	// Before Set for a subject, whose tokens issued before it are revoked, and null for a single token. RFC 3339 in UTC, or null.
@@ -796,6 +850,21 @@ type WALSetVisibility struct {
 	Old string `json:"old"`
 }
 
+// WithdrawRequest The body of a request to withdraw an approval.
+type WithdrawRequest struct {
+	// Marker The review marker that the client expects the repository to have.
+	Marker string `json:"marker"`
+
+	// OperationId A ULID that the client chose for this request and stored before it sent it.
+	OperationId string `json:"operation_id"`
+
+	// RepositoryId The ULID of the repository that the client means. It must be that of the repository in the path.
+	RepositoryId string `json:"repository_id"`
+
+	// ReviewerAccountId The account ID of the reviewer whose approval is withdrawn.
+	ReviewerAccountId string `json:"reviewer_account_id"`
+}
+
 // Cursor defines model for cursor.
 type Cursor = string
 
@@ -1008,6 +1077,12 @@ type RegisterPullRequestJSONRequestBody = RegisterPullRequestRequest
 
 // RegisterVersionJSONRequestBody defines body for RegisterVersion for application/json ContentType.
 type RegisterVersionJSONRequestBody = RegisterVersionRequest
+
+// ApproveVersionJSONRequestBody defines body for ApproveVersion for application/json ContentType.
+type ApproveVersionJSONRequestBody = ApproveRequest
+
+// WithdrawApprovalJSONRequestBody defines body for WithdrawApproval for application/json ContentType.
+type WithdrawApprovalJSONRequestBody = WithdrawRequest
 
 // RevokeJSONRequestBody defines body for Revoke for application/json ContentType.
 type RevokeJSONRequestBody = RevokeRequest

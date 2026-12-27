@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/usecases/register"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -33,7 +34,7 @@ func (h *handler) registerPullRequest(w http.ResponseWriter, r *http.Request, c 
 		return
 	}
 	id := register.ID{RepositoryID: req.RepositoryId, Marker: req.Marker, PullRequestID: req.PullRequestId, VersionID: req.VersionId}
-	if !h.validTarget(w, r, id) {
+	if !h.validTarget(w, r, id.RepositoryID, id.Marker) {
 		return
 	}
 	got, err := h.registrar.PullRequest(r.Context(), h.caller(w, r, c), c.repoID, id, req.SourceRefRaw, req.TargetRefRaw,
@@ -49,7 +50,7 @@ func (h *handler) registerVersion(w http.ResponseWriter, r *http.Request, c *cal
 		return
 	}
 	id := register.ID{RepositoryID: req.RepositoryId, Marker: req.Marker, PullRequestID: r.PathValue("pull_request_id"), VersionID: req.VersionId}
-	if !h.validTarget(w, r, id) {
+	if !h.validTarget(w, r, id.RepositoryID, id.Marker) {
 		return
 	}
 	got, err := h.registrar.Version(r.Context(), h.caller(w, r, c), c.repoID, id,
@@ -76,35 +77,42 @@ func (h *handler) forbidden(w http.ResponseWriter, r *http.Request, c *call) {
 	h.error(w, r, http.StatusForbidden, "forbidden")
 }
 
-// validTarget checks the two values that the registrar only compares. It answers the
+// validTarget checks the two values that the use cases only compare. It answers the
 // request and returns false when one is malformed.
-func (h *handler) validTarget(w http.ResponseWriter, r *http.Request, id register.ID) bool {
-	if !ulid.Valid(id.RepositoryID) || id.Marker == "" {
+func (h *handler) validTarget(w http.ResponseWriter, r *http.Request, repositoryID, marker string) bool {
+	if !ulid.Valid(repositoryID) || marker == "" {
 		h.error(w, r, http.StatusUnprocessableEntity, "repository_id must be a ULID, and marker must not be empty")
 		return false
 	}
 	return true
 }
 
-// caller returns who registers. Its Authorize repeats the checks that let r in, on
-// the credential and the repository as they are then, and answers r itself if one
-// fails, so no error of a check can pass for an outcome of the commit.
+// caller returns who registers, with the checks of readmit.
+func (h *handler) caller(w http.ResponseWriter, r *http.Request, c *call) register.Caller {
+	return register.Caller{Actor: c.actor(r), Authorize: func(ctx context.Context) (wal.Actor, error) {
+		return h.readmit(ctx, w, r, c, c.route.act, registrationRefused)
+	}}
+}
+
+// readmit repeats the checks that let r in, with act as the only action, on the credential
+// and the repository as they are now, and returns who the credential belongs to. If a
+// check fails, it answers r itself, so no error of a check can pass for an outcome of
+// the commit. refused is the error code for a name that leads to another repository.
 //
 // The manifest it reads is never older than the one that the attempt has read. If it
 // is newer, the attempt loses its CAS, or returns what the caller may still see.
-func (h *handler) caller(w http.ResponseWriter, r *http.Request, c *call) register.Caller {
-	return register.Caller{Actor: c.actor(r), Authorize: func(ctx context.Context) (wal.Actor, error) {
-		r := r.WithContext(ctx)
-		again := &call{route: c.route, org: c.org, repo: c.repo}
-		if !h.admit(w, r, again) {
-			return wal.Actor{}, errAnswered
-		}
-		if again.repoID != c.repoID {
-			h.errorCode(w, r, http.StatusConflict, registrationRefused, otherRepository)
-			return wal.Actor{}, errAnswered
-		}
-		return again.actor(r), nil
-	}}
+func (h *handler) readmit(ctx context.Context, w http.ResponseWriter, r *http.Request, c *call, act authz.Action, refused string) (wal.Actor, error) { //nolint:revive // argument-limit: the request, and what differs between the routes.
+	r = r.WithContext(ctx)
+	again := &call{route: c.route, org: c.org, repo: c.repo}
+	again.route.act, again.route.kind = act, repository
+	if !h.admit(w, r, again) {
+		return wal.Actor{}, errAnswered
+	}
+	if again.repoID != c.repoID {
+		h.errorCode(w, r, http.StatusConflict, refused, otherRepository)
+		return wal.Actor{}, errAnswered
+	}
+	return again.actor(r), nil
 }
 
 // registered answers the result of a registration.

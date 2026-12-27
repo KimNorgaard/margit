@@ -189,7 +189,7 @@ Most of the work is trust-root management: which keys are valid for which identi
 
 ## APIs and CLI
 
-The Storage API gains rename, transfer, provenance, ref policy, approvals, status checks and membership, one API is added and the [Forge API](spec/14-forge-api.md) grows:
+The Storage API gains rename, transfer, provenance, ref policy, merges, status checks and membership, one API is added and the [Forge API](spec/14-forge-api.md) grows:
 
 | API | Served by | Covers |
 |---|---|---|

@@ -211,4 +211,31 @@ func TestForgeClientRegistration(t *testing.T) {
 			t.Errorf("%s: %d %s, want %d with %q", name, r.status, r.body, tc.want, tc.body)
 		}
 	}
+
+	// Neither decision needs the forge. The ID of a real token holds the issue time that
+	// an approval records, so the approval gets as far as the rules. The cases run in any
+	// order, so each has its own operation ID.
+	versionPath := "/-/api/v1/repos/acme/app/review/pull-requests/" + pullRequest + "/versions/" + version
+	target := fmt.Sprintf(`{"repository_id":%q,"marker":%q,`, repo, marker)
+	for name, tc := range map[string]struct {
+		path, body string
+		want       int
+		answer     string
+	}{
+		"approve": {
+			versionPath + "/approvals", target + fmt.Sprintf(`"operation_id":"01ARYZ6S41TSV4RRFFQ69G5FA3","source_ref_raw":"cmVmcy9oZWFkcy9kZXY=","target_ref_raw":"cmVmcy9oZWFkcy9tYWlu","source_oid":%q,"target_oid":%q,"merge_base":%q,"latest_withdrawal_seq":0}`, oid, oid, oid),
+			http.StatusConflict, "decision_refused",
+		},
+		"withdraw": {versionPath + "/withdrawals", target + fmt.Sprintf(`"operation_id":"01ARYZ6S41TSV4RRFFQ69G5FA4","reviewer_account_id":%q}`, account), http.StatusOK, `"reviewer_account_id":"` + account + `"`},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, bound.URL+tc.path, strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+writer)
+		if r := send(t, bound, req); r.status != tc.want || !strings.Contains(r.body, tc.answer) {
+			t.Errorf("%s: %d %s, want %d with %q", name, r.status, r.body, tc.want, tc.answer)
+		}
+	}
 }

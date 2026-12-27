@@ -31,6 +31,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/requestid"
+	"github.com/KimNorgaard/margit/internal/usecases/decide"
 	"github.com/KimNorgaard/margit/internal/usecases/register"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -188,6 +189,10 @@ const (
 	organization
 	// repository looks up the repository named in the path and checks it.
 	repository
+	// repositoryOrAdmin is repository, but a caller who is denied the action can
+	// have Admin instead. It is for a handler that learns from the body which of the
+	// two it needs, and then checks that one itself.
+	repositoryOrAdmin
 	// perItem checks nothing before the handler, which checks Read on every
 	// item it returns.
 	perItem
@@ -261,6 +266,10 @@ var routes = []route{
 	{"POST /-/api/v1/repos/{org}/{repo}/review/pull-requests", authz.Write, repository, (*handler).registerPullRequest, signedIn},
 	{"POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions", authz.Write, repository, (*handler).registerVersion, signedIn},
 	{"GET /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}", authz.Read, repository, (*handler).getRegistration, signedIn},
+	// The body says whose approval is withdrawn. withdraw then checks Write for the
+	// caller's own, and Admin for anyone else's.
+	{"POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}/approvals", authz.Write, repository, (*handler).approve, signedIn},
+	{"POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}/withdrawals", authz.Write, repositoryOrAdmin, (*handler).withdraw, signedIn},
 	// WAL entries name the principals that acted.
 	{"GET /-/api/v1/repos/{org}/{repo}/wal", authz.Read, repository, (*handler).listWAL, signedIn},
 	{"GET /-/api/v1/repos/{org}/{repo}/wal/{seq}", authz.Read, repository, (*handler).getWAL, signedIn},
@@ -272,6 +281,7 @@ type handler struct {
 	refusals *authn.RefusalLog
 
 	registrar register.Registrar
+	decider   decide.Decider
 
 	// waiting is the sum that maxWaiting bounds.
 	waiting atomic.Int64
@@ -307,8 +317,9 @@ func newHandler(c Config) *handler {
 		Config: c, mux: http.NewServeMux(), refusals: authn.NewRefusalLog(c.Log, time.Now),
 		lookups: make(chan struct{}, maxLookups), changes: make(chan struct{}, maxAccountChanges),
 		registrar: register.Registrar{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git},
+		decider:   decide.Decider{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git},
 	}
-	h.registrar.Slot = h.read
+	h.registrar.Slot, h.decider.Slot = h.read, h.read
 	return h
 }
 
@@ -390,14 +401,18 @@ func (h *handler) check(w http.ResponseWriter, r *http.Request, rt route, c *cal
 	case host, perItem:
 	case organization:
 		res = authz.Resource{Org: c.org}
-	case repository:
+	case repository, repositoryOrAdmin:
 		// A repository that can't be read is checked as private, so the
 		// answer depends on what the principal may do with the name.
 		c.repoID, c.snap, missing, lookupErr = h.lookup(r, c.org, c.repo)
 		// A failed lookup leaves no manifest, which reads as private.
 		res = authz.Resource{Org: c.org, Repo: c.repo, Public: manifest.Public(c.snap.Manifest.GetVisibility())}
 	}
-	if !h.authorize(w, r, c, rt.act, res) {
+	acts := []authz.Action{rt.act}
+	if rt.kind == repositoryOrAdmin {
+		acts = append(acts, authz.Admin)
+	}
+	if !h.authorize(w, r, c, res, acts...) {
 		return false
 	}
 	switch {
@@ -426,11 +441,17 @@ func (h *handler) lookup(r *http.Request, org, repo string) (repoID string, snap
 	return repoID, snap, false, nil
 }
 
-// authorize checks the caller's access to res. It answers the request and
-// returns false when the request may not go on. An error is no decision, so a
-// denial.
-func (h *handler) authorize(w http.ResponseWriter, r *http.Request, c *call, act authz.Action, res authz.Resource) bool {
-	allowed, err := h.Authz.Check(r.Context(), c.principal, act, res)
+// authorize checks that the caller may do one of acts on res. It answers the
+// request and returns false when the request may not go on. An error is no
+// decision, so a denial, and no later action is checked.
+func (h *handler) authorize(w http.ResponseWriter, r *http.Request, c *call, res authz.Resource, acts ...authz.Action) bool {
+	var allowed bool
+	var err error
+	for _, act := range acts {
+		if allowed, err = h.Authz.Check(r.Context(), c.principal, act, res); allowed || err != nil {
+			break
+		}
+	}
 	switch {
 	case err != nil:
 		h.fail(w, r, err)

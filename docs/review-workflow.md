@@ -9,10 +9,11 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 
 - Pull requests can be opened, listed, read, refreshed, closed and commented on through the Forge API.
   The browser shows them, can post comments and replies, and can close them.
-- Nothing protects a branch, and there is no approval, check or merge.
+- Nothing protects a branch, and there is no check or merge.
   Storage has routes that register a pull request and its versions and read a registration, for a forge with its client credential.
   They take the person's access token, or their browser session to register.
-  They work only in a repository with review enabled, so none can use them yet.
+  Two more routes approve a version and withdraw an approval, with the person's access token only.
+  They all work only in a repository with review enabled, so none can use them yet.
 - The code that maintains the review index and the GC of its nodes are merged, and production code reads and writes manifests with review state.
   Nothing can enable review before S9, so no repository can use the index.
   `serve` turns on that GC for repositories in its marker file, but until S9 is done it can delete only the nodes of an abandoned enable.
@@ -222,9 +223,15 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
         - Races, replays and lost replies: `TestDecide`, `TestLostCAS`, `TestRetries`, `TestRetryWindow` and `TestUnknownOutcome`.
         - Git, time limits and failures: `TestSlot`, `TestPrepareDeadline`, `TestReadsNodesOnce` and `TestUnreadableIndex`.
 
-      No route takes an approval or a withdrawal yet.
-    - Left: the routes, their OpenAPI description and Spec 13, and crash tests against a real store.
-      A route has to refuse an approval that leaves out the latest withdrawal, because the code below it reads `0` as a statement that there is none.
+      The routes `approvals` and `withdrawals` of a version take a decision with the person's access token ([Spec 13](spec/13-storage-api.md#46-approvals-and-withdrawals)).
+        - Values and bodies: `TestDecisionRoutes` and `TestDecisionBody` in `internal/transport/storageapi`.
+          The second one refuses an approval that leaves out the latest withdrawal, because the code below reads `0` as a statement that there is none.
+        - Access: `TestDecisionPermissions`, `TestApproveNeedsIssueTime`, `TestDecisionReauthorized` and `TestWithdrawActions` there, and `TestForgeClientRegistration` in `cmd/margit-store`.
+        - Outcomes: `TestDecisionRefused`, `TestDecisionConflict`, `TestDecisionUnknownOutcome`, `TestApproveManifestTooLarge` and `TestDecidedErrors` in `internal/transport/storageapi`.
+        - Read slots: `TestApproveTakesReadSlot` in `internal/transport/storageapi`.
+    - Left: crash tests against a real store.
+      No route reads the latest withdrawal, so a reviewer whose approval an admin withdrew withdraws again and names the `seq` of that receipt in their next approval.
+      A route that reads it needs an ADR on who may.
     - Done when every row and test of ADR 0086 passes, except reconciliation after a restore (D7), the cases that need a merge (S14) and the changed forge database (B4).
 - [ ] **S14. Merge, cancel, get and list.** One CAS moves the target ref and commits the receipt.
   ADRs [0076], [0086], [0087] and [0093].

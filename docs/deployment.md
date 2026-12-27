@@ -668,7 +668,7 @@ More pods don't raise one repository's push rate ([performance.md](performance.m
 
 ## Fetches
 
-A pod runs at most `-max-reads` git processes for fetches, Storage API browse requests and registrations at once ([ADR 0050](adr/0050-read-and-request-limits.md)).
+A pod runs at most `-max-reads` git processes for fetches, Storage API browse requests, registrations and approvals at once ([ADR 0050](adr/0050-read-and-request-limits.md)).
 A request takes a slot only while git runs, so requests waiting for a repository's lock or download hold none.
 A request waits up to 30 seconds for a slot and then gets `429 Too Many Requests` with `Retry-After: 10`.
 git retries a refused `GET` when `http.maxRetries` is set, and fails a refused fetch `POST`, so pipelines that fetch should retry too.
