@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,7 +16,12 @@ import (
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
-const closePath = secretPull + "/close"
+const (
+	closePath = secretPull + "/close"
+
+	// otherAccount is an account that isn't profileAccount.
+	otherAccount = "01JF0000000000000000000009"
+)
 
 // closeStore is behind the close form. It makes the checks of the real one in
 // the same order, with the visitor's client.
@@ -254,6 +260,40 @@ func TestCloseRetryStaleToken(t *testing.T) {
 		}
 		wantCloseHandle(t, body, form)
 	})
+}
+
+// TestCloseRetryOtherAccount is TestRegisterRetryOtherAccount for a close.
+func TestCloseRetryOtherAccount(t *testing.T) {
+	e := newFormEnv(t)
+	form := e.openClose(t)
+	e.closes.after = errors.New("reply lost")
+	lost := wantCloseHandle(t, e.sendClose(t, form, http.StatusServiceUnavailable), form)
+	e.closes.after = nil
+	key := form.Get("idempotency_key")
+	if e.closes.closedBy.IdempotencyKey != key || e.closes.accepted != 1 {
+		t.Fatalf("closed %v after %d posts before the retry, want true after 1", e.closes.closed(), e.closes.accepted)
+	}
+
+	first := maps.Clone(e.b)
+	e.signIn(t, e.b)
+	e.store.caller = callerAnswer("human", profileSubject, otherAccount)
+	own := maps.Clone(lost)
+	own.Set("csrf", e.openClose(t).Get("csrf"))
+	for name, retry := range map[string]url.Values{"stale token": lost, "own token": own} {
+		body := e.sendClose(t, retry, http.StatusForbidden)
+		contains(t, body, "belongs to another account")
+		wantNoHandle(t, body, lost)
+		if e.closes.closedBy.IdempotencyKey != key || e.closes.accepted != 1 {
+			t.Errorf("%s: the close changed or the retry was accepted, %d accepted", name, e.closes.accepted)
+		}
+	}
+
+	e.b = first
+	e.store.caller = callerAnswer("human", profileSubject, profileAccount)
+	e.sendClose(t, lost, http.StatusSeeOther)
+	if e.closes.closedBy.IdempotencyKey != key || e.closes.accepted != 2 {
+		t.Errorf("the close changed or the retry wasn't accepted, %d accepted", e.closes.accepted)
+	}
 }
 
 func TestCloseRefused(t *testing.T) {
