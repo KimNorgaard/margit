@@ -630,8 +630,16 @@ It refuses if a record it needs is missing, and fails if a node can't be read or
 
 `reviewindex.EvaluateMerge` returns the approvals that can count for a merge into a branch that requires them ([Spec 4](spec/04-formats.md#3514-counting-approvals-for-a-merge)).
 It shares the version checks with `CheckEligible`, and leaves out the opener, everyone who introduced a proposed commit, and withdrawn approvals.
-Nothing calls it yet.
-Its caller has to check the accounts in the result against the directory, compare the number with the ref policy, and make every other check of a merge.
+`(*accounts.CredentialChecker).CountApprovals` then checks the accounts in the result and returns how many approvals count.
+
+- It decides about all of them from one copy of the directory, the one that the pod's credential checks use.
+- If the opener or someone who introduced a commit has no account, it refuses the merge.
+  A suspended one stays excluded and doesn't block it.
+- An approval doesn't count if its reviewer has no account or is suspended, or if its credential was issued before the account's cutoff.
+- Without a recent copy it fails, and the merge must not commit.
+
+Nothing calls either of them yet.
+Their caller has to call both again for each attempt, compare the number with the ref policy, and make every other check of a merge.
 
 `(*wal.Writer).ApproveWithReads` and `(*wal.Writer).WithdrawWithReads` commit a decision, its record and its receipt with one CAS ([Spec 5](spec/05-wal.md#35-approvals-and-withdrawals), [ADR 0087](adr/0087-review-storage.md#operations)).
 Only `internal/usecases/decide` calls them.
