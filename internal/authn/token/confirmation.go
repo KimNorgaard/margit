@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/names"
@@ -115,13 +116,11 @@ func OpenConfirmation(keys Keys, s string, now time.Time) (*margitv1.ReviewConfi
 // checkConfirmation returns an error that wraps ErrInvalid unless every field
 // of rc is well formed. It compares the issue time with no clock.
 func checkConfirmation(rc *margitv1.ReviewConfirmation) error {
-	issued := rc.GetIssuedAt()
-	formToken, formErr := encoding.DecodeString(rc.GetFormToken())
 	err := checkTarget(rc)
 	switch {
 	case rc.GetSchemaVersion() != ConfirmationSchemaVersion:
 		err = fmt.Errorf("schema version %d", rc.GetSchemaVersion())
-	case len(rc.ProtoReflect().GetUnknown())+len(issued.ProtoReflect().GetUnknown()) > 0:
+	case len(rc.ProtoReflect().GetUnknown())+len(rc.GetIssuedAt().ProtoReflect().GetUnknown()) > 0:
 		err = errors.New("unknown field")
 	case err != nil:
 	case !ulid.Valid(rc.GetOperationId()):
@@ -129,23 +128,45 @@ func checkConfirmation(rc *margitv1.ReviewConfirmation) error {
 	case rc.GetLatestWithdrawalSeq() == 1:
 		// The entry at seq 1 always creates the repository.
 		err = errors.New("no withdrawal has seq 1")
-	case len(rc.GetSubject()) > maxHumanSubject || !utf8.ValidString(rc.GetSubject()) || !authn.IsHuman(rc.GetSubject()):
-		err = errors.New("invalid subject")
-	case !ulid.Valid(rc.GetTokenId()):
-		err = errors.New("invalid token ID")
-	case !issued.IsValid() || !issued.AsTime().Equal(ulid.Time(rc.GetTokenId())):
-		// An approval record has the same rule for its credential.
-		err = errors.New("issue time isn't the one in the token ID")
-
-	// The decoder skips CR and LF, so the length check keeps a form token to one
-	// string.
-	case formErr != nil || len(formToken) != formTokenSize || len(rc.GetFormToken()) != encoding.EncodedLen(formTokenSize):
-		err = errors.New("invalid form token")
-	case rc.GetScope() != rc.GetOrg()+"/"+rc.GetRepo()+":write":
-		err = errors.New("scope isn't write on the repository")
+	default:
+		err = checkGrant(rc, rc)
 	}
 	if err != nil {
 		return fmt.Errorf("%w: confirmation: %w", ErrInvalid, err)
+	}
+	return nil
+}
+
+// grant is what a ReviewConfirmation and a MergeConfirmation hold about the
+// person who signed in and the credential made for them.
+type grant interface {
+	GetSubject() string
+	GetTokenId() string
+	GetIssuedAt() *timestamppb.Timestamp
+	GetFormToken() string
+	GetScope() string
+}
+
+// checkGrant checks the form of g, and that its scope is write on t's
+// repository. It compares the issue time with no clock.
+func checkGrant(g grant, t target) error {
+	issued := g.GetIssuedAt()
+	formToken, formErr := encoding.DecodeString(g.GetFormToken())
+	switch {
+	case len(g.GetSubject()) > maxHumanSubject || !utf8.ValidString(g.GetSubject()) || !authn.IsHuman(g.GetSubject()):
+		return errors.New("invalid subject")
+	case !ulid.Valid(g.GetTokenId()):
+		return errors.New("invalid token ID")
+	case !issued.IsValid() || !issued.AsTime().Equal(ulid.Time(g.GetTokenId())):
+		// An approval record has the same rule for its credential.
+		return errors.New("issue time isn't the one in the token ID")
+
+	// The decoder skips CR and LF, so the length check keeps a form token to one
+	// string.
+	case formErr != nil || len(formToken) != formTokenSize || len(g.GetFormToken()) != encoding.EncodedLen(formTokenSize):
+		return errors.New("invalid form token")
+	case g.GetScope() != t.GetOrg()+"/"+t.GetRepo()+":write":
+		return errors.New("scope isn't write on the repository")
 	}
 	return nil
 }

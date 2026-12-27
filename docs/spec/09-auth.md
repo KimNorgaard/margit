@@ -1735,8 +1735,8 @@ That covers a rollback to an earlier public state, a losing writer's entry whose
 Operators MUST limit bucket write permissions to margit pods and authorized administrative hosts.
 
 Read access to any file in the token-key directory lets an attacker forge valid `AccessToken`, `BrowserSession` and `LoginState` payloads for any subject and any scope.
-It also lets an attacker forge `ReviewObservation` payloads ([Spec 4, Data formats](04-formats.md), section 3.5.7), `ReviewConfirmation` payloads (Appendix A) and `MergeTicket` payloads (Appendix B).
-Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.BrowserSession"`, `"margit.v1.LoginState"`, `"margit.v1.MergeTicket"`, `"margit.v1.ReviewConfirmation"`, `"margit.v1.ReviewObservation"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
+It also lets an attacker forge `ReviewObservation` payloads ([Spec 4, Data formats](04-formats.md), section 3.5.7), `ReviewConfirmation` payloads (Appendix A), `MergeTicket` payloads (Appendix B) and `MergeConfirmation` payloads (Appendix C).
+Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.BrowserSession"`, `"margit.v1.LoginState"`, `"margit.v1.MergeConfirmation"`, `"margit.v1.MergeTicket"`, `"margit.v1.ReviewConfirmation"`, `"margit.v1.ReviewObservation"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
 
 Clock skew affects both token acceptance and revocation cutoffs.
 Access token verification permits up to 1 minute of forward skew on the ULID issue time, and OIDC ID token verification accepts `iat` between 10 minutes in the past and 1 minute in the future while enforcing `exp` and `nbf` strictly with no leeway.
@@ -1923,6 +1923,74 @@ A pod checks a ticket in this order.
 
 A valid ticket doesn't show that the pull request is open, current or reserved, because storage takes the forge's word for that.
 It doesn't show either that the version is registered, that the digest matches the registration, or that the client may still use the repository.
+
+## Appendix C. MergeConfirmation
+
+`MergeConfirmation` is what storage keeps in a cookie of its own between a sign-in for a merge and the merge ([ADR 0092](../adr/0092-browser-merge.md#confirmation)).
+It holds the values of the merge ticket together with the person who signed in, so any pod can serve the next request.
+
+No route writes or reads one yet.
+
+### C.1. Message
+
+```protobuf
+message MergeConfirmation {
+  uint32 schema_version = 1;
+  MergeTicket merge_ticket = 2;
+  string subject = 3;
+  string token_id = 4;
+  google.protobuf.Timestamp issued_at = 5;
+  string form_token = 6;
+  string scope = 7;
+}
+```
+
+| Field | Content |
+| --- | --- |
+| `schema_version` | `1` |
+| `merge_ticket` | The ticket's values from the `LoginState`, without the ticket's MAC |
+| `subject` | The person who signed in |
+| `token_id` | A ULID that the merge records as the ID of its credential |
+| `issued_at` | When storage issued the confirmation |
+| `form_token` | A value that the page's form repeats, 32 random bytes in unpadded base64url (43 characters) |
+| `scope` | The only scope, `<org>/<repo>:write` |
+
+The confirmation has no expiry of its own.
+It ends at the `deadline` in `merge_ticket`, however late the person signs in, because the forge holds the pull request for this merge and starts to cancel it then.
+
+These rules apply to the fields.
+
+- `merge_ticket` follows the rules of Appendix B.1.
+- `deadline` in `merge_ticket` is after `issued_at` and at most 17 minutes after it, the limit for opening a ticket (Appendix B.2).
+- `subject`, `token_id`, `issued_at` and `form_token` follow the rules of Appendix A.1.
+- `scope` names the `org` and `repo` of `merge_ticket`.
+- No message in the cookie has an unknown field.
+
+- A pod MUST NOT seal a merge confirmation that breaks these rules.
+  The person would otherwise find out only when the page refuses the cookie.
+
+### C.2. Cookie value
+
+The value is encoded as that of the login cookie (Section 7.4), the unpadded base64url encoding of a `SignedToken` whose `token` is the serialized `MergeConfirmation`.
+`mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.MergeConfirmation" || 0x00 || SignedToken.token`.
+The prefix is its own, so a confirmation of an approval never verifies as one of a merge, and a confirmation of a merge never verifies as one of an approval.
+
+A pod checks the value in this order.
+
+1. It is at most 2048 bytes and contains no CR or LF.
+1. It decodes as strict unpadded base64url, and the result as a `SignedToken` without unknown fields.
+1. `mac.algorithm` is `"HMAC-SHA-384"`, and `mac.key_id` names a key in the token-key directory.
+1. The MAC matches, compared in constant time.
+1. `SignedToken.token` decodes as a `MergeConfirmation` that follows the rules of Appendix C.1.
+1. The current time is before `deadline` in `merge_ticket`.
+1. `issued_at` is at most 1 minute after the current time.
+   That minute allows for the clock of the issuing pod, as for access tokens.
+
+- A pod MUST refuse a merge confirmation cookie that fails any of these checks.
+  Nothing in the message can be trusted before the MAC has matched, and a confirmation past its deadline could merge a version that the forge has started to cancel.
+
+A valid value doesn't show that the person still has access, that their account is active, that the subject isn't revoked, that the forge client may still use the repository, that the request digest matches or that the version can still be merged.
+It doesn't show either that the form carried the right `form_token`.
 
 ## References
 
