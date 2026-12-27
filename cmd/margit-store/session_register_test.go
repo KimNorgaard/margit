@@ -66,6 +66,8 @@ func (p *sessionPerson) Accepts(context.Context, string, time.Time) (string, boo
 	return p.account, !p.suspended && (p.gone == nil || !p.gone()), nil
 }
 
+func (p *sessionPerson) LookupHuman(context.Context, string) (string, error) { return p.account, nil }
+
 func (*sessionPerson) Active(_ context.Context, ids []string) ([]string, error) { return ids, nil }
 
 func (*sessionPerson) CountApprovals(context.Context, reviewindex.MergeReview) (int, error) {
@@ -157,7 +159,7 @@ func newRegisterPod(t *testing.T, change ...func(*podOptions)) *registerPod {
 	o := podOptions{
 		log: slog.New(slog.DiscardHandler),
 		setup: func(f *authSetup) {
-			f.checker = p.alice
+			f.checker, f.lookup = p.alice, p.alice
 			if f.scopeMap, err = oidc.ParseScopeMap([]byte(`{"dev": ["acme/app:write"]}`), builtin.CheckScope); err != nil {
 				t.Fatal(err)
 			}

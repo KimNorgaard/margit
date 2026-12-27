@@ -468,7 +468,12 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Built so far: `margit-forge` turns the forms on only with both `-browser-pull-requests` and `-forge-credential-file`, and [deployment.md](deployment.md#forms-to-open-and-refresh) has the rollout, the time limits and the retries.
       `TestFormError` and `TestServeRegistrationFormsWithoutDatabase` cover the flags and the errors without a database.
       `TestServeRegistrationForms` opens and refreshes through the pages on PostgreSQL, against a fake of storage's routes.
-    - Left: the tests of ADR 0090 that run the forms on PostgreSQL against storage's own routes, with lost replies and retries on another pod, after a new sign-in and after a rotation of the CSRF key, and the approval of a browser-opened pull request.
+    - Built so far: `TestBrowserRegistrationRetry` in `cmd/margit-store` opens and refreshes through the pages on PostgreSQL, against storage's own session routes and WAL, with an object store in memory.
+      It loses storage's answer, moves the branch and retries on a second forge pod with another CSRF key, first with the old session and then after a new sign-in.
+      It expects each stale form to change nothing and to keep its handle.
+      It also loses the answer when the retry looks the registration up, and expects nothing published until a lookup by the recorded IDs succeeds.
+      The registered version is then published once, without another send or CAS.
+    - Left: the approval of a browser-opened pull request, against storage's own routes.
 - [ ] **B4. Approval page.** Storage serves `/-/review/approve` and `/-/review/confirm`, and the forge links to them.
   [#39], [#53], ADR [0091].
     - Needs S13 and B1.
