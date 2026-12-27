@@ -17,14 +17,17 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/forge/collabdb"
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
@@ -97,7 +100,8 @@ type forgeEnv struct {
 	*registrationEnv
 	db *sql.DB
 
-	// entries and versions are how many of each the setup made.
+	// entries is how many of the manifest's entries are from before the test's own
+	// requests, and versions is how many versions the setup published.
 	entries, versions int
 }
 
@@ -323,8 +327,27 @@ func (f *forgeEnv) move(branch, oid string) {
 	}
 }
 
-// registered names the registration in each entry that registers one, since the
-// setup. Nothing compacts the WAL, so the manifest still lists every entry.
+// compact makes room as the maintenance holder does, by folding every entry into a
+// checkpoint. It moves no ref. registered doesn't read checkpoints, so nothing may
+// have registered since the setup.
+func (f *forgeEnv) compact() {
+	f.t.Helper()
+	if got := f.registered(); len(got) != 0 {
+		f.t.Fatalf("the WAL registers %q before the compaction, want nothing", got)
+	}
+	c := compact.New(f.s, gitexectest.Runner(), f.t.TempDir(), time.Now)
+	snap, err := c.Compact(f.t.Context(), f.repoID, read(f.t, f.env, f.repoID).Manifest.GetSeq(), true)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if n := len(snap.Manifest.GetEntries()); n != 0 {
+		f.t.Fatalf("the compaction left %d entries, want none", n)
+	}
+	f.entries = 0
+}
+
+// registered names the registration in each entry of the manifest that registers one,
+// since the setup.
 func (f *forgeEnv) registered() []string {
 	f.t.Helper()
 	var names []string
@@ -482,16 +505,20 @@ func TestForgeRegistrationManifestTooLarge(t *testing.T) {
 }
 
 // Storage pauses the first send after it has read a full manifest, and a second pod
-// registers the version once there is room. The first send is then still refused for
-// the manifest that it read. The refusal ends nothing, and the second pod publishes
-// its own answer whether it comes before the refusal is recorded or after. A retry
-// then returns that version without another send.
+// registers the version once a deleted branch or a compaction has made room. The first
+// send is then still refused for the manifest that it read. The refusal ends nothing,
+// and the second pod publishes its own answer whether it comes before the refusal is
+// recorded or after. A retry then returns that version without another send.
 func TestForgeRegistrationRefusedAfterOther(t *testing.T) {
-	for _, before := range []bool{true, false} {
-		name := "published after"
-		if before {
-			name = "published before"
-		}
+	for name, tt := range map[string]struct {
+		before bool // the second pod publishes before the refusal
+		room   func(*forgeEnv)
+	}{
+		"published before":            {true, (*forgeEnv).room},
+		"published after":             {false, (*forgeEnv).room},
+		"compacted, published before": {true, (*forgeEnv).compact},
+		"compacted, published after":  {false, (*forgeEnv).compact},
+	} {
 		t.Run(name, func(t *testing.T) {
 			eachForgeWrite(t, func(t *testing.T, f *forgeEnv, w forgeWrite) {
 				t.Helper()
@@ -516,7 +543,7 @@ func TestForgeRegistrationRefusedAfterOther(t *testing.T) {
 				firstDone := w.start(t.Context(), first, "key-1")
 				waitFor(t, "first pod's read", read, firstDone)
 				version := f.pending()
-				f.room()
+				tt.room(f)
 				secondDone := w.start(t.Context(), second, "key-1")
 				waitFor(t, "second pod's registration", registered, secondDone)
 				f.wantState("registered", 0, version)
@@ -529,7 +556,7 @@ func TestForgeRegistrationRefusedAfterOther(t *testing.T) {
 					}
 					f.wantState("second pod", 1, version)
 				}
-				if before {
+				if tt.before {
 					wantSecond()
 					resumeFirst()
 					if got := wantAnswer(t, "first pod", <-firstDone, http.StatusCreated); got.name() != version {
