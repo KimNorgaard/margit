@@ -80,21 +80,15 @@ func (f authSetup) addApprovals(hc *oidc.HandlerConfig, aw *audit.Writer) {
 	hc.Approvals = &oidc.ApprovalConfig{
 		OpenLogin: func(s string) (*margitv1.LoginState, error) { return token.OpenApprovalLogin(keys, s, time.Now()) },
 		LatestWithdrawal: func(ctx context.Context, cl oidc.Claims, issued time.Time, a oidc.Approval) (uint64, error) {
-			ctx, cancel := context.WithTimeout(ctx, writeAccessTimeout)
-			defer cancel()
-			seq, err := access.LatestWithdrawal(ctx, authn.Principal{Subject: cl.Subject, Groups: cl.Groups, Scopes: cl.Scopes}, issued, decide.BrowserVersion{
-				Org: a.Org, Repo: a.Repo, RepositoryID: a.RepoID, PullRequestID: a.PullRequestID, VersionID: a.VersionID,
+			var seq uint64
+			err := checkBrowserAccess(ctx, func(ctx context.Context) (err error) {
+				seq, err = access.LatestWithdrawal(ctx, authn.Principal{Subject: cl.Subject, Groups: cl.Groups, Scopes: cl.Scopes}, issued, decide.BrowserVersion{
+					Org: a.Org, Repo: a.Repo, RepositoryID: a.RepoID, PullRequestID: a.PullRequestID, VersionID: a.VersionID,
+				})
+				return err
 			})
-			if err == nil {
-				err = ctx.Err()
-			}
-
-			// A timer ends ctx, and it can run late.
-			if deadline, _ := ctx.Deadline(); err == nil && !time.Now().Before(deadline) {
-				err = context.DeadlineExceeded
-			}
 			if err != nil {
-				return 0, approvalError(err)
+				return 0, err
 			}
 			return seq, nil
 		},
@@ -106,6 +100,23 @@ func (f authSetup) addApprovals(hc *oidc.HandlerConfig, aw *audit.Writer) {
 			return cookie, id, err
 		},
 	}
+}
+
+// checkBrowserAccess runs the access check of a callback for at most writeAccessTimeout,
+// and refuses an answer that comes later. Its errors are those of approvalError.
+func checkBrowserAccess(ctx context.Context, check func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, writeAccessTimeout)
+	defer cancel()
+	err := check(ctx)
+	if err == nil {
+		err = ctx.Err()
+	}
+
+	// A timer ends ctx, and it can run late.
+	if deadline, _ := ctx.Deadline(); err == nil && !time.Now().Before(deadline) {
+		err = context.DeadlineExceeded
+	}
+	return approvalError(err)
 }
 
 // approvalError marks a refusal by package decide as one by package oidc, which can't
