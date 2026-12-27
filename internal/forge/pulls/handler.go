@@ -31,7 +31,8 @@ const PathPrefix = "/-/forge/v1/"
 
 const (
 	// requestTimeout bounds the storage and database work of one request. A
-	// comparison alone can wait 30 seconds in storage for a read slot.
+	// comparison alone can wait 30 seconds in storage for a read slot. Only the
+	// transaction that recordTimeout bounds can run past it.
 	requestTimeout = 90 * time.Second
 
 	// maxRequests bounds the requests that run at once, because each one can
@@ -190,49 +191,73 @@ func (h *handler) openPull(r *http.Request, c call) (int, any, error) {
 		return 0, nil, err
 	}
 
+	pr, err := c.open(ctx, h.db, req, h.dispatcher(c, req.RepositoryID))
+	return http.StatusCreated, body(pr), err
+}
+
+// dispatcher returns the Dispatcher for a caller with an access token.
+func (h *handler) dispatcher(c call, repositoryID string) Dispatcher {
+	return Dispatcher{
+		Storage: c.client, Credential: h.forgeCredential, Org: c.org, Repo: c.repo,
+		CheckWrite: func(ctx context.Context) error { return h.checkWrite(ctx, c, repositoryID) },
+	}
+}
+
+// open opens the pull request of req, or returns what an earlier request with its
+// key opened. It does everything that doesn't depend on how the caller proved
+// write access. req comes from newOpen, and the caller has set its opener and
+// repository ID after the write check for this request. d acts for the same
+// person, and its CheckWrite returns errors that the caller may see.
+//
+// With d.Sessions it never opens a pull request without registration, and returns
+// ErrUnregistrable where storage can't register one.
+func (c call) open(ctx context.Context, db *sql.DB, req OpenRequest, d Dispatcher) (PullRequest, error) {
 	// Every lookup and write below can find that the key has started a registration.
-	answer := func(pr PullRequest, err error) (int, any, error) {
+	answer := func(pr PullRequest, err error) (PullRequest, error) {
 		if !errors.Is(err, ErrUnpublished) {
-			return c.created(ctx, req.RepositoryID, body(pr), err)
+			return c.created(ctx, req.RepositoryID, pr, err)
 		}
-		return h.register(ctx, c, req.RepositoryID, func(d Dispatcher) (PullRequest, error) { return d.Open(ctx, h.db, req) })
+		return c.register(ctx, req.RepositoryID, d, func(d Dispatcher) (PullRequest, error) { return d.Open(ctx, db, req) })
 	}
 
 	// The lookup comes before the comparison, so a retry works after a branch
 	// was deleted.
-	pr, err := Replay(ctx, h.db, req)
+	pr, err := Replay(ctx, db, req)
 	if !errors.Is(err, ErrNotFound) {
 		return answer(pr, err)
 	}
 
-	marker, cmpErr := c.compare(ctx, &req, h.forgeCredential != "")
+	marker, cmpErr := c.compare(ctx, &req, d.Credential != "")
+	if cmpErr == nil {
+		cmpErr = d.checkMarker(marker)
+	}
 	ref, refused := errors.AsType[*refusal](cmpErr)
 	refused = refused && ref.status == http.StatusUnprocessableEntity
 	if cmpErr != nil && !refused {
-		return 0, nil, cmpErr
+		return PullRequest{}, cmpErr
 	}
 
 	// A comparison doesn't say which repository it read, and it can take long
 	// enough for the caller to lose access.
-	if err := h.checkWrite(ctx, c, req.RepositoryID); err != nil {
-		return 0, nil, err
+	if err := d.CheckWrite(ctx); err != nil {
+		return PullRequest{}, err
 	}
 	if refused {
 		// Another attempt with the key can have committed since the first
 		// lookup, before a branch was deleted.
-		pr, err = Replay(ctx, h.db, req)
+		pr, err = Replay(ctx, db, req)
 		if errors.Is(err, ErrNotFound) {
-			return 0, nil, cmpErr
+			return PullRequest{}, cmpErr
 		}
 		return answer(pr, err)
 	}
 	if marker == "" {
-		return answer(Open(ctx, h.db, req))
+		return answer(Open(ctx, db, req))
 	}
-	if _, err := StartOpenRegistration(ctx, h.db, req, marker); err != nil && !errors.Is(err, ErrPublished) {
+	if _, err := StartOpenRegistration(ctx, db, req, marker); err != nil && !errors.Is(err, ErrPublished) {
 		return answer(PullRequest{}, err)
 	}
-	return answer(Replay(ctx, h.db, req))
+	return answer(Replay(ctx, db, req))
 }
 
 // listPulls returns what the database records. It leaves outdated out, because
@@ -351,8 +376,6 @@ func (c call) editDescription(ctx context.Context, db *sql.DB, req EditRequest) 
 	return pr, true, nil
 }
 
-// refreshPull adds a version with the commits that the branches of the current
-// one point at now.
 func (h *handler) refreshPull(r *http.Request, c call) (int, any, error) {
 	// The body comes first, as in openPull. It is the same as that of a close.
 	in, err := readClose(r)
@@ -366,76 +389,86 @@ func (h *handler) refreshPull(r *http.Request, c call) (int, any, error) {
 		return 0, nil, err
 	}
 	req.Version.PullRequestID = r.PathValue("id")
+	pr, err := c.refresh(ctx, h.db, req, h.dispatcher(c, req.Version.RepositoryID))
+	return http.StatusCreated, body(pr), err
+}
+
+// refresh is open for a new version, with the commits that the branches of the
+// current one point at now. The version and the key of req come from newClose.
+func (c call) refresh(ctx context.Context, db *sql.DB, req RefreshRequest, d Dispatcher) (PullRequest, error) {
 	if !ulid.MatchString(req.Version.PullRequestID) {
-		return 0, nil, databaseError(ErrNotFound)
+		return PullRequest{}, databaseError(ErrNotFound)
 	}
 
-	answer := func(pr PullRequest, err error) (int, any, error) {
+	answer := func(pr PullRequest, err error) (PullRequest, error) {
 		if !errors.Is(err, ErrUnpublished) {
 			return c.refreshed(ctx, req.Version.RepositoryID, pr, err)
 		}
-		return h.register(ctx, c, req.Version.RepositoryID, func(d Dispatcher) (PullRequest, error) { return d.Refresh(ctx, h.db, req) })
+		return c.register(ctx, req.Version.RepositoryID, d, func(d Dispatcher) (PullRequest, error) { return d.Refresh(ctx, db, req) })
 	}
 
-	// The lookup comes before the comparison, as in openPull.
-	pr, done, err := StartRefresh(ctx, h.db, req)
+	// The lookup comes before the comparison, as in open.
+	pr, done, err := StartRefresh(ctx, db, req)
 	if err != nil || done {
 		return answer(pr, err)
 	}
 
 	// A pull request opened without registration never gets one.
 	registers := false
-	if h.forgeCredential != "" {
-		if registers, err = openedRegistered(ctx, h.db, pr.RepositoryID, pr.ID); err != nil {
-			return 0, nil, databaseError(err)
+	if d.Credential != "" {
+		if registers, err = openedRegistered(ctx, db, pr.RepositoryID, pr.ID); err != nil {
+			return PullRequest{}, databaseError(err)
 		}
 	}
 	branches := OpenRequest{SourceRef: pr.Version.SourceRef, TargetRef: pr.Version.TargetRef}
 	marker, cmpErr := c.compare(ctx, &branches, registers)
+	if cmpErr == nil {
+		cmpErr = d.checkMarker(marker)
+	}
 	ref, refused := errors.AsType[*refusal](cmpErr)
 	refused = refused && ref.status == http.StatusUnprocessableEntity
 	if cmpErr != nil && !refused {
-		return 0, nil, cmpErr
+		return PullRequest{}, cmpErr
 	}
 
-	// The caller can have lost access during the comparison, as in openPull.
-	if err := h.checkWrite(ctx, c, req.Version.RepositoryID); err != nil {
-		return 0, nil, err
+	// The caller can have lost access during the comparison, as in open.
+	if err := d.CheckWrite(ctx); err != nil {
+		return PullRequest{}, err
 	}
 	if refused {
 		// Another request can have refreshed or closed the pull request since the
 		// first lookup, before a branch was deleted.
-		pr, done, err = StartRefresh(ctx, h.db, req)
+		pr, done, err = StartRefresh(ctx, db, req)
 		if err != nil || done {
 			return answer(pr, err)
 		}
 
 		// The refusal tells the caller about the branches of the pull request.
 		if err := c.checkRead(ctx, req.Version.RepositoryID); err != nil {
-			return 0, nil, err
+			return PullRequest{}, err
 		}
-		return 0, nil, cmpErr
+		return PullRequest{}, cmpErr
 	}
 	req.SourceOID, req.TargetOID, req.MergeBaseOID = branches.SourceOID, branches.TargetOID, branches.MergeBaseOID
 	if marker == "" {
-		return answer(Refresh(ctx, h.db, req))
+		return answer(Refresh(ctx, db, req))
 	}
-	if _, err := StartRefreshRegistration(ctx, h.db, req, marker); err != nil && !errors.Is(err, ErrPublished) {
+	if _, err := StartRefreshRegistration(ctx, db, req, marker); err != nil && !errors.Is(err, ErrPublished) {
 		return answer(PullRequest{}, err)
 	}
-	pr, _, err = StartRefresh(ctx, h.db, req)
+	pr, _, err = StartRefresh(ctx, db, req)
 	return answer(pr, err)
 }
 
 // refreshed is created for a refresh. ErrClosed, ErrStale and ErrSuperseded tell
 // the caller about the pull request, so they need the same check as a success.
-func (c call) refreshed(ctx context.Context, repositoryID string, pr PullRequest, err error) (int, any, error) {
+func (c call) refreshed(ctx context.Context, repositoryID string, pr PullRequest, err error) (PullRequest, error) {
 	if errors.Is(err, ErrClosed) || errors.Is(err, ErrStale) || errors.Is(err, ErrSuperseded) {
 		if err := c.checkRead(ctx, repositoryID); err != nil {
-			return 0, nil, err
+			return PullRequest{}, err
 		}
 	}
-	return c.created(ctx, repositoryID, body(pr), err)
+	return c.created(ctx, repositoryID, pr, err)
 }
 
 // getDiff compares the recorded commits of a version, as JSON or, for Accept:
@@ -588,17 +621,17 @@ func (c call) checkRead(ctx context.Context, repositoryID string) error {
 	return nil
 }
 
-// created answers a POST with v, unless the database failed with err or the
-// caller can't read the repository anymore. The record stays after a refusal, so
-// a retry returns it once the caller has access again.
-func (c call) created(ctx context.Context, repositoryID string, v any, err error) (int, any, error) {
+// created returns pr, unless the database failed with err or the caller can't read
+// the repository anymore. The record stays after a refusal, so a retry returns it
+// once the caller has access again.
+func (c call) created(ctx context.Context, repositoryID string, pr PullRequest, err error) (PullRequest, error) {
 	if err != nil {
-		return 0, nil, databaseError(err)
+		return PullRequest{}, databaseError(err)
 	}
 	if err := c.checkRead(ctx, repositoryID); err != nil {
-		return 0, nil, err
+		return PullRequest{}, err
 	}
-	return http.StatusCreated, v, nil
+	return pr, nil
 }
 
 // writer returns the caller and the ID of the repository. It refuses anyone but
@@ -773,15 +806,19 @@ func readOpen(r *http.Request) (OpenRequest, error) {
 	if err != nil {
 		return OpenRequest{}, err
 	}
+	return newOpen(OpenRequest{IdempotencyKey: key, Title: in.Title, Description: in.Description, SourceRef: in.SourceRef, TargetRef: in.TargetRef})
+}
 
-	req := OpenRequest{IdempotencyKey: key, Title: in.Title, Description: in.Description, SourceRef: in.SourceRef, TargetRef: in.TargetRef}
+// newOpen checks what the client sends to open a pull request, whatever encoding
+// it came in, and returns it. The caller has checked the size of the request.
+func newOpen(req OpenRequest) (OpenRequest, error) {
 	if err := req.check(); err != nil {
 		return OpenRequest{}, invalid(err)
 	}
-	if utf8.RuneCountInString(in.Title) > maxTitle {
+	if utf8.RuneCountInString(req.Title) > maxTitle {
 		return OpenRequest{}, &refusal{http.StatusUnprocessableEntity, fmt.Sprintf("the title is longer than %d characters", maxTitle)}
 	}
-	if max(len(in.SourceRef), len(in.TargetRef)) > maxRef {
+	if max(len(req.SourceRef), len(req.TargetRef)) > maxRef {
 		return OpenRequest{}, &refusal{http.StatusUnprocessableEntity, fmt.Sprintf("a branch name is longer than %d bytes", maxRef)}
 	}
 	return req, nil

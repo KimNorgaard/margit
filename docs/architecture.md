@@ -611,8 +611,8 @@ The code that registers works as follows.
   It doesn't show that no other request registered the same IDs.
 
 `pkg/client` has a method of `Client` for each of the three routes that take a token, and `RegisterPullRequest` and `RegisterVersion` of `Sessions` for the two that take a browser session.
-`internal/forge/pulls` calls those of `Client` when it has the forge's own credential, which `margit-forge` reads from `-forge-credential-file` ([Forge pull requests](#forge-pull-requests)).
-Nothing calls those of `Sessions` yet.
+`internal/forge/pulls` calls them when it has the forge's own credential, which `margit-forge` reads from `-forge-credential-file` ([Forge pull requests](#forge-pull-requests)).
+It calls the two of `Sessions` only from `PostOpen` and `PostRefresh`, which no page uses yet.
 
 - The caller passes the whole registration it expects, and a method succeeds only if storage answers with every value of it.
   Ref names are compared by their raw bytes.
@@ -1379,6 +1379,9 @@ To open a pull request, the handler makes these calls to storage with the caller
   They make the same checks, except that storage confirms write access through a session route and not through the active accounts route, and that the web UI checks its form token in place of an intent value.
   `pulls.PostDescription` also reports whether a failed edit can have been stored.
   It says no only if the edit failed before the commit or the error proves that the commit was never sent.
+- `pulls.PostOpen` and `pulls.PostRefresh` are the routes to open and to refresh, in the same way.
+  No page calls them yet.
+  They share every step after the first write check with the API, and differ from it in [how they register](#forge-pull-requests).
 - Responses hold no account ID or subject, so a comment doesn't say who wrote it.
 - Every response with a pull request says in `independent_review_eligible` whether its version has a `published` registration.
   The same statement reads both, so the answer belongs to that version.
@@ -1456,6 +1459,22 @@ With the credential, the routes differ in these ways:
   `independent_review_eligible` is then false for that version.
   A retry that returns an earlier version has the value of that version.
 
+`pulls.PostOpen` and `pulls.PostRefresh` register for a browser session ([ADR 0090](adr/0090-browser-review-actions.md#registration-and-retries)):
+
+- They run the web UI's check of the form token and the handle before they look the key up, on a retry too.
+- Every check of write access asks the session route, and `Dispatcher` sends the registration through `Sessions` with the same session.
+  The session's read token only looks a registration up.
+- They never open or refresh without registration.
+  If the forge has no credential, storage names no marker or the pull request was opened without registration, the answer is `ErrUnregistrable` with status 422, and nothing is stored.
+  A key that already has a result still returns it.
+  A key whose registration isn't published gets the answers above, also without the credential.
+- A refusal with status 409 also wraps `ErrNotPending` if the form needs a new key, and `ErrOtherLogin` if the first login can still finish with the same key.
+- A retry can come from any session of the recorded login, because the registration doesn't name the session.
+- Their work has a deadline of 90 seconds, like a request of the API.
+  The transaction that subtracts a send that registered nothing has a separate deadline, 10 seconds from its own start, and runs even if the first deadline has passed or the caller has gone.
+  A request makes at most one such transaction, so it can take about 100 seconds.
+  A shorter deadline of the caller can cut a registration off, which leaves it pending.
+
 Registering keeps these rules ([ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome)):
 
 - One statement inserts the pending registration and its idempotency key, or nothing if the account already used the key in that repository.
@@ -1476,7 +1495,7 @@ Registering keeps these rules ([ADR 0102](adr/0102-registration-manifest-cap.md#
 - A result is recorded once and never tried again, not even after a lost reply, because it could then subtract another send.
   At worst a send stays counted, and the registration pending.
 
-`Dispatcher` in `internal/forge/pulls` sends a pending registration to storage and publishes it, for one request with that person's token:
+`Dispatcher` in `internal/forge/pulls` sends a pending registration to storage and publishes it, for one request with that person's token or browser session:
 
 - It never starts a registration, and never opens or refreshes without one.
 - It counts its own send first, and the same statement returns whether another send was unresolved by then.

@@ -21,7 +21,14 @@ const recordTimeout = 10 * time.Second
 // of one person, because it holds their credentials.
 type Dispatcher struct {
 	// Storage has the token of the person who makes the request, and an https URL.
+	// With Sessions, the token only reads and is used only to look a registration up.
 	Storage *client.Client
+
+	// Sessions sends the registration for the browser session with SessionID and
+	// SessionDigest, which has to be of the same login as the token of Storage. It is
+	// nil for a person with a token that can write.
+	Sessions                 *client.Sessions
+	SessionID, SessionDigest string
 
 	// Credential is the forge's own, as for client.GetRegistration. Without it, Open
 	// and Refresh only read what became of the attempt.
@@ -269,6 +276,13 @@ func (d Dispatcher) lookup(ctx context.Context, want storageapiv1.Registration) 
 }
 
 func (d Dispatcher) send(ctx context.Context, reg Registration, want storageapiv1.Registration) error {
+	if d.Sessions != nil {
+		by := client.SessionRegistration{ID: d.SessionID, Digest: d.SessionDigest, Org: d.Org, Repo: d.Repo, Credential: d.Credential}
+		if reg.ExpectedVersionID == "" {
+			return d.Sessions.RegisterPullRequest(ctx, by, want)
+		}
+		return d.Sessions.RegisterVersion(ctx, by, want)
+	}
 	if reg.ExpectedVersionID == "" {
 		return d.Storage.RegisterPullRequest(ctx, d.Org, d.Repo, d.Credential, want)
 	}

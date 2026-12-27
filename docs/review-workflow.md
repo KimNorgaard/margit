@@ -456,6 +456,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Needs B1, B2 and S13.
       S13 is needed to approve a browser-opened pull request as another account and to refuse its opener.
     - Done when the tests of ADR 0090 pass, including retries on another pod, after a new sign-in and after a rotation of the CSRF key.
+    - Built so far: `PostOpen` and `PostRefresh` in `internal/forge/pulls` open and refresh for a browser session with the code of the API, and never without registration.
+      `TestPostRegisterNotStarted`, `TestPostRegisterDeadline`, `TestCheckMarker` and `TestSendRefused` cover the refusals, the deadline and what storage's answers prove, without a database.
+      `TestPostRegisters`, `TestPostRegisterUnknown`, `TestPostRegisterUnknownThenRefused`, `TestPostRegisterRefused`, `TestPostRegisterRefusedAfterUnknown`, `TestPostRegisterOtherLogin`, `TestPostRegisterLosesAccess`, `TestPostUnregistrable`, `TestPostWithoutCredential` and `TestPostRefreshSuperseded` cover both on PostgreSQL, against a fake of storage's routes.
+    - Left: the forms and their pages, the wiring in `margit-forge` and the tests that need them.
 - [ ] **B4. Approval page.** Storage serves `/-/review/approve` and `/-/review/confirm`, and the forge links to them.
   [#39], [#53], ADR [0091].
     - Needs S13 and B1.

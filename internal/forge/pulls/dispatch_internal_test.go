@@ -35,6 +35,7 @@ func TestSendRefused(t *testing.T) {
 		"409 without a code":     {status: http.StatusConflict},
 		"token refused":          {status: http.StatusUnauthorized},
 		"access lost":            {status: http.StatusForbidden},
+		"session's access lost":  {status: http.StatusForbidden, code: client.CodeWriteDenied},
 		"busy":                   {status: http.StatusTooManyRequests},
 		"other answer":           {status: http.StatusOK},
 		"no answer":              {},
@@ -63,6 +64,10 @@ func TestSendRefused(t *testing.T) {
 				SourceRefRaw: []byte("refs/heads/topic"), TargetRefRaw: []byte("refs/heads/main"),
 				SourceOid: strings.Repeat("1", 40), TargetOid: strings.Repeat("2", 40), MergeBase: strings.Repeat("3", 40),
 			}
+			session := d
+			session.Storage = nil // It only reads.
+			session.Sessions = client.NewSessions(srv.URL, strings.Repeat("s", 43), srv.Client())
+			session.SessionID, session.SessionDigest = id, strings.Repeat("A", 43)
 			later := want
 			later.VersionId = "01JF0000000000000000000001"
 
@@ -74,13 +79,15 @@ func TestSendRefused(t *testing.T) {
 				{Registration{}, want, tt.first},
 				{Registration{ExpectedVersionID: id}, later, tt.later},
 			} {
-				err := d.send(t.Context(), send.reg, send.values)
-				if err == nil {
-					t.Fatal("no error")
-				}
-				refused, final := sendRefused(err)
-				if got := (proof{refused, final}); got != send.want {
-					t.Errorf("later version %t: got %+v for %v, want %+v", send.reg.ExpectedVersionID != "", got, err, send.want)
+				for _, d := range []Dispatcher{d, session} {
+					err := d.send(t.Context(), send.reg, send.values)
+					if err == nil {
+						t.Fatal("no error")
+					}
+					refused, final := sendRefused(err)
+					if got := (proof{refused, final}); got != send.want {
+						t.Errorf("later version %t, session %t: got %+v for %v, want %+v", send.reg.ExpectedVersionID != "", d.Sessions != nil, got, err, send.want)
+					}
 				}
 			}
 		})

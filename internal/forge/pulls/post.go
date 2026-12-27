@@ -123,6 +123,128 @@ func PostDescription(ctx context.Context, db *sql.DB, storage *client.Client, p 
 	return maybeStored, err
 }
 
+// OpenPost is a new pull request that a signed-in visitor sends with a form of the
+// web UI. All its strings but those of the session come from the visitor's request.
+// It holds secrets, so never log it.
+type OpenPost struct {
+	Org, Repo string
+
+	IdempotencyKey, Title, Description string
+
+	// SourceRef and TargetRef are full names.
+	SourceRef, TargetRef string
+
+	// Confirm is that of CommentPost.
+	Confirm func(accountID, repositoryID string) error
+
+	// Sessions confirms write access and registers for the visitor's session, which
+	// has SessionID and SessionDigest. It is never nil.
+	Sessions                 *client.Sessions
+	SessionID, SessionDigest string
+}
+
+// PostOpen is the API's route to open a pull request, for the web UI, and returns
+// the ID of the pull request. storage has a read token of the same session, and
+// credential is the forge's own, as for client.GetRegistration.
+//
+// It differs from its route as PostComment does. It also registers the pull request
+// with the session, and never opens one without registration
+// (docs/adr/0090-browser-review-actions.md#registration-and-retries).
+//
+// The caller has checked the origin of the request. Confirm checks the form token
+// and the handle, retries included, and runs before the key is looked up. The errors
+// follow the rules of PostComment, and a refusal can also wrap one of these:
+//
+//   - ErrNotPending: storage refused the registration for good, so the form needs a
+//     new key.
+//   - ErrOtherLogin: only the login that sent the form first can finish it, with
+//     the same key.
+//   - ErrUnregistrable: this request opened nothing, and only the API can.
+//
+// After any other error but one from Confirm, whatever its status, a registration can
+// be pending, and only the same key can finish it.
+//
+// PostOpen gives its work 90 seconds. Subtracting a send that registered nothing has
+// 10 seconds of its own, also after that deadline or the end of ctx, so PostOpen can
+// take about 100 seconds. An earlier deadline of ctx can cut a registration off, which
+// leaves it pending.
+func PostOpen(ctx context.Context, db *sql.DB, storage *client.Client, credential string, p OpenPost) (id string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	c := call{client: storage, org: p.Org, repo: p.Repo}
+	d := Dispatcher{
+		Storage: storage, Credential: credential, Org: p.Org, Repo: p.Repo,
+		Sessions: p.Sessions, SessionID: p.SessionID, SessionDigest: p.SessionDigest,
+	}
+	opener, repositoryID, err := c.sessionRegistrant(ctx, p.Confirm, &d)
+	if err != nil {
+		return "", err
+	}
+	req, err := newOpen(OpenRequest{
+		IdempotencyKey: p.IdempotencyKey, Title: p.Title, Description: p.Description, SourceRef: p.SourceRef, TargetRef: p.TargetRef,
+	})
+	if err != nil {
+		return "", err
+	}
+	req.Opener, req.RepositoryID = opener, repositoryID
+	pr, err := c.open(ctx, db, req, d)
+	return pr.ID, err
+}
+
+// RefreshPost is a refresh that a signed-in visitor sends with a form of the web UI.
+// All its strings but those of the session come from the visitor's request. It holds
+// secrets, so never log it.
+type RefreshPost struct {
+	Org, Repo, PullRequestID string
+
+	// VersionID is the version that the visitor saw as the current one.
+	VersionID string
+
+	IdempotencyKey string
+
+	// The rest is as in OpenPost.
+	Confirm                  func(accountID, repositoryID string) error
+	Sessions                 *client.Sessions
+	SessionID, SessionDigest string
+}
+
+// PostRefresh is the API's route to refresh a pull request, for the web UI, in the
+// way that PostOpen is the one to open it. It returns ErrUnregistrable also for a
+// pull request that was opened without registration. Status 409 without
+// ErrOtherLogin means that p never makes a version current.
+func PostRefresh(ctx context.Context, db *sql.DB, storage *client.Client, credential string, p RefreshPost) error {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	c := call{client: storage, org: p.Org, repo: p.Repo}
+	d := Dispatcher{
+		Storage: storage, Credential: credential, Org: p.Org, Repo: p.Repo,
+		Sessions: p.Sessions, SessionID: p.SessionID, SessionDigest: p.SessionDigest,
+	}
+	author, repositoryID, err := c.sessionRegistrant(ctx, p.Confirm, &d)
+	if err != nil {
+		return err
+	}
+	in, err := newClose(p.IdempotencyKey, p.VersionID)
+	if err != nil {
+		return err
+	}
+	req := RefreshRequest{Version: in.Version, Author: author, IdempotencyKey: in.IdempotencyKey}
+	req.Version.RepositoryID, req.Version.PullRequestID = repositoryID, p.PullRequestID
+	_, err = c.refresh(ctx, db, req, d)
+	return err
+}
+
+// sessionRegistrant is sessionWriter with the session of d, and sets d.CheckWrite to
+// the same check of write access.
+func (c call) sessionRegistrant(ctx context.Context, confirm func(accountID, repositoryID string) error, d *Dispatcher) (Actor, string, error) {
+	writeAccess := func(ctx context.Context) (string, error) {
+		return d.Sessions.WriteAccess(ctx, d.SessionID, d.SessionDigest, d.Org, d.Repo)
+	}
+	who, repositoryID, err := c.sessionWriter(ctx, confirm, writeAccess)
+	d.CheckWrite = func(ctx context.Context) error { return checkSessionWrite(ctx, repositoryID, writeAccess) }
+	return who, repositoryID, err
+}
+
 // sessionWriter is writer for a visitor with a session. confirm and writeAccess
 // are those of CommentPost.
 func (c call) sessionWriter(ctx context.Context, confirm func(accountID, repositoryID string) error, writeAccess func(context.Context) (string, error)) (Actor, string, error) {
@@ -130,15 +252,20 @@ func (c call) sessionWriter(ctx context.Context, confirm func(accountID, reposit
 		if err := confirm(accountID, repositoryID); err != nil {
 			return err
 		}
-		id, err := writeAccess(ctx)
-		if err != nil {
-			return sessionWriteError(err)
-		}
-		if id != repositoryID {
-			return errTwoRepositories
-		}
-		return nil
+		return checkSessionWrite(ctx, repositoryID, writeAccess)
 	})
+}
+
+// checkSessionWrite is the handler's checkWrite for a visitor with a session.
+func checkSessionWrite(ctx context.Context, repositoryID string, writeAccess func(context.Context) (string, error)) error {
+	id, err := writeAccess(ctx)
+	if err != nil {
+		return sessionWriteError(err)
+	}
+	if id != repositoryID {
+		return errTwoRepositories
+	}
+	return nil
 }
 
 // sessionWriteError is storageError for client.Sessions.WriteAccess. A 403

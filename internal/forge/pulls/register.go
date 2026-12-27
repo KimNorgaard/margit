@@ -11,40 +11,61 @@ import (
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
-// register answers a POST whose idempotency key has started a registration. run
-// calls the Dispatcher's Open or Refresh, which finishes the registration or tells
-// what became of it. The caller of register has made the checks of Open for this
-// request.
+// ErrUnregistrable means that storage can't register the version, because review is
+// off or has ended in the repository or the pull request was opened without
+// registration, or that the forge has no credential to register with. Only a
+// request with a browser session gets it, and the API still works there.
+var ErrUnregistrable = errors.New("pulls: storage can't register the version")
+
+// checkMarker returns an error if marker, from a comparison, is empty and d acts for
+// a browser session, which never opens or refreshes without registration
+// (docs/adr/0090-browser-review-actions.md#rollout).
+func (d Dispatcher) checkMarker(marker string) error {
+	if marker != "" || d.Sessions == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", ErrUnregistrable, &refusal{http.StatusUnprocessableEntity, "storage can't register this pull request"})
+}
+
+// register answers a request whose idempotency key has started a registration. run
+// calls the Open or Refresh of the Dispatcher it gets, which finishes the
+// registration or tells what became of it. The caller of register has made the
+// checks of Open for this request.
+//
+// A refusal wraps ErrNotPending if only a new key can start another attempt, and
+// ErrOtherLogin if the first login can still finish this one.
 //
 // No answer opens or refreshes without registration, because storage can have it.
-func (h *handler) register(ctx context.Context, c call, repositoryID string, run func(Dispatcher) (PullRequest, error)) (int, any, error) {
+func (c call) register(ctx context.Context, repositoryID string, d Dispatcher, run func(Dispatcher) (PullRequest, error)) (PullRequest, error) {
 	var accessErr error
-	pr, err := run(Dispatcher{
-		Storage: c.client, Credential: h.forgeCredential, Org: c.org, Repo: c.repo,
-		CheckWrite: func(ctx context.Context) error {
-			accessErr = h.checkWrite(ctx, c, repositoryID)
-			return accessErr
-		},
-	})
-	message := ""
+	checkWrite := d.CheckWrite
+	d.CheckWrite = func(ctx context.Context) error {
+		accessErr = checkWrite(ctx)
+		return accessErr
+	}
+	pr, err := run(d)
+	var (
+		reason  error
+		message string
+	)
 	switch {
 	case accessErr != nil:
-		return 0, nil, accessErr
+		return PullRequest{}, accessErr
 	case errors.Is(err, ErrUnpublished):
-		return 0, nil, pendingError(err)
+		return PullRequest{}, pendingError(err)
 	case errors.Is(err, ErrNotPending):
-		message = "storage refused to register the version, so a new request needs a new Idempotency-Key"
+		reason, message = ErrNotPending, "storage refused to register the version, so a new request needs a new Idempotency-Key"
 	case errors.Is(err, ErrOtherLogin):
-		message = "another login of this account started the request, and only that login can finish it"
+		reason, message = ErrOtherLogin, "another login of this account started the request, and only that login can finish it"
 	default:
 		return c.refreshed(ctx, repositoryID, pr, err)
 	}
 
 	// Both tell the caller about the repository, as a success does.
 	if err := c.checkRead(ctx, repositoryID); err != nil {
-		return 0, nil, err
+		return PullRequest{}, err
 	}
-	return 0, nil, &refusal{http.StatusConflict, message}
+	return PullRequest{}, fmt.Errorf("%w: %w", reason, &refusal{http.StatusConflict, message})
 }
 
 // pendingError describes err, which wraps ErrUnpublished, for the log. It isn't a
