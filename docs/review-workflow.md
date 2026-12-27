@@ -277,9 +277,9 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
         - Credentials: `TestMergePermissions`, `TestCancelMergePermissions` and `TestMergeReauthorized` there, and `TestForgeClientRegistration` in `cmd/margit-store`.
           `TestMergeManifestTooLarge` repeats the credential cases at the cap, with and without a receipt.
         - Requests and leaks: `TestMergeBody`, `TestCancelMergeLeaks` and `FuzzMergeBody`.
+      `TestCancelMergeBelowMaintenanceLimits` in `internal/usecases/decide` checks cancellation at the manifest cap when maintenance skips compaction.
+      `TestCrash` in `cmd/margit-store` checks both branch tips and the receipt after a pod dies during a merge or cancellation.
     - Left: the routes for get and list.
-      Of the tests in ADR 0107, those for maintenance at the cap are left too.
-      The `TestCrash` cases with real pods and a real store are still open.
     - Done when a merge passes `Admit` and the ref policy on every attempt, merge and cancel can't both win, and the merge tests of ADRs 0076, 0086, 0087 and 0093 pass in storage.
       Other items own the merge tests for required checks (C3), for the forge's reservation (B5), and for restores and policy changes through PUT (R3).
       Until C3, a merge into a branch with required checks is refused.

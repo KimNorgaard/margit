@@ -232,11 +232,12 @@ Another attempt to commit the same registration, approval, merge or cancellation
 
 Waiting doesn't always make room, even if maintenance is healthy.
 Compaction goes by the number of entries and packs, never by the size of the manifest in bytes (Section 8.4).
-A full manifest with 256 entries or more gets room without another write, because compaction folds them once at least 256 are old enough.
+Once 256 entries are old enough, compaction folds them, but that doesn't always make enough room.
+Withdrawals committed since then can leave the manifest above the cap with fewer than 256 entries.
 With fewer than 256 entries in total, whatever their age, and either fewer than 16 packs or no packs to merge, time alone never makes room.
 A withdrawal can add the 256th entry, allowing compaction once enough entries have aged.
 Another way to free space is to push a deletion of unused refs.
-That push has to free room for its own entry and for the entry of the cancellation or other write that waits, about 300 bytes together.
+That push has to free room for its own entry and for the entry of the cancellation or other write that waits, about 300 bytes together, plus any bytes by which the manifest already exceeds the cap.
 Another write can take the room first.
 
 A pack, review node or entry uploaded before the refusal stays unreferenced until garbage collection removes it, as after a lost compare-and-swap.
