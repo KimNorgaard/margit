@@ -934,6 +934,7 @@ Do it after a failover even if no migration was needed, because the standby has 
 1. If you use [profiles](deployment.md#database-role), run the SQL block there.
 1. If the [pull request API](deployment.md#pull-request-api) was ever on, run its whole SQL block, both `REVOKE` statements included, and then the query below it, which must return no rows.
    If the forge [registers pull requests in storage](deployment.md#register-pull-requests-in-storage), also run the block there before the query, and add the lines there to the query.
+   If the forge is to have `-recover-merges` after the restore but doesn't merge, also run the block to [recover merges](deployment.md#recover-merges), and add the lines that it names to the query.
    If the forge registers and its role is to have the [grants to merge](deployment.md#grants-to-merge), then do the same with the block and the lines there.
 
    Decide this by what the forge does now, and not by the grants that the role had when the backup was made or that a promoted standby still has.
@@ -941,14 +942,28 @@ Do it after a failover even if no migration was needed, because the standby has 
    A promoted standby can still have the grants from before, and the query then lists them.
    Take back only the grants of what is off, and then run the query again:
 
-    - If merging is off and registration is on, [take back the grants to merge](deployment.md#take-back-the-grants-to-merge) and keep those to register.
+    - If merging is off and the forge is to have `-recover-merges`, [keep only the grants to recover merges](deployment.md#keep-only-the-grants-to-recover-merges).
+      Don't take back all the grants to merge, because that also takes back the ones that recovery needs.
+    - If merging and recovery are off and registration is on, [take back the grants to merge](deployment.md#take-back-the-grants-to-merge) and keep those to register.
       Without them the forge can't register, and the query doesn't show that they are missing.
       If you took them back by mistake, run the block to [register](deployment.md#register-pull-requests-in-storage) again.
     - If registration is off, take back the grants to merge first, if the role has any, and then those to [register](deployment.md#register-pull-requests-in-storage).
 
    The exception is a restored or promoted database with a pending merge, which the query in [those steps](deployment.md#take-back-the-grants-to-merge) finds.
-   Then give the role the grants to register and to merge, and only stop new merges again with the first step there.
-   Settling that merge also needs `-forge-credential-file` once the restore is done, even if registration was off.
+   Then the role needs the grants to register and to recover merges, even if registration and recovery were off.
+   If merging is on, the grants to merge already contain those to recover.
+   If merging is off, do this instead of taking back what the list above names:
+
+    1. Run the block to [register](deployment.md#register-pull-requests-in-storage) and the block to [recover merges](deployment.md#recover-merges), and not the block of the grants to merge.
+    1. [Keep only the grants to recover merges](deployment.md#keep-only-the-grants-to-recover-merges), because a promoted standby can still have the others.
+    1. Run the query of the pull request API again, with the lines for registration and those that [Recover merges](deployment.md#recover-merges) names.
+       It must return no rows.
+
+   Settling that merge also needs `-forge-credential-file` and [`-recover-merges`](deployment.md#recover-merges) once the restore is done, even if registration was off.
+
+1. If the forge is to have `-recover-merges`, also because of a pending merge, run the second query of [Recover merges](deployment.md#recover-merges) after the last change of the grants.
+   It must return no rows.
+   The query of the pull request API doesn't show that a grant is missing.
 
 ### Reconcile with storage
 
@@ -991,7 +1006,7 @@ A request to open, refresh, comment, close, edit a description, or assign or rem
 The forge refuses such a request only if its CSRF key was replaced, because the intent value or the consent value in the request depends on that key.
 The forge can't detect a restore or an old CSRF key, so don't skip a step.
 
-1. Remove `-reviewer-secret-file`, `-forge-credential-file`, `-browser-pull-requests` and `-profile-assign-handles`, where set, from every forge pod, and wait until the old pods have stopped.
+1. Remove `-reviewer-secret-file`, `-forge-credential-file`, `-recover-merges`, `-browser-pull-requests` and `-profile-assign-handles`, where set, from every forge pod, and wait until the old pods have stopped.
    Sign-in and the repository browser keep working, but a sign-in creates no profile.
    With assignment on, a sign-in could give a handle that the restored database or the promoted server lacks to another account, for good ([ADR 0082](adr/0082-forge-profiles.md)).
 1. Stop every storage pod and every other writer to the bucket, such as `margit-store` commands, and wait until all have exited.
@@ -1031,6 +1046,7 @@ The forge can't detect a restore or an old CSRF key, so don't skip a step.
    An older build ignores the header, and the new CSRF key then stops nothing.
    Every build that serves the [reviewer routes](deployment.md#reviewers) checks both values.
 1. Set `-reviewer-secret-file`, `-forge-credential-file` and `-browser-pull-requests` again, if you want the API, [registration](deployment.md#register-pull-requests-in-storage) and the forms on.
+   Also set `-recover-merges` again if it was set before, or if the database has a pending merge and the role has the [grants to recover merges](deployment.md#recover-merges).
    Set `-profile-assign-handles` again only when [no handle is missing](#restore-missing-handles) and, after a restore of the bucket, the [storage accounts are reconciled](#reconcile-with-storage).
 
 A delayed API request then gets 409 with `intent value is stale`, or with `consent value is stale` if it lists or withdraws a reviewer, and a delayed form gets 403.

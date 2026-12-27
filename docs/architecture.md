@@ -1279,11 +1279,13 @@ Version 12 adds `merge_operations`, `merge_operation_id` to `idempotency_keys`, 
   Every read of a pull request or a version uses them, to tell whether the version is registered.
   The columns that it reads in `idempotency_keys` include the two registration columns, because a retry finds a registration only through them, also in a forge without the credential to register.
   Together they are enough to answer a retry with the published version, or with a 409 if the registration was refused or superseded.
-- The role needs no privilege on `merge_operations` yet, because nothing that `serve` runs reserves or settles a merge.
+- The role needs no privilege on `merge_operations` unless `serve` has `-recover-merges`, because nothing else that it runs uses the table.
+  [Recovery](deployment.md#recover-merges) needs `SELECT` of every column except `created_at` and `UPDATE` of only `state`, so it can't reserve a merge.
   A forge that merges needs [grants of its own](deployment.md#grants-to-merge) besides those to register.
   On `merge_operations` they are `SELECT` of every column except `created_at`, `INSERT` of the same columns except `state`, and `UPDATE` of only `state`, so the role can't change a binding or a deadline.
   On `idempotency_keys` they add `SELECT` of `merge_operation_id`, through which a retry finds its operation.
   The operator [takes them back](deployment.md#take-back-the-grants-to-merge) before the grants to register and the forge's credential, and `INSERT` first.
+  To stop merging but not recovery, the operator takes back [only `INSERT` and `SELECT` of `merge_operation_id`](deployment.md#keep-only-the-grants-to-recover-merges).
   Without `INSERT` the role can reserve nothing, but still settles what is pending.
   Its `UPDATE` of `state` on `pull_requests` also covers `merging` and `merged`.
 - Registering needs more privileges, which come with the flag for the forge's credential.
@@ -1308,6 +1310,7 @@ Code that uses collaboration tables runs in a `collabdb.Read` or `collabdb.Write
 
 The browser and Git paths do not call the migrator.
 With [profiles](#forge-profiles) on, a sign-in and the profile page open PostgreSQL connections, and so do the [pull request API](#forge-pull-requests), its [reviewer routes](#forge-reviewer-listings) and the web UI's pull request pages when that API is on.
+With `-recover-merges`, [merge recovery](#forge-pull-requests) opens them in the background too.
 A page with signed commits or tags opens one too, for the handles of the signers, when the visitor is signed in.
 Apart from them, only the [forge database commands](deployment.md#forge-database) do.
 
@@ -1548,7 +1551,7 @@ If there is an operation, the route skips only the registration check.
   If the read of a page fails, the round goes on at the same page after the same wait.
 - An operation that stays pending is tried again after a backoff that doubles from 10 seconds to 2 minutes.
   Every wait is shortened by up to half at random and the first round starts at a random time, so pods don't stay in step after a rollout or an outage.
-- At most 8 attempts run at once, which also bounds its connections to the database.
+- At most 8 attempts run at once, and with the read of a page they use at most 9 connections to the database.
   Each takes at most 6 minutes and 30 seconds, the sum of the limits of `RecoverMerge`, and the read of a page takes at most 30 seconds.
   An attempt that hangs holds only its own worker, and the round goes on with the others.
   If all 8 hang, the round waits for one of them.
@@ -1563,7 +1566,17 @@ If there is an operation, the route skips only the registration check.
 - The log holds no ID, no value of a binding and no text of an error from the database or storage ([ADR 0101](adr/0101-forge-cancellation-actor.md#wal-read), [ADR 0108](adr/0108-merge-receipt-credentials.md#decision)).
   An operator finds the pending operations in `merge_operations`.
 
-No production code starts `MergeRecovery` or calls `ReplayMerge` yet, so nothing recovers an operation in the background.
+`margit-forge serve` starts `MergeRecovery` with `-recover-merges`, with these rules:
+
+- The flag is off by default, because an existing forge that registers has no privilege on `merge_operations`.
+  It needs `-forge-credential-file`, and `serve` refuses to start without it.
+- It doesn't depend on a flag that lets people merge.
+  Code that turns on a route that reserves merges must require `-recover-merges`, because otherwise nothing ends an abandoned merge.
+- Recovery starts after the listener is open, with the pod's database pool of 10 connections and a storage client that has no token.
+- SIGTERM ends the loop and its running attempts at once, while the server finishes its requests.
+  `serve` waits for both before it closes the database, also when serving fails.
+
+No production code calls `ReserveMerge` or `ReplayMerge` yet, so there is nothing to recover until a route reserves merges.
 
 The routes to open and refresh register in storage only if the handler has the forge's own credential ([Spec 14](spec/14-forge-api.md#52-registering-in-storage)).
 `margit-forge` passes the one in `-forge-credential-file`, and none without that flag.

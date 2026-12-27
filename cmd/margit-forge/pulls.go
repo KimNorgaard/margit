@@ -8,10 +8,12 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	"github.com/KimNorgaard/margit/internal/forge/reviewers"
@@ -27,6 +29,7 @@ type pullConfig struct {
 	reviewerSecretFile  string
 	forgeCredentialFile string
 	forms               bool
+	recoverMerges       bool
 
 	// storagePublicURL is only the target of links. Requests go to -storage-url, which
 	// can be the same origin. check replaces it with the origin as a browser writes it.
@@ -37,6 +40,7 @@ func addPullFlags(flags *flag.FlagSet, c *pullConfig) {
 	flags.StringVar(&c.reviewerSecretFile, "reviewer-secret-file", "", "`file` with the store's reviewer secret, which turns on the pull request API and needs -database-dsn-file")
 	flags.StringVar(&c.forgeCredentialFile, "forge-credential-file", "", "`file` with <client ID>:<secret> of this forge from the store's -forge-clients-file, which registers pull requests in storage, also from the forms of -browser-pull-requests, and needs -reviewer-secret-file")
 	flags.BoolVar(&c.forms, "browser-pull-requests", false, "let signed-in users comment on and close pull requests, list themselves as reviewers, and find, assign and remove reviewers in the web UI, and with -forge-credential-file also open and refresh pull requests; needs sign-in, -reviewer-secret-file and storage pods with the session routes for each of these")
+	flags.BoolVar(&c.recoverMerges, "recover-merges", false, "settle pending merges in the background with the receipts from storage, and cancel those that have none after their deadline; needs -forge-credential-file and the database grants to recover merges")
 	flags.StringVar(&c.storagePublicURL, "storage-public-url", "", "the store's -public-url, a `URL` https://host[:port] with another host than -public-url, which links registered pull requests to the store's approval page; needs -reviewer-secret-file and a store that serves the page")
 }
 
@@ -55,6 +59,8 @@ func (c *pullConfig) check(flags *flag.FlagSet, dsnFile, publicURL string) strin
 		return "-forge-credential-file must not be empty"
 	case credentialSet && c.reviewerSecretFile == "":
 		return "-forge-credential-file needs -reviewer-secret-file"
+	case c.recoverMerges && c.forgeCredentialFile == "":
+		return "-recover-merges needs -forge-credential-file"
 	case c.reviewerSecretFile != "" && dsnFile == "":
 		return "-reviewer-secret-file needs -database-dsn-file"
 	case linksSet && c.reviewerSecretFile == "":
@@ -96,6 +102,22 @@ func (c pullConfig) read(s authSecrets, store *profileStore) (reviewerSecret, fo
 		}
 	}
 	return base64.RawURLEncoding.EncodeToString(reviewer[:]), forgeCredential, nil
+}
+
+// startRecovery recovers pending merges until ctx ends or stop is called. stop
+// returns once recovery no longer uses the database. Without -recover-merges it does
+// nothing, and store can be nil.
+func (c pullConfig) startRecovery(ctx context.Context, store *profileStore, storage *client.Client, forgeCredential string, log *slog.Logger) (stop func()) {
+	if !c.recoverMerges {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() { pulls.NewMergeRecovery(store.db, storage, forgeCredential, log).Run(ctx) })
+	return func() {
+		cancel()
+		wg.Wait()
+	}
 }
 
 // readForgeCredential returns the forge's own credential, <client ID>:<secret>,
