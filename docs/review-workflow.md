@@ -616,7 +616,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Built so far: `PostMerge` in `internal/forge/pulls` reserves a merge for the web UI under the kind `browser-merge`, and sends no merge and asks for no ticket.
       `PendingBrowserMerge` there finds the operation that a visitor can still confirm.
       `TestPostMerge`, `TestPostMergeOtherKind`, `TestPostMergeRecovered`, `TestPostMergeNotReserved`, `TestPostMergeRefused`, `TestPendingBrowserMergeScope` and `TestPendingBrowserMergeWaitsPastDeadline` cover them, and `TestMergeWithDocumentedGrants` runs the lookup with only the documented grants.
-      No build calls either one, because the form, the link and the GET that asks for a ticket aren't built yet.
+    - Built so far: POST `/{org}/{repo}/pulls/{id}/merge` in `internal/transport/webui`, which checks the form, reserves the merge through `Auth.MergePull` and redirects to the pull request ([Spec 14](spec/14-forge-api.md#6241-the-merge-form)).
+      `TestMerge`, `TestMergeConflict`, `TestMergeRetry`, `TestMergeStaleToken`, `TestMergeRefused`, `TestMergeOrigin`, `TestMergeMalformedPath` and `TestMergeOff` there cover it.
+      `margit-forge` sets no `Auth.MergePull`, so no build serves the route or calls `PostMerge` or `PendingBrowserMerge`.
+      The forge's `-browser-merge`, the form on the page of the pull request, the link and the GET that asks for a ticket aren't built yet.
     - Done when the tests of ADR 0092 pass, and storage refuses to start with `-browser-merge` unless it enforces ref policy on every merge.
 - [ ] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.
   [#721], ADRs [0084], [0097] and [0099].

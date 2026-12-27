@@ -2128,7 +2128,12 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - A page after a 409 for a close, a refresh or a change of the reviewers also keeps the handle while a merge is pending, because the same key can succeed if the merge is cancelled.
   `internal/forge/pulls` reports this as `ErrMerging`, and `margit-forge` turns it into `webui.ErrMerging`, because the import rules keep the two packages apart.
   `internal/forge/reviewers` reports the same error, and `ErrMerged` for a merged pull request, which `margit-forge` turns into `webui.ErrMerged`.
-- The same flag turns on a page per repository on which a writer lists themselves as a reviewer, renews or withdraws ([ADR 0095](adr/0095-browser-reviewer-assignment.md), [Spec 14](spec/14-forge-api.md#615-the-forms-of-the-listing-page)).
+- `postMerge` in `internal/transport/webui/merge.go` handles the [merge form](spec/14-forge-api.md#6241-the-merge-form), and has a route only if `Auth.MergePull` is set ([ADR 0113](adr/0113-browser-merge-handoff.md)).
+  `margit-forge` doesn't set it yet, and no page of a pull request shows the form.
+  `Auth.MergePull` is meant for `pulls.PostMerge`, and must not be set without `-recover-merges`, because nothing else ends a merge that nobody confirms.
+  Unlike the other forms, this one is refused without `Sec-Fetch-Site`, also with the forge's own `Origin`.
+  It reserves the merge and redirects to the pull request, never to storage.
+- `-browser-pull-requests` also turns on a page per repository on which a writer lists themselves as a reviewer, renews or withdraws ([ADR 0095](adr/0095-browser-reviewer-assignment.md), [Spec 14](spec/14-forge-api.md#615-the-forms-of-the-listing-page)).
   Its forms call `reviewers.PostListing` and `reviewers.PostWithdrawal` in the same process, which make the checks of the API routes with the session's write access route.
   The form token takes the place of the consent value, because both depend on the CSRF key.
   The digest of a form has an empty consent value, so a withdrawal can be retried after a new CSRF key and still gets the first result.
@@ -2136,7 +2141,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   If it is stale, the answer has neither the handle nor any form, not even the one to sign out, so an old decision never gets a new token.
 - A retry of a listing form that already worked changes nothing, even after the opposite decision.
   The page that offers the retry says so, and links to the listing page for a new decision.
-- The same flag turns on a page per pull request on which a writer sees the assigned reviewers and searches the listed people ([ADR 0095](adr/0095-browser-reviewer-assignment.md), [Spec 14](spec/14-forge-api.md#616-the-reviewers-page)).
+- `-browser-pull-requests` also turns on a page per pull request on which a writer sees the assigned reviewers and searches the listed people ([ADR 0095](adr/0095-browser-reviewer-assignment.md), [Spec 14](spec/14-forge-api.md#616-the-reviewers-page)).
   `reviewers.ReadSessionPage` runs the code of the API routes in the same process, and asks a session route in place of the active accounts route for tokens.
   A search asks the active accounts route of the sessions, and the assigned reviewers need only the write access route.
   It checks write access before the first lookup and after the last one, so a visitor who loses access meanwhile sees no handle.

@@ -43,8 +43,9 @@ var (
 )
 
 // ErrMerging is wrapped by a refusal of Auth.ClosePull, Auth.RefreshPull,
-// Auth.AssignReviewer or Auth.RemoveReviewer with status 409, while a merge of the
-// pull request is pending. The same form can succeed if the merge is canceled.
+// Auth.MergePull, Auth.AssignReviewer or Auth.RemoveReviewer with status 409, while
+// another request's merge of the pull request is pending. The same form can succeed if
+// that merge is canceled.
 var ErrMerging = errors.New("webui: a merge of the pull request is pending")
 
 // ErrMerged is wrapped by a refusal of Auth.AssignReviewer or Auth.RemoveReviewer with
@@ -511,7 +512,9 @@ func (h *handler) failClose(w http.ResponseWriter, r *http.Request, handle retry
 
 // uselessHandle reports whether the handle of a form that failed with status and
 // err can't succeed later, so the visitor has to start from the page of the form.
-// A retry can end the conflict with another login or with a pending merge.
+// A retry can end the conflict with another login or with a pending merge. A merge
+// whose registration storage doesn't confirm could succeed later too, but the person
+// has to decide on it again.
 // failRegister makes one more exception, for a form that opens a pull request.
 func uselessHandle(status int, err error) bool {
 	return errors.Is(err, errOtherForm) || errors.Is(err, ErrUnregistrable) || errors.Is(err, ErrUnchanged) ||

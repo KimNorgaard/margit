@@ -195,6 +195,9 @@ type view struct {
 	PullList    string
 	RefreshForm *pullFormView
 
+	// MergeForm repeats a merge form, only on an error page after sending one.
+	MergeForm *pullFormView
+
 	// ListForm lists the visitor as a reviewer or renews the listing, and
 	// WithdrawForm withdraws it. The listing page has both, and an error page after
 	// sending one of them has at most that one.
@@ -448,6 +451,9 @@ func New(c *client.Client, auth *Auth, format Formatter, cloneOrigin string, log
 				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/comments", h.postComment)
 				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/close", h.postClose)
 				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/description", h.postDescription)
+				if auth.MergePull != nil {
+					mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/merge", h.postMerge)
+				}
 				if auth.OpenPull != nil {
 					mux.HandleFunc("POST /{org}/{repo}/pulls", h.postOpen)
 					mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/versions", h.postRefresh)

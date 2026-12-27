@@ -1,7 +1,7 @@
 # 14. Forge API
 
 - Status: draft
-- Updated: 2026-12-27
+- Updated: 2026-12-28
 
 ## Abstract
 
@@ -1304,7 +1304,43 @@ Another login of the account can repeat the form, but can't confirm the merge.
 - A forge MUST store the kind of request with the key of a merge, and MUST refuse with 409 a key that the form used when the API sends it, and the reverse, also after that merge has ended, because the API sends a merge at most once and a confirmation in the browser would be another try.
 - A forge MUST NOT let a visitor continue a pending merge in the browser unless the form reserved it, its account ID and subject are the visitor's and its deadline hasn't passed, because storage shows the confirmation to no other login and none after the deadline, and a merge that the API reserved can have been refused already.
 
-The fields and answers of the form, the link on the page of the pull request and the request that asks storage for a ticket are not specified yet.
+The link on the page of the pull request and the request that asks storage for a ticket are not specified yet.
+
+#### 6.24.1. The merge form
+
+The form sends `POST /{org}/{repo}/pulls/{id}/merge` as `application/x-www-form-urlencoded`, with the fields of the close form (section 6.10).
+The action in `context` is `merge`, so the handle of another form merges nothing, and the handle of a merge does nothing else.
+Section 6.9's requirements for a form apply to this one too.
+No page shows the form yet, except the answer to a submission that can be repeated, and no release serves its route.
+
+The other forms accept a request without `Sec-Fetch-Site` if its `Origin` is the forge's own.
+This one doesn't, because the later step that asks storage for a ticket needs the header to tell a link on the forge's page from one on another site.
+Without this rule, a browser that leaves the header out would block the pull request until recovery cancels the merge.
+
+- A forge MUST refuse this form with 403 before it reads the body unless the request has exactly one `Sec-Fetch-Site` header, with the value `same-origin`, also when `Origin` is the forge's own, because a browser without the header could reserve a merge that it can't confirm.
+- A forge MUST redirect this form only to the page of the pull request on its own origin, because a browser can apply the page's `form-action` policy to every redirect that follows a form, and would then block one to storage.
+- A forge MUST offer the handle again after a 409 because another merge is pending, because the same key can succeed after a cancellation, and MUST NOT offer it after any other 409 or a 422, because the form then has no pending merge to finish, and a person who still wants to merge has to decide again on the page of the pull request.
+  This also holds if storage doesn't confirm the registration, although the same key could succeed once it does (section 6.23).
+
+A merge that is pending or committed redirects with 303 to the page of the pull request, and so does a retry of its form.
+Every other answer is a page.
+
+| Status | Meaning | Form in the page |
+| --- | --- | --- |
+| 400 | The form is malformed | No |
+| 401 | There is no session, or storage refused it | Yes, with a sign-in link that opens a new tab |
+| 403 | The request came from another site or has no `Sec-Fetch-Site`, or `context` doesn't match | No |
+| 403 | The form token is stale, or the visitor may not write | Yes |
+| 404 | Unknown repository, pull request or version | Yes, unless the path is malformed |
+| 409 | Another merge of the pull request is pending | Yes |
+| 409 | The merge of this form was cancelled, the pull request is closed or merged or has another current version, storage doesn't confirm the registration, or the key was used for another request | No |
+| 413 | The form is too large | No |
+| 422 | The version isn't registered in storage, or the values of the merge are too large for storage | No |
+| 429, 503 | Storage or the database can't answer, or the forge is busy | Yes |
+
+A 401, 403, 404, 429 or 503 can follow the reservation, and the page says that the merge may be reserved.
+After a restore the operator has replaced the CSRF key, so a form from before it gets 403 and reserves nothing.
+Sending the form of that page is a new decision, and the forge then asks storage for the registration again unless the key has a reservation.
 
 ## 7. Failures
 

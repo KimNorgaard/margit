@@ -1,0 +1,128 @@
+package webui
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/KimNorgaard/margit/pkg/client"
+)
+
+const (
+	actionMerge = "merge"
+
+	// routeMerge is the last segment of the path that a merge form posts to.
+	routeMerge = "merge"
+)
+
+// MergePost is a submitted form to merge. Its strings come from the visitor.
+type MergePost struct {
+	Org, Repo, PullRequestID string
+
+	// VersionID is the version that the page showed as the current one.
+	VersionID string
+
+	IdempotencyKey string
+
+	// Confirm and WriteAccess are those of CommentPost.
+	Confirm     func(accountID, repositoryID string) error
+	WriteAccess func(ctx context.Context) (repositoryID string, err error)
+}
+
+// mergeOrigin is sameOrigin for the merge form, which also needs Fetch Metadata. A
+// browser that leaves it out could reserve a merge that it can't confirm
+// (docs/adr/0113-browser-merge-handoff.md#the-link-and-the-get).
+func (a *Auth) mergeOrigin(r *http.Request) bool {
+	return len(r.Header.Values("Sec-Fetch-Site")) > 0 && a.sameOrigin(r)
+}
+
+// postMerge reserves a merge and returns to the pull request. It never redirects to
+// storage, because browsers can apply form-action to that redirect. Its form has the
+// fields of a close form.
+func (h *handler) postMerge(w http.ResponseWriter, r *http.Request) {
+	if !h.auth.mergeOrigin(r) {
+		h.failMerge(w, r, retryHandle{}, errFormOrigin)
+		return
+	}
+	if !validPullPath(r) {
+		h.fail(w, r, errNotFound)
+		return
+	}
+
+	// The body comes first, as in postComment.
+	csrf, handle, err := readCloseForm(w, r)
+	if err == nil {
+		err = h.submit(r, submission{csrf, handle, actionMerge, nil}, func(ctx context.Context, c *client.Client, a formAccess) error {
+			return h.auth.MergePull(ctx, c, MergePost{
+				Org: r.PathValue("org"), Repo: r.PathValue("repo"), PullRequestID: r.PathValue("id"),
+				VersionID: handle.versionID, IdempotencyKey: handle.key,
+				Confirm: a.confirm, WriteAccess: a.writeAccess,
+			})
+		})
+	}
+	if err != nil {
+		h.failMerge(w, r, handle, err)
+		return
+	}
+	redirect(w, requestPullURL(r))
+}
+
+// failMerge answers a refused or failed merge form, as failComment does.
+func (h *handler) failMerge(w http.ResponseWriter, r *http.Request, handle retryHandle, err error) {
+	status := listingStatus(err)
+	f := formFailure{"merge", status, mergeFailure(status, err), requestPullURL(r)}
+	switch {
+	case status == http.StatusUnprocessableEntity:
+		// The version can never be merged, so the form can't succeed later.
+		f.view.Restart = f.restart
+	case keepsHandle(handle, status, err):
+		f.view.MergeForm = newPullFormView(r, routeMerge, handle)
+	}
+	h.failForm(w, r, f, err)
+}
+
+// mergeFailure returns the page for an error of postMerge. Where the merge may be
+// reserved, also by an earlier attempt, the page says so.
+func mergeFailure(status int, err error) *view {
+	const (
+		nothing = " This attempt reserved no merge."
+		maybe   = " The merge may be reserved, also by an earlier attempt. To make sure, send this form again. It reserves the merge only once."
+	)
+	page := func(title, message string) *view {
+		return &view{Template: errorPage, Title: title, Message: message}
+	}
+	signIn := func(title, message string) *view {
+		v := page(title, message)
+		v.OfferSignIn = true
+		return v
+	}
+	switch {
+	case errors.Is(err, errFormOrigin):
+		return page("Merge refused", "The request didn't come from a page of this site, or the browser or a proxy left out the Sec-Fetch-Site header, which merging needs."+nothing+" Open the pull request and merge it from there.")
+	case errors.Is(err, errOtherForm):
+		return page("Merge refused", "The form belongs to another account, repository or pull request."+nothing+" An earlier attempt may have reserved one. Open the pull request to see its state.")
+	case errors.Is(err, errStaleForm):
+		return page("Form out of date", "You signed in again or the form expired."+nothing+" An earlier attempt may have reserved one. Look at the pull request before you send this form, because it reserves the merge if no earlier attempt did.")
+	case errors.Is(err, ErrMerging):
+		return page("Merge pending", "Another merge of the pull request is pending."+nothing+" Wait until that merge has ended. If it was canceled, send this form again. A merged pull request can't be merged again.")
+	}
+	switch status {
+	case http.StatusBadRequest:
+		return page("Merge refused", "The form is malformed."+nothing)
+	case http.StatusRequestEntityTooLarge:
+		return page("Merge refused", "The form is too large."+nothing)
+	case http.StatusUnauthorized:
+		return signIn("Session ended", "Sign in again in the new tab, and then return to this page."+maybe)
+	case http.StatusForbidden:
+		return signIn("Merge refused", "Merging needs an account with write access. If you have both, sign in again in the new tab, and then return to this page."+maybe)
+	case http.StatusNotFound:
+		return page("Not found", "The pull request doesn't exist, or you don't have access to it."+maybe)
+	case http.StatusConflict:
+		return page("Merge refused", "This form has no pending merge. Either its merge was canceled, the pull request was closed, merged or refreshed after the form was made, storage doesn't confirm the registration of the version, or the key of the form was already used for another request. Open the pull request to see its current state.")
+	case http.StatusUnprocessableEntity:
+		return page("Can't merge this version", "The version isn't registered in storage, or the values of the merge are too large for storage."+nothing)
+	case http.StatusTooManyRequests:
+		return page("Storage busy", "The storage server is busy. Wait a few seconds."+maybe)
+	}
+	return page("Merge not confirmed", "The server is busy, or storage or the database didn't answer as expected. Wait a few seconds."+maybe)
+}
