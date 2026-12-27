@@ -60,6 +60,7 @@ type Review struct {
 // file, which has only the fields up to it.
 type changes struct {
 	Version, URL, Discussion string
+	VersionPage              string // with the comments on the version, or ""
 	File                     *fileRow
 
 	Source, Target, MergeBase crumb
@@ -92,6 +93,9 @@ func (h *handler) changes(ctx context.Context, r *http.Request) (*view, error) {
 		Version:    req.Version,
 		URL:        changesURL(repo, req.ID, req.Version),
 		Discussion: pullURL(repo, req.ID),
+	}
+	if h.auth.ReadVersion != nil {
+		c.VersionPage = versionURL(repo, req.ID, req.Version)
 	}
 	v := &view{Template: "changes", Title: "Changes · " + req.Org + "/" + req.Repo, Org: req.Org, Repo: req.Repo, Changes: c, DiffOptions: readDiffOptions(r)}
 	if req.Path != "" {
@@ -281,6 +285,5 @@ func (v *view) fileName(raw string) branch {
 
 // changesURL returns the page of the changes in one version of a pull request.
 func changesURL(repo *storageapiv1.Repository, id, version string) string {
-	u := url.URL{Path: pullURL(repo, id) + "/versions/" + version + "/changes"}
-	return u.String()
+	return versionURL(repo, id, version) + "/changes"
 }

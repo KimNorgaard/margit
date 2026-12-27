@@ -9,13 +9,17 @@ import (
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
-// PageRequest names what ReadList or ReadPull reads. All of it comes from the
-// visitor's request.
+// PageRequest names what ReadList, ReadPull, ReadVersion or ReadVersions reads. All
+// of it comes from the visitor's request.
 type PageRequest struct {
 	Org, Repo string
 
 	// ID is that of the pull request. ReadList ignores it.
 	ID string
+
+	// Version is that of one of its versions, which need not be the current one.
+	// Only ReadVersion uses it.
+	Version string
 
 	// Cursor is what the same function returned for the previous page, and "" for
 	// the first one.
@@ -44,18 +48,22 @@ func ReadList(ctx context.Context, db *sql.DB, storage *client.Client, r PageReq
 	return prs, next, nil
 }
 
-// PullView is a pull request with a page of the comments on its current
-// version.
+// PullView is a pull request with one version, which is the current one unless
+// ReadVersion returned it, and a page of the comments on that version.
 type PullView struct {
 	PullRequest PullRequest
 
-	// Outdated means that a branch has left the recorded commits.
+	// Outdated means that a branch has left the recorded commits. ReadVersion
+	// doesn't look at the branches and leaves it false.
 	Outdated bool
+
+	// Superseded means that the pull request has another current version.
+	Superseded bool
 
 	Comments []Comment
 
 	// Next is the cursor of the next page of comments, and "" on the last one. It
-	// is opaque, and only ReadPull accepts it.
+	// is opaque, and only the function that returned it accepts it.
 	Next string
 }
 
@@ -67,7 +75,7 @@ type PullView struct {
 // another current version than the previous page showed, or gets one during the
 // read, the refusal is a 409, and the caller starts again without a cursor.
 func ReadPull(ctx context.Context, db *sql.DB, storage *client.Client, r PageRequest) (PullView, error) {
-	version, after, err := splitCommentCursor(r.Cursor)
+	version, after, err := splitCursor(r.Cursor)
 	if err != nil {
 		return PullView{}, err
 	}
@@ -109,17 +117,98 @@ func ReadPull(ctx context.Context, db *sql.DB, storage *client.Client, r PageReq
 	return v, nil
 }
 
-// splitCommentCursor returns the version and the last comment of the previous
-// page from <version ID>.<comment ID>, or two empty strings for the first page.
-func splitCommentCursor(cursor string) (version, comment string, err error) {
+// ReadVersion returns a pull request with the version r.Version in place of the
+// current one for the web UI, with the checks and the default limit of the API's
+// route for the comments on a version. Errors are as for ReadPull, except that a
+// refresh is none, because the comments stay with their version.
+func ReadVersion(ctx context.Context, db *sql.DB, storage *client.Client, r PageRequest) (PullView, error) {
+	if err := checkCursor(r.Cursor); err != nil {
+		return PullView{}, err
+	}
+	c := call{client: storage, org: r.Org, repo: r.Repo}
+	pr, err := c.version(ctx, db, r.ID, r.Version)
+	if err != nil {
+		return PullView{}, err
+	}
+	comments, more, err := ListComments(ctx, db, VersionRef{pr.RepositoryID, pr.ID, pr.Version.ID}, r.Cursor, defaultLimit)
+	if err != nil {
+		return PullView{}, databaseError(err)
+	}
+
+	// GetVersion doesn't say which version is current.
+	current, err := Get(ctx, db, pr.RepositoryID, pr.ID)
+	if err != nil {
+		return PullView{}, databaseError(err)
+	}
+	if err := c.checkRead(ctx, pr.RepositoryID); err != nil {
+		return PullView{}, err
+	}
+	pr.State = current.State
+	v := PullView{PullRequest: pr, Superseded: current.Version.ID != pr.Version.ID, Comments: comments}
+	if more {
+		v.Next = comments[len(comments)-1].ID
+	}
+	return v, nil
+}
+
+// VersionPage is a page of the versions of a pull request.
+type VersionPage struct {
+	Versions []Version // as from ListVersions
+
+	// CurrentID is the ID of the current version, which can be on another page.
+	CurrentID string
+
+	// Next is the cursor of the next page, and "" on the last one. It is opaque,
+	// and only ReadVersions accepts it.
+	Next string
+}
+
+// ReadVersions returns a page of the versions of a pull request for the web UI,
+// with the checks and the default limit of the API's list. Errors are as for
+// ReadPull. The refusal with status 409 means that the pull request was refreshed
+// since the previous page, because the new version can be missing from both.
+func ReadVersions(ctx context.Context, db *sql.DB, storage *client.Client, r PageRequest) (VersionPage, error) {
+	shown, before, err := splitCursor(r.Cursor)
+	if err != nil {
+		return VersionPage{}, err
+	}
+	c := call{client: storage, org: r.Org, repo: r.Repo}
+	_, repo, err := c.access(ctx)
+	if err != nil {
+		return VersionPage{}, err
+	}
+	if !ulid.MatchString(r.ID) {
+		return VersionPage{}, databaseError(ErrNotFound)
+	}
+	versions, current, more, err := ListVersions(ctx, db, repo.Id, r.ID, before, defaultLimit)
+	if err != nil {
+		return VersionPage{}, databaseError(err)
+	}
+	if err := c.checkRead(ctx, repo.Id); err != nil {
+		return VersionPage{}, err
+	}
+	if r.Cursor != "" && shown != current {
+		return VersionPage{}, &refusal{http.StatusConflict, "the pull request has another current version now"}
+	}
+	p := VersionPage{Versions: versions, CurrentID: current}
+	if more {
+		p.Next = current + "." + versions[len(versions)-1].ID
+	}
+	return p, nil
+}
+
+// splitCursor returns the current version and the last comment or version of the
+// previous page from <version ID>.<last ID>, or two empty strings for the first
+// page.
+func splitCursor(cursor string) (version, last string, err error) {
 	if cursor == "" {
 		return "", "", nil
 	}
-	version, comment, _ = strings.Cut(cursor, ".")
-	if !ulid.MatchString(version) || !ulid.MatchString(comment) {
+	version, last, _ = strings.Cut(cursor, ".")
+	if !ulid.MatchString(version) || !ulid.MatchString(last) {
 		return "", "", &refusal{http.StatusUnprocessableEntity, "invalid cursor"}
 	}
-	return version, comment, nil
+	return version, last, nil
 }
 
 // list is List for the repository of c, with every access check.

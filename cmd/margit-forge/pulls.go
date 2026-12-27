@@ -200,12 +200,32 @@ func showPulls(auth *webui.Auth, db *sql.DB, storagePublicURL string) {
 			DescriptionRevision: got.PullRequest.DescriptionRevision,
 			DescriptionEditedAt: got.PullRequest.DescriptionEditedAt.Time,
 			OpenedBy:            func(accountID string) bool { return accountID == got.PullRequest.Opener.AccountID },
-			Comments:            make([]webui.PullComment, len(got.Comments)),
-		}
-		for i, c := range got.Comments {
-			pr.Comments[i] = webui.PullComment{ID: c.ID, ParentID: c.ParentID, Body: c.Body, CreatedAt: c.CreatedAt}
+			Comments:            pullComments(got.Comments),
 		}
 		return pr, got.Next, nil
+	}
+	auth.ReadVersion = func(ctx context.Context, c *client.Client, org, repo, id, version, cursor string) (*webui.VersionDetails, string, error) {
+		got, err := pulls.ReadVersion(ctx, db, c, pulls.PageRequest{Org: org, Repo: repo, ID: id, Version: version, Cursor: cursor})
+		if err != nil {
+			return nil, "", err
+		}
+		return &webui.VersionDetails{
+			PullRequest: pullRequest(got.PullRequest),
+			Version:     pullVersion(got.PullRequest.Version),
+			Current:     !got.Superseded,
+			Comments:    pullComments(got.Comments),
+		}, got.Next, nil
+	}
+	auth.ListVersions = func(ctx context.Context, c *client.Client, org, repo, id, cursor string) (webui.VersionPage, error) {
+		got, err := pulls.ReadVersions(ctx, db, c, pulls.PageRequest{Org: org, Repo: repo, ID: id, Cursor: cursor})
+		if err != nil {
+			return webui.VersionPage{}, err
+		}
+		p := webui.VersionPage{Versions: make([]webui.PullVersion, len(got.Versions)), CurrentID: got.CurrentID, Next: got.Next}
+		for i, v := range got.Versions {
+			p.Versions[i] = pullVersion(v)
+		}
+		return p, nil
 	}
 	auth.ReadChanges = func(ctx context.Context, c *client.Client, r webui.DiffRequest) (*webui.Comparison, error) {
 		return pulls.ReadChanges(ctx, db, c, pulls.DiffRequest(r))
@@ -285,6 +305,23 @@ func pullRequest(pr pulls.PullRequest) webui.PullRequest {
 		ID: pr.ID, Title: pr.Title, State: pr.State, CreatedAt: pr.CreatedAt,
 		SourceRef: pr.Version.SourceRef, TargetRef: pr.Version.TargetRef,
 	}
+}
+
+// pullVersion leaves out the author, because the API doesn't name one.
+func pullVersion(v pulls.Version) webui.PullVersion {
+	return webui.PullVersion{
+		ID: v.ID, CreatedAt: v.CreatedAt, SourceRef: v.SourceRef, TargetRef: v.TargetRef,
+		SourceOID: v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID,
+	}
+}
+
+// pullComments leaves out the authors, as pullVersion does.
+func pullComments(comments []pulls.Comment) []webui.PullComment {
+	list := make([]webui.PullComment, len(comments))
+	for i, c := range comments {
+		list[i] = webui.PullComment{ID: c.ID, ParentID: c.ParentID, Body: c.Body, CreatedAt: c.CreatedAt}
+	}
+	return list
 }
 
 // withAPI sends the paths of the Forge API to reviewerAPI or pullAPI, and all

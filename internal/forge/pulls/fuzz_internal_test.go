@@ -91,7 +91,7 @@ func FuzzCommentCursor(f *testing.F) {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, cursor string) {
-		version, comment, err := splitCommentCursor(cursor)
+		version, comment, err := splitCursor(cursor)
 		if err != nil {
 			if ref, ok := errors.AsType[*refusal](err); !ok || ref.status != http.StatusUnprocessableEntity {
 				t.Fatalf("%q: error %#v", cursor, err)

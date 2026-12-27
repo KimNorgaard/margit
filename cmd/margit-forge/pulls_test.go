@@ -446,13 +446,36 @@ func TestServePullPages(t *testing.T) {
 		}
 	}
 
-	// Neither page opens without a session, or after the visitor lost access to
-	// the repository.
+	// So does the page of the first version, with its comments and without a form.
+	versions := path + "/versions"
+	first := versions + "/" + pr.Version.ID
+	for path, want := range map[string][]string{
+		versions: {`<a href="` + first + `">`, `<span class="tag">Current</span>`, "1111111", "4444444"},
+		first:    {"Earlier version", pr.Version.ID, "1111111", "Why is this a list?", " search</td>"},
+	} {
+		status, body := getPage(t, base, path, session)
+		if status != http.StatusOK || strings.Contains(body, "<textarea") {
+			t.Errorf("%s: status %d, want 200 and no form:\n%s", path, status, body)
+		}
+		for _, s := range want {
+			if !strings.Contains(body, s) {
+				t.Errorf("%s: no %q in:\n%s", path, s, body)
+			}
+		}
+		for _, s := range []string{testAccount, "sentinel", registerToken} {
+			if strings.Contains(body, s) {
+				t.Errorf("%s shows %q", path, s)
+			}
+		}
+	}
+
+	// None of these pages opens without a session, or after the visitor lost access
+	// to the repository.
 	wantRefused := func(who string, cookie *http.Cookie, want int) {
 		t.Helper()
-		for _, path := range []string{changes, filePatch} {
+		for _, path := range []string{changes, filePatch, versions, first} {
 			status, body := getPage(t, base, path, cookie)
-			if status != want || strings.Contains(body, "new.go") || strings.Contains(body, "package search") {
+			if status != want || strings.Contains(body, "new.go") || strings.Contains(body, "package search") || strings.Contains(body, "1111111") {
 				t.Errorf("%s, %s: status %d, want %d and no changes:\n%s", who, path, status, want, body)
 			}
 		}

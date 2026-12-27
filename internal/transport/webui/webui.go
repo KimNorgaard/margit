@@ -177,6 +177,9 @@ type view struct {
 	Pulls     []pullRow
 	Pull      *pullDetails
 
+	// Versions belongs to the list of a pull request's versions.
+	Versions *versionList
+
 	// CommentForm is the comment form of a pull request page or of an error page
 	// after sending one, which can be a reply. CloseForm is the form to close an
 	// open pull request on the same pages. FormNote says why a pull request page
@@ -308,7 +311,7 @@ type view struct {
 	Commits []commitRow
 
 	// First and Next are the URLs of the first and the next page of a history
-	// or a list of refs, pull requests, comments or reviewers, and empty where there
+	// or a list of refs, pull requests, versions, comments or reviewers, and empty where there
 	// is no such link.
 	First string
 	Next  string
@@ -455,6 +458,10 @@ func New(c *client.Client, auth *Auth, format Formatter, cloneOrigin string, log
 				mux.HandleFunc("GET /{org}/{repo}/pulls/{id}/reviewers", h.page((*handler).reviewers))
 				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/reviewers", h.postAssignment)
 				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/reviewers/remove", h.postRemoval)
+			}
+			if auth.ListVersions != nil {
+				mux.HandleFunc("GET /{org}/{repo}/pulls/{id}/versions", h.page((*handler).versions))
+				mux.HandleFunc("GET /{org}/{repo}/pulls/{id}/versions/{version}", h.page((*handler).version))
 			}
 			if auth.ReadChanges != nil {
 				mux.HandleFunc("GET /{org}/{repo}/pulls/{id}/versions/{version}/changes", h.page((*handler).changes))
@@ -1600,6 +1607,9 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		v.Org, v.Repo = r.PathValue("org"), r.PathValue("repo")
 		v.Restart = pullURL(&storageapiv1.Repository{Org: v.Org, Name: v.Repo}, r.PathValue("id"))
 		v.Title, v.Message = "Commit not listed", "The current version of this pull request doesn't list this commit. The pull request may have been refreshed since you opened it."
+		if r.PathValue("version") != "" {
+			v.Message = "This version of the pull request doesn't list this commit."
+		}
 	case errors.Is(err, errNoChanges):
 		status = http.StatusUnprocessableEntity
 		v.Org, v.Repo = r.PathValue("org"), r.PathValue("repo")
