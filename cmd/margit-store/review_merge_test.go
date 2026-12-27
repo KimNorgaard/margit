@@ -7,17 +7,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authn/forgeclient"
 	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/authn/token"
+	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -28,22 +31,24 @@ import (
 	"github.com/KimNorgaard/margit/internal/usecases/decide"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	"github.com/KimNorgaard/margit/pkg/api/reviewdigest"
 )
 
 const mergeCookie = "__Host-margit-review-merge"
 
-// mergePod serves the start and the callback of a sign-in for a merge with the parts
-// that serve would give them. Only this fixture turns them on.
+// mergePod serves the start and the callback of a sign-in for a merge, and the page after
+// it, with the parts that serve would give them. Only this fixture turns them on.
 func mergePod(t *testing.T) *registerPod {
 	t.Helper()
 	p, f, cfg := reviewSetup(t)
-	p.serveMerges(f, cfg)
+	p.serveMerges(f, cfg, "web-1")
 	return p
 }
 
-// serveMerges replaces p's server with one that also completes sign-ins for merges, with
-// the setup and the configuration of another pod's handlers.
-func (p *registerPod) serveMerges(f *authSetup, cfg storageapi.Config) {
+// serveMerges replaces p's server with one that completes sign-ins for merges and shows
+// their page, with the setup and the configuration of another pod's handlers. client is
+// the one forge client that may act on the repository.
+func (p *registerPod) serveMerges(f *authSetup, cfg storageapi.Config, client string) {
 	t := p.t
 	t.Helper()
 	provider, err := f.provider(t.Context(), token.NewRevocationCache(p.st, time.Now), p.idp.Client())
@@ -51,7 +56,7 @@ func (p *registerPod) serveMerges(f *authSetup, cfg storageapi.Config) {
 		t.Fatal(err)
 	}
 	clients, err := loadForgeClients(writeFile(t, "clients", fmt.Sprintf(
-		`{"clients": [{"id": "web-1", "secret_sha384": ["%096x"], "repositories": [%q]}]}`, 1, p.repo)))
+		`{"clients": [{"id": %q, "secret_sha384": ["%096x"], "repositories": [%q]}]}`, client, 1, p.repo)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,12 +65,22 @@ func (p *registerPod) serveMerges(f *authSetup, cfg storageapi.Config) {
 	hc.Merges = mergeConfig(f, clients, cfg.Audit)
 	mux := http.NewServeMux()
 	mux.Handle("/-/auth/", oidc.NewHandler(hc))
-	mux.Handle("/-/review/", reviewpage.NewHandler(reviewpage.Config{ReadSlots: cfg.ReadSlots, Origin: f.publicURL, Log: cfg.Log, Merge: &reviewpage.MergeConfig{
-		Open: func(s string) (*margitv1.MergeTicket, error) { return token.OpenMergeTicket(f.keys, s, time.Now()) },
-		Start: func(w http.ResponseWriter, r *http.Request, mt *margitv1.MergeTicket) error {
-			return oidc.StartMerge(hc, w, r, mt)
+	mux.Handle("/-/review/", reviewpage.NewHandler(reviewpage.Config{
+		Access:    *f.approvals,
+		Decider:   decide.Decider{Guard: cfg.Guard, WAL: cfg.WAL, Cache: cfg.Cache, Git: cfg.Git},
+		ReadSlots: cfg.ReadSlots, Origin: f.publicURL, ForgeURL: f.reviewForgeURL, Log: cfg.Log,
+		Merge: &reviewpage.MergeConfig{
+			Open: func(s string) (*margitv1.MergeTicket, error) { return token.OpenMergeTicket(f.keys, s, time.Now()) },
+			Start: func(w http.ResponseWriter, r *http.Request, mt *margitv1.MergeTicket) error {
+				return oidc.StartMerge(hc, w, r, mt)
+			},
+			OpenConfirmation: func(s string) (*margitv1.MergeConfirmation, error) {
+				return token.OpenMergeConfirmation(f.keys, s, time.Now())
+			},
+			Covers: clients.Covers,
+			Merger: decide.Merger{Admit: policy.New(cfg.Authz), Refs: policy.RefChecker{}, CountApprovals: cfg.AccountStates.CountApprovals},
 		},
-	}}))
+	}))
 	p.srv = httptest.NewTLSServer(requestid.Middleware(mux))
 	t.Cleanup(p.srv.Close)
 }
@@ -94,8 +109,15 @@ func mergeConfig(f *authSetup, clients *forgeclient.Clients, aw *audit.Writer) *
 	}
 }
 
-// signInToMerge follows the link with a ticket for the repository and the client.
+// signInToMerge follows the link with a ticket for the repository and the client. Its
+// digest is that of no merge.
 func (p *registerPod) signInToMerge(repoID, clientID string, deadline time.Time) reply {
+	p.t.Helper()
+	return p.followTicket(repoID, clientID, deadline, make([]byte, 48))
+}
+
+// followTicket is signInToMerge with the digest that the forge computed.
+func (p *registerPod) followTicket(repoID, clientID string, deadline time.Time, digest []byte) reply {
 	p.t.Helper()
 	keys, err := token.LoadKeys(tokenKeyDir)
 	if err != nil {
@@ -107,7 +129,7 @@ func (p *registerPod) signInToMerge(repoID, clientID string, deadline time.Time)
 	ticket, err := token.SealMergeTicket(k, &margitv1.MergeTicket{
 		SchemaVersion: token.MergeTicketSchemaVersion, Org: "acme", Repo: "app", RepoId: repoID,
 		PullRequestId: "01ARYZ6S41TSV4RRFFQ69G5FA1", VersionId: "01ARYZ6S41TSV4RRFFQ69G5FA2", OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA3",
-		ForgeClientId: clientID, Deadline: timestamppb.New(deadline), RequestDigest: make([]byte, 48),
+		ForgeClientId: clientID, Deadline: timestamppb.New(deadline), RequestDigest: digest,
 	}, time.Now())
 	if err != nil {
 		p.t.Fatal(err)
@@ -193,7 +215,7 @@ func TestReviewMergeFirstSignIn(t *testing.T) {
 				f = s
 			}
 			policyPod(t, h.idp, h.st, o)
-			h.serveMerges(f, cfg)
+			h.serveMerges(f, cfg, "web-1")
 			if h.binding("alice") != nil {
 				t.Fatal("alice has an account before she signs in")
 			}
@@ -241,5 +263,120 @@ func TestReviewMergeFirstSignIn(t *testing.T) {
 				t.Errorf("binding of bob %v with %d intents", bob, wantIntents)
 			}
 		})
+	}
+}
+
+// alice signs in with the forge's ticket and gets the page with the form of that merge.
+// Every request checks her, her access, the forge client and the person in the digest
+// again. Neither the page nor a refusal commits anything or writes another grant.
+func TestReviewMergeConfirm(t *testing.T) {
+	h := newReviewHost(t, "alice")
+	var f *authSetup
+	var cfg storageapi.Config
+	var lacks authz.Action
+	o := h.options(h.b, h.st, func(c *storageapi.Config) {
+		allowed := c.Authz
+		c.Authz = authz.Func(func(ctx context.Context, by authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
+			if lacks != 0 && act == lacks {
+				return false, nil
+			}
+			return allowed.Check(ctx, by, act, res)
+		})
+		cfg = *c
+	})
+	setup := o.setup
+	o.setup = func(s *authSetup) {
+		setup(s)
+		f = s
+	}
+	policyPod(t, h.idp, h.st, o)
+
+	// The forge knows alice's account from her sign-in there.
+	h.idp.subject = func(string) string { return "alice" }
+	newWriteSession(t, h.srv, h.idp, true)
+	alice, account := authn.HumanSubject(h.idp.URL, "alice"), h.binding("alice").GetAccountId()
+	suspended := false
+	accepts := f.approvals.Accepts
+	f.approvals.Accepts = func(ctx context.Context, subject string, issued time.Time) (string, bool, error) {
+		id, ok, err := accepts(ctx, subject, issued)
+		return id, ok && !suspended, err
+	}
+	h.serveMerges(f, cfg, "web-1")
+	registered := h.read().Version
+
+	digest := reviewdigest.Merge(&margitv1.MergeBinding{
+		OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA3", Marker: sessionMarker, ForgeClientId: "web-1",
+		RepoId: h.repo, PullRequestId: "01ARYZ6S41TSV4RRFFQ69G5FA1", VersionId: "01ARYZ6S41TSV4RRFFQ69G5FA2",
+		SourceRef: []byte("refs/heads/dev"), TargetRef: []byte("refs/heads/main"), SourceOid: h.dev, TargetOid: h.main, MergeBase: h.main,
+		ActorAccountId: account, ActorSubject: alice,
+	})
+	deadline := time.Now().Add(15 * time.Minute)
+	got := h.followTicket(h.repo, "web-1", deadline, digest)
+	c := replyCookie(got, mergeCookie)
+	if got.status != http.StatusSeeOther || c == nil {
+		t.Fatalf("callback: %d with %v\n%s", got.status, got.cookies, got.body)
+	}
+	mc, err := token.OpenMergeConfirmation(f.keys, c.Value, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := func() reply { return h.get(h.srv.URL+got.location, c) }
+
+	shown := page()
+	form := approvalFields(shown)
+	want := url.Values{
+		"form_token": {mc.GetFormToken()}, "operation_id": {"01ARYZ6S41TSV4RRFFQ69G5FA3"}, "forge_client_id": {"web-1"},
+		"request_digest": {fmt.Sprintf("%x", digest)}, "account_id": {account}, "marker": {sessionMarker},
+		"repository_id": {h.repo}, "pull_request_id": {"01ARYZ6S41TSV4RRFFQ69G5FA1"}, "version_id": {"01ARYZ6S41TSV4RRFFQ69G5FA2"},
+		"source_ref_raw": {"cmVmcy9oZWFkcy9kZXY="}, "target_ref_raw": {"cmVmcy9oZWFkcy9tYWlu"},
+		"source_oid": {h.dev}, "target_oid": {h.main}, "merge_base": {h.main},
+	}
+	if shown.status != http.StatusOK || form.Encode() != want.Encode() || !strings.Contains(shown.body, "Merge this version") || len(shown.cookies) != 0 {
+		t.Fatalf("page: %d with the form\n%v, want\n%v\n%s", shown.status, form, want, shown.body)
+	}
+
+	refused := func(name string, r reply, status int, text string) {
+		t.Helper()
+		if r.status != status || !strings.Contains(r.body, text) || strings.Contains(r.body, "<form") || len(r.cookies) != 0 {
+			t.Errorf("%s: %d with %v, want %d with %q and no form\n%s", name, r.status, r.cookies, status, text, r.body)
+		}
+	}
+	const noRepository = "no such repository"
+	for name, act := range map[string]authz.Action{"no Read": authz.Read, "no Write": authz.Write, "no ReadSelf": authz.ReadSelf} {
+		lacks = act
+		refused(name, page(), http.StatusNotFound, noRepository)
+	}
+	lacks = 0
+	suspended = true
+	refused("suspended", page(), http.StatusForbidden, "account")
+	suspended = false
+
+	// carol follows the link that the forge made for alice.
+	h.idp.subject = func(string) string { return "carol" }
+	other := h.followTicket(h.repo, "web-1", deadline, digest)
+	if other.status != http.StatusSeeOther {
+		t.Fatalf("carol's callback: %d\n%s", other.status, other.body)
+	}
+	refused("another person", h.get(h.srv.URL+other.location, replyCookie(other, mergeCookie)), http.StatusOK, "requested for another account")
+
+	if r := page(); r.status != http.StatusOK || r.body != shown.body {
+		t.Errorf("page after the refusals: %d, want the first one\n%s", r.status, r.body)
+	}
+	h.serveMerges(f, cfg, "web-2")
+	refused("forge client without the repository", page(), http.StatusNotFound, noRepository)
+
+	// A new pod has no old copy of the revocations.
+	if err := token.RevokeID(t.Context(), h.st, mc.GetTokenId(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f.approvals.Revoked = token.NewRevocationCache(h.st, time.Now).Revoked
+	h.serveMerges(f, cfg, "web-1")
+	refused("revoked", page(), http.StatusBadRequest, "no valid sign-in")
+
+	if h.read().Version != registered {
+		t.Error("a page changed the manifest")
+	}
+	if g := h.grants(); len(g) != 2 {
+		t.Errorf("grants %v, want one for each callback", g)
 	}
 }

@@ -14,8 +14,7 @@ const (
 	// neither sign-in replaces the confirmation of the other.
 	mergeCookie = "__Host-margit-review-merge"
 
-	// mergeConfirmPath is the page on which the person confirms the merge. No handler
-	// serves it yet.
+	// mergeConfirmPath is the page on which the person confirms the merge.
 	mergeConfirmPath = "/-/review/merge/confirm"
 )
 

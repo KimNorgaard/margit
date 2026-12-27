@@ -227,13 +227,15 @@ func TestMergeMethod(t *testing.T) {
 	p.quiet("")
 }
 
-// Without Merge the route doesn't exist, also for a valid ticket.
+// Without Merge neither route exists, also for a valid ticket or confirmation.
 func TestMergeOff(t *testing.T) {
 	p := newMergePod(t)
-	target := "/-/review/merge?ticket=" + p.seal(p.key)
+	targets := []string{"/-/review/merge?ticket=" + p.seal(p.key), "/-/review/merge/confirm"}
 	p.cfg.Merge = nil
-	if w := p.send(target); w.Code != http.StatusNotFound || len(w.Result().Cookies()) != 0 || w.Header().Get("Location") != "" {
-		t.Errorf("off: %d with %v, want 404", w.Code, w.Header())
+	for _, target := range targets {
+		if w := p.send(target, mergeCookie+"="+p.mergeConfirmation(nil)); w.Code != http.StatusNotFound || len(w.Result().Cookies()) != 0 || w.Header().Get("Location") != "" {
+			t.Errorf("%s: %d with %v, want 404", target, w.Code, w.Header())
+		}
 	}
 	if p.started != 0 {
 		t.Errorf("%d sign-ins started", p.started)
