@@ -252,6 +252,12 @@ func (d Decider) proposed(ctx context.Context, accountID, repoID, marker string,
 		return nil, err
 	}
 
+	return d.listApproved(ctx, repoID, snap, r)
+}
+
+// listApproved returns the proposed commits of the version that r names, or
+// reviewindex.ErrApprovalRefused if a branch has moved or there are too many.
+func (d Decider) listApproved(ctx context.Context, repoID string, snap manifest.Snapshot, r *margitv1.Approve) ([]string, error) {
 	// The writer compares r with the registration and refuses a stale version, also
 	// one whose branches moved back. This check keeps git from running on commits that
 	// the repository may lack.
