@@ -462,12 +462,12 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Done when the tests of ADR 0090 pass, including retries on another pod, after a new sign-in and after a rotation of the CSRF key.
     - Built so far: `PostOpen` and `PostRefresh` in `internal/forge/pulls` open and refresh for a browser session with the code of the API, and never without registration.
       `TestPostRegisterNotStarted`, `TestPostRegisterDeadline`, `TestCheckMarker`, `TestCheckMoved` and `TestSendRefused` cover the refusals, the deadline and what storage's answers prove, without a database.
-      `TestPostRegisters`, `TestPostRegisterUnknown`, `TestPostRegisterUnknownThenRefused`, `TestPostRegisterRefused`, `TestPostRegisterRefusedAfterUnknown`, `TestPostRegisterOtherLogin`, `TestPostRegisterLosesAccess`, `TestPostUnregistrable`, `TestPostWithoutCredential`, `TestPostRefreshUnchanged`, `TestPostRefreshUnchangedRace` and `TestPostRefreshSuperseded` cover both on PostgreSQL, against a fake of storage's routes.
+      `TestPostRegisters`, `TestPostRegisterUnknown`, `TestPostRegisterUnknownThenRefused`, `TestPostRegisterRefused`, `TestPostRegisterRefusedAfterUnknown`, `TestPostRegisterOtherLogin`, `TestPostRegisterLosesAccess`, `TestPostUnregistrable`, `TestPostWithoutCredential`, `TestPostRefreshUnchanged`, `TestPostRefreshUnchangedRace`, `TestPostRefreshSuperseded` and `TestPostRefreshMerging` cover both on PostgreSQL, against a fake of storage's routes.
     - Built so far: `internal/transport/webui` has both forms, their routes and their error pages, which exist only when `Auth.OpenPull` and `Auth.RefreshPull` are set.
-      `TestOpen`, `TestOpenRetryMistyped`, `TestRefresh`, `TestRefreshRetryText`, `TestRefreshUnchanged`, `TestRefreshConflict`, `TestOpenOtherAccount`, `TestRegisterBusy`, `TestRegisterRetry`, `TestRegisterRetryStaleToken`, `TestRegisterOtherLogin`, `TestRegisterRefused`, `TestRegisterDeadline`, `TestRegisterOriginAndPath`, `TestRegisterFormsHidden`, `TestOpenFieldsRefused`, `TestRefreshBesideOtherParts` and `TestRegisterOff` cover them against a fake of `internal/forge/pulls`.
+      `TestOpen`, `TestOpenRetryMistyped`, `TestRefresh`, `TestRefreshRetryText`, `TestRefreshUnchanged`, `TestRefreshConflict`, `TestRefreshMerging`, `TestOpenOtherAccount`, `TestRegisterBusy`, `TestRegisterRetry`, `TestRegisterRetryStaleToken`, `TestRegisterOtherLogin`, `TestRegisterRefused`, `TestRegisterDeadline`, `TestRegisterOriginAndPath`, `TestRegisterFormsHidden`, `TestOpenFieldsRefused`, `TestRefreshBesideOtherParts` and `TestRegisterOff` cover them against a fake of `internal/forge/pulls`.
     - Built so far: `margit-forge` turns the forms on only with both `-browser-pull-requests` and `-forge-credential-file`, and [deployment.md](deployment.md#forms-to-open-and-refresh) has the rollout, the time limits and the retries.
       `TestFormError` and `TestServeRegistrationFormsWithoutDatabase` cover the flags and the errors without a database.
-      `TestServeRegistrationForms` opens and refreshes through the pages on PostgreSQL, against a fake of storage's routes.
+      `TestServeRegistrationForms` opens and refreshes through the pages on PostgreSQL, against a fake of storage's routes, and finishes a refresh after a merge that was reserved during it is cancelled.
     - Built so far: `TestBrowserRegistrationRetry` in `cmd/margit-store` opens and refreshes through the pages on PostgreSQL, against storage's own session routes and WAL, with an object store in memory.
       It loses storage's answer, moves the branch and retries on a second forge pod with another CSRF key, first with the old session and then after a new sign-in.
       It expects each stale form to change nothing and to keep its handle.
@@ -521,13 +521,15 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestClientMergeReceipts` in `internal/transport/storageapi` runs it against the real routes, over two pages and after a restore.
     - Built so far: schema version 12 of the forge database, with `merge_operations`, the key column that names an operation, and the states `merging` and `merged` (`TestUpgradeKeepsRegistrations`, `TestMergeOperationConstraints`, `TestMergeStates` and `TestMergeKeyConstraints` in `internal/forge/collabdb`).
       Nothing writes them yet, and no role has a grant on the table.
+    - Built so far: close, refresh and the publication of a pending refresh require `open` and say that a merge is pending or done.
+      A pending merge leaves a registration pending, and only a close, a finished merge or another refresh supersedes it.
+      `TestMergeRacesChange`, `TestMergeCanceledBeforeReason`, `TestMergeCanceledSameKey`, `TestStartRefreshMergeCanceled`, `TestMergeStatesRefuse`, `TestDispatchMerging`, `TestDispatchMergingDuringSend`, `TestDispatchMergingDuringFailure`, `TestDispatchMergingDuringLookup` and `TestHandlerMergeStates` in `internal/forge/pulls` set the states in the database, because no code reserves a merge yet.
+    - Built so far: the page after a refused close or refresh in the browser names a pending or finished merge.
+      While the merge is pending, the page keeps the form and its key (`TestCloseMerging` and `TestRefreshMerging` in `internal/transport/webui`, `TestFormError`, `TestServeComment` and `TestServeRegistrationForms` in `cmd/margit-forge`).
     - Before anything writes `merging`:
         - The web UI shows `merging` and `merged` as such, because it shows every state except `open` as "Closed".
           The `state` in [Spec 14](spec/14-forge-api.md#63-the-pull-request-body) gets both values.
-        - Close and refresh say that a merge is pending or done, and not that the version is stale.
-          Assigning and removing reviewers do the same, and not that the pull request is closed.
-        - Publishing a pending refresh gets 409 while the pull request is `merging`, but the registration stays pending, because a cancelled merge opens the pull request again.
-          `selectOutcome`, `selectSendable` and the publication of a refresh treat every state except `open` as final, and publication then marks the registration `superseded` for good.
+        - Assigning and removing reviewers say that a merge is pending or done, and not that the pull request is closed.
         - The role of `serve` gets grants for `merge_operations` and `SELECT` on `merge_operation_id`, with the check query and the upgrade order in [deployment.md](deployment.md#pull-request-api).
         - The code keeps the rules that the tables don't ([architecture.md](architecture.md#forge-database-migrations)).
     - Gate: no production build serves the merge route of the Forge API without the [intent value and the registration check of ADR 0099](adr/0099-forge-writes-after-restore.md#merge).

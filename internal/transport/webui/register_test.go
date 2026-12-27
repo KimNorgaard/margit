@@ -587,6 +587,42 @@ func TestRefreshConflict(t *testing.T) {
 	f.gone(t, body, form)
 }
 
+// A pending merge can be canceled, so the page keeps the form. The registration of an
+// earlier attempt can be pending, and only the same key can finish it.
+func TestRefreshMerging(t *testing.T) {
+	f := registerForms["refresh"]
+	for name, end := range map[string]error{"canceled": nil, "merged": refused(http.StatusConflict)} {
+		t.Run(name, func(t *testing.T) {
+			e := newRegisterEnv(t)
+			form := e.load(t, f)
+			e.registers.before = errors.New("pending")
+			form = f.again(t, e.submit(t, f, form, http.StatusServiceUnavailable), form)
+
+			e.registers.before = fmt.Errorf("%w: %w", webui.ErrMerging, refused(http.StatusConflict))
+			for range 2 {
+				body := e.submit(t, f, form, http.StatusConflict)
+				contains(t, body, "Merge pending", "This repeats the same request")
+				if strings.Contains(body, f.link) {
+					t.Errorf("the page treats a pending merge as final:\n%s", body)
+				}
+				form = f.again(t, body, form)
+			}
+
+			e.registers.before = end
+			if end == nil {
+				e.submit(t, f, form, http.StatusSeeOther)
+				if _, ok := e.registers.refreshed[form.Get("idempotency_key")]; !ok || e.registers.stored() != 1 {
+					t.Errorf("refreshed %v, want one version under the first key", e.registers.refreshed)
+				}
+				return
+			}
+			body := e.submit(t, f, form, http.StatusConflict)
+			contains(t, body, "closed, merged or refreshed")
+			f.gone(t, body, form)
+		})
+	}
+}
+
 // Only the fields of the form to open can be at fault after its handle is known to
 // be well-formed.
 func TestOpenFieldsRefused(t *testing.T) {

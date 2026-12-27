@@ -351,6 +351,8 @@ func refreshFailure(r *http.Request, status int, err error) *view {
 		return signIn("Another login needed", "The new version isn't there yet."+otherLogin+again)
 	case errors.Is(err, ErrNotPending):
 		return page("Registration refused", "Storage refused to register the new version, so this form added none and can't be used again. A branch may have moved, or the repository may be at a limit. Open the pull request to try again.")
+	case errors.Is(err, ErrMerging):
+		return page("Merge pending", "A merge of the pull request is pending, so the new version isn't there yet. Wait until the merge has ended. If it was canceled, send this form again. It adds the version only once. A merged pull request can't be refreshed.")
 	case errors.Is(err, ErrUnchanged):
 		return page("Nothing to refresh", "Both branches point at the commits of the version that this form refreshes."+nothing+" A new version would have the same commits and take the comments off the page. The API can still add one: POST /-/forge/v1/repos"+requestPullURL(r)+"/versions with an access token.")
 	case errors.Is(err, ErrUnregistrable):
@@ -368,7 +370,7 @@ func refreshFailure(r *http.Request, status int, err error) *view {
 	case http.StatusNotFound:
 		return page("Not found", "The pull request doesn't exist, or you don't have access to it."+maybe)
 	case http.StatusConflict:
-		return page("Refresh refused", "This form added no version. Either the pull request was closed or refreshed after this form was made, or the key of this form was already used for another request. Open the pull request to see its current state.")
+		return page("Refresh refused", "This form added no version. Either the pull request was closed, merged or refreshed after this form was made, or the key of this form was already used for another request. Open the pull request to see its current state.")
 	case http.StatusUnprocessableEntity:
 		return page("Refresh refused", "A branch of the pull request is gone, or the branches have no common history or can't be compared."+nothing+" Once the branches are repaired, you can send this form again.")
 	case http.StatusTooManyRequests:

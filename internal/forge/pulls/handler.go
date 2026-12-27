@@ -324,9 +324,8 @@ func (c call) close(ctx context.Context, db *sql.DB, req CloseRequest) (PullRequ
 	}
 	pr, closeErr := Close(ctx, db, req)
 
-	// ErrClosed and ErrStale tell the caller about the pull request, as a success
-	// does. The close stays after a refusal, as in created.
-	if closeErr == nil || errors.Is(closeErr, ErrClosed) || errors.Is(closeErr, ErrStale) {
+	// The close stays after a refusal, as in created.
+	if closeErr == nil || tellsState(closeErr) {
 		if err := c.checkRead(ctx, req.Version.RepositoryID); err != nil {
 			return PullRequest{}, err
 		}
@@ -466,10 +465,20 @@ func (c call) refresh(ctx context.Context, db *sql.DB, req RefreshRequest, d Dis
 	return answer(pr, err)
 }
 
-// refreshed is created for a refresh. ErrClosed, ErrStale and ErrSuperseded tell
-// the caller about the pull request, so they need the same check as a success.
+// tellsState reports whether err tells the caller about the pull request, as a
+// success does. The answer then needs the same last check of read access.
+func tellsState(err error) bool {
+	for _, state := range []error{ErrClosed, ErrMerging, ErrMerged, ErrStale, ErrSuperseded} {
+		if errors.Is(err, state) {
+			return true
+		}
+	}
+	return false
+}
+
+// refreshed is created for a refresh.
 func (c call) refreshed(ctx context.Context, repositoryID string, pr PullRequest, err error) (PullRequest, error) {
-	if errors.Is(err, ErrClosed) || errors.Is(err, ErrStale) || errors.Is(err, ErrSuperseded) {
+	if tellsState(err) {
 		if err := c.checkRead(ctx, repositoryID); err != nil {
 			return PullRequest{}, err
 		}
@@ -987,7 +996,8 @@ func storageError(step string, err error) error {
 }
 
 // databaseError drops the text of err, which can name the database's host and
-// user, or quote a record. It returns nil for nil.
+// user, or quote a record. It returns nil for nil. The refusal for ErrMerging wraps
+// it, because of all conflicts only that one can end without a new key.
 func databaseError(err error) error {
 	switch {
 	case err == nil:
@@ -998,10 +1008,14 @@ func databaseError(err error) error {
 		return &refusal{http.StatusConflict, "the Idempotency-Key was used for another request"}
 	case errors.Is(err, ErrClosed):
 		return &refusal{http.StatusConflict, "the pull request is already closed"}
+	case errors.Is(err, ErrMerging):
+		return fmt.Errorf("%w: %w", ErrMerging, &refusal{http.StatusConflict, "a merge of the pull request is pending"})
+	case errors.Is(err, ErrMerged):
+		return &refusal{http.StatusConflict, "the pull request is already merged"}
 	case errors.Is(err, ErrStale):
 		return &refusal{http.StatusConflict, "version_id is not the current version of the pull request"}
 	case errors.Is(err, ErrSuperseded):
-		return &refusal{http.StatusConflict, "the pull request was closed or refreshed before the new version was published"}
+		return &refusal{http.StatusConflict, "the pull request was closed, merged or refreshed before the new version was published"}
 	case errors.Is(err, ErrNotOpener):
 		return &refusal{http.StatusForbidden, "only the person who opened the pull request can edit its description"}
 	case errors.Is(err, ErrDescriptionChanged):

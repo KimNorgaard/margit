@@ -52,8 +52,8 @@ type Registration struct {
 	// Marker is the review marker that every send names.
 	Marker string
 
-	// State is pending or refused, or superseded if a close or another refresh
-	// came before the publication.
+	// State is pending or refused, or superseded if a close, a merge or another
+	// refresh came before the publication.
 	State string
 
 	// Version is what storage registers. CreatedAt is when the attempt started.
@@ -105,10 +105,11 @@ func LoadOpenRegistration(ctx context.Context, db *sql.DB, r OpenRequest) (Regis
 
 // StartRefreshRegistration is StartOpenRegistration for a new version of a pull
 // request. The refs are those of the expected version. If the key is unused, it
-// returns the ErrNotFound, ErrClosed and ErrStale of Refresh.
+// returns the ErrNotFound, ErrClosed, ErrMerging, ErrMerged and ErrStale of
+// Refresh.
 //
-// The registration blocks neither a close nor another refresh, so publication
-// has to check the pull request again.
+// The registration blocks neither a close, a merge nor another refresh, so
+// publication has to check the pull request again.
 func StartRefreshRegistration(ctx context.Context, db *sql.DB, r RefreshRequest, marker string) (Registration, error) {
 	if err := checkKey(r.IdempotencyKey); err != nil {
 		return Registration{}, err
@@ -116,7 +117,7 @@ func StartRefreshRegistration(ctx context.Context, db *sql.DB, r RefreshRequest,
 	k := r.keyUse()
 	return registrationIn(ctx, db, collabdb.Write, func(tx *sql.Tx) (Registration, error) {
 		// The key comes last, as in StartRefresh.
-		pr, stateErr := r.expected(ctx, tx)
+		pr, stateErr := r.Version.open(ctx, tx)
 		if stateErr == nil {
 			err := k.startRegistration(ctx, tx, Registration{
 				PullRequestID: pr.ID, ExpectedVersionID: pr.Version.ID, Marker: marker,
@@ -169,8 +170,9 @@ type Send struct {
 // whatever r says.
 //
 // It returns ErrSuperseded, and records nothing, if the pull request is closed or
-// has another current version than a refresh replaces. The registration stays
-// pending then, because storage can have it.
+// merged, or has another current version than a refresh replaces. The registration
+// stays pending then, because storage can have it. While a merge of the pull
+// request is pending, it records nothing either and returns ErrMerging.
 //
 // After any other error the send may be recorded. The caller must not make it,
 // and it stays unresolved.
@@ -188,7 +190,9 @@ func StartSend(ctx context.Context, db *sql.DB, r Registration, sender Actor) (*
 		if err := sendable(ctx, tx, r, sender); err != nil {
 			return err
 		}
-		return errors.New("pulls: a send wasn't counted")
+
+		// Of all that keeps a send from being counted, only a merge can end.
+		return ErrMerging
 	})
 	if err != nil {
 		return nil, err
@@ -202,9 +206,9 @@ func checkSend(ctx context.Context, db *sql.DB, r Registration, sender Actor) er
 }
 
 func sendable(ctx context.Context, tx *sql.Tx, r Registration, sender Actor) error {
-	var pending, current, author bool
+	var pending, superseded, open, author bool
 	err := tx.QueryRowContext(ctx, selectSendable, r.RepositoryID, r.PullRequestID, r.Version.ID,
-		sender.AccountID, []byte(sender.Subject)).Scan(&pending, &current, &author)
+		sender.AccountID, []byte(sender.Subject)).Scan(&pending, &superseded, &open, &author)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return ErrNotPending
@@ -212,8 +216,10 @@ func sendable(ctx context.Context, tx *sql.Tx, r Registration, sender Actor) err
 		return fmt.Errorf("pulls: read whether a send is allowed: %w", err)
 	case !pending:
 		return ErrNotPending
-	case !current:
+	case superseded:
 		return ErrSuperseded
+	case !open:
+		return ErrMerging
 	case !author:
 		return ErrOtherLogin
 	}
@@ -367,19 +373,27 @@ WHERE r.repository_id = $1 AND r.pull_request_id = $2 AND r.version_id = $3 AND 
 	AND r.author_account_id = $4 AND r.author_subject = $5 AND ` + publishable + `
 RETURNING r.unresolved_sends > 1`
 
-	// publishable tells whether the pull request of the registration r still allows
-	// its publication. It takes no lock, so publishCurrent checks the same again.
+	// publishable tells whether the pull request of the registration r allows its
+	// publication now. It takes no lock, so publishCurrent checks the same again.
 	publishable = `(r.expected_version_id IS NULL OR EXISTS (
 	SELECT FROM margit_collaboration.pull_requests p
 	WHERE p.repository_id = r.repository_id AND p.id = r.pull_request_id
 		AND p.current_version_id = r.expected_version_id AND p.state = 'open'))`
 
-	// selectSendable reads the conditions of addSend. The author never changes, an
-	// attempt that has ended stays so, a closed pull request never opens again and a
-	// replaced version never becomes current again. So reading why addSend changed
-	// nothing afterwards is safe.
+	// unpublishable tells whether the pull request of the registration r can never
+	// allow its publication. A closed or merged pull request never opens again, and a
+	// replaced version never becomes current again.
+	unpublishable = `(r.expected_version_id IS NOT NULL AND NOT EXISTS (
+	SELECT FROM margit_collaboration.pull_requests p
+	WHERE p.repository_id = r.repository_id AND p.id = r.pull_request_id
+		AND p.current_version_id = r.expected_version_id AND p.state IN ('open', 'merging')))`
+
+	// selectSendable reads the conditions of addSend. The author never changes, and
+	// an attempt that has ended or is superseded stays so. So reading why addSend
+	// changed nothing afterwards is safe, except that a pending merge can have ended
+	// in between.
 	selectSendable = `
-SELECT r.state = 'pending', ` + publishable + `, r.author_account_id = $4 AND r.author_subject = $5
+SELECT r.state = 'pending', ` + unpublishable + `, ` + publishable + `, r.author_account_id = $4 AND r.author_subject = $5
 FROM margit_collaboration.pull_request_registrations r
 WHERE r.repository_id = $1 AND r.pull_request_id = $2 AND r.version_id = $3`
 

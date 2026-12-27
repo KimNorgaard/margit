@@ -174,7 +174,7 @@ func (x posting) fails(t *testing.T, v visitor, status int, reason error) {
 	t.Helper()
 	id, err := x.send(v, "key-1")
 	wantNothingShown(t, id != "", err, status)
-	for _, e := range []error{pulls.ErrNotPending, pulls.ErrOtherLogin, pulls.ErrUnregistrable, pulls.ErrUnchanged} {
+	for _, e := range []error{pulls.ErrNotPending, pulls.ErrOtherLogin, pulls.ErrUnregistrable, pulls.ErrUnchanged, pulls.ErrMerging} {
 		if errors.Is(err, e) != (e == reason) { //nolint:errorlint // reason is one of the listed values or nil.
 			t.Errorf("got %v, want the reason %v", err, reason)
 		}
@@ -527,6 +527,63 @@ func TestPostRefreshSuperseded(t *testing.T) {
 				t.Errorf("got %+v, want the closed pull request at version %s", got, version)
 			}
 		})
+	}
+}
+
+// A pending merge refuses the refresh with a reason of its own, because the same key
+// succeeds after a cancellation. After a merge, the 409 is final.
+func TestPostRefreshMerging(t *testing.T) {
+	for name, tt := range map[string]struct {
+		duringSend bool
+		attempt    string // while the merge is pending
+		lookups    int    // of the retry after it
+		sends      int    // of the retry after a cancellation
+		merged     string // the attempt after a merge
+	}{
+		"before the request": {false, "", 0, 1, ""},
+		"during the send":    {true, "pending 1", 1, 0, "superseded 1"},
+	} {
+		for _, end := range []string{"open", "merged"} {
+			t.Run(name+", "+end, func(t *testing.T) {
+				db, _ := newDatabase(t)
+				x := newPosting(t, db)
+				id, version := x.a.openAlice("open")
+				x.before = version
+				x.s.want("open", 0, 1)
+				x.a.move()
+				x.send = func(v visitor, key string) (string, error) { return x.refresh(v, refreshPost(id, version, key)) }
+				pr, sends := mustGet(t, db, id), 0
+				if tt.duringSend {
+					sends = 1
+					x.s.answers = []http.HandlerFunc{func(w http.ResponseWriter, r *http.Request) {
+						if err := reserve(r.Context(), db, pr); err != nil {
+							t.Errorf("reserve: %v", err)
+						}
+						x.s.commit(w, r)
+					}}
+				} else {
+					mustReserve(t, db, pr)
+				}
+				x.fails(t, aliceSession, http.StatusConflict, pulls.ErrMerging)
+				x.s.want("first try", 0, sends)
+				x.fails(t, aliceSession, http.StatusConflict, pulls.ErrMerging)
+				x.s.want("still merging", 0, 0)
+				x.wantAttempts(t, db, "merging", tt.attempt)
+				x.wantUnseen(t, db)
+
+				settle(t, db, id, end)
+				if end == "open" {
+					x.must(t, aliceSignedIn, "key-1")
+					x.s.want("canceled", tt.lookups, tt.sends)
+					x.wantAttempts(t, db, "canceled", "published 1")
+					return
+				}
+				x.fails(t, aliceSession, http.StatusConflict, nil)
+				x.s.want("merged", tt.lookups, 0)
+				x.wantAttempts(t, db, "merged", tt.merged)
+				x.wantUnseen(t, db)
+			})
+		}
 	}
 }
 

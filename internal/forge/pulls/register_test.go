@@ -652,7 +652,7 @@ func TestHandlerRegisterOutcomeWithDocumentedGrants(t *testing.T) {
 	pod := newAPI(t, documentedRole(t, db, cfg))
 	const (
 		refused    = "storage refused to register the version, so a new request needs a new Idempotency-Key"
-		superseded = "the pull request was closed or refreshed before the new version was published"
+		superseded = "the pull request was closed, merged or refreshed before the new version was published"
 		reused     = "the Idempotency-Key was used for another request"
 	)
 	refusal := refuse(http.StatusConflict, client.CodeRegistrationRefused)

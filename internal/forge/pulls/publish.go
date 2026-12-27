@@ -16,7 +16,8 @@ var (
 	// the forge recorded, so it proves nothing about this request.
 	ErrMismatch = errors.New("pulls: storage registered other values")
 
-	// ErrSuperseded means a close or another refresh came before the publication.
+	// ErrSuperseded means a close, a merge or another refresh came before the
+	// publication.
 	// The version is never shown, and every retry gets this error.
 	ErrSuperseded = errors.New("pulls: the pull request changed before the publication")
 )
@@ -48,9 +49,11 @@ func PublishOpen(ctx context.Context, db *sql.DB, r OpenRequest, got storageapiv
 }
 
 // PublishRefresh is PublishOpen for StartRefreshRegistration. It makes the
-// registered version the current one. If the pull request is closed or has
-// another current version than r names, it records that for good and returns
-// ErrSuperseded.
+// registered version the current one. If the pull request is closed or merged, or
+// has another current version than r names, it records that for good and returns
+// ErrSuperseded. While a merge is pending it returns ErrMerging and leaves the
+// registration pending, because the pull request opens again if the merge is
+// canceled.
 func PublishRefresh(ctx context.Context, db *sql.DB, r RefreshRequest, got storageapiv1.Registration) (PullRequest, error) {
 	if err := checkKey(r.IdempotencyKey); err != nil {
 		return PullRequest{}, err
@@ -125,6 +128,11 @@ func (k keyUse) publish(ctx context.Context, tx *sql.Tx, got storageapiv1.Regist
 			return false, err
 		}
 		if n == 0 {
+			expected := VersionRef{RepositoryID: reg.RepositoryID, PullRequestID: reg.PullRequestID, VersionID: reg.ExpectedVersionID}
+			err := expected.unchanged(ctx, tx)
+			if !errors.Is(err, ErrClosed) && !errors.Is(err, ErrMerged) && !errors.Is(err, ErrStale) {
+				return false, err
+			}
 			return true, changeOne(ctx, tx, endRegistration, append(ids, stateSuperseded)...)
 		}
 	}
@@ -204,7 +212,7 @@ SELECT repository_id, pull_request_id, author_account_id, author_subject, $4::te
 FROM margit_collaboration.pull_request_registrations
 WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3`
 
-	// A close or a refresh that holds the row makes this wait and then evaluate the
+	// A close, a merge or a refresh that holds the row makes this wait and then evaluate the
 	// row that it committed.
 	publishCurrent = `
 UPDATE margit_collaboration.pull_requests

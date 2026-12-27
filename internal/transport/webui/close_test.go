@@ -3,6 +3,7 @@ package webui_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -27,13 +28,16 @@ type closeStore struct {
 	// accepted counts the posts that passed every check, including retries.
 	accepted int
 
-	// after is returned once the pull request is closed.
-	after error
+	// before is returned after the checks, and after once the pull request is closed.
+	before, after error
 }
 
 func (s *closeStore) close(ctx context.Context, c *client.Client, p webui.ClosePost) error {
 	if err := checkForm(ctx, c, s.repository, p.Confirm, p.WriteAccess); err != nil {
 		return err
+	}
+	if s.before != nil {
+		return s.before
 	}
 	s.accepted++
 	if s.closed() && s.closedBy.IdempotencyKey != p.IdempotencyKey || !s.closed() && s.current != p.VersionID {
@@ -134,7 +138,7 @@ func TestClose(t *testing.T) {
 	// The same form is a retry, and another one comes too late.
 	e.sendClose(t, form, http.StatusSeeOther)
 	body := e.sendClose(t, second, http.StatusConflict)
-	contains(t, body, "closed or refreshed", "already used for another request", "This form closed nothing")
+	contains(t, body, "closed, merged or refreshed", "already used for another request", "This form closed nothing")
 	wantNoHandle(t, body, second)
 
 	// A closed pull request still takes comments.
@@ -153,6 +157,33 @@ func TestCloseStale(t *testing.T) {
 	wantNoHandle(t, e.sendClose(t, form, http.StatusConflict), form)
 	if e.closes.closed() {
 		t.Error("a form for an earlier version closed the pull request")
+	}
+}
+
+// A pending merge can be canceled, so the page keeps the form, and the same key then
+// closes the pull request. After a merge the refusal is final.
+func TestCloseMerging(t *testing.T) {
+	merging := fmt.Errorf("%w: %w", webui.ErrMerging, refused(http.StatusConflict))
+	for name, end := range map[string]error{"canceled": nil, "merged": refused(http.StatusConflict)} {
+		t.Run(name, func(t *testing.T) {
+			e := newFormEnv(t)
+			form := e.openClose(t)
+			e.closes.before = merging
+			for range 2 {
+				body := e.sendClose(t, form, http.StatusConflict)
+				contains(t, body, "Merge pending", "closed nothing")
+				if strings.Contains(body, "Show the current version") {
+					t.Errorf("the page treats a pending merge as final:\n%s", body)
+				}
+				form = wantCloseHandle(t, body, form)
+			}
+			e.closes.before = end
+			if end == nil {
+				e.sendClose(t, form, http.StatusSeeOther)
+				return
+			}
+			wantNoHandle(t, e.sendClose(t, form, http.StatusConflict), form)
+		})
 	}
 }
 

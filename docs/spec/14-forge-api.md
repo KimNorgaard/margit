@@ -54,7 +54,7 @@ It takes the caller's access token, asks storage what that token allows, and doe
 - A server MUST send the token only to the configured storage origin, over HTTPS, and MUST NOT follow a redirect from it.
 - A server MUST take the caller from the caller route of storage ([Spec 13, Storage API](13-storage-api.md), section 4.1) and never from the request, because a writer could otherwise open, refresh or close a pull request or comment in somebody else's name.
 - A server MUST resolve the repository in the path to its ID through storage for every request, with the caller's token, so that storage decides whether the caller may read it.
-- A server MUST resolve the repository again after the last database query, list of branches and comparison and before it sends a pull request, a comment, a list of either, a 409 because the pull request to close or refresh is closed or has another current version, any answer of section 6.18 after the key was looked up, or a 422 because the branches of a pull request can't be compared, and MUST NOT send any of it if storage refuses the caller or returns another repository ID, because the repository can turn private in the meantime.
+- A server MUST resolve the repository again after the last database query, list of branches and comparison and before it sends a pull request, a comment, a list of either, a 409 because the pull request to close or refresh isn't open or has another current version, any answer of section 6.18 after the key was looked up, or a 422 because the branches of a pull request can't be compared, and MUST NOT send any of it if storage refuses the caller or returns another repository ID, because the repository can turn private in the meantime.
   This includes the response to a POST and to its retry.
 
 A diff needs no second check of the repository.
@@ -168,10 +168,15 @@ A retry continues the attempt without a comparison, and gets the commits that th
   If the reply to the commit that records the send is lost, the server doesn't make the send, but it can't tell whether the send was recorded.
   It then leaves the count as it is, because subtracting a send that was never added could hide another one that can still commit.
   A recorded send without a result stays unresolved, and the next attempt to send asks storage first.
-- It MUST NOT send the registration of a refresh once a close or another refresh has committed first, and MUST answer 409 to every retry from then on, because the forge can never publish that version.
-  The same goes for a request whose own send or lookup fails after the close or the other refresh has committed.
+- It MUST NOT send the registration of a refresh once a close, a merge or another refresh has committed first, and MUST answer 409 to every retry from then on, because the forge can never publish that version.
+  The same goes for a request whose own send or lookup fails after the close, the merge or the other refresh has committed.
   If the outcome of any send is unknown, the attempt still stays pending until storage answers with the registration ([Spec 13, Storage API](13-storage-api.md), section 4.5.1).
   A close that commits after the last check and before the send can still leave the version in storage, unpublished.
+- It MUST NOT publish a refresh while a merge of the pull request is pending, and MUST leave the attempt pending when that merge stops the send or the publication, because the pull request opens again if the merge is cancelled.
+  The answer is then 409, and a retry after a cancellation continues the attempt with the recorded values.
+  The server sends nothing if it finds the merge before the send.
+  A merge that is reserved during a send doesn't change what storage's answer to it proves.
+  An unknown outcome is still 503, and a refusal that no other try can overcome still ends the attempt if no other send can commit it.
 - It MUST NOT publish before storage has answered with every recorded value and the checks of write access and the repository ID have passed again after that answer, because registering can take long enough for the caller to lose access.
 - It MUST NOT end an attempt because of a refusal while another send of the same registration can still commit.
 - It MUST NOT show an unpublished registration or its IDs in any response, because the forge may never publish it.
@@ -183,13 +188,15 @@ A retry continues the attempt without a comparison, and gets the commits that th
 | Storage gave no answer that proves an outcome, or a refusal that another try can overcome | 503 | Continues the attempt |
 | Storage refused the registration, and no other send can commit it | 409 | Gets 409. Only a new key starts another attempt |
 | Storage doesn't have it, and another login of the account started it | 409 | Can succeed with the first login, because storage records the subject |
-| A close or another refresh came before the publication | 409 | Gets 409 |
+| A pending merge stopped the send or the publication of a refresh | 409 | Continues the attempt if the merge is cancelled, and otherwise gets 409 |
+| A close, a merge or another refresh came before the publication | 409 | Gets 409 |
 
 The last row goes before the second and the fourth one, because no later answer of storage and no other login can make that version publishable.
 
 A forge without the credential can't ask storage or publish, so it gives these answers from its own records and changes none of them.
 It answers 503 for a registration that is still pending, also to another login of the account.
-The exception is a pending refresh when a close or another refresh has committed first, which is 409 here too.
+The exception is a pending refresh when a close, a merge or another refresh has committed first, which is 409 here too.
+A merge that is only pending makes no difference here, because the registration can still be published.
 
 A 401, 403 or 429 from storage on the registration itself is a 503 here.
 It can follow the commit, and a 403 can mean that storage refused the forge's credential.
@@ -454,7 +461,10 @@ The client names the version so that a close decided on an old page doesn't end 
 
 The response is the pull request as in section 6.3, with `state` set to `closed` and without `outdated`.
 A pull request that is already closed is 409 for every request but a retry of the one that closed it.
-The 409 has a different `message` for a used key, a closed pull request and an old version.
+So is one that is merged or has a pending merge, because a merge and a close can't both take effect.
+If the merge is cancelled, the pull request is open again, and the same request with the same key can succeed.
+No route starts a merge yet (section 9).
+The 409 has a different `message` for a used key, a closed pull request, a pending merge, a merged pull request and an old version.
 
 The server records who closed the pull request, as an account ID and the subject of the login.
 Section 6.3 keeps both out of every response.
@@ -478,7 +488,7 @@ A missing branch and branches without a common ancestor are 422, and the current
 The branches need not have moved, so a new version can record the same commits as the one before.
 
 The response is the pull request as in section 6.3 with the new version, and without `outdated`.
-A pull request that is closed or has another current version is 409.
+A pull request that is closed or merged, or that has a pending merge or another current version, is 409, with the messages of section 6.7.
 The server answers so without a comparison if it is true before one.
 
 An earlier version stays readable under its ID, with its diff (section 6.5) and its comments (section 6.6).
@@ -581,16 +591,21 @@ Every other answer is a page.
 | 403 | The request came from another site, or `context` doesn't match | No |
 | 403 | The form token is stale, or the visitor may not write | Yes |
 | 404 | Unknown repository, pull request or version | Yes, unless the path is malformed |
-| 409 | Another request closed the pull request, it has another current version, or the key was used for another request | No |
+| 409 | A merge of the pull request is pending | Yes |
+| 409 | The pull request is closed or merged, it has another current version, or the key was used for another request | No |
 | 413 | The form is too large | No |
 | 429, 503 | Storage or the database can't answer, or the forge is busy | Yes |
 
 The visitor has nothing to enter again, so a retry is one press of the button in that page.
 A 401, 403, 404, 429 or 503 can follow the commit, and the page says that the pull request may be closed.
-A 409 is final.
-A retry of the form that closed the pull request gets its 303, so a 409 means that this form closed nothing, and the page links to the pull request.
+A retry of the form that closed the pull request gets its 303, so a 409 means that this form closed nothing.
+While a merge is pending, the 409 isn't final, because a cancelled merge opens the pull request again (section 6.7).
+The page says that a merge is pending, and the same form closes the pull request after a cancellation.
+Any other 409 is final, and the page links to the pull request.
 The pull request can still be open and unchanged, because the key also conflicts with an API request of the same account in the repository.
-The page therefore names each of these causes and doesn't say which one applies.
+The page therefore names each of the causes of a final 409 and doesn't say which one applies.
+
+- A forge MUST offer the handle of a form to close or refresh a pull request again after a 409 because a merge is pending, because the same key can succeed after a cancellation and only that key can finish a registration that an earlier attempt to refresh left pending.
 
 ### 6.11. Listing oneself as a reviewer
 
@@ -1036,7 +1051,9 @@ The page with the form to retry says so, because the form on the page of the pul
 Every other answer is a page with the statuses of section 6.20, with these differences.
 
 - 404 also means an unknown pull request or version.
-- 409 without a form also means that the pull request was closed or has another current version, or that the key was used for another request.
+- 409 with a form also means that a merge of the pull request is pending, as in section 6.10.
+  If the merge is cancelled, the same form adds the version.
+- 409 without a form also means that the pull request was closed or merged or has another current version, or that the key was used for another request.
   The visitor enters no values here, so a typing error can't cause it.
   This form then never makes a version current, and the page links to the pull request.
 - 422 with a form means only that the branches can't be compared.
@@ -1053,7 +1070,7 @@ Every other answer is a page with the statuses of section 6.20, with these diffe
 | 401 | No Bearer token, or storage refused it. The response has `WWW-Authenticate: Bearer realm="margit"` |
 | 403 | Storage denied the caller, or the caller of a POST or of a route in section 5.1, 6.11, 6.12, 6.13 or 6.14 is not a person with an account, or didn't open the pull request whose description to edit |
 | 404 | Unknown path, repository, pull request, version or parent comment, or nobody with the handle to remove is assigned |
-| 409 | The key was used for another request, or the pull request to close or refresh is already closed or has another current version, or the registration of section 5.2 was refused or belongs to another login, or the pull request whose reviewers to change is closed, or the description to edit has another revision, or the intent value or the consent value is stale |
+| 409 | The key was used for another request, or the pull request to close or refresh is closed or merged, or has a pending merge or another current version, or the registration of section 5.2 was refused or belongs to another login, or the pull request whose reviewers to change is closed, or the description to edit has another revision, or the intent value or the consent value is stale |
 | 413, 415 | The body is too large or has the wrong content type |
 | 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12, 6.13 or 6.18, the person can't be assigned, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
 | 429 | Storage is busy |

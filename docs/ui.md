@@ -78,7 +78,9 @@ Whoever opened it can edit the description there.
 - The Close pull request control opens a confirmation with a second button, without JavaScript, because nothing opens a closed pull request again.
   Afterwards the visitor returns to the page, which shows the pull request as closed and still takes comments.
 - If the outcome of a close is unknown, the page has a button that sends the same close again.
-  If the pull request was closed or refreshed meanwhile, or the form's key was used for another request, the page says that this form closed nothing and links to the current version.
+  If the pull request was closed, merged or refreshed meanwhile, or the form's key was used for another request, the page says that this form closed nothing and links to the current version.
+- While a merge is pending, a close or a refresh is refused, and the page keeps the form for the case that the merge is cancelled.
+  Nothing starts a merge yet.
 
 With the same flag on, a writer can list themselves as a reviewer in the browser ([ADR 0095](adr/0095-browser-reviewer-assignment.md)).
 

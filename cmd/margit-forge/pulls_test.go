@@ -163,14 +163,14 @@ func pullStorage(t *testing.T, p *fakeIdP) *httptest.Server {
 	oid := func(digit string) string { return strings.Repeat(digit, 40) }
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Header.Get("Authorization") + " " + r.URL.Path {
-		case "Bearer mgt_session /-/api/v1/repos/acme/app":
+		case "Bearer " + registerToken + " /-/api/v1/repos/acme/app":
 			writeJSON(w, map[string]string{"id": otherAccount, "org": "acme", "name": "app", "visibility": "private", "default_branch": "refs/heads/main"})
-		case "Bearer mgt_session /-/api/v1/repos/acme/app/refs":
+		case "Bearer " + registerToken + " /-/api/v1/repos/acme/app/refs":
 			writeJSON(w, map[string]any{"refs": []any{
 				map[string]any{"name": "refs/heads/main", "name_raw": []byte("refs/heads/main"), "oid": oid("2")},
 				map[string]any{"name": "refs/heads/topic", "name_raw": []byte("refs/heads/topic"), "oid": oid("1")},
 			}})
-		case "Bearer mgt_session /-/api/v1/repos/acme/app/compare":
+		case "Bearer " + registerToken + " /-/api/v1/repos/acme/app/compare":
 			if r.Header.Get("Accept") == "text/plain" {
 				if want := (url.Values{"base": {oid("3")}, "head": {oid("1")}}); r.URL.RawQuery != want.Encode() {
 					w.WriteHeader(http.StatusNotFound)
@@ -188,7 +188,7 @@ func pullStorage(t *testing.T, p *fakeIdP) *httptest.Server {
 					"status": "renamed", "additions": 1, "deletions": 0,
 				}},
 			})
-		case "Bearer mgt_session /-/api/v1/repos/acme/app/compare/file":
+		case "Bearer " + registerToken + " /-/api/v1/repos/acme/app/compare/file":
 			want := url.Values{"base": {oid("3")}, "head": {oid("1")}, "path": {"new.go"}, "old_path": {"old.go"}}
 			if r.URL.RawQuery != want.Encode() {
 				w.WriteHeader(http.StatusNotFound)
@@ -379,7 +379,7 @@ func commentStorage(t *testing.T, p *fakeIdP) *httptest.Server {
 		case "Bearer " + keyText(1) + " /-/sessions/write-access":
 			writeJSON(w, map[string]string{"repository_id": otherAccount})
 			return
-		case "Bearer mgt_session /-/api/v1/repos/acme/unreadable":
+		case "Bearer " + registerToken + " /-/api/v1/repos/acme/unreadable":
 			w.WriteHeader(http.StatusForbidden)
 			return
 		case "Bearer " + keyText(1) + " /-/sessions/active-accounts":
@@ -530,9 +530,23 @@ func TestServeComment(t *testing.T) {
 
 	// The first of two close forms wins, and its retry gets the same answer.
 	first, second := fill("close", url.Values{}), fill("close", url.Values{})
+	setState := func(state string) {
+		t.Helper()
+		if _, err := db.ExecContext(t.Context(), `UPDATE margit_collaboration.pull_requests SET state = $1`, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A pending merge refuses the first form, and its key works after a cancellation.
+	setState("merging")
+	if status, _, body := send("/close", first); status != http.StatusConflict || !strings.Contains(body, "Merge pending") ||
+		!strings.Contains(body, first.Get("idempotency_key")) {
+		t.Errorf("pending merge: status %d, want 409 and the same form:\n%s", status, body)
+	}
+	setState("open")
 	post("/close", first)
 	post("/close", first)
-	if status, _, body := send("/close", second); status != http.StatusConflict || !strings.Contains(body, "closed or refreshed") {
+	if status, _, body := send("/close", second); status != http.StatusConflict || !strings.Contains(body, "closed, merged or refreshed") {
 		t.Errorf("second form: status %d, want 409:\n%s", status, body)
 	}
 	if got, err := pulls.Get(t.Context(), db, otherAccount, pr.ID); err != nil || got.State != "closed" || got.Version != pr.Version {

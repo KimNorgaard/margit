@@ -153,3 +153,39 @@ func TestRefreshedSuperseded(t *testing.T) {
 		})
 	}
 }
+
+// Each reason has a message of its own, and only a caller who can still read the
+// repository gets it.
+func TestStateAnswers(t *testing.T) {
+	const repositoryID = "01JR0000000000000000000001"
+	seen := map[string]error{}
+	for _, reason := range []error{ErrClosed, ErrMerging, ErrMerged, ErrStale, ErrSuperseded} {
+		for _, access := range []int{http.StatusOK, http.StatusForbidden} {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(access)
+				_, _ = w.Write([]byte(`{"id":"` + repositoryID + `"}`))
+			}))
+			c := call{client: client.New(srv.URL, nil, srv.Client()), org: "acme", repo: "app"}
+			pr, err := c.refreshed(t.Context(), repositoryID, PullRequest{}, reason)
+			srv.Close()
+			ref, ok := errors.AsType[*refusal](err)
+			if !ok || pr != (PullRequest{}) {
+				t.Fatalf("%v with access %d: got %+v, %v, want a refusal", reason, access, pr, err)
+			}
+			if want := errors.Is(reason, ErrMerging) && access == http.StatusOK; errors.Is(err, ErrMerging) != want {
+				t.Errorf("%v with access %d: %v wraps ErrMerging: %t, want %t", reason, access, err, !want, want)
+			}
+			if access != http.StatusOK {
+				if ref.status != access {
+					t.Errorf("%v: got status %d, want %d", reason, ref.status, access)
+				}
+				continue
+			}
+			if other := seen[ref.message]; ref.status != http.StatusConflict || other != nil {
+				t.Errorf("%v: got %d %q, want 409 and another message than %v", reason, ref.status, ref.message, other)
+			}
+			seen[ref.message] = reason
+		}
+	}
+}

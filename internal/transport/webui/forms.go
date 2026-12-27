@@ -42,6 +42,11 @@ var (
 	errBusy       = errors.New("webui: too many pages at once")
 )
 
+// ErrMerging is wrapped by a refusal of Auth.ClosePull or Auth.RefreshPull with status
+// 409, while a merge of the pull request is pending. The same form can succeed if the
+// merge is canceled.
+var ErrMerging = errors.New("webui: a merge of the pull request is pending")
+
 // retryContext covers every encoding of 48 bytes, which leaves no unused bits.
 var retryContext = regexp.MustCompile(`^[A-Za-z0-9_-]{64}$`)
 
@@ -502,11 +507,11 @@ func (h *handler) failClose(w http.ResponseWriter, r *http.Request, handle retry
 
 // uselessHandle reports whether the handle of a form that failed with status and
 // err can't succeed later, so the visitor has to start from the page of the form.
-// A retry can end the conflict with another login. failRegister makes one more
-// exception, for a form that opens a pull request.
+// A retry can end the conflict with another login or with a pending merge.
+// failRegister makes one more exception, for a form that opens a pull request.
 func uselessHandle(status int, err error) bool {
 	return errors.Is(err, errOtherForm) || errors.Is(err, ErrUnregistrable) || errors.Is(err, ErrUnchanged) ||
-		status == http.StatusConflict && !errors.Is(err, ErrOtherLogin)
+		status == http.StatusConflict && !errors.Is(err, ErrOtherLogin) && !errors.Is(err, ErrMerging)
 }
 
 func keepsHandle(handle retryHandle, status int, err error) bool {
@@ -614,6 +619,8 @@ func closeFailure(err error) (int, *view) {
 		return page(http.StatusRequestEntityTooLarge, "Close refused", "The form is too large, so this attempt closed nothing.")
 	case errors.Is(err, errBusy), errors.Is(err, errUnavailable):
 		return page(http.StatusServiceUnavailable, "Close not confirmed", "The server is busy or can't check your sign-in."+maybe)
+	case errors.Is(err, ErrMerging):
+		return page(http.StatusConflict, "Merge pending", "A merge of the pull request is pending, so this form closed nothing. Wait until the merge has ended. If it was canceled, send this form again to close the pull request. A merged pull request can't be closed.")
 	}
 
 	code := statusCode(err)
@@ -632,7 +639,7 @@ func closeFailure(err error) (int, *view) {
 	case http.StatusNotFound:
 		return page(code, "Not found", "The pull request doesn't exist, or you don't have access to it."+maybe)
 	case http.StatusConflict:
-		return page(code, "Close refused", "This form closed nothing. Either the pull request was closed or refreshed after this form was made, or the key of this form was already used for another request. Open the pull request to see its current state.")
+		return page(code, "Close refused", "This form closed nothing. Either the pull request was closed, merged or refreshed after this form was made, or the key of this form was already used for another request. Open the pull request to see its current state.")
 	case http.StatusTooManyRequests:
 		return page(code, "Storage busy", "The storage server is busy. Wait a few seconds."+maybe)
 	}
