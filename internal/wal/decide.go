@@ -198,7 +198,7 @@ func (w *Writer) Merge(ctx context.Context, a Actor, clientID, repoID string, sn
 		Updates: []*margitv1.RefUpdate{{Ref: b.GetTargetRef(), OldOid: b.GetTargetOid(), NewOid: b.GetSourceOid()}},
 		Merge:   b,
 	}}}
-	mergeable := func(ctx context.Context) error { return checkMergeable(ctx, reads, repoID, snap.Manifest, b) }
+	mergeable := func(ctx context.Context) error { return CheckMergeable(ctx, reads, repoID, snap.Manifest, b) }
 	return w.decide(ctx, a, repoID, snap, b.GetMarker(), e, mergeable, reads)
 }
 
@@ -217,9 +217,11 @@ func checkOwner(b *margitv1.MergeBinding, clientID, repoID string) error {
 	return nil
 }
 
-// checkMergeable returns reviewindex.ErrMergeRefused unless b is a fast-forward of the
-// branches in m to a registered version that isn't stale.
-func checkMergeable(ctx context.Context, reads *ReviewReads, repoID string, m *margitv1.Manifest, b *margitv1.MergeBinding) error {
+// CheckMergeable returns reviewindex.ErrMergeRefused unless b is a fast-forward of the
+// branches in m to a registered version that isn't stale. Merge checks this itself, so
+// only a caller that wants the answer without a commit needs it. It has checked the
+// index of m with CheckReview.
+func CheckMergeable(ctx context.Context, reads *ReviewReads, repoID string, m *margitv1.Manifest, b *margitv1.MergeBinding) error {
 	// Storage computed the registered merge base with git, and CheckMergeVersion compares
 	// it with the one in b. If it is the target, the source descends from the target.
 	if b.GetMergeBase() != b.GetTargetOid() || b.GetSourceOid() == b.GetTargetOid() {

@@ -91,8 +91,8 @@ type MergeRequest struct {
 // Only a receipt ends the merge for the forge. After any error, another send of the
 // same merge can still commit.
 func (m Merger) Merge(ctx context.Context, r MergeRequest) (wal.ReviewReceipt, error) {
-	if m.Admit == nil || m.Refs == nil || m.CountApprovals == nil {
-		return wal.ReviewReceipt{}, errors.New("decide: a check of merges is missing")
+	if err := m.ready(); err != nil {
+		return wal.ReviewReceipt{}, err
 	}
 	if err := r.By.check(); err != nil {
 		return wal.ReviewReceipt{}, err
@@ -128,18 +128,30 @@ func (m Merger) Merge(ctx context.Context, r MergeRequest) (wal.ReviewReceipt, e
 	})
 }
 
+func (m Merger) ready() error {
+	if m.Admit == nil || m.Refs == nil || m.CountApprovals == nil {
+		return errors.New("decide: a check of merges is missing")
+	}
+	return nil
+}
+
 // check makes the checks of a merge on snap that wal.Writer.Merge leaves to its caller.
 // If the index has a receipt for the merge, only those before the lookup apply, and the
 // writer answers from it.
 func (m Merger) check(ctx context.Context, r MergeRequest, snap manifest.Snapshot, reads *wal.ReviewReads) error {
-	d, b := m.Decider, r.Binding
-	key, err := reviewindex.ForgeOperationKey(b.GetForgeClientId(), b.GetOperationId())
+	key, err := reviewindex.ForgeOperationKey(r.Binding.GetForgeClientId(), r.Binding.GetOperationId())
 	if err != nil {
 		return err
 	}
-	if found, err := d.hasReceipt(ctx, r.RepoID, b.GetMarker(), snap.Manifest, key, reads); err != nil || found {
+	if found, err := m.Decider.hasReceipt(ctx, r.RepoID, r.Binding.GetMarker(), snap.Manifest, key, reads); err != nil || found {
 		return err
 	}
+	return m.checkRules(ctx, r, snap, reads)
+}
+
+// checkRules is check for a merge without a receipt.
+func (m Merger) checkRules(ctx context.Context, r MergeRequest, snap manifest.Snapshot, reads *wal.ReviewReads) error {
+	d, b := m.Decider, r.Binding
 
 	// The writer commits the update in b, so admission and the policy each get a copy
 	// that they can change without changing what the other judges or what commits.
@@ -153,7 +165,7 @@ func (m Merger) check(ctx context.Context, r MergeRequest, snap manifest.Snapsho
 	}
 
 	// Git must not run on commits that the repository may lack.
-	c := comparison{b.GetSourceRef(), b.GetTargetRef(), b.GetSourceOid(), b.GetTargetOid()}
+	c := merged(b)
 	if err := checkTips(snap.Manifest, c, reviewindex.ErrMergeRefused); err != nil {
 		return err
 	}

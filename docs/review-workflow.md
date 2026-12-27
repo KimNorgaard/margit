@@ -601,7 +601,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestMerge`, `TestMergeDeadline`, `TestMergeRefused`, `TestMergeMethod`, `TestMergeOff` and `FuzzParseTicket` in `internal/transport/reviewpage`, `TestStartMerge` and `TestStartMergeRefused` in `internal/authn/oidc`, and `TestReviewMergeOff` in `cmd/margit-store` cover it.
       The callback checks access, the forge client and the deadline, writes the `ReviewGrant` and sets the confirmation cookie ([Spec 9](spec/09-auth.md#742-callback-of-a-sign-in-for-a-merge)), but only tests turn it on.
       `TestMergeCallback`, `TestMergeCallbackRefused`, `TestMergeCallbackDeadline`, `TestMergeCallbackAuditReplyLost` and `TestOtherLoginsBesideMerges` in `internal/authn/oidc`, `TestIssueMergeConfirmation` and `TestIssueMergeConfirmationFails` in `internal/authn/token`, `TestCheckSignIn` in `internal/usecases/decide`, `TestCovers` in `internal/authn/forgeclient`, and `TestReviewMergeSignIn` in `cmd/margit-store` cover it.
-      No route reads the confirmation yet, so nothing compares the person with the request digest.
+      `Merger.MergePage` in `internal/usecases/decide` decides whether the page may have a form ([Spec 9](spec/09-auth.md#810-data-of-the-merge-page)).
+      It checks the forge client, the person, the deadline, the request digest, the receipt and every merge rule, and reads the patch.
+      `TestMergePage`, `TestMergePageAnyone`, `TestMergePageRefused`, `TestMergePageOtherMerge`, `TestMergePageCanceled`, `TestMergePageOperationReused`, `TestMergePageAdmission`, `TestMergePagePatchNotShown`, `TestMergePageAccess`, `TestMergePageDeadline` and `TestMergePageUnknown` there cover it.
+      No route reads the confirmation or calls `MergePage` yet, and the page and its POST aren't built.
       Storage's route that issues a ticket to a forge client is built too, with the credential and the errors of ADR 0110 ([Spec 13](spec/13-storage-api.md#472-merge-tickets)).
       `TestMergeTicketRoute`, `TestMergeTicketDisabled`, `TestMergeTicketPermissions`, `TestMergeTicketDeadline`, `TestMergeTicketRefused`, `TestMergeTicketReviewUnavailable`, `TestMergeTicketLookupFails` and `FuzzMergeTicketBody` in `internal/transport/storageapi` cover it.
       `serve` turns on neither this route nor the one that accepts a ticket.

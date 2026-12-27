@@ -273,7 +273,7 @@ func (d Decider) listApproved(ctx context.Context, repoID string, snap manifest.
 	// The writer compares r with the registration and refuses a stale version, also
 	// one whose branches moved back. This check keeps git from running on commits that
 	// the repository may lack.
-	c := comparison{r.GetSourceRef(), r.GetTargetRef(), r.GetSourceOid(), r.GetTargetOid()}
+	c := approved(r)
 	if err := checkTips(snap.Manifest, c, reviewindex.ErrApprovalRefused); err != nil {
 		return nil, err
 	}
@@ -297,6 +297,14 @@ func (d Decider) hasReceipt(ctx context.Context, repoID, marker string, m *margi
 type comparison struct {
 	sourceRef, targetRef []byte
 	sourceOID, targetOID string
+}
+
+func approved(r *margitv1.Approve) comparison {
+	return comparison{r.GetSourceRef(), r.GetTargetRef(), r.GetSourceOid(), r.GetTargetOid()}
+}
+
+func merged(b *margitv1.MergeBinding) comparison {
+	return comparison{b.GetSourceRef(), b.GetTargetRef(), b.GetSourceOid(), b.GetTargetOid()}
 }
 
 // checkTips returns refusal unless both branches of c are at its commits in m.

@@ -913,7 +913,22 @@ The same callback completes the sign-in for a merge ([Spec 9](spec/09-auth.md#74
 - The deadline is checked when the login state is opened, before the `ReviewGrant` event and before the cookie is set.
   The log line comes before the last check, because a log write can block.
 - The callback doesn't compare the person with the request digest.
-  The page has to do that, because the digest needs the registration.
+  `Merger.MergePage` does that, because the digest needs the registration.
+
+`Merger.MergePage` in `internal/usecases/decide/mergepage.go` collects what the page for a merge will show and decides whether it may have a form ([Spec 9](spec/09-auth.md#810-data-of-the-merge-page)).
+No route calls it yet.
+
+- `BrowserMerge` holds the principal and the ticket of the opened confirmation, and `Covers`, which is `forgeclient.Clients.Covers`.
+- It checks the forge client, `BrowserAccess.Check` and the deadline, in that order, before it reads the manifest that it answers from and again after Git and the index have answered.
+  `BrowserAccess.Lifetime` is that of an approval, so only the ticket's deadline limits a merge.
+- It builds the binding from the registration, the manifest's marker, the ticket and the checked person, and `CheckBinding` compares its digest with the ticket's.
+- It then checks the review marker and that the index is complete, and reads the receipt with `ReviewReads.MergeReceipt`, which gives an error for one that it can't decode.
+  Without a receipt, it applies `Merger.checkRules`, which `Merge` uses too, and calls `wal.CheckMergeable`, which the writer calls before a commit.
+- `Decider.approvalPatch` reads the patch, with the limits of the approval page.
+- A merge that may not go on still gives its data, with the reason in `Refusal`.
+  `ErrOtherMerge` there means that the ticket has another digest.
+  `ErrMergeEnded` means a receipt with the same digest, and `wal.ErrOperationReused` one with another digest.
+- It writes nothing and doesn't check the manifest size cap.
 
 `internal/usecases/decide` also merges a version and cancels a merge ([Spec 5](spec/05-wal.md#371-who-may-merge)).
 The Storage API has a route for each, `merge` and `cancelMerge` in `internal/transport/storageapi/merge.go`.
