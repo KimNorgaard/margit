@@ -24,7 +24,7 @@ It relies on TLS in transit and on the object store and the cache volume at rest
 | WAL entries, audit events, endorsements, the account directory and the signer keys | ML-DSA-87 and ECDSA P-384 with SHA-384, and both must verify ([Spec 7](spec/07-signatures.md)) | `internal/signing` |
 | Signatures of commits and tags, and proofs that a person holds an SSH signer key, verified only ([ADR 0104](adr/0104-ssh-commit-signatures.md)) | Ed25519, ECDSA with P-256, P-384 and P-521, RSA PKCS #1 v1.5 with 2048 to 8192 bits and SHA-256 or SHA-512, Ed25519 and ECDSA P-256 on a hardware key, and ML-DSA-44 with Ed25519, where both must verify. The signed text is hashed with SHA-256 or SHA-512. | `internal/sshsig`, with `golang.org/x/crypto/ssh` |
 | Access tokens | HMAC-SHA-384 ([Spec 9](spec/09-auth.md)) | `internal/authn/token/token.go` |
-| Browser login cookie | HMAC-SHA-384 with the token key | `internal/authn/token/login.go` |
+| Browser login cookie, also for a sign-in for an approval, which no route starts yet ([Spec 9](spec/09-auth.md#74-browser-login-and-loginstate-cookie)) | HMAC-SHA-384 with the token key | `internal/authn/token/login.go` |
 | Browser session records ([Spec 4](spec/04-formats.md#58-browsersession)) | HMAC-SHA-384 with the token key | `internal/authn/token/session.go` |
 | Review observations, only for repositories with review enabled, which no release can do yet ([Spec 4](spec/04-formats.md#357-observations)) | HMAC-SHA-384 with the token key | `internal/authn/token/observation.go` |
 | Approval confirmation cookie, which no route sets or reads yet ([Spec 9](spec/09-auth.md#appendix-a-reviewconfirmation)) | HMAC-SHA-384 with the token key | `internal/authn/token/confirmation.go` |

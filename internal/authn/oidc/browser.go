@@ -20,8 +20,9 @@ const loginCookie = "__Host-margit-login"
 
 const (
 	// loginLifetime matches token.LoginLifetime, which OpenLogin enforces.
-	loginLifetime = 10 * time.Minute
-	loginSchema   = 1
+	loginLifetime       = 10 * time.Minute
+	loginSchema         = 1
+	approvalLoginSchema = 2
 )
 
 var page = template.Must(template.New("page").Parse(`<!doctype html>
@@ -43,31 +44,60 @@ func (h *handler) oauth2() *oauth2.Config {
 	}
 }
 
-// login starts the authorization code flow with PKCE. The state, nonce and
-// verifier live in a MACed cookie, so any pod can serve the callback.
+// login starts a browser login that ends in an access token.
 func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	if err := h.Provider.closed; err != nil {
 		h.refusePage(w, r, http.StatusInternalServerError, err)
 		return
 	}
-	state, nonce, verifier := oauth2.GenerateVerifier(), oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
-	ls := &margitv1.LoginState{
-		SchemaVersion: loginSchema,
-		State:         state,
-		Nonce:         nonce,
-		CodeVerifier:  verifier,
-		ExpiresAt:     timestamppb.New(h.Now().Add(loginLifetime)),
-	}
-	v, err := h.SealLogin(ls)
-	if err != nil {
+	if err := h.start(w, r, &margitv1.LoginState{SchemaVersion: loginSchema}, h.SealLogin); err != nil {
 		h.Log.ErrorContext(r.Context(), "seal login state", "error", err)
 		h.page(w, http.StatusInternalServerError, "")
-		return
+	}
+}
+
+// Approval names the pull request version that a person signs in to approve.
+type Approval struct {
+	Org, Repo string
+	// RepoID, PullRequestID and VersionID are ULIDs.
+	RepoID, PullRequestID, VersionID string
+}
+
+// StartApproval starts a sign-in that can end only in the approval of a, and
+// redirects to the IdP. It looks nothing up, because nobody has signed in yet.
+// On an error, which can be that of cfg.SealApprovalLogin for a malformed name
+// or ID, it has written nothing. See docs/adr/0091-browser-approval.md.
+func StartApproval(cfg HandlerConfig, w http.ResponseWriter, r *http.Request, a Approval) error {
+	if err := cfg.Provider.closed; err != nil {
+		return err
+	}
+	h := &handler{cfg}
+	return h.start(w, r, &margitv1.LoginState{
+		SchemaVersion: approvalLoginSchema,
+		Org:           a.Org,
+		Repo:          a.Repo,
+		RepoId:        a.RepoID,
+		PullRequestId: a.PullRequestID,
+		VersionId:     a.VersionID,
+	}, cfg.SealApprovalLogin)
+}
+
+// start starts the authorization code flow with PKCE. The state, nonce and
+// verifier live in ls, which becomes a MACed cookie, so any pod can serve the
+// callback. It writes nothing if seal fails.
+func (h *handler) start(w http.ResponseWriter, r *http.Request, ls *margitv1.LoginState, seal func(*margitv1.LoginState) (string, error)) error {
+	state, nonce, verifier := oauth2.GenerateVerifier(), oauth2.GenerateVerifier(), oauth2.GenerateVerifier()
+	ls.State, ls.Nonce, ls.CodeVerifier = state, nonce, verifier
+	ls.ExpiresAt = timestamppb.New(h.Now().Add(loginLifetime))
+	v, err := seal(ls)
+	if err != nil {
+		return err
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	setLoginCookie(w, v, int(loginLifetime.Seconds()))
 	u := h.oauth2().AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), gooidc.Nonce(nonce))
 	http.Redirect(w, r, u, http.StatusFound)
+	return nil
 }
 
 func setLoginCookie(w http.ResponseWriter, value string, maxAge int) {

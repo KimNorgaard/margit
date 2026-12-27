@@ -117,19 +117,13 @@ func OpenConfirmation(keys Keys, s string, now time.Time) (*margitv1.ReviewConfi
 func checkConfirmation(rc *margitv1.ReviewConfirmation) error {
 	issued := rc.GetIssuedAt()
 	formToken, formErr := encoding.DecodeString(rc.GetFormToken())
-	err := errors.Join(names.CheckOrg(rc.GetOrg()), names.CheckRepo(rc.GetRepo()))
+	err := checkTarget(rc)
 	switch {
 	case rc.GetSchemaVersion() != ConfirmationSchemaVersion:
 		err = fmt.Errorf("schema version %d", rc.GetSchemaVersion())
 	case len(rc.ProtoReflect().GetUnknown())+len(issued.ProtoReflect().GetUnknown()) > 0:
 		err = errors.New("unknown field")
 	case err != nil:
-	case !ulid.Valid(rc.GetRepoId()):
-		err = errors.New("invalid repository ID")
-	case !ulid.Valid(rc.GetPullRequestId()):
-		err = errors.New("invalid pull request ID")
-	case !ulid.Valid(rc.GetVersionId()):
-		err = errors.New("invalid version ID")
 	case !ulid.Valid(rc.GetOperationId()):
 		err = errors.New("invalid operation ID")
 	case rc.GetLatestWithdrawalSeq() == 1:
@@ -152,6 +146,32 @@ func checkConfirmation(rc *margitv1.ReviewConfirmation) error {
 	}
 	if err != nil {
 		return fmt.Errorf("%w: confirmation: %w", ErrInvalid, err)
+	}
+	return nil
+}
+
+// target is the version to approve, which a LoginState and the
+// ReviewConfirmation made from it both name.
+type target interface {
+	GetOrg() string
+	GetRepo() string
+	GetRepoId() string
+	GetPullRequestId() string
+	GetVersionId() string
+}
+
+// checkTarget checks the form of t's names and IDs and looks nothing up.
+func checkTarget(t target) error {
+	if err := errors.Join(names.CheckOrg(t.GetOrg()), names.CheckRepo(t.GetRepo())); err != nil {
+		return err
+	}
+	switch {
+	case !ulid.Valid(t.GetRepoId()):
+		return errors.New("invalid repository ID")
+	case !ulid.Valid(t.GetPullRequestId()):
+		return errors.New("invalid pull request ID")
+	case !ulid.Valid(t.GetVersionId()):
+		return errors.New("invalid version ID")
 	}
 	return nil
 }
