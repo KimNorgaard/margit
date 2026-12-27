@@ -1,6 +1,6 @@
 # 0108. Credentials for reading merge receipts
 
-- Status: accepted
+- Status: accepted, the challenge in a 401, only for merge ticket issuance, superseded by [0110](0110-merge-ticket-credential.md)
 - Date: 2026-12-27
 - Feature: [Approval attestations #39](https://github.com/KimNorgaard/margit/issues/39) and [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51)
 - Supersedes, only for get and list of merge receipts:

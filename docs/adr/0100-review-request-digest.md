@@ -1,6 +1,6 @@
 # 0100. Review request digest
 
-- Status: accepted
+- Status: accepted, the source of the account ID and subject for the digest, only for merge ticket issuance, superseded by [0110](0110-merge-ticket-credential.md)
 - Date: 2026-12-26
 - Feature: [Approval attestations #39](https://github.com/KimNorgaard/margit/issues/39) and [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51)
 
