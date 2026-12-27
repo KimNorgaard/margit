@@ -95,6 +95,24 @@ func ReportCheck(tb testing.TB, s Store, signer wal.Signer, repoID string, e *ma
 	return commit(tb, s, signer, repoID, snap, next, e)
 }
 
+// AddReviewRecord commits rec in the review index of repoID, which must be complete,
+// with an entry that changes nothing else. It fills in the sequence and doesn't check
+// the value, so a test can store one that no writer would. It never retries.
+func AddReviewRecord(tb testing.TB, s Store, signer wal.Signer, repoID string, rec reviewindex.Record) manifest.Snapshot {
+	tb.Helper()
+	snap, next := read(tb, s, repoID)
+	r := next.GetReview()
+	if r == nil || r.GetThroughSeq() != snap.Manifest.GetSeq() {
+		tb.Fatalf("review state %v at seq %d, want a complete index", r, snap.Manifest.GetSeq())
+	}
+	rec.Seq = next.GetSeq()
+	r.Root = update(tb, s, repoID, r, []reviewindex.Record{rec})
+	r.ThroughSeq = next.GetSeq()
+	return commit(tb, s, signer, repoID, snap, next, &margitv1.Entry{
+		Body: &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{Old: next.GetVisibility(), New: next.GetVisibility()}},
+	})
+}
+
 // update stores the nodes that add records to the index of r and returns the new
 // root.
 func update(tb testing.TB, s Store, repoID string, r *margitv1.ReviewState, records []reviewindex.Record) *margitv1.ObjectRef {
