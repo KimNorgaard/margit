@@ -76,7 +76,7 @@ func Commit(ctx context.Context, req Request) error {
 
 	// Admission runs before any check that reads the manifest or the
 	// objects, so a refused client learns nothing about which refs exist.
-	if err := req.Admit.Admit(ctx, admissionRequest(req, updates)); err != nil {
+	if err := Admit(ctx, req, updates); err != nil {
 		return fmt.Errorf("push: %w", err)
 	}
 
@@ -162,6 +162,13 @@ func recheck(req Request, updates, dropped []*margitv1.RefUpdate) wal.Recheck {
 		}
 		return nil
 	}
+}
+
+// Admit asks admission about updates to the repository in req. It reads only the
+// admitter, the principal, the repository and the snapshot of req, so a merge uses it
+// too. The error is that of the admitter.
+func Admit(ctx context.Context, req Request, updates []*margitv1.RefUpdate) error {
+	return req.Admit.Admit(ctx, admissionRequest(req, updates))
 }
 
 func admissionRequest(req Request, updates []*margitv1.RefUpdate) *margitv1.AdmissionRequest {
@@ -411,8 +418,17 @@ func checkPolicy(ctx context.Context, req Request, env []string, updates []*marg
 	if req.Refs == nil {
 		return errors.New("push: no ref checker")
 	}
-	isAncestor := func(ctx context.Context, old, next string) (bool, error) {
-		cmd := req.Git.Command(ctx, req.GitDir, gitexec.Read, env, "--git-dir="+req.GitDir, "merge-base", "--is-ancestor", old, next)
+	if err := req.Refs.CheckRefs(ctx, req.Snapshot.Manifest.GetRefPolicy(), updates, Ancestry(req.Git, req.GitDir, env)); err != nil {
+		return fmt.Errorf("push: %w", err)
+	}
+	return nil
+}
+
+// Ancestry answers from the repository in gitDir, and from the objects that env adds
+// to it. The caller holds the repository's cache lock.
+func Ancestry(git *gitexec.Runner, gitDir string, env []string) admission.Ancestry {
+	return func(ctx context.Context, old, next string) (bool, error) {
+		cmd := git.Command(ctx, gitDir, gitexec.Read, env, "--git-dir="+gitDir, "merge-base", "--is-ancestor", old, next)
 		err := gitexec.Run(cmd)
 
 		// Status 1 means no, and any other failure means git couldn't tell or
@@ -422,10 +438,6 @@ func checkPolicy(ctx context.Context, req Request, env []string, updates []*marg
 		}
 		return err == nil, err
 	}
-	if err := req.Refs.CheckRefs(ctx, req.Snapshot.Manifest.GetRefPolicy(), updates, isAncestor); err != nil {
-		return fmt.Errorf("push: %w", err)
-	}
-	return nil
 }
 
 // findPack opens the one pack in quarantine, if any. receive.unpackLimit=1

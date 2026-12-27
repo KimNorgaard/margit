@@ -167,7 +167,7 @@ Three variants can fail only through the race they are for:
 
 Run `just model review/merge review/cancel` for the two configurations.
 
-The merge follows ADR 0087, because Spec 5 doesn't specify its commit yet.
+[Spec 5](../docs/spec/05-wal.md), sections 3.6 and 3.7, describes the cancellation and merge commits.
 `just conformance` covers neither requests nor receipts, so nothing compares the Go code with this part.
 
 It leaves out:

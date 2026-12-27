@@ -30,7 +30,7 @@ Five trust boundaries separate the participants in this protocol.
   Pods contact the IdP over HTTPS with a 10-second timeout and follow no redirects.
 
 This document defines principals, access tokens, token keys, revocations, OIDC token exchange and browser login, browser sessions, visibility and scope-based authorization, push admission, and HTTP status behavior.
-Capabilities not yet built, including organization membership, merges under a ref policy, and an OpenFGA authorizer, are listed in Section 12.
+Capabilities not yet built, including organization membership, required checks on a merge, and an OpenFGA authorizer, are listed in Section 12.
 
 ## 2. Requirements language
 
@@ -1206,8 +1206,33 @@ A policy that makes the manifest unreadable fails the request before this check 
 
 A push that loses its compare-and-swap keeps the answer only while the policy has the same `revision` ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 6.1).
 
-No operation sets a policy yet, so a push meets a rule only if the stored manifest already has one.
-The check on a merge is not specified yet.
+No operation sets a policy yet, so a push or a merge meets a rule only if the stored manifest already has one.
+
+### 9.2. Ref policy on a merge
+
+A branch that requires approvals moves only through a merge, so the merge has to show that it has them.
+A merge ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.7) passes the same admission as a push of the same ref update, with the person who merges as the principal.
+Then the pod checks the rule of the target branch ([ADR 0093](../adr/0093-ref-policy.md#rules)).
+No role passes a rule here either.
+No route takes a merge yet.
+
+- The pod MUST check a merge against the `ref_policy` of the manifest that the merge replaces, in every attempt and before it uploads anything.
+
+| Merge into a branch with a rule | Result |
+| --- | --- |
+| Not a fast-forward | Refused |
+| Fast-forward, `required_approvals` is `0` and `required_checks` is empty | Allowed |
+| Fast-forward, `required_approvals` is `1` or more and `required_checks` is empty | Allowed with at least that many approvals |
+| `required_checks` isn't empty | Refused |
+
+Git decides whether the merge is a fast-forward, as for a push.
+The approvals are those that count under [Spec 4, Data formats](04-formats.md), section 3.5.14.
+
+- The pod MUST refuse a merge into a branch with required checks.
+  How a merge looks up their results is not specified yet, and a branch that needs a successful check must not move without one.
+- The pod MUST refuse the merge if the policy is invalid, if Git can't decide the ancestry, or if the number of approvals is unknown.
+
+A branch without a rule needs neither Git nor approvals for this check, but the merge must still be a fast-forward of a registered version.
 
 ## 10. HTTP status behavior
 
@@ -1295,8 +1320,8 @@ The items below are left for later specifications.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.
   Groups are carried on principals and passed to admission, while the built-in authorizer grants nothing from groups.
-- Additional admission steps and the ref policy check on a merge are not specified yet.
-  Host baseline checks, commit signatures and approvals, and admission webhooks will run after repository write authorization.
+- Additional admission steps and the lookup of required checks on a merge are not specified yet.
+  Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
 
 ## References
 

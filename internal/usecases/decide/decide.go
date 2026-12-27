@@ -1,5 +1,6 @@
-// Package decide approves registered pull request versions and withdraws approvals.
-// See docs/adr/0086-approval-attestations.md.
+// Package decide approves registered pull request versions, withdraws approvals, and
+// merges versions or cancels their merges. See docs/adr/0086-approval-attestations.md
+// and docs/adr/0087-review-storage.md.
 package decide
 
 import (
@@ -52,7 +53,7 @@ const (
 	retryWindow = 10 * time.Second
 
 	// prepareTimeout bounds everything that an attempt does before it calls the
-	// writer, as for a registration.
+	// writer, as for a registration. The writer's own limits start after it.
 	prepareTimeout = wal.CommitTimeout
 )
 
@@ -79,12 +80,17 @@ func (c Caller) authorize(ctx context.Context, act authz.Action) error {
 	return nil
 }
 
+// can returns a function that authorizes c for act.
+func (c Caller) can(act authz.Action) func(context.Context) error {
+	return func(ctx context.Context) error { return c.authorize(ctx, act) }
+}
+
 // Target is the repository of a decision, as the request names it.
 type Target struct {
 	RepositoryID, Marker string
 }
 
-// Decider commits approvals and withdrawals.
+// Decider commits approvals, withdrawals and merge cancellations.
 type Decider struct {
 	// Guard is the pod's one Guard, which WAL and Cache use too.
 	Guard *wal.Guard
@@ -127,7 +133,7 @@ func (d Decider) Approve(ctx context.Context, by Caller, repoID string, on Targe
 
 	// The attempts share the nodes they read. Each lookup checks them again.
 	reads := d.WAL.ReviewReads()
-	return d.decide(ctx, by, repoID, authz.Write, func(ctx context.Context, snap manifest.Snapshot) ([]string, error) {
+	return d.decide(ctx, by.can(authz.Write), repoID, func(ctx context.Context, snap manifest.Snapshot) ([]string, error) {
 		return d.proposed(ctx, by.Actor.AccountID, repoID, on.Marker, snap, r, reads)
 	}, func(snap manifest.Snapshot, commits []string) (wal.ReviewReceipt, error) {
 		return d.WAL.ApproveWithReads(ctx, by.Actor, repoID, snap, on.Marker, r, commits, reads)
@@ -152,7 +158,7 @@ func (d Decider) Withdraw(ctx context.Context, by Caller, repoID string, on Targ
 		act = authz.Write
 	}
 	reads := d.WAL.ReviewReads()
-	return d.decide(ctx, by, repoID, act, func(context.Context, manifest.Snapshot) ([]string, error) {
+	return d.decide(ctx, by.can(act), repoID, func(context.Context, manifest.Snapshot) ([]string, error) {
 		return nil, nil
 	}, func(snap manifest.Snapshot, _ []string) (wal.ReviewReceipt, error) {
 		return d.WAL.WithdrawWithReads(ctx, by.Actor, repoID, snap, on.Marker, r, reads)
@@ -182,13 +188,14 @@ func checkTarget(repoID string, on Target, ids ...string) error {
 }
 
 // decide runs attempts until one doesn't lose its CAS. prepare returns the commits
-// that commit needs on the same snapshot.
-func (d Decider) decide(ctx context.Context, by Caller, repoID string, act authz.Action, prepare func(context.Context, manifest.Snapshot) ([]string, error), commit func(manifest.Snapshot, []string) (wal.ReviewReceipt, error)) (wal.ReviewReceipt, error) { //nolint:revive // argument-limit: the caller, the repository and the two steps of a decision.
+// that commit needs on the same snapshot. authorize checks every credential of the
+// request.
+func (d Decider) decide(ctx context.Context, authorize func(context.Context) error, repoID string, prepare func(context.Context, manifest.Snapshot) ([]string, error), commit func(manifest.Snapshot, []string) (wal.ReviewReceipt, error)) (wal.ReviewReceipt, error) {
 	start := time.Now()
 	for retries := 0; ; retries++ {
-		snap, commits, err := d.prepare(ctx, by, repoID, act, prepare)
+		snap, commits, err := d.prepare(ctx, authorize, repoID, prepare)
 		if err != nil {
-			// Not retried, because Authorize can return any error, also ErrConflict.
+			// Not retried, because authorize can return any error, also ErrConflict.
 			return wal.ReviewReceipt{}, err
 		}
 
@@ -200,12 +207,12 @@ func (d Decider) decide(ctx context.Context, by Caller, repoID string, act authz
 	}
 }
 
-// prepare reads the current manifest and runs fn on it, and authorizes the caller
-// before and after that.
-func (d Decider) prepare(ctx context.Context, by Caller, repoID string, act authz.Action, fn func(context.Context, manifest.Snapshot) ([]string, error)) (manifest.Snapshot, []string, error) {
+// prepare reads the current manifest and runs fn on it, and calls authorize before
+// and after that.
+func (d Decider) prepare(ctx context.Context, authorize func(context.Context) error, repoID string, fn func(context.Context, manifest.Snapshot) ([]string, error)) (manifest.Snapshot, []string, error) {
 	ctx, cancel := context.WithTimeout(ctx, prepareTimeout)
 	defer cancel()
-	if err := by.authorize(ctx, act); err != nil {
+	if err := authorize(ctx); err != nil {
 		return manifest.Snapshot{}, nil, err
 	}
 	snap, err := d.Guard.Read(ctx, repoID)
@@ -218,7 +225,7 @@ func (d Decider) prepare(ctx context.Context, by Caller, repoID string, act auth
 	}
 
 	// Git can have taken most of prepareTimeout, so the first answer is old.
-	if err := by.authorize(ctx, act); err != nil {
+	if err := authorize(ctx); err != nil {
 		return manifest.Snapshot{}, nil, err
 	}
 	err = ctx.Err()
@@ -237,58 +244,89 @@ func (d Decider) prepare(ctx context.Context, by Caller, repoID string, act auth
 // if the index of snap has a receipt under r's operation ID, because the writer then
 // answers from it, and the branches can have moved or be gone.
 func (d Decider) proposed(ctx context.Context, accountID, repoID, marker string, snap manifest.Snapshot, r *margitv1.Approve, reads *wal.ReviewReads) ([]string, error) { //nolint:revive // argument-limit: the request, the snapshot and the reads its attempts share.
-	if err := d.WAL.CheckReview(repoID, snap.Manifest, marker); err != nil {
-		return nil, err
-	}
 	key, err := reviewindex.AccountOperationKey(accountID, r.GetOperationId())
 	if err != nil {
 		return nil, err
 	}
-	_, found, err := reads.Lookup(ctx, repoID, snap.Manifest, key)
-	if err != nil {
-		return nil, fmt.Errorf("decide: look up the receipt: %w", err)
-	}
-	if found {
-		return nil, nil
+	if found, err := d.hasReceipt(ctx, repoID, marker, snap.Manifest, key, reads); err != nil || found {
+		return nil, err
 	}
 
 	// The writer compares r with the registration and refuses a stale version, also
 	// one whose branches moved back. This check keeps git from running on commits that
 	// the repository may lack.
-	if tip(snap.Manifest, r.GetSourceRef()) != r.GetSourceOid() {
-		return nil, refused("the source branch isn't at the source commit")
+	c := comparison{r.GetSourceRef(), r.GetTargetRef(), r.GetSourceOid(), r.GetTargetOid()}
+	if err := checkTips(snap.Manifest, c, reviewindex.ErrApprovalRefused); err != nil {
+		return nil, err
 	}
-	if tip(snap.Manifest, r.GetTargetRef()) != r.GetTargetOid() {
-		return nil, refused("the target branch isn't at the target commit")
-	}
+	return d.listProposed(ctx, repoID, snap, c, reviewindex.ErrApprovalRefused)
+}
 
-	// As for a registration, the cache can hold a newer manifest than snap. It still
-	// has both commits, and the CAS on snap then fails.
+// hasReceipt reports whether the index of m has a receipt under key. It first checks
+// that the index can answer.
+func (d Decider) hasReceipt(ctx context.Context, repoID, marker string, m *margitv1.Manifest, key []byte, reads *wal.ReviewReads) (bool, error) { //nolint:revive // argument-limit: the arguments of Lookup with the marker.
+	if err := d.WAL.CheckReview(repoID, m, marker); err != nil {
+		return false, err
+	}
+	_, found, err := reads.Lookup(ctx, repoID, m, key)
+	if err != nil {
+		return false, fmt.Errorf("decide: look up the receipt: %w", err)
+	}
+	return found, nil
+}
+
+// comparison holds the branches and commits of an approval or a merge binding.
+type comparison struct {
+	sourceRef, targetRef []byte
+	sourceOID, targetOID string
+}
+
+// checkTips returns refusal unless both branches of c are at its commits in m.
+func checkTips(m *margitv1.Manifest, c comparison, refusal error) error {
+	if tip(m, c.sourceRef) != c.sourceOID {
+		return fmt.Errorf("%w: the source branch isn't at the source commit", refusal)
+	}
+	if tip(m, c.targetRef) != c.targetOID {
+		return fmt.Errorf("%w: the target branch isn't at the target commit", refusal)
+	}
+	return nil
+}
+
+// listProposed returns the proposed commits of c, whose tips are those in snap, or
+// refusal if there are too many.
+func (d Decider) listProposed(ctx context.Context, repoID string, snap manifest.Snapshot, c comparison, refusal error) ([]string, error) {
 	var commits []string
-	err = d.Cache.Read(ctx, repoID, snap, func(ctx context.Context, gitDir string, cached manifest.Snapshot) error {
-		list := func() error {
-			// The registration holds the merge base that counts.
-			var err error
-			_, commits, err = push.Proposed(ctx, d.Git, gitDir, cached.Manifest, r.GetSourceOid(), r.GetTargetOid())
-			return err
-		}
-		if d.Slot == nil {
-			return list()
-		}
-		return d.Slot(ctx, list)
+	err := d.withGit(ctx, repoID, snap, func(ctx context.Context, gitDir string, cached *margitv1.Manifest) error {
+		// The registration holds the merge base that counts.
+		var err error
+		_, commits, err = push.Proposed(ctx, d.Git, gitDir, cached, c.sourceOID, c.targetOID)
+		return err
 	})
 	if errors.Is(err, push.ErrRefused) {
-		return nil, refused(fmt.Sprintf("the version has more than %d proposed commits", wal.MaxIntroduced))
+		return nil, fmt.Errorf("%w: the version has more than %d proposed commits", refusal, wal.MaxIntroduced)
 	}
 	if err != nil {
-		// If the deadline kills git, err holds only the signal.
-		return nil, fmt.Errorf("decide: list the proposed commits: %w", errors.Join(ctx.Err(), err))
+		return nil, fmt.Errorf("decide: list the proposed commits: %w", err)
 	}
 	return commits, nil
 }
 
-func refused(reason string) error {
-	return fmt.Errorf("%w: %s", reviewindex.ErrApprovalRefused, reason)
+// withGit runs fn, which runs git, in a slot and on a cache that has the objects of
+// snap. As for a registration, the cache can hold a newer manifest than snap. It still
+// has every commit of snap, and the CAS on snap then fails.
+func (d Decider) withGit(ctx context.Context, repoID string, snap manifest.Snapshot, fn func(ctx context.Context, gitDir string, cached *margitv1.Manifest) error) error {
+	err := d.Cache.Read(ctx, repoID, snap, func(ctx context.Context, gitDir string, cached manifest.Snapshot) error {
+		run := func() error { return fn(ctx, gitDir, cached.Manifest) }
+		if d.Slot == nil {
+			return run()
+		}
+		return d.Slot(ctx, run)
+	})
+	if err != nil {
+		// If the deadline kills git, err holds only the signal.
+		return errors.Join(ctx.Err(), err)
+	}
+	return nil
 }
 
 // tip returns the OID of ref in m, or an empty string.

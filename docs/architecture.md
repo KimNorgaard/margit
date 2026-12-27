@@ -638,8 +638,7 @@ It shares the version checks with `CheckEligible`, and leaves out the opener, ev
 - An approval doesn't count if its reviewer has no account or is suspended, or if its credential was issued before the account's cutoff.
 - Without a recent copy it fails, and the merge must not commit.
 
-Nothing calls either of them yet.
-Their caller has to call both again for each attempt, compare the number with the ref policy, and make every other check of a merge.
+`internal/usecases/decide` calls both again for each attempt of a merge into a branch that requires approvals.
 
 `(*wal.Writer).ApproveWithReads` and `(*wal.Writer).WithdrawWithReads` commit a decision, its record and its receipt with one CAS ([Spec 5](spec/05-wal.md#35-approvals-and-withdrawals), [ADR 0087](adr/0087-review-storage.md#operations)).
 Only `internal/usecases/decide` calls them.
@@ -658,7 +657,7 @@ Only `internal/usecases/decide` calls them.
 - A withdrawal has no cap, and a stale version or a missing approval doesn't stop it.
 
 `(*wal.Writer).CancelMergeWithReads` commits the cancellation of a merge and its receipt with one CAS ([Spec 5](spec/05-wal.md#36-merge-cancellations), [ADR 0101](adr/0101-forge-cancellation-actor.md)).
-Nothing calls it yet.
+Only `internal/usecases/decide` calls it.
 
 - It takes the authenticated forge client, the ID of the HTTP request and the binding, and makes one attempt on the snapshot it gets.
 - It refuses a binding of another client or repository, or with another digest than its values have.
@@ -670,7 +669,7 @@ Nothing calls it yet.
   It passes the same `ReviewReads` to every call, so a retry reuses the nodes that earlier ones read.
 
 `(*wal.Writer).Merge` commits a fast-forward merge with one CAS, which moves the target branch and writes the entry and the receipt ([Spec 5](spec/05-wal.md#37-merges), [ADR 0087](adr/0087-review-storage.md#operations)).
-Nothing calls it yet.
+Only `internal/usecases/decide` calls it.
 
 - It takes the authenticated person and forge client and the binding, and makes one attempt on the snapshot it gets.
 - It checks the binding, the marker, the index and the digest, and then looks for a receipt.
@@ -710,6 +709,22 @@ The code that decides works as follows.
 - After a lost CAS, the next attempt repeats all of this on the newer manifest.
   A request makes at most 6 attempts, and starts none more than 10 seconds after the first.
 - An unknown outcome ends the request, and the caller sends the same one again.
+
+`internal/usecases/decide` also merges a version and cancels a merge ([Spec 5](spec/05-wal.md#371-who-may-merge)).
+Nothing calls either yet, and no route takes them.
+
+- `Merger.Merge` needs a person with `Write` and a forge client that may act on the repository.
+  `Decider.CancelMerge` needs only the forge client, and its errors hold no client ID and no value of the binding.
+- Both make attempts as above, with the same limits.
+  Each attempt checks every credential twice, before it reads the manifest and before it calls the writer.
+- Both check the binding and its digest once, before they copy the binding or check a credential.
+- An attempt of a merge checks the marker and the index, and then looks for the receipt.
+  A merge with a receipt gets it from the writer, whatever admission, the policy or the approvals say by now.
+- For a new merge, it runs push admission, compares both branch tips and calls `CheckMerge` of the [ref checker](#ref-policy), all on the snapshot that the CAS replaces.
+  Admission and the ref checker each get their own copy of the ref update, so neither can change what the other judges or what commits.
+- Git takes a slot, once for the ancestry and once for the proposed commits.
+  A merge into a branch without a rule runs no git.
+- The caller has to look at the outcome in the receipt, which can be that of a cancellation.
 
 `POST /-/api/v1/accounts/suspend` and `POST /-/api/v1/accounts/reactivate` let a signed-in host admin change the state of one account ([ADR 0083](adr/0083-account-suspension.md)).
 
@@ -827,8 +842,8 @@ Storage defines the interfaces, separate packages implement them, and `main` wir
 Storage calls policy at three points:
 
 - **Authorization** on every Smart HTTP and Storage API request.
-- **Admission** once per push, from `pre-receive`, with the principal, the ref updates and the visibility.
-- **The ref policy check** once per push, after git's object checks, with the policy and the ref updates.
+- **Admission** once per push, from `pre-receive`, and in each attempt of a merge, with the principal, the ref updates and the visibility.
+- **The ref policy check** once per push, after git's object checks, and in each attempt of a merge, with the policy and the ref updates.
 
 The built-in authorizer allows reads of public repositories and decides everything else from token scopes.
 A scope grants `read`, `write` or `admin` on one repository or on all repositories of one organization.
@@ -847,7 +862,7 @@ Every signed-in caller may read its own identity, whatever its scopes, through a
 ### Ref policy
 
 A ref policy is a list of rules that protect branches of one repository ([ADR 0093](adr/0093-ref-policy.md)).
-Pushes enforce a policy, but nothing can set one yet ([planned design](planned-design.md#ref-policy)).
+Pushes and the code that merges enforce a policy, but nothing can set one yet ([planned design](planned-design.md#ref-policy)).
 
 - Each rule names one exact branch and the number of approvals it requires, from 0 to 100.
 - A rule can also require up to 20 checks, each a name and the service account that reports it, and a policy at most 100 distinct pairs ([ADR 0098](adr/0098-required-status-checks.md#rule)).
@@ -872,8 +887,12 @@ Pushes enforce a policy, but nothing can set one yet ([planned design](planned-d
 - An error, an invalid policy or a missing checker refuses the push.
 - After a lost CAS, a push commits again only if the newer manifest has the same policy revision.
   It doesn't repeat the check, because every policy write changes the revision.
+- `CheckMerge` decides about a merge, and every attempt calls it again.
+  It accepts only a fast-forward, and requires as many valid approvals as the rule says.
+  It refuses every merge into a branch with required checks, because nothing looks up their results yet.
+  An unknown number of approvals refuses the merge too.
 
-[Spec 4](spec/04-formats.md#36-ref-policy) defines the format, and [Spec 9](spec/09-auth.md#91-ref-policy-on-a-push) the check.
+[Spec 4](spec/04-formats.md#36-ref-policy) defines the format, and [Spec 9](spec/09-auth.md#91-ref-policy-on-a-push) the checks.
 
 ### Check result format
 
@@ -906,7 +925,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
   It commits with the change, so the record can't diverge from it.
 - The entry that cancels a merge names the forge client, as `forge:<client-id>`, and no token or account ([ADR 0101](adr/0101-forge-cancellation-actor.md)).
   WAL read shows only `forge`, because any signed-in reader of the repository can read the log.
-  `(*wal.Writer).CancelMerge` writes it, and nothing calls that yet.
+  `Decider.CancelMerge` in `internal/usecases/decide` writes it, and no route calls that yet.
 - A host action, such as issuing a token or creating an organization, is a signed event under `audit/`.
   The event is written before the action, and a failed write stops the action.
   Publishing a pod's new signing key is the exception, because its event is signed with that key.

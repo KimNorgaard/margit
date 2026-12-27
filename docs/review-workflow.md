@@ -252,7 +252,6 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
     - Needs S13 and P2.
     - Built so far: `EvaluateMerge` in `internal/reviewindex` decides from the index which approvals can count for a merge, and returns the accounts that the caller has to check (`TestEvaluateMerge`, `TestEvaluateMergeIssueTime`, `TestEvaluateMergeRefused`, `TestEvaluateMergeLimits`, `TestApprovalLimitStopsReads`, `TestEvaluateMergeReads` and `TestEvaluateMergeDamaged`).
       `CountApprovals` in `internal/accounts` checks those accounts against one verified directory snapshot (`TestCountApprovals`, `TestCountApprovalsLimits`, `TestCountApprovalsExpiry`, `TestCountApprovalsFailedRead` and `TestCountApprovalsRefusedArchive`).
-      Nothing calls either method yet.
 
       `CancelMerge` in `internal/wal` commits a cancellation and its receipt with one CAS, and answers a retry, or the cancellation of a merge that committed first, from the receipt (`TestCancelMerge`, `TestCancelMergeReplay`, `TestCancelMergeRefused` and `TestCancelMergeLostCAS`).
       A retry reuses the index nodes that an earlier attempt read (`TestCancelMergeReusesReads`).
@@ -261,10 +260,18 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
 
       `Merge` in `internal/wal` moves the target branch and commits the receipt with one CAS, for a registered version whose branches haven't moved (`TestMergeCommit`, `TestMergeReplay`, `TestMergeCommitRefused`, `TestMergeLostCAS` and `TestMergeReusesReads`).
       A merge that races its cancellation gives one receipt, and the target moves only if the merge won (`TestMergeRacesCancelAfterCap`, `TestDecideLinearizable` and `TestDecideCrash`).
-      Nothing calls `CancelMerge` or `Merge` yet.
-    - Left: the use case, which makes every check that `Merge` leaves to its caller, and the routes.
-      Of the tests in ADR 0107, those for credentials and for maintenance at the cap are left too.
-      Also left are the `TestCrash` cases with real pods and a real store, and the formal model.
+
+      `Merger.Merge` and `Decider.CancelMerge` in `internal/usecases/decide` make every check that the writer leaves to its caller, and no route calls them yet.
+        - Rules and approvals: `TestMerge` and `TestMergeRefused`, and `TestCheckMerge` in `internal/admission/policy`.
+        - Copies of the request: `TestMergeCopiesBinding`, `TestMergeCopiesUpdate` and `TestOversizedBinding`.
+        - Replays: `TestMergeReplay` and `TestCancelMerge`.
+        - Races: `TestMergeLostCAS` and `TestMergeCountsAgain`.
+        - Credentials: `TestMergeReauthorized` and `TestCancelMergeRefused`.
+        - Time limits and lost replies: `TestMergeDeadline`, `TestMergeCommitsAfterPreparation` and `TestMergeUnknownOutcome`.
+      `just model review/merge review/cancel` checks the target update and receipt when a merge races its cancellation ([model bounds](../model/README.md)).
+    - Left: the routes for merge, cancel, get and list, which give the use case both credentials and `CountApprovals`.
+      Of the tests in ADR 0107, those for credentials at the cap and for maintenance at the cap are left too.
+      The `TestCrash` cases with real pods and a real store are still open.
     - Done when a merge passes `Admit` and the ref policy on every attempt, merge and cancel can't both win, and the merge tests of ADRs 0076, 0086, 0087 and 0093 pass in storage.
       Other items own the merge tests for required checks (C3), for the forge's reservation (B5), and for restores and policy changes through PUT (R3).
       Until C3, a merge into a branch with required checks is refused.

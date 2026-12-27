@@ -129,10 +129,9 @@ Policy data comes from three places:
 ### Ref policy
 
 [ADR 0093](adr/0093-ref-policy.md) is the accepted design for protecting branches.
-[architecture.md](architecture.md#ref-policy) covers what exists, which is the format and the check on every push.
-Setting a policy and the check on a merge are not built yet.
+[architecture.md](architecture.md#ref-policy) covers what exists, which is the format, the check on every push and the check in the code that merges.
+Setting a policy and the routes for merges are not built yet.
 
-- A merge runs the check again on every attempt, and moves a branch whose rule requires approvals only if it has that many.
 - An admin reads and replaces the policy through the Storage API, and no role bypasses it.
 - Setting a policy waits for the release after the first one that enforces it, because older pods refuse the new manifest version.
 
