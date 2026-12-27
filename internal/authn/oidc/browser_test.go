@@ -26,6 +26,7 @@ const publicURL = "https://git.example.com"
 type browserEnv struct {
 	is      *issuer
 	keys    token.Keys
+	cfg     HandlerConfig
 	handler http.Handler
 	log     bytes.Buffer
 	at      atomic.Pointer[time.Time]
@@ -40,7 +41,7 @@ type browserEnv struct {
 	posts     atomic.Int32
 	// issueErr, when set, is what Issue returns.
 	issueErr error
-	// sealErr, when set, is what SealLogin returns.
+	// sealErr, when set, is what SealLogin and SealApprovalLogin return.
 	sealErr error
 }
 
@@ -61,7 +62,7 @@ func newBrowser(t *testing.T, scopeMap ScopeMap) *browserEnv {
 		cfg.ScopeMap = scopeMap
 	}
 	e.provider = e.is.provider(t, cfg)
-	e.handler = NewHandler(HandlerConfig{
+	e.cfg = HandlerConfig{
 		Provider:     e.provider,
 		WebClientID:  "web",
 		ClientSecret: "secret",
@@ -86,9 +87,16 @@ func newBrowser(t *testing.T, scopeMap ScopeMap) *browserEnv {
 			return token.SealLogin(k, ls)
 		},
 		OpenLogin: func(s string) (*margitv1.LoginState, error) { return token.OpenLogin(e.keys, s, *e.at.Load()) },
-		Now:       clock,
-		Log:       slog.New(slog.NewTextHandler(&e.log, nil)),
-	})
+		SealApprovalLogin: func(ls *margitv1.LoginState) (string, error) {
+			if e.sealErr != nil {
+				return "", e.sealErr
+			}
+			return token.SealApprovalLogin(k, ls)
+		},
+		Now: clock,
+		Log: slog.New(slog.NewTextHandler(&e.log, nil)),
+	}
+	e.handler = NewHandler(e.cfg)
 	return e
 }
 
@@ -124,6 +132,13 @@ func (e *browserEnv) login(t *testing.T) (*http.Cookie, url.Values) {
 	t.Helper()
 	w := httptest.NewRecorder()
 	e.handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/-/auth/login", nil))
+	return e.started(t, w)
+}
+
+// started checks the redirect to the IdP in w, has the IdP expect its login, and
+// returns the cookie and the redirect's query.
+func (e *browserEnv) started(t *testing.T, w *httptest.ResponseRecorder) (*http.Cookie, url.Values) {
+	t.Helper()
 	if w.Code != http.StatusFound || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("login: %d, Cache-Control %q", w.Code, w.Header().Get("Cache-Control"))
 	}
@@ -306,12 +321,94 @@ func TestBrowserNoRedeem(t *testing.T) {
 	}
 }
 
-// A sign-in for an approval that ends on a pod without approvals redeems no code
-// and issues no token. An ordinary login still writes version 1.
-func TestBrowserApprovalState(t *testing.T) {
-	const id = "01JF0000000000000000000009"
+func approval() Approval {
+	return Approval{
+		Org: "acme", Repo: "app",
+		RepoID:        "01JF0000000000000000000001",
+		PullRequestID: "01JF0000000000000000000002",
+		VersionID:     "01JF0000000000000000000003",
+	}
+}
+
+func (e *browserEnv) startApproval(t *testing.T, a Approval) (*httptest.ResponseRecorder, error) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	err := StartApproval(e.cfg, w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil), a)
+	return w, err
+}
+
+// The cookie holds exactly the version it was started for and the login that the
+// IdP was asked for.
+func TestStartApproval(t *testing.T) {
 	e := newBrowser(t, nil)
-	c, q := e.login(t)
+	w, err := e.startApproval(t, approval())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, q := e.started(t, w)
+	if c.Name != loginCookie || c.Path != "/" || !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.MaxAge != 600 {
+		t.Errorf("cookie %+v", c)
+	}
+	if q.Get("client_id") != "web" || q.Get("redirect_uri") != publicURL+"/-/auth/callback" || q.Get("code_challenge_method") != "S256" {
+		t.Errorf("query %v", q)
+	}
+
+	ls, err := token.OpenApprovalLogin(e.keys, c.Value, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := Approval{Org: ls.GetOrg(), Repo: ls.GetRepo(), RepoID: ls.GetRepoId(), PullRequestID: ls.GetPullRequestId(), VersionID: ls.GetVersionId()}
+	if got != approval() {
+		t.Errorf("got %+v, want %+v", got, approval())
+	}
+	sum := sha256.Sum256([]byte(ls.GetCodeVerifier()))
+	if ls.GetState() != q.Get("state") || ls.GetNonce() != q.Get("nonce") || base64.RawURLEncoding.EncodeToString(sum[:]) != q.Get("code_challenge") {
+		t.Errorf("login state %v doesn't match the redirect %v", ls, q)
+	}
+	if !ls.GetExpiresAt().AsTime().Equal(now.Add(10 * time.Minute)) {
+		t.Errorf("expires at %v", ls.GetExpiresAt().AsTime())
+	}
+
+	// A second sign-in shares nothing that the IdP or the callback checks.
+	w, err = e.startApproval(t, approval())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, again := e.started(t, w); again.Get("state") == q.Get("state") || again.Get("nonce") == q.Get("nonce") || again.Get("code_challenge") == q.Get("code_challenge") {
+		t.Error("two sign-ins share a random value")
+	}
+}
+
+// A sign-in that can't start sends no cookie and no redirect, so its caller can
+// still choose the reply.
+func TestStartApprovalRefused(t *testing.T) {
+	failed := errors.New("failed")
+	for name, tc := range map[string]struct {
+		setup func(*browserEnv, *Approval)
+		want  error
+	}{
+		"org":             {func(_ *browserEnv, a *Approval) { a.Org = "Acme" }, token.ErrInvalid},
+		"repo":            {func(_ *browserEnv, a *Approval) { a.Repo = "" }, token.ErrInvalid},
+		"repository ID":   {func(_ *browserEnv, a *Approval) { a.RepoID = "" }, token.ErrInvalid},
+		"pull request ID": {func(_ *browserEnv, a *Approval) { a.PullRequestID = "1" }, token.ErrInvalid},
+		"version ID":      {func(_ *browserEnv, a *Approval) { a.VersionID = "" }, token.ErrInvalid},
+		"seal":            {func(e *browserEnv, _ *Approval) { e.sealErr = failed }, failed},
+		"closed provider": {func(e *browserEnv, _ *Approval) { *e.provider = *Closed(failed) }, failed},
+	} {
+		e, a := newBrowser(t, nil), approval()
+		tc.setup(e, &a)
+		w, err := e.startApproval(t, a)
+		if !errors.Is(err, tc.want) || len(w.Header()) != 0 || w.Body.Len() != 0 {
+			t.Errorf("%s: %v, headers %v, want %v and no reply", name, err, w.Header(), tc.want)
+		}
+	}
+}
+
+// The callback has no approvals yet, so a sign-in for one redeems no code and
+// issues no token. An ordinary login still writes version 1.
+func TestBrowserApprovalState(t *testing.T) {
+	e := newBrowser(t, nil)
+	c, _ := e.login(t)
 	ls, err := token.OpenLogin(e.keys, c.Value, now)
 	if err != nil {
 		t.Fatal(err)
@@ -320,14 +417,12 @@ func TestBrowserApprovalState(t *testing.T) {
 		t.Errorf("ordinary login state %v", ls)
 	}
 
-	ls.SchemaVersion, ls.Org, ls.Repo = 2, "acme", "app"
-	ls.RepoId, ls.PullRequestId, ls.VersionId = id, id, id
-	for _, k := range e.keys {
-		if c.Value, err = token.SealLogin(k, ls); err != nil {
-			t.Fatal(err)
-		}
+	w, err := e.startApproval(t, approval())
+	if err != nil {
+		t.Fatal(err)
 	}
-	w := e.callback(t, c, "code=c1&state="+q.Get("state"))
+	c, q := e.started(t, w)
+	w = e.callback(t, c, "code=c1&state="+q.Get("state"))
 	if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), token.Prefix) {
 		t.Errorf("%d\n%s", w.Code, w.Body)
 	}

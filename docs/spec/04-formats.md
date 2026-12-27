@@ -48,10 +48,11 @@ Contended objects share `schema_version` and `writer_token`, and every pointer t
 
 `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` each carry `uint32 schema_version` as field `1`.
 The non-bucket wire messages `AccessToken`, `LoginState`, `ReviewConfirmation`, and `AdmissionRequest` also carry `uint32 schema_version` as field `1` ([Spec 9, Authentication and authorization](09-auth.md)).
-In this specification, `schema_version` is `2`, `3` or `4` for `Manifest` (Sections 3.4 to 3.6) and `1` for every other message.
-Version `2` of `LoginState` is reserved for a sign-in that ends in an approval, and nothing writes or accepts it yet.
+In this specification, `schema_version` is `2`, `3` or `4` for `Manifest` (Sections 3.4 to 3.6), `1` or `2` for `LoginState`, and `1` for every other message.
+Version `2` of `LoginState` is for a sign-in that ends in an approval ([Spec 9, Authentication and authorization](09-auth.md), section 7.4).
+No route writes or accepts it yet.
 
-A writer MUST set `schema_version` to `4` when encoding a `Manifest` with `ref_policy`, to `3` when encoding one with only `review`, to `2` when encoding any other `Manifest`, and to `1` when encoding any other of these messages.
+A writer MUST set `schema_version` to `4` when encoding a `Manifest` with `ref_policy`, to `3` when encoding one with only `review`, to `2` when encoding any other `Manifest` or the `LoginState` of a sign-in that ends in an approval, and to `1` when encoding any other of these messages.
 A reader MUST refuse a message whose `schema_version` is `0` or any value it does not recognize.
 When a pod refuses a repository's manifest for an unknown schema version, it MUST refuse to serve that repository.
 

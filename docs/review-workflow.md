@@ -410,8 +410,12 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 - [ ] **B4. Approval page.** Storage serves `/-/review/approve` and `/-/review/confirm`, and the forge links to them.
   [#39], [#53], ADR [0091].
     - Needs S13 and B1.
-    - Built so far: the messages `LoginState` version 2 and `ReviewConfirmation`, which nothing writes or accepts yet, and the sealing and opening of the confirmation cookie's value in `internal/authn/token`, which no route calls yet.
-      `TestOpenLoginApproval` in `internal/authn/token` and `TestBrowserApprovalState` in `internal/authn/oidc` check that today's login refuses version 2.
+    - Built so far, with no route that calls any of it:
+        - The messages `LoginState` version 2 and `ReviewConfirmation`.
+        - Sealing and opening the values of both cookies in `internal/authn/token`.
+        - `StartApproval` in `internal/authn/oidc`, which starts the sign-in for one version.
+
+      `TestLoginKindsNotInterchangeable` in `internal/authn/token` and `TestBrowserApprovalState` in `internal/authn/oidc` check that the ordinary login refuses version 2.
     - Built so far: the `ReviewGrant` audit event of [ADR 0109](adr/0109-review-grant-event.md) and its body in the Storage API.
       `TestReviewGrantAudit` in `internal/transport/storageapi` covers it.
       Nothing writes the event yet, and B4 and B6 own the ADR's tests of their sign-ins.
