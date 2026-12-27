@@ -597,10 +597,12 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestMergeLogin`, `TestMergeLoginDeadline`, `TestMergeLoginLifetime`, `TestMergeLoginFields`, `TestLoginWithMergeTicket`, `TestLoginFormat` and `TestLoginKindsNotInterchangeable` there cover it, and `TestMergeCallbackRefused` in `internal/authn/oidc` checks that the callback refuses it.
       The message `MergeConfirmation`, and the code that seals and opens the value of its cookie, are built too ([Spec 9](spec/09-auth.md#appendix-c-mergeconfirmation)).
       `TestMergeConfirmation`, `TestMergeConfirmationTime`, `TestMergeConfirmationDeadline`, `TestMergeConfirmationFormat`, `TestMergeConfirmationFields`, `TestOpenMergeConfirmationRefused` and `TestMergeConfirmationNotInterchangeable` in `internal/authn/token` cover them.
-      No route uses the sign-in or the confirmation yet.
+      `GET /-/review/merge` checks a ticket and starts the sign-in ([Spec 9](spec/09-auth.md#89-starting-a-sign-in-for-a-merge)), but only tests turn it on.
+      `TestMerge`, `TestMergeDeadline`, `TestMergeRefused`, `TestMergeMethod`, `TestMergeOff` and `FuzzParseTicket` in `internal/transport/reviewpage`, `TestStartMerge` and `TestStartMergeRefused` in `internal/authn/oidc`, and `TestReviewMergeOff` in `cmd/margit-store` cover it.
+      No callback completes that sign-in, and no route uses the confirmation yet.
       Storage's route that issues a ticket to a forge client is built too, with the credential and the errors of ADR 0110 ([Spec 13](spec/13-storage-api.md#472-merge-tickets)).
       `TestMergeTicketRoute`, `TestMergeTicketDisabled`, `TestMergeTicketPermissions`, `TestMergeTicketDeadline`, `TestMergeTicketRefused`, `TestMergeTicketReviewUnavailable`, `TestMergeTicketLookupFails` and `FuzzMergeTicketBody` in `internal/transport/storageapi` cover it.
-      `serve` doesn't turn it on, and no route accepts a ticket yet.
+      `serve` turns on neither this route nor the one that accepts a ticket.
       `IssueMergeTicket` in `pkg/client` asks for a ticket once with only the forge credential, and the forge doesn't call it yet.
       `TestIssueMergeTicket`, `TestIssueMergeTicketNotSent`, `TestIssueMergeTicketMalformed`, `TestIssueMergeTicketRefused` and `FuzzIssueMergeTicket` in `pkg/client` cover it, with the tests of the receipt methods for credentials, transports and errors.
       `TestClientIssueMergeTicket` in `internal/transport/storageapi` runs it against the real route, with a lost reply, after a restore and with browser merges off.

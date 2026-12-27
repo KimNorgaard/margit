@@ -24,6 +24,7 @@ const (
 	loginLifetime       = 10 * time.Minute
 	loginSchema         = 1
 	approvalLoginSchema = 2
+	mergeLoginSchema    = 3
 )
 
 var page = template.Must(template.New("page").Parse(`<!doctype html>
@@ -82,6 +83,20 @@ func StartApproval(cfg HandlerConfig, w http.ResponseWriter, r *http.Request, a 
 		PullRequestId: a.PullRequestID,
 		VersionId:     a.VersionID,
 	}, cfg.SealApprovalLogin)
+}
+
+// StartMerge starts a sign-in for the merge that mt asks for, and redirects to the
+// IdP. The caller has opened mt with token.OpenMergeTicket, so its MAC and deadline
+// are checked. The login state holds its values without that MAC, because it has its
+// own. Nothing is looked up, because nobody has signed in yet. On an error, which can
+// be that of cfg.SealMergeLogin, it has written nothing. No callback completes this
+// sign-in yet. See docs/adr/0092-browser-merge.md.
+func StartMerge(cfg HandlerConfig, w http.ResponseWriter, r *http.Request, mt *margitv1.MergeTicket) error {
+	if err := cfg.Provider.closed; err != nil {
+		return err
+	}
+	h := &handler{HandlerConfig: cfg}
+	return h.start(w, r, &margitv1.LoginState{SchemaVersion: mergeLoginSchema, MergeTicket: mt}, cfg.SealMergeLogin)
 }
 
 // start starts the authorization code flow with PKCE. The state, nonce and

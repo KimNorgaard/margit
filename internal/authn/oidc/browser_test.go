@@ -94,6 +94,12 @@ func newBrowser(t *testing.T, scopeMap ScopeMap) *browserEnv {
 			}
 			return token.SealApprovalLogin(k, ls)
 		},
+		SealMergeLogin: func(ls *margitv1.LoginState) (string, error) {
+			if e.sealErr != nil {
+				return "", e.sealErr
+			}
+			return token.SealMergeLogin(k, ls, now)
+		},
 		Now: clock,
 		Log: slog.New(slog.NewTextHandler(&e.log, nil)),
 	}

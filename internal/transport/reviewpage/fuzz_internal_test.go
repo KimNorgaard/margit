@@ -81,6 +81,28 @@ func FuzzParseVersion(f *testing.F) {
 	})
 }
 
+// FuzzParseTicket checks that a query is accepted only if it holds one ticket and nothing
+// else, and that the ticket arrives unchanged.
+func FuzzParseTicket(f *testing.F) {
+	for _, seed := range []string{
+		"ticket=AbC-_9", "&%74icket=A%42&&", "",
+		"ticket", "ticket=", "Ticket=A", "ticket=A&ticket=A", "ticket=A&%74icket=B",
+		"ticket=A&next=x", "ticket=A&=", "ticket=A&%zz", "ticket=A;", "ticket=A%0A", "ticket=A+B",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, query string) {
+		q, err := url.ParseQuery(query)
+		want := q.Get("ticket")
+		if err != nil || !reflect.DeepEqual(q, url.Values{"ticket": {want}}) {
+			want = ""
+		}
+		if got, ok := parseTicket(query); got != want || ok != (want != "") {
+			t.Fatalf("%q: %q, %v, want %q", query, got, ok, want)
+		}
+	})
+}
+
 // FuzzParseForm checks that a body is accepted only if it holds each field of the form
 // once and nothing else, with the refs and the sequence written as the page writes them,
 // and that every value arrives unchanged.

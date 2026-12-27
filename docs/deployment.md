@@ -3321,8 +3321,11 @@ To turn the page on:
 1. Route `/-/review/` and `/-/auth/callback` on the host of `-public-url` to `-listen`.
    Pass the `Cookie`, `Origin` and `Sec-Fetch-Site` headers through unchanged, because the form is refused without them.
    The IdP already has the callback as a redirect URI.
-1. Leave the query strings of `/-/review/approve` and `/-/auth/callback` out of the ingress's access log.
-   The first holds the pull request and version IDs, also of a sign-in that the person abandons, and the second the login code.
+1. Leave the query strings of `/-/review/approve`, `/-/review/merge` and `/-/auth/callback` out of the ingress's access log.
+   The first holds the pull request and version IDs, also of a sign-in that the person abandons.
+   The second holds a merge ticket, which anybody can decode to the repository's name and the same IDs.
+   No release can turn on that route yet, but the ingress would log a request to it anyway.
+   The third holds the login code.
 1. Set the flag on every pod.
    During the rollout, a sign-in that reaches a pod without the flag fails and gives no credential, and the person opens the link again.
 1. Set [`-storage-public-url`](#approval-links) on every forge pod, which turns on the links to the page.
