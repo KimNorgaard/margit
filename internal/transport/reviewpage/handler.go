@@ -26,15 +26,28 @@ const (
 	mergeConfirmationCookie = "__Host-margit-review-merge"
 )
 
-// mergeConfirmRoute is the pattern of the page for a merge. It has no method, because a
-// pattern with GET would also match HEAD.
+// mergeConfirmRoute is the pattern of the page for a merge and of its form. It has no
+// method, because a pattern with GET would also match HEAD.
 const mergeConfirmRoute = "/-/review/merge/confirm"
 
-// The names of the IDs in the link and in the form.
+// The names of the IDs in the link and in both forms.
 const (
 	repositoryIDName  = "repository_id"
 	pullRequestIDName = "pull_request_id"
 	versionIDName     = "version_id"
+)
+
+// The names of the other fields that both forms have.
+const (
+	formTokenName   = "form_token"
+	accountIDName   = "account_id"
+	operationIDName = "operation_id"
+	markerName      = "marker"
+	sourceRefName   = "source_ref_raw"
+	targetRefName   = "target_ref_raw"
+	sourceOIDName   = "source_oid"
+	targetOIDName   = "target_oid"
+	mergeBaseName   = "merge_base"
 )
 
 // readWait bounds each wait for a read slot. A variable, so tests can lower it.
@@ -77,14 +90,14 @@ type Config struct {
 	ForgeURL string
 	Log      *slog.Logger
 
-	// Merge turns on GET /-/review/merge and GET /-/review/merge/confirm. While it is
-	// nil, neither route exists.
+	// Merge turns on GET /-/review/merge, and GET and POST /-/review/merge/confirm. While
+	// it is nil, none of them exists.
 	Merge *MergeConfig
 }
 
-// MergeConfig starts the sign-in for a merge in the browser and shows the page after it.
-// Every field is required. serve doesn't set it, because no route commits the merge yet.
-// See docs/adr/0092-browser-merge.md.
+// MergeConfig starts the sign-in for a merge in the browser, shows the page after it and
+// commits the merge. Every field is required. serve doesn't set it, because the
+// -browser-merge flag isn't built. See docs/adr/0092-browser-merge.md.
 type MergeConfig struct {
 	// Open is token.OpenMergeTicket with the pod's token keys and clock.
 	Open func(ticket string) (*margitv1.MergeTicket, error)
@@ -100,8 +113,8 @@ type MergeConfig struct {
 	// Covers is forgeclient.Clients.Covers.
 	Covers func(clientID, repoID string) bool
 
-	// Merger decides whether the page has a form. The handler replaces its Decider with
-	// that of Config.
+	// Merger decides whether the page has a form, and commits the merge. The handler
+	// replaces its Decider with that of Config.
 	Merger decide.Merger
 }
 
@@ -140,9 +153,11 @@ func NewHandler(c Config) http.Handler {
 		hd.Set("X-Frame-Options", "DENY")
 		hd.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 
-		// Only submit reads a body, and it calls skipBody itself. ServeMux matches the
-		// escaped path, so the decoded one can name a route that it doesn't pick.
-		if r.Method != http.MethodPost || r.URL.EscapedPath() != "/-/review/confirm" {
+		// Only submit and submitMerge read a body, and they call skipBody themselves.
+		// ServeMux matches the escaped path, so the decoded one can name a route that it
+		// doesn't pick.
+		path := r.URL.EscapedPath()
+		if r.Method != http.MethodPost || path != "/-/review/confirm" && (h.Merge == nil || path != mergeConfirmRoute) {
 			h.skipBody(w, r)
 		}
 		mux.ServeHTTP(w, r)
@@ -279,33 +294,54 @@ func onlyCookie(r *http.Request, name string) (string, bool) {
 }
 
 // confirmMerge shows the merge that the merge confirmation cookie names, and nothing in
-// the request can select another one. It commits nothing.
+// the request can select another one. A POST commits it.
 func (h *handler) confirmMerge(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
-		h.mergePage(w, http.StatusMethodNotAllowed, "This request can't show the merge, and it merged nothing. Open the link to the merge again.")
+	switch r.Method {
+	case http.MethodGet:
+	case http.MethodPost:
+		h.submitMerge(w, r)
+		return
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		h.mergePage(w, http.StatusMethodNotAllowed, "This request can't show or confirm the merge, and it merged nothing. Open the link to the merge again.")
 		return
 	}
-	value, ok := onlyCookie(r, mergeConfirmationCookie)
+	mc, ok := h.mergeConfirmation(r)
 	if !ok {
 		h.signInAgain(w, r)
 		return
 	}
-	mc, err := h.Merge.OpenConfirmation(value)
-	if err != nil {
-		h.refusals.Unauthenticated(r.Context(), r.Pattern, errMergeConfirmation)
-		h.signInAgain(w, r)
-		return
-	}
-	p := authn.Principal{Subject: mc.GetSubject(), TokenID: mc.GetTokenId(), Scopes: []string{mc.GetScope()}}
-	m := h.Merge.Merger
-	m.Decider = h.Decider
-	data, err := m.MergePage(r.Context(), h.Access, decide.BrowserMerge{Principal: p, Ticket: mc.GetMergeTicket(), Covers: h.Merge.Covers})
+	m, bm := h.browserMerge(mc)
+	data, err := m.MergePage(r.Context(), h.Access, bm)
 	if err == nil {
 		err = WriteMerge(w, h.ForgeURL, mc, data)
 	}
 	if err != nil {
-		h.refuse(w, r, p, mc.GetMergeTicket().GetRepoId(), err)
+		h.refuse(w, r, bm.Principal, mc.GetMergeTicket().GetRepoId(), err)
+	}
+}
+
+// mergeConfirmation is confirmation for the cookie of a merge.
+func (h *handler) mergeConfirmation(r *http.Request) (*margitv1.MergeConfirmation, bool) {
+	value, ok := onlyCookie(r, mergeConfirmationCookie)
+	if !ok {
+		return nil, false
+	}
+	mc, err := h.Merge.OpenConfirmation(value)
+	if err != nil {
+		h.refusals.Unauthenticated(r.Context(), r.Pattern, errMergeConfirmation)
+		return nil, false
+	}
+	return mc, true
+}
+
+// browserMerge returns the merge of mc and what decides on it.
+func (h *handler) browserMerge(mc *margitv1.MergeConfirmation) (decide.Merger, decide.BrowserMerge) {
+	m := h.Merge.Merger
+	m.Decider = h.Decider
+	return m, decide.BrowserMerge{
+		Principal: authn.Principal{Subject: mc.GetSubject(), TokenID: mc.GetTokenId(), Scopes: []string{mc.GetScope()}},
+		Ticket:    mc.GetMergeTicket(), Covers: h.Merge.Covers,
 	}
 }
 
@@ -382,28 +418,32 @@ func (h *handler) signInAgain(w http.ResponseWriter, r *http.Request) {
 	h.page(w, http.StatusBadRequest, "There is no valid sign-in for an approval. Open the link on the pull request again.")
 }
 
-var messagePage = template.Must(template.New("message").Parse(`<!doctype html>
+// messagePage is in the template set of page, for its escapes of the refs in a reason.
+var messagePage = template.Must(page.New("message").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>{{.Title}} - margit</title></head><body>
-<p>{{.Text}}</p>
+<p>{{.Text}}{{with .Refusal}} Reason: {{template "text" escape (reason .)}}.{{end}}</p>
 </body></html>
 `))
 
 // page answers a request about an approval with msg.
 func (h *handler) page(w http.ResponseWriter, status int, msg string) {
-	writeMessage(w, status, "Approve a pull request version", msg)
+	writeMessage(w, status, approveAction.Title, msg, nil)
 }
 
 // mergePage answers a request about a merge with msg.
 func (h *handler) mergePage(w http.ResponseWriter, status int, msg string) {
-	writeMessage(w, status, "Merge a pull request version", msg)
+	writeMessage(w, status, mergeAction.Title, msg, nil)
 }
 
-// writeMessage answers with a page that holds text. NewHandler has set the security
-// headers.
-func writeMessage(w http.ResponseWriter, status int, title, text string) {
+// writeMessage answers with a page that holds text and, unless it is nil, the reason of
+// refusal. NewHandler has set the security headers.
+func writeMessage(w http.ResponseWriter, status int, title, text string, refusal error) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_ = messagePage.Execute(w, struct{ Title, Text string }{title, text})
+	_ = messagePage.Execute(w, struct {
+		Title, Text string
+		Refusal     error
+	}{title, text, refusal})
 }
 
 // slot runs fn while it holds a read slot, and returns errBusy if none came free within

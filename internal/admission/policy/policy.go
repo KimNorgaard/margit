@@ -40,7 +40,7 @@ func (p *Policy) Admit(ctx context.Context, req *margitv1.AdmissionRequest) erro
 		return fmt.Errorf("policy: authorize: %w", err)
 	}
 	if !ok {
-		return fmt.Errorf("%w: no write access to %s/%s", admission.ErrDenied, res.Org, res.Repo)
+		return fmt.Errorf("%w to %s/%s", admission.ErrNoAccess, res.Org, res.Repo)
 	}
 	return nil
 }

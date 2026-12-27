@@ -879,7 +879,7 @@ The flag enables review nowhere, so the page and its form refuse a repository wi
 `GET /-/review/merge` starts the sign-in for a merge in the browser ([Spec 9](spec/09-auth.md#89-starting-a-sign-in-for-a-merge), [ADR 0092](adr/0092-browser-merge.md#confirmation)).
 
 - `NewHandler` serves it only with `Config.Merge`.
-  `serve` leaves that nil, because no route commits the merge yet.
+  `serve` leaves that nil, because the `-browser-merge` flag isn't built.
 - `MergeConfig.Open` is `token.OpenMergeTicket` and `MergeConfig.Start` is `oidc.StartMerge`, which needs `HandlerConfig.SealMergeLogin`.
   The code that sets them has to pass the pod's token keys and clock.
 - The handler checks the method itself, because a `GET` pattern of `ServeMux` also matches HEAD.
@@ -930,7 +930,6 @@ The same callback completes the sign-in for a merge ([Spec 9](spec/09-auth.md#74
 - It writes nothing and doesn't check the manifest size cap.
 
 `Merger.ConfirmMerge` in `internal/usecases/decide/confirmmerge.go` commits the merge that a person confirmed on that page ([Spec 9](spec/09-auth.md#813-committing-a-confirmed-merge)).
-No route calls it yet, because the POST that takes the form isn't built.
 
 - It makes attempts as `Merger.Merge` does, with the same limits.
   Each one runs `BrowserMerge.authorize` before it reads the manifest and again before it calls the writer.
@@ -943,9 +942,7 @@ No route calls it yet, because the POST that takes the form isn't built.
   `Decider.RequirePatch` has no effect here, because the browser always requires it.
 - One `wal.ReviewReads` serves the registration, the checks, the writer and every retry.
 - It gets no value of the form.
-  The route has to compare the form token, the IDs, the digest and the account in the form with the confirmation.
-  It also has to check that the digest of the marker, the refs and the commits in the form is that of the ticket.
-  They then equal the registration, because `ConfirmMerge` compares the registration with the same digest.
+  The route compares the form with the confirmation first, as described below.
 - The caller has to look at the outcome in the receipt, which can be that of a cancellation.
 
 `reviewpage.WriteMerge` renders that data as the page of [Spec 9](spec/09-auth.md#811-the-merge-page), with the template, the escapes and the headers of `Write`.
@@ -961,8 +958,21 @@ No route calls it yet, because the POST that takes the form isn't built.
   `MergeConfig.Merger` adds admission, the ref policy and the count of approvals, and `MergeConfig.Covers` the forge clients.
   The code that sets them has to use the parts that the Storage API's merge route uses.
 - It checks the method itself, as the route that starts the sign-in does.
-  The form's POST gets 405 until a route commits the merge.
 - `refuse` answers for both pages, and the route decides which action the message names.
+
+`POST /-/review/merge/confirm` takes the form of that page, in `submitMerge` in `internal/transport/reviewpage/submitmerge.go` ([Spec 9](spec/09-auth.md#8121-submitting-the-merge-form)).
+
+- It checks the origin, the cookie and the form, in that order, with `sameOrigin` and `readForm` of the approval form, and then calls `ConfirmMerge`.
+- `matches` compares the form token, the IDs, the forge client and the digest with the confirmation.
+  `decide.CheckBinding` then computes the digest from the values in the form and the subject of the confirmation.
+  `ConfirmMerge` compares the registration and the checked account with the same digest, so they equal what the form holds.
+- Unlike `submit`, it makes no access check of its own, because the digest already covers the account.
+  The first check is part of the first attempt and of its 60 seconds.
+- `writeMerged` has one page for a committed merge and one for a cancelled one, and any other outcome is an error.
+- `refuseMerge` tests for `wal.ErrUnknownOutcome` first, and its page says that the merge is still pending.
+  Every other message speaks only of this request, because another send of the form can have committed.
+- `admission.ErrNoAccess` gets the 404 page of `decide.ErrNoAccess`, because its text names the repository.
+  Every other refusal shows its reason, with the escapes and the `<mark>` of the merge page.
 
 `internal/usecases/decide` also merges a version and cancels a merge ([Spec 5](spec/05-wal.md#371-who-may-merge)).
 The Storage API has a route for each, `merge` and `cancelMerge` in `internal/transport/storageapi/merge.go`.

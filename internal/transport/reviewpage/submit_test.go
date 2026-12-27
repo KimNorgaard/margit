@@ -487,7 +487,7 @@ func TestSubmitPatchNotShown(t *testing.T) {
 // A refusal before the form doesn't wait for it, and a stalled form ends the request.
 func TestSubmitStalledBody(t *testing.T) {
 	defer reviewpage.SetFormWait(50 * time.Millisecond)()
-	p := newPod(t)
+	p := newMergeConfirmPod(t)
 	srv := httptest.NewServer(reviewpage.NewHandler(p.cfg))
 	defer srv.Close()
 	v := p.confirmation(0, nil)
@@ -499,6 +499,10 @@ func TestSubmitStalledBody(t *testing.T) {
 		"no cookie":    {"/-/review/confirm", "Origin: " + publicURL + "\r\n", http.StatusBadRequest},
 		"stalled":      {"/-/review/confirm", "Origin: " + publicURL + "\r\nContent-Type: " + formType + "\r\nCookie: " + cookie + "=" + v + "\r\n", http.StatusBadRequest},
 		"other route":  {"/-/review/approve", "", http.StatusMethodNotAllowed},
+
+		"merge, other origin": {mergeConfirm, "Origin: https://forge.example\r\n", http.StatusForbidden},
+		"merge, no cookie":    {mergeConfirm, "Origin: " + publicURL + "\r\n", http.StatusBadRequest},
+		"merge, stalled":      {mergeConfirm, "Origin: " + publicURL + "\r\nContent-Type: " + formType + "\r\nCookie: " + mergeCookie + "=" + p.mergeConfirmation(nil) + "\r\n", http.StatusBadRequest},
 
 		// ServeMux doesn't take these for the route, although the first has its decoded path.
 		"escaped slash": {"/-/review%2Fconfirm", "", http.StatusNotFound},

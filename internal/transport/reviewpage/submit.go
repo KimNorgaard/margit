@@ -66,7 +66,7 @@ func (h *handler) submit(w http.ResponseWriter, r *http.Request) {
 	// Approve has limits of its own, which start only after the first check.
 	checkCtx, cancel := context.WithTimeout(ctx, checkWait)
 	defer cancel()
-	f, err := readForm(w, r)
+	f, err := readForm(w, r, parseForm)
 	if err == nil && !f.matches(rc) {
 		err = errForm
 	}
@@ -160,29 +160,30 @@ func sameOrigin(r *http.Request, origin string) bool {
 	return len(origins) == 1 && origins[0] == origin
 }
 
-// readForm reads the body of r, at most maxForm bytes within formWait. Every error wraps
-// errForm and holds no value of the form.
-func readForm(w http.ResponseWriter, r *http.Request) (submission, error) {
+// readForm reads the body of r, at most maxForm bytes within formWait, and returns what
+// parse makes of it. No error holds a value of the form.
+func readForm[T any](w http.ResponseWriter, r *http.Request, parse func(body string) (T, bool)) (T, error) {
+	var none T
 	if ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || ct != "application/x-www-form-urlencoded" {
-		return submission{}, fmt.Errorf("%w: content type", errForm)
+		return none, fmt.Errorf("%w: content type", errForm)
 	}
 	rc := http.NewResponseController(w)
 	if err := rc.SetReadDeadline(time.Now().Add(formWait)); err != nil {
-		return submission{}, fmt.Errorf("reviewpage: set read deadline: %w", err)
+		return none, fmt.Errorf("reviewpage: set read deadline: %w", err)
 	}
 	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxForm))
 	if err != nil {
-		return submission{}, fmt.Errorf("%w: read body: %w", errForm, err)
+		return none, fmt.Errorf("%w: read body: %w", errForm, err)
 	}
 
 	// A deadline left set would cancel the request when net/http's background read hits
 	// it while the approval still runs.
 	if err := rc.SetReadDeadline(time.Time{}); err != nil {
-		return submission{}, fmt.Errorf("reviewpage: clear read deadline: %w", err)
+		return none, fmt.Errorf("reviewpage: clear read deadline: %w", err)
 	}
-	f, ok := parseForm(string(b))
+	f, ok := parse(string(b))
 	if !ok {
-		return submission{}, errForm
+		return none, errForm
 	}
 	return f, nil
 }
@@ -195,35 +196,49 @@ func parseForm(body string) (submission, bool) {
 	f := submission{approval: a}
 	var sourceRef, targetRef, seq string
 	fields := map[string]*string{
-		"form_token": &f.formToken, "account_id": &f.accountID, "marker": &f.marker, repositoryIDName: &f.repositoryID,
-		"operation_id": &a.OperationId, pullRequestIDName: &a.PullRequestId, versionIDName: &a.VersionId,
-		"source_ref_raw": &sourceRef, "target_ref_raw": &targetRef,
-		"source_oid": &a.SourceOid, "target_oid": &a.TargetOid, "merge_base": &a.MergeBase,
+		formTokenName: &f.formToken, accountIDName: &f.accountID, markerName: &f.marker, repositoryIDName: &f.repositoryID,
+		operationIDName: &a.OperationId, pullRequestIDName: &a.PullRequestId, versionIDName: &a.VersionId,
+		sourceRefName: &sourceRef, targetRefName: &targetRef,
+		sourceOIDName: &a.SourceOid, targetOIDName: &a.TargetOid, mergeBaseName: &a.MergeBase,
 		"latest_withdrawal_seq": &seq,
 	}
-	q, err := url.ParseQuery(body)
-	if err != nil || len(q) != len(fields) {
+	if !parseFields(body, fields) {
 		return submission{}, false
 	}
-	for name, field := range fields {
-		if len(q[name]) != 1 || q[name][0] == "" {
-			return submission{}, false
-		}
-		*field = q[name][0]
-	}
-	var errs [3]error
-	a.SourceRef, errs[0] = base64.StdEncoding.DecodeString(sourceRef)
-	a.TargetRef, errs[1] = base64.StdEncoding.DecodeString(targetRef)
-	a.LatestWithdrawalSeq, errs[2] = strconv.ParseUint(seq, 10, 64)
+	var sourceOK, targetOK bool
+	var err error
+	a.SourceRef, sourceOK = decodeRef(sourceRef)
+	a.TargetRef, targetOK = decodeRef(targetRef)
+	a.LatestWithdrawalSeq, err = strconv.ParseUint(seq, 10, 64)
 
-	// Both decoders accept more than one string for a value.
-	if errors.Join(errs[:]...) != nil ||
-		base64.StdEncoding.EncodeToString(a.GetSourceRef()) != sourceRef ||
-		base64.StdEncoding.EncodeToString(a.GetTargetRef()) != targetRef ||
-		strconv.FormatUint(a.GetLatestWithdrawalSeq(), 10) != seq {
+	// ParseUint accepts more than one string for a value.
+	if !sourceOK || !targetOK || err != nil || strconv.FormatUint(a.GetLatestWithdrawalSeq(), 10) != seq {
 		return submission{}, false
 	}
 	return f, true
+}
+
+// parseFields sets fields from body. It returns false unless body holds each of them once,
+// with a value, and nothing else.
+func parseFields(body string, fields map[string]*string) bool {
+	q, err := url.ParseQuery(body)
+	if err != nil || len(q) != len(fields) {
+		return false
+	}
+	for name, field := range fields {
+		if len(q[name]) != 1 || q[name][0] == "" {
+			return false
+		}
+		*field = q[name][0]
+	}
+	return true
+}
+
+// decodeRef returns the ref that render wrote as s. The decoder alone accepts more than
+// one string for a ref.
+func decodeRef(s string) ([]byte, bool) {
+	ref, err := base64.StdEncoding.DecodeString(s)
+	return ref, err == nil && base64.StdEncoding.EncodeToString(ref) == s
 }
 
 // matches reports whether f repeats every value of rc that Write puts in the form. The
