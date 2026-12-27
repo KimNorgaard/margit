@@ -17,6 +17,11 @@ import (
 // request with a browser session gets it, and the API still works there.
 var ErrUnregistrable = errors.New("pulls: storage can't register the version")
 
+// ErrUnchanged means that both branches still point at the commits of the version to
+// refresh. Only a request with a browser session gets it, and the API adds a version
+// with the same commits.
+var ErrUnchanged = errors.New("pulls: the branches haven't moved")
+
 // checkMarker returns an error if marker, from a comparison, is empty and d acts for
 // a browser session, which never opens or refreshes without registration
 // (docs/adr/0090-browser-review-actions.md#rollout).
@@ -25,6 +30,15 @@ func (d Dispatcher) checkMarker(marker string) error {
 		return nil
 	}
 	return fmt.Errorf("%w: %w", ErrUnregistrable, &refusal{http.StatusUnprocessableEntity, "storage can't register this pull request"})
+}
+
+// checkMoved returns an error if d acts for a browser session and the comparison in
+// now has both tips of v. The merge base follows from them.
+func (d Dispatcher) checkMoved(v Version, now OpenRequest) error {
+	if d.Sessions == nil || now.SourceOID != v.SourceOID || now.TargetOID != v.TargetOID {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", ErrUnchanged, &refusal{http.StatusUnprocessableEntity, "the branches of this pull request haven't moved"})
 }
 
 // register answers a request whose idempotency key has started a registration. run

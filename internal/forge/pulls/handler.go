@@ -395,6 +395,9 @@ func (h *handler) refreshPull(r *http.Request, c call) (int, any, error) {
 
 // refresh is open for a new version, with the commits that the branches of the
 // current one point at now. The version and the key of req come from newClose.
+//
+// With d.Sessions it also returns ErrUnchanged if those are the commits of the
+// current version.
 func (c call) refresh(ctx context.Context, db *sql.DB, req RefreshRequest, d Dispatcher) (PullRequest, error) {
 	if !ulid.MatchString(req.Version.PullRequestID) {
 		return PullRequest{}, databaseError(ErrNotFound)
@@ -424,6 +427,9 @@ func (c call) refresh(ctx context.Context, db *sql.DB, req RefreshRequest, d Dis
 	marker, cmpErr := c.compare(ctx, &branches, registers)
 	if cmpErr == nil {
 		cmpErr = d.checkMarker(marker)
+	}
+	if cmpErr == nil {
+		cmpErr = d.checkMoved(pr.Version, branches)
 	}
 	ref, refused := errors.AsType[*refusal](cmpErr)
 	refused = refused && ref.status == http.StatusUnprocessableEntity

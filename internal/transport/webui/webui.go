@@ -1,7 +1,7 @@
 // Package webui serves the forge's repository browser and its pull request
 // pages. It reads everything but profiles and pull requests through the Storage
 // API. A Formatter formats Markdown and code, and all other repository text is
-// escaped. Its forms comment on and close pull
+// escaped. Its forms open, comment on, refresh, describe and close pull
 // requests, and list the visitor as a reviewer or withdraw the listing. Writers
 // can also see and search reviewers. See
 // docs/adr/0074-web-ui-architecture.md, docs/adr/0075-browser-sessions.md,
@@ -127,6 +127,10 @@ type handler struct {
 
 	log   *slog.Logger
 	pages chan struct{}
+
+	// registrations holds one slot for each form that maxRegistrations allows. Such
+	// a form takes a slot of pages too.
+	registrations chan struct{}
 }
 
 // view is the data of one page. Template names the template that shows it.
@@ -165,6 +169,13 @@ type view struct {
 	CommentForm *pullFormView
 	CloseForm   *pullFormView
 	FormNote    string
+
+	// OpenForm opens a pull request, on the list or on an error page after sending
+	// it. That error page has the URL of the list in PullList. RefreshForm adds a
+	// version to an outdated pull request, on its page or on an error page.
+	OpenForm    *pullFormView
+	PullList    string
+	RefreshForm *pullFormView
 
 	// ListForm lists the visitor as a reviewer or renews the listing, and
 	// WithdrawForm withdraws it. The listing page has both, and an error page after
@@ -366,7 +377,10 @@ type entry struct {
 // visitor without a session sees what it can read. A nil auth turns sign-in
 // off, and with a nil format all text is shown as it is.
 func New(c *client.Client, auth *Auth, format Formatter, log *slog.Logger) http.Handler {
-	h := &handler{client: c, auth: auth, formatter: format, log: log, pages: make(chan struct{}, 16)}
+	h := &handler{
+		client: c, auth: auth, formatter: format, log: log,
+		pages: make(chan struct{}, 16), registrations: make(chan struct{}, maxRegistrations),
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", h.home)
 	mux.HandleFunc("GET /{org}", h.page((*handler).repos))
@@ -396,6 +410,10 @@ func New(c *client.Client, auth *Auth, format Formatter, log *slog.Logger) http.
 				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/comments", h.postComment)
 				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/close", h.postClose)
 				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/description", h.postDescription)
+				if auth.OpenPull != nil {
+					mux.HandleFunc("POST /{org}/{repo}/pulls", h.postOpen)
+					mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/versions", h.postRefresh)
+				}
 			}
 			if auth.ListReviewer != nil {
 				mux.HandleFunc("GET /{org}/{repo}/reviewers", h.page((*handler).reviewerListing))

@@ -2716,7 +2716,7 @@ Signed-in users with an account and write access can comment on the current vers
 Whoever opened the pull request can also edit its description ([ADR 0105](adr/0105-pull-request-description.md)).
 Nothing opens a closed pull request again.
 They can also [list themselves as reviewers](#reviewer-listing-page) and [find, assign and remove reviewers](#reviewers-page).
-Opening and refreshing in the browser are not built yet, and the forge doesn't link to the [approval page](#approval-page) of storage yet.
+No flag turns on opening and refreshing in the browser yet, and the forge doesn't link to the [approval page](#approval-page) of storage yet.
 
 | Flag of `margit-forge serve` | Default | Meaning |
 |---|---|---|

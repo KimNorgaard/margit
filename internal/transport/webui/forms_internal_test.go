@@ -59,6 +59,18 @@ func TestRetryContext(t *testing.T) {
 	if got := h.contextFor(formUse{"account", "repo", actionClose, "pull"}); got != wantClose {
 		t.Fatalf("close: got %s, want %s", got, wantClose)
 	}
+
+	// The same command with refresh in place of comment.
+	const wantRefresh = "6UG6GnQByoJ9CNSGCMWqwu3sfGmej4cEF2XVlx27YxLdXiJuSKAHRZyqtokeMnZw"
+	if got := h.contextFor(formUse{"account", "repo", actionRefresh, "pull"}); got != wantRefresh {
+		t.Fatalf("refresh: got %s, want %s", got, wantRefresh)
+	}
+
+	// The same command with open in place of comment, and no pull request or version.
+	const wantOpen = "57lxeyfwVeB6rA_OUVKGhatOigvnvful928ndmh0yoj4K_po6IvUFE6yccR4jGYV"
+	if got := (retryHandle{key: "key"}).contextFor(formUse{"account", "repo", actionOpen, ""}); got != wantOpen {
+		t.Fatalf("open: got %s, want %s", got, wantOpen)
+	}
 }
 
 // TestReadCloseForm also checks that a comment form isn't taken for a close.

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
@@ -255,6 +256,10 @@ type pullFormView struct {
 	// AskParent adds a field for the ID of the comment to reply to, and says how
 	// to find it. An error page has it for a reply, because it can't repeat the ID.
 	AskParent bool
+
+	// Retry is set on an error page for a refresh, whose form can repeat a request
+	// that already recorded its commits.
+	Retry bool
 }
 
 // newPullFormView returns the form that posts to route under the pull request.
@@ -268,10 +273,10 @@ func newPullFormView(r *http.Request, route string, h retryHandle) *pullFormView
 
 // offerForms adds a comment form to the page of pr, a reply form to each of its
 // comments, a link to its reviewers, a form for its description if the visitor
-// opened pr and, while pr is open, a close form, or a note if the visitor can't
-// write. An outage costs only these, but a session that
-// storage refuses costs the page, so that error is returned. This check spares a
-// visitor from writing a comment in vain, and every submission repeats it.
+// opened pr and, while pr is open, a close form and, if it is outdated, a refresh
+// form, or a note if the visitor can't write. An outage costs only these, but a
+// session that storage refuses costs the page, so that error is returned. This check
+// spares a visitor from writing a comment in vain, and every submission repeats it.
 func (h *handler) offerForms(ctx context.Context, r *http.Request, v *view, pr *PullDetails) error {
 	const denied = "You can't comment on or close pull requests here. That needs an account with write access. If you have both, sign out and sign in again."
 	s, err := h.session(r)
@@ -311,6 +316,9 @@ func (h *handler) offerForms(ctx context.Context, r *http.Request, v *view, pr *
 		}
 		if !pr.Closed {
 			v.CloseForm = form(routeClose, actionClose)
+		}
+		if h.auth.RefreshPull != nil && !pr.Closed && pr.Outdated {
+			v.RefreshForm = form(routeVersions, actionRefresh)
 		}
 		if pr.OpenedBy != nil && pr.OpenedBy(*caller.AccountId) {
 			v.Pull.EditForm = newDescriptionForm(r, formUse{accountID: *caller.AccountId, repositoryID: repositoryID, pullRequestID: pr.ID}, pr)
@@ -408,6 +416,9 @@ type formAccess struct {
 	writeAccess func(ctx context.Context) (repositoryID string, err error)
 
 	activeAccounts func(ctx context.Context, credential string, accountIDs []string) (repositoryID string, active []string, err error)
+
+	// session is the visitor's, for the forms that register in storage.
+	session *session
 }
 
 // submission is what the checks of a form need. err is what is wrong with its
@@ -423,13 +434,18 @@ type submission struct {
 // f.err and a stale form token refuse f only once the context matches, because
 // their pages offer the handle again.
 func (h *handler) submit(r *http.Request, f submission, send func(context.Context, *client.Client, formAccess) error) error {
+	return h.submitWithin(r, apiTimeout, f, send)
+}
+
+// submitWithin is submit with a time limit for everything it does.
+func (h *handler) submitWithin(r *http.Request, limit time.Duration, f submission, send func(context.Context, *client.Client, formAccess) error) error {
 	select {
 	case h.pages <- struct{}{}:
 		defer func() { <-h.pages }()
 	default:
 		return errBusy
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), apiTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), limit)
 	defer cancel()
 	s, err := h.session(r)
 	if err != nil {
@@ -458,6 +474,7 @@ func (h *handler) submit(r *http.Request, f submission, send func(context.Contex
 			return h.auth.Sessions.WriteAccess(ctx, s.id, s.digest, r.PathValue("org"), r.PathValue("repo"))
 		},
 		activeAccounts: h.activeAccounts(s, r.PathValue("org"), r.PathValue("repo")),
+		session:        s,
 	})
 }
 
@@ -485,8 +502,11 @@ func (h *handler) failClose(w http.ResponseWriter, r *http.Request, handle retry
 
 // uselessHandle reports whether the handle of a form that failed with status and
 // err can't succeed later, so the visitor has to start from the page of the form.
+// A retry can end the conflict with another login. failRegister makes one more
+// exception, for a form that opens a pull request.
 func uselessHandle(status int, err error) bool {
-	return errors.Is(err, errOtherForm) || status == http.StatusConflict
+	return errors.Is(err, errOtherForm) || errors.Is(err, ErrUnregistrable) || errors.Is(err, ErrUnchanged) ||
+		status == http.StatusConflict && !errors.Is(err, ErrOtherLogin)
 }
 
 func keepsHandle(handle retryHandle, status int, err error) bool {
@@ -500,8 +520,9 @@ type formFailure struct {
 	view   *view
 
 	// restart is the pull request, which the page links to if the form can't
-	// succeed later. It is empty for a form of the reviewer listing or of the
-	// reviewers page, whose error page has a link of its own.
+	// succeed later. It is empty for a form that opens a pull request or belongs to
+	// the reviewer listing or the reviewers page, whose error page has a link of its
+	// own.
 	restart string
 }
 

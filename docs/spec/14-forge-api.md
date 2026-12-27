@@ -953,6 +953,93 @@ It says the same when the commit fails and the forge can't tell whether it was s
 Every one of them can also come before the commit, for example when storage refuses write access or the database can't be reached.
 If the forge knows that the commit was never sent, the page says that this attempt stored nothing, because the visitor would otherwise look for an edit that can't exist.
 
+### 6.20. The form to open a pull request
+
+The web UI has a form to open a pull request, on the page that lists them ([ADR 0090](../adr/0090-browser-review-actions.md#registration-and-retries)).
+It exists only in a forge that has the comment form and the credential of section 5.2.
+margit's forge doesn't turn it on yet.
+A visitor who can't write gets a note in its place.
+
+The form sends `POST /{org}/{repo}/pulls` as `application/x-www-form-urlencoded`.
+It has the fields `csrf`, `idempotency_key` and `context` of section 6.9, the four fields of section 6.1 and no others.
+`description` is always there and can be empty.
+The branches are full names, as in the API.
+In `context`, the action is `open`, and the pull request ID and the version ID are empty.
+The forge turns CRLF into LF and applies the limit of section 3 as in section 6.9.
+Section 6.9's requirements for a form apply to this one too.
+
+The form registers as section 5.2 says, but with the session of the request in place of the caller's token ([Spec 13, Storage API](13-storage-api.md), section 14.3).
+A retry sends the recorded values with its own session.
+Registering can take storage a minute, so the forge waits longer for these forms than for a page.
+It runs fewer of them at once than pages, and answers 503 to the others, so that slow registrations don't stop visitors from reading repositories.
+
+- A forge MUST NOT open or refresh a pull request from a form of the web UI without registering it in storage, because the visitor would get one that can never have independent review.
+- A forge MUST offer the handle again after a 409 that only another login of the account can resolve, because storage can still get the registration and a form with a new key could open a second pull request.
+- A forge MUST offer the handle again after a 409 because the key of a form to open a pull request was used with other values, and MUST say that the first request can still open one, because the registration of that request can be pending and only its key can finish it.
+- A forge MUST say, when it refuses a form to open a pull request because `context` doesn't match, that an earlier request can still open one, because the list doesn't show the pending registration of another account and a new form could open a second pull request.
+
+A pull request that was opened redirects with 303 to its page, and so does a retry.
+Every other answer is a page.
+It links to the list of pull requests, except after a request from another site or for a malformed path.
+
+| Status | Meaning | Form in the page |
+| --- | --- | --- |
+| 400 | The form is malformed, or a field isn't UTF-8 | Only if the handle and the names of the fields are right |
+| 401 | There is no session, or storage refused it | Yes, with a sign-in link that opens a new tab |
+| 403 | The request came from another site, or `context` doesn't match | No |
+| 403 | The form token is stale, or the visitor may not write | Yes |
+| 404 | Unknown repository | Yes, unless the path is malformed |
+| 409 | Another login of the account sent the form first | Yes, with a sign-in link that opens a new tab |
+| 409 | The key was used with other values | Yes |
+| 409 | Storage refused the registration | No |
+| 413 | The form or its fields are too large | Only if the form was read whole |
+| 422 | A field breaks a rule of section 6.1, or the branches can't be compared | Yes |
+| 422 | Storage can't register in this repository | No, and the page names the route of section 6.1 |
+| 429, 503 | Storage or the database can't answer, the outcome is unknown, or the forge is busy | Yes |
+
+A form in such a page has none of the values that the visitor entered, so the visitor enters them again.
+Other values under a key that was used are a 409.
+A typing error in a retry is enough to get one, and it says nothing about the first request, which can have opened the pull request or have a pending registration.
+The visitor sends the values of the first request to finish it.
+A 401, 403, 404, 429 or 503 can follow the commit or leave a registration that a retry finishes, and the page says so.
+The form in the list has a new key.
+The visitor needs it after storage refused the registration.
+In every other case the handle is the safe way to try again, because the list doesn't show a pending registration and a new key can open a second pull request.
+
+### 6.21. The refresh form
+
+The page of an open pull request has a form to refresh it when the current version is `outdated` (section 6.2), under the same conditions as the form of section 6.20.
+A version with the same commits is left to the API.
+
+The form sends `POST /{org}/{repo}/pulls/{id}/versions` with the fields of the close form (section 6.10).
+The action in `context` is `refresh`.
+Section 6.9's requirements for a form apply to this one too, and so do those of section 6.20.
+It makes the same record as section 6.8, and only at the version that the page showed.
+
+A branch can move back after the page was made, so the forge checks again when it gets the form.
+It uses the comparison that names the commits to register, and asks storage nothing more for it.
+A key that already recorded its commits never gets this far, so a retry isn't refused for branches that moved back since.
+Storage takes a version for stale once a branch has moved, even if it moved back ([ADR 0086](../adr/0086-approval-attestations.md)).
+Approving the same commits then needs a new version, which the visitor adds through the API.
+
+- A forge MUST NOT start a registration from this form if the comparison of the request has both tips of the expected version, because the new version would have the same commits and take the comments off the page.
+- A forge MUST look the key up again after that comparison and before it refuses the form, because another request with the key can have recorded other commits meanwhile.
+
+A refresh redirects with 303 to the page of the pull request, and so does its retry, even if the pull request has another version by then.
+A retry whose first request recorded its commits adds the version with those, even if a branch has moved since (section 5.2).
+The page with the form to retry says so, because the form on the page of the pull request promises the commits that the branches have now.
+Every other answer is a page with the statuses of section 6.20, with these differences.
+
+- 404 also means an unknown pull request or version.
+- 409 without a form also means that the pull request was closed or has another current version, or that the key was used for another request.
+  The visitor enters no values here, so a typing error can't cause it.
+  This form then never makes a version current, and the page links to the pull request.
+- 422 with a form means only that the branches can't be compared.
+- 422 without a form also means that the pull request was opened without registration.
+  The page names the route of section 6.8.
+- 422 without a form also means that neither branch has moved from the commits of the version.
+  That page names the same route and links to the pull request.
+
 ## 7. Failures
 
 | Status | Meaning |
@@ -989,7 +1076,6 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 
 ## 9. Not specified yet
 
-- Forms to open and refresh a pull request are not specified yet.
 - Listing the versions of a pull request and opening a closed one again are not specified yet.
 - Comments on a line, changing or removing a comment, and naming its author are not specified yet.
 - Approvals and merging are not specified yet.
@@ -1004,6 +1090,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - [ADR 0076](../adr/0076-pull-request-versions.md).
 - [ADR 0078](../adr/0078-forge-persistence.md).
 - [ADR 0084](../adr/0084-reviewer-search-and-assignment.md).
+- [ADR 0086](../adr/0086-approval-attestations.md).
 - [ADR 0090](../adr/0090-browser-review-actions.md).
 - [ADR 0095](../adr/0095-browser-reviewer-assignment.md).
 - [ADR 0097](../adr/0097-reviewer-consent-after-restore.md).

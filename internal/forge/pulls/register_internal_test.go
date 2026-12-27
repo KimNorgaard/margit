@@ -99,6 +99,25 @@ func TestCheckMarker(t *testing.T) {
 	}
 }
 
+// Only a browser session refuses to record the same two commits again.
+func TestCheckMoved(t *testing.T) {
+	token, session := Dispatcher{}, Dispatcher{Sessions: &client.Sessions{}}
+	v := Version{SourceOID: "1", TargetOID: "2", MergeBaseOID: "3"}
+	same := OpenRequest{SourceOID: "1", TargetOID: "2", MergeBaseOID: "3"}
+	for _, err := range []error{
+		token.checkMoved(v, same),
+		session.checkMoved(v, OpenRequest{SourceOID: "4", TargetOID: "2", MergeBaseOID: "3"}),
+		session.checkMoved(v, OpenRequest{SourceOID: "1", TargetOID: "4", MergeBaseOID: "3"}),
+	} {
+		if err != nil {
+			t.Errorf("got %v, want no error", err)
+		}
+	}
+	if err := session.checkMoved(v, same); !errors.Is(err, ErrUnchanged) || refusalStatus(err) != http.StatusUnprocessableEntity {
+		t.Errorf("got %v, want ErrUnchanged with status 422", err)
+	}
+}
+
 // Only an explicit null means that storage can't register. Without register the
 // marker isn't asked for.
 func TestCompareForRegistration(t *testing.T) {

@@ -104,7 +104,21 @@ With the same flag on, the page of a pull request links a writer to its reviewer
   It never repeats the handle, and with another one the form is refused and lost.
 
 [ADR 0090](adr/0090-browser-review-actions.md) is the accepted design for the browser forms.
-The forms to open and refresh a pull request are not built yet.
+The forms to open and refresh a pull request are built, but `margit-forge` doesn't turn them on yet.
+
+- The list of pull requests has an Open a pull request control that opens the form in place, without JavaScript.
+  The branches are full names, and the fields start with `refs/heads/`.
+- The page of an open pull request has a Refresh pull request button below the notice that a branch has moved.
+  The page has no button while the version is current, because a refresh takes the earlier comments off the page.
+  If the branches have moved back by the time the form is sent, nothing is added and the page says so.
+- If the outcome is unknown, the page has a form that repeats the same request.
+  To open a pull request, the visitor enters the same values again.
+  With other values the attempt is refused, and the page has the form again.
+  A refresh that already recorded its commits keeps them, and the page says so.
+- If only another login of the account can finish the request, the page keeps the form and asks for that login.
+- If storage can't register the pull request, the page names the API route that works without registration.
+
+ADR 0090 sets these limits:
 
 - The web UI gets forms to open, comment on, refresh and close a pull request.
 - Approval, withdrawal of an approval, merge and reviewer assignment are outside that decision.
