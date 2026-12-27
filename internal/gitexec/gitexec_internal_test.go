@@ -21,8 +21,8 @@ func TestCappedStderr(t *testing.T) {
 			t.Fatalf("Write = %d, %v", n, err)
 		}
 	}
-	if c.Len() != maxStderr {
-		t.Fatalf("kept %d bytes, want %d", c.Len(), maxStderr)
+	if c.buf.Len() != maxStderr {
+		t.Fatalf("kept %d bytes, want %d", c.buf.Len(), maxStderr)
 	}
 }
 
