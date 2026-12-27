@@ -134,6 +134,30 @@ func TestServeRecoveryLifecycle(t *testing.T) {
 	}
 }
 
+// No flag turns the merge route on, not even recovery with the forge credential. The
+// close route shows that the API is on.
+func TestServeNoMergeRoute(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+	base, _ := startForge(t, append(flags(authArgs(t, newIdP(t).URL)),
+		"-storage-url=https://git.example.com", "-database-dsn-file="+listenDatabase(t, refuseSignIn),
+		"-reviewer-secret-file="+writeFile(t, keyText(4)), "-forge-credential-file="+writeFile(t, "forge:"+keyText(5)),
+		"-browser-pull-requests", "-recover-merges"))
+	for action, want := range map[string]int{"close": http.StatusUnauthorized, "merge": http.StatusNotFound} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+pulls.PathPrefix+"repos/acme/app/pulls/"+testAccount+"/"+action, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s: status %d, want %d", action, resp.StatusCode, want)
+		}
+	}
+}
+
 // wantNoSecrets checks a forge's log for its keys and for what wantCleanLog refuses.
 func wantNoSecrets(t *testing.T, log string) {
 	t.Helper()

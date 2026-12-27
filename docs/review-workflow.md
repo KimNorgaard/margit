@@ -558,8 +558,11 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       It sends a merge once, in the request that reserved it, and a retry only reads the operation.
       `TestSubmitMergeAnswers` and `TestMergeRefusal` cover the statuses without a database.
       `TestMerge`, `TestMergeLostReply`, `TestMergeRefused`, `TestMergeCommitsAfterRefusal`, `TestMergeCanceledFirst`, `TestMergeStoppedBeforeSend`, `TestMergeNotRecorded`, `TestMergeLosesRead`, `TestConcurrentMerge` and `TestMergeNotReserved` run it on PostgreSQL against a storage stand-in.
-      No build serves it.
+      No build serves it, and `TestServeNoMergeRoute` in `cmd/margit-forge` checks that `serve` answers 404 with the forge credential, the browser forms and `-recover-merges` on.
       `margit-forge` can serve it once it requires `-recover-merges` for the route and every pod enforces required checks.
+    - Built so far: `TestForgeMerge` in `internal/transport/storageapi` takes reservations on PostgreSQL through storage's real routes, for a branch that needs an approval.
+      It covers a merge that storage refuses and recovery cancels, and an approved merge whose receipt only recovery on another pod records.
+      It calls `ReserveMerge`, `SubmitMerge` and `RecoverMerge` itself, so no test runs the route's handler against real storage yet.
     - Built so far: `SettleMerge` in `internal/forge/pulls`, the transaction that ends a reserved merge with storage's receipt.
       `TestSettleMerge`, `TestSettleMergeReplay`, `TestSettleMergeMismatch`, `TestSettleMergeInconsistent`, `TestSettleMergeRaces`, `TestSettleMergeThenChange`, `TestSettleMergeLostReply` and `TestSettleMergeStopped` cover it.
     - Built so far: `PendingMerges` in `internal/forge/pulls`, which lists the pending operations page by page and moves on whether or not they could be settled.
