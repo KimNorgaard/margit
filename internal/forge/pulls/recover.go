@@ -12,6 +12,24 @@ import (
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
+// Limits of the steps of RecoverMerge. Each step has its own, because a merge that
+// always loses its cancellation to a slow lookup would stay pending forever.
+const (
+	// databaseTimeout bounds each transaction, with the wait for a connection.
+	databaseTimeout = 30 * time.Second
+
+	// lookupTimeout leaves storage its 30 seconds for the manifest and 30 for the
+	// index (docs/spec/13-storage-api.md, section 4.7.1), and time for the rest.
+	lookupTimeout = 90 * time.Second
+
+	// cancelTimeout leaves an attempt in storage its three limits of 60 seconds
+	// (docs/spec/05-wal.md, section 4), and time for a lost race and the rest.
+	cancelTimeout = 4 * time.Minute
+)
+
+// errNoReceipt means that storage gave no receipt, and wraps the client's error.
+var errNoReceipt = errors.New("pulls: recover merge")
+
 // RecoverMerge makes one attempt to end a pending merge with storage's receipt. It
 // returns nil only if the operation is settled, by this call or before it. That says
 // nothing about the pull request's current state, because after a canceled merge it
@@ -36,12 +54,15 @@ import (
 // receipt after any error, and calling again is always safe, also from several pods
 // at once.
 //
-// RecoverMerge sets no deadline for storage, so ctx has to have one.
+// Each step has its own time limit, so the call ends without a deadline on ctx. A
+// deadline shorter than their sum can keep a slow cancellation from ever finishing.
 func RecoverMerge(ctx context.Context, db *sql.DB, storage *client.Client, credential string, op MergeOperation) error {
 	var expired bool
-	err := collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+	readCtx, cancelRead := context.WithTimeout(ctx, databaseTimeout)
+	defer cancelRead()
+	err := collabdb.Read(readCtx, db, func(tx *sql.Tx) error {
 		var err error
-		op, err = scanMerge(tx.QueryRowContext(ctx, selectOperation, op.Binding.RepositoryId, op.Binding.OperationId))
+		op, err = scanMerge(tx.QueryRowContext(readCtx, selectOperation, op.Binding.RepositoryId, op.Binding.OperationId))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -51,7 +72,7 @@ func RecoverMerge(ctx context.Context, db *sql.DB, storage *client.Client, crede
 
 		// The database set the deadline, so its clock also decides when it has passed.
 		var now time.Time
-		if err := tx.QueryRowContext(ctx, `SELECT now()`).Scan(&now); err != nil {
+		if err := tx.QueryRowContext(readCtx, `SELECT now()`).Scan(&now); err != nil {
 			return fmt.Errorf("pulls: read the time: %w", err)
 		}
 		expired = now.After(op.Deadline)
@@ -67,18 +88,24 @@ func RecoverMerge(ctx context.Context, db *sql.DB, storage *client.Client, crede
 	if err != nil {
 		return err
 	}
-	return SettleMerge(ctx, db, *got)
+	settleCtx, cancelSettle := context.WithTimeout(ctx, databaseTimeout)
+	defer cancelSettle()
+	return SettleMerge(settleCtx, db, *got)
 }
 
 // receipt gets the receipt of op, and cancels the merge if there is none and the
 // deadline had expired before the call. The client compares the whole binding.
 func (op MergeOperation) receipt(ctx context.Context, storage *client.Client, credential string, expired bool) (*storageapiv1.MergeReceipt, error) {
-	got, err := storage.GetMergeReceipt(ctx, op.Org, op.Repo, credential, op.Binding)
+	lookupCtx, cancelLookup := context.WithTimeout(ctx, lookupTimeout)
+	defer cancelLookup()
+	got, err := storage.GetMergeReceipt(lookupCtx, op.Org, op.Repo, credential, op.Binding)
 	if e, ok := errors.AsType[*client.Error](err); ok && e.Code == client.CodeReceiptNotFound && expired {
-		got, err = storage.CancelMerge(ctx, op.Org, op.Repo, credential, op.Binding)
+		cancelCtx, stop := context.WithTimeout(ctx, cancelTimeout)
+		defer stop()
+		got, err = storage.CancelMerge(cancelCtx, op.Org, op.Repo, credential, op.Binding)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("pulls: recover merge: %w", err)
+		return nil, fmt.Errorf("%w: %w", errNoReceipt, err)
 	}
 	return got, nil
 }

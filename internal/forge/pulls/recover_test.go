@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
@@ -114,11 +116,10 @@ func newMergeStorage(t *testing.T, op pulls.MergeOperation) (*mergeStorage, *cli
 
 func dropped(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
 
-// Only storage's own statement that it has no receipt leads to a cancellation, and
-// only after the deadline. No database is needed here.
-func TestStoredReceipt(t *testing.T) {
+// receiptOperation returns a pending merge that is in no database.
+func receiptOperation() pulls.MergeOperation {
 	r := fastForward()
-	op := pulls.MergeOperation{Org: "acme", Repo: "app", State: "pending", Binding: storageapiv1.MergeBinding{
+	return pulls.MergeOperation{Org: "acme", Repo: "app", State: "pending", Binding: storageapiv1.MergeBinding{
 		OperationId: "01JM0000000000000000000001", RequestDigest: strings.Repeat("0123456789abcdef", 6),
 		Marker: marker, ForgeClientId: "forge-1",
 		RepositoryId: repo, PullRequestId: "01JM0000000000000000000002", VersionId: "01JM0000000000000000000003",
@@ -126,6 +127,12 @@ func TestStoredReceipt(t *testing.T) {
 		SourceOid: r.SourceOID, TargetOid: r.TargetOID, MergeBase: r.MergeBaseOID,
 		ActorAccountId: bob, ActorSubject: issuer + "bob\x00\\000",
 	}}
+}
+
+// Only storage's own statement that it has no receipt leads to a cancellation, and
+// only after the deadline. No database is needed here.
+func TestStoredReceipt(t *testing.T) {
+	op := receiptOperation()
 	other := receipt(op, storageapiv1.Committed)
 	other.Binding.VersionId = "01JM0000000000000000000004"
 	mismatched := func(w http.ResponseWriter, _ *http.Request) { reply(w, http.StatusOK, other) }
@@ -200,6 +207,60 @@ func TestStoredReceipt(t *testing.T) {
 		}
 		s.want("other forge client", "")
 	})
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A slow lookup takes no time from the cancellation after it, and each of the two ends
+// at its own limit.
+func TestReceiptTimeouts(t *testing.T) {
+	op := receiptOperation()
+	const never = 24 * time.Hour
+	for name, tt := range map[string]struct {
+		get, cancel time.Duration // until storage answers
+		requests    string
+		want        error
+		took        time.Duration
+	}{
+		"both slow":          {get: 80 * time.Second, cancel: 200 * time.Second, requests: "GET POST", took: 280 * time.Second},
+		"lookup hangs":       {get: never, requests: "GET", want: context.DeadlineExceeded, took: 90 * time.Second},
+		"cancellation hangs": {get: 80 * time.Second, cancel: never, requests: "GET POST", want: context.DeadlineExceeded, took: 320 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var requests []string
+				c := client.New("https://storage.example", func(context.Context) (string, error) { return "", nil }, &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+					requests = append(requests, r.Method)
+					delay, answer := tt.get, refuse(http.StatusNotFound, client.CodeReceiptNotFound)
+					if r.Method == http.MethodPost {
+						delay = tt.cancel
+						answer = func(w http.ResponseWriter, _ *http.Request) { reply(w, http.StatusOK, receipt(op, receiptCanceled)) }
+					}
+					select {
+					case <-time.After(delay):
+					case <-r.Context().Done():
+						return nil, r.Context().Err()
+					}
+					w := httptest.NewRecorder()
+					answer(w, r)
+					return w.Result(), nil
+				})})
+				began := time.Now()
+				got, err := pulls.StoredReceipt(op, t.Context(), c, mergeCredential, true)
+				if !errors.Is(err, tt.want) || (err == nil) != (got != nil) {
+					t.Errorf("got %+v, %v, want the error %v", got, err, tt.want)
+				}
+				if took := time.Since(began); took != tt.took {
+					t.Errorf("took %v, want %v", took, tt.took)
+				}
+				if sent := strings.Join(requests, " "); sent != tt.requests {
+					t.Errorf("sent %q, want %q", sent, tt.requests)
+				}
+			})
+		})
+	}
 }
 
 // recovery is a reserved merge and its storage. It passes on only the two IDs, as if
