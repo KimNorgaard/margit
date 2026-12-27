@@ -654,3 +654,97 @@ func TestForgeRegistrationRefusedWhileHeld(t *testing.T) {
 		})
 	}
 }
+
+// Storage pauses the first send after it has read a full manifest. A second pod looks
+// the version up, sends it once there is room, and is held right before its CAS. The
+// first send is then refused, which ends nothing, because the second can still commit
+// although a lookup finds nothing. The held CAS lands if nothing else has committed.
+// If the manifest fills up first, the second refusal ends the attempt.
+func TestForgeRegistrationRefusedBeforeHeld(t *testing.T) {
+	for name, full := range map[string]bool{"held send registers": false, "held send is refused": true} {
+		t.Run(name, func(t *testing.T) {
+			eachForgeWrite(t, func(t *testing.T, f *forgeEnv, w forgeWrite) {
+				t.Helper()
+				read, resume := make(chan struct{}), make(chan struct{})
+				resumeFirst := sync.OnceFunc(func() { close(resume) })
+				defer resumeFirst()
+				first := f.stalePod(func() {
+					close(read)
+					<-resume
+				})
+				arrived, release := make(chan struct{}), make(chan struct{})
+				releaseSecond := sync.OnceFunc(func() { close(release) })
+				defer releaseSecond()
+				second := f.pod(func(c *storageapi.Config) {
+					f.racing(c, sync.OnceFunc(func() {
+						close(arrived)
+						<-release
+					}))
+				})
+				if !full {
+					second.after = lost
+				}
+
+				f.fill()
+				firstDone := w.start(t.Context(), first, "key-2")
+				waitFor(t, "first pod's read", read, firstDone)
+				version := f.pending()
+				f.room()
+				secondDone := w.start(t.Context(), second, "key-2")
+				waitFor(t, "second pod's CAS", arrived, secondDone)
+
+				resumeFirst()
+				wantAnswer(t, "first pod", <-firstDone, http.StatusServiceUnavailable)
+				wantAnswers(t, "first pod", first, "409 manifest_too_large")
+				wantLookups(t, "first pod", first)
+				pullRequest, versionID, _ := strings.Cut(version, "/")
+				lookup := func() response {
+					return getWithForge(f.env, registrationPath("app", pullRequest, versionID, f.query()), "reader", forgeCredential)
+				}
+				checkCode(t, "lookup after the refusal", lookup(), http.StatusNotFound, "not_registered")
+				if got := f.pending(); got != version {
+					t.Errorf("after the refusal, %s is pending, want %s", got, version)
+				}
+				f.wantState("after the refusal", 0)
+
+				status := http.StatusServiceUnavailable
+				if full {
+					f.fill()
+					status = http.StatusConflict
+				}
+				releaseSecond()
+				wantAnswer(t, "second pod", <-secondDone, status)
+
+				// A pod's goroutine writes its records until its request ends.
+				wantLookups(t, "second pod", second, version+" 404")
+				wantSends(t, "first pod", first, 1)
+				wantSends(t, "second pod", second, 1)
+				if !slices.Equal(second.sends, first.sends) {
+					t.Errorf("second pod sent %q, want the first pod's %q", second.sends, first.sends)
+				}
+
+				retry := f.pod(nil)
+				if full {
+					wantAnswers(t, "second pod", second, "409 manifest_too_large")
+					f.room()
+					w.want(t, retry, "key-2", http.StatusConflict)
+					wantSends(t, "retry", retry, 0)
+					wantLookups(t, "retry", retry)
+					f.wantState("retry", 0)
+					return
+				}
+				wantAnswers(t, "second pod", second, "200")
+				f.wantState("lost reply", 0, version)
+				if got := lookup(); got.status != http.StatusOK {
+					t.Errorf("lookup after the release: status %d, want 200: %s", got.status, got.body)
+				}
+				if got := w.want(t, retry, "key-2", http.StatusCreated); got.name() != version {
+					t.Errorf("retry: published %s, want %s", got.name(), version)
+				}
+				wantSends(t, "retry", retry, 0)
+				wantLookups(t, "retry", retry, version+" 200")
+				f.wantState("retry", 1, version)
+			})
+		})
+	}
+}
