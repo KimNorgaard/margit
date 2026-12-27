@@ -781,7 +781,7 @@ The code that decides works as follows.
   `main` has to pass it `token.ConfirmationLifetime`, because a use case can't import that package, and without a lifetime it refuses every confirmation.
 - Both use the pod's revocation cache, credential checker, name cache, guard and authorizer, and keep no answer of their own.
 
-`Decider.ApprovalPage` collects what the page shows, except the patch ([Spec 9](spec/09-auth.md#86-data-of-the-approval-page)).
+`Decider.ApprovalPage` collects what the page shows ([Spec 9](spec/09-auth.md#86-data-of-the-approval-page)).
 No route calls it yet.
 
 - It runs `BrowserAccess.Check` before it reads the manifest that it answers from, and again after Git and the index have answered, in the same 60 seconds as an attempt to approve.
@@ -789,7 +789,14 @@ No route calls it yet.
   Git lists the proposed commits in a slot, and only if both branches are at the registered tips.
 - A version that the person can't approve still gives its data, with the reason in `Refusal`.
   `ErrAlreadyApproved` there means that their approval counts already.
-- Only the page refuses a second approval.
+- After the eligibility check, Git prints the patch from the registered merge base to the source commit, and then the counts that name the binary files.
+  Both runs share one hold of the cache lock and one slot, and only happen if both branches are at the registered tips.
+  There is no page if a count is malformed, or if only one of the two outputs is empty.
+- `gitexec.Capture` stops Git once the patch passes 1 MiB.
+  `ErrPatchNotShown` in `Refusal` then means that the page has no patch, as it does for a patch that isn't UTF-8.
+- `ApprovalPatch.Text` has U+FFFD for bidirectional control characters, but keeps others such as CR and NUL.
+  The page has to make those visible, because a browser shows a CR as a line break.
+- Only the page refuses a second approval, or one whose patch it can't show.
   `Decider.Approve` still takes one under a new operation ID, as the API does.
 
 `internal/authn/oidc` completes the sign-in for an approval in the callback of the ordinary login, and shares its checks up to admission ([Spec 9](spec/09-auth.md#741-callback-of-a-sign-in-for-an-approval)).

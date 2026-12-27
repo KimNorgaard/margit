@@ -27,8 +27,12 @@ import (
 
 // page loads bob's page on a pod with an empty cache, whose git runs are steps too.
 func (b *browser) page(latestWithdrawal uint64) (decide.ApprovalPage, error) {
+	runner := b.runner
+	if runner == nil {
+		runner = gitexectest.Runner()
+	}
 	d := decide.Decider{
-		Guard: b.Guard, WAL: b.WAL, Cache: cache.New(b.t.TempDir(), b.s, b.Guard, cache.Options{}), Git: gitexectest.Runner(),
+		Guard: b.Guard, WAL: b.WAL, Cache: cache.New(b.t.TempDir(), b.s, b.Guard, cache.Options{}), Git: runner,
 		Slot: func(_ context.Context, fn func() error) error {
 			b.step("git")
 			return fn()
@@ -53,6 +57,9 @@ func TestApprovalPage(t *testing.T) {
 	page := b.mustPage(0)
 	if page.Refusal != nil || page.Reviewer != b.bob || page.Marker != marker || !proto.Equal(page.Approval, b.approval("", 0)) {
 		t.Errorf("page %+v, want the registered values for bob", page)
+	}
+	if page.Patch == nil || page.Patch.Text != "" {
+		t.Errorf("patch %+v of commits that change no file, want an empty one", page.Patch)
 	}
 	checks := []string{"revocations", "account", "manifest", "Read", "Write", "ReadSelf"}
 	first, last := slices.Index(b.steps, "index"), len(b.steps)-len(checks)
@@ -89,7 +96,8 @@ func TestApprovalPage(t *testing.T) {
 	}
 }
 
-// A page without a form still shows the registered values.
+// A page without a form still shows the registered values, and the patch unless a branch
+// is at another commit.
 func TestApprovalPageRefused(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change func(*browser)
@@ -123,6 +131,9 @@ func TestApprovalPageRefused(t *testing.T) {
 			}
 			if a := page.Approval; a.GetVersionId() != b.version.VersionID || a.GetSourceOid() != b.source || a.GetMergeBase() != b.base {
 				t.Errorf("approval %v, want the registered values", a)
+			}
+			if moved := name == "source gone" || name == "target moved"; (page.Patch == nil) != moved {
+				t.Errorf("patch %+v with a moved branch %t", page.Patch, moved)
 			}
 		})
 	}
@@ -161,7 +172,7 @@ func TestApprovalPageAccess(t *testing.T) {
 			refuses := func(when string) {
 				t.Helper()
 				page, err := b.page(0)
-				if !errors.Is(err, tc.want) || page.Approval != nil || page.Reviewer != (wal.Actor{}) {
+				if !errors.Is(err, tc.want) || page.Approval != nil || page.Patch != nil || page.Reviewer != (wal.Actor{}) {
 					t.Errorf("%s: page %+v, %v, want only %v", when, page, err, tc.want)
 				}
 			}
@@ -237,7 +248,7 @@ func TestApprovalPageUnknown(t *testing.T) {
 			b := newBrowser(t)
 			tc.change(b)
 			page, err := b.page(0)
-			if !errors.Is(err, tc.want) || page.Approval != nil || page.Refusal != nil {
+			if !errors.Is(err, tc.want) || page.Approval != nil || page.Patch != nil || page.Refusal != nil {
 				t.Errorf("page %+v, %v, want only %v", page, err, tc.want)
 			}
 		})
