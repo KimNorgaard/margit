@@ -1364,7 +1364,7 @@ Refreshing adds a version, with these rules:
 - The commits can be the same as before.
   The new version isn't registered in storage.
 
-Registering in storage has database code, but no route calls it, and nothing publishes a registration yet ([ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome)):
+Registering in storage has database code, but no route calls it yet ([ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome)):
 
 - One statement inserts the pending registration and its idempotency key, or nothing if the account already used the key in that repository.
   The digest is that of the same request without registration.
@@ -1383,6 +1383,23 @@ Registering in storage has database code, but no route calls it, and nothing pub
   Either the refusal sees the new send and leaves the registration pending, or the attempt has ended and the send isn't made.
 - A result is recorded once and never tried again, not even after a lost reply, because it could then subtract another send.
   At worst a send stays counted, and the registration pending.
+
+One transaction publishes a registration, once storage has answered with it ([ADR 0090](adr/0090-browser-review-actions.md#registration-and-retries)):
+
+- The account and the idempotency key of the request choose the registration, and never the IDs in storage's answer.
+  Any login of the account can publish, and the recorded login stays the opener or author.
+- Every value of the answer must equal the recorded one, except the readable text of the refs, because the raw names are compared.
+  For a later version, the opener and the first version come from the published pull request, so one that was opened without registration never matches.
+  A difference changes nothing, and the registration stays pending.
+- The transaction inserts the pull request, or makes the version the current one, and then inserts the version and sets the state to `published`, which gives the key its result.
+  No other transaction sees any of it before the commit.
+- The pull request and the version take `created_at` from the registration, because their IDs are from its start too.
+  A publication that was delayed therefore doesn't contradict the order of the list, which is by ID.
+- For a refresh, the statement that changes the current version requires an open pull request at the expected version.
+  If a close or another refresh committed first, the transaction only sets the state to `superseded`, and every retry gets the same conflict.
+- It locks the registration, then the pull request, and neither locks nor changes the key.
+  Refreshing without registration, closing and editing a description never lock a registration, so they can't deadlock with it.
+- A retry returns the published version as open, with the description that is stored now.
 
 Comments are on a version as a whole, and these rules apply to them:
 

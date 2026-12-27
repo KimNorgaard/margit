@@ -214,10 +214,20 @@ func (k keyUse) result(ctx context.Context, tx *sql.Tx) (keyResult, error) {
 		return keyResult{}, ErrConflict
 	}
 
+	if res.pullRequestID != "" {
+		return res, nil
+	}
+
 	// Among the requests of this package, only a registration has a key without a
-	// pull request.
-	if res.pullRequestID == "" {
+	// pull request. The key never changes, so the registration tells whether it has
+	// a result.
+	err = tx.QueryRowContext(ctx, selectPublished, k.repositoryID, k.accountID, k.key).
+		Scan(&res.pullRequestID, &res.versionID)
+	if errors.Is(err, sql.ErrNoRows) {
 		return keyResult{}, ErrUnpublished
+	}
+	if err != nil {
+		return keyResult{}, fmt.Errorf("pulls: look up published registration: %w", err)
 	}
 	return res, nil
 }
@@ -367,6 +377,16 @@ const selectKey = `
 SELECT request_digest, coalesce(pull_request_id, ''), coalesce(version_id, ''), comment_id
 FROM margit_collaboration.idempotency_keys
 WHERE repository_id = $1 AND account_id = $2 AND idempotency_key = $3`
+
+// selectPublished is separate from selectKey so that only a request that started a
+// registration needs to read the table of registrations.
+const selectPublished = `
+SELECT r.pull_request_id, r.version_id
+FROM margit_collaboration.idempotency_keys k
+JOIN margit_collaboration.pull_request_registrations r
+	ON r.repository_id = k.repository_id AND r.pull_request_id = k.registration_pull_request_id
+	AND r.version_id = k.registration_version_id
+WHERE k.repository_id = $1 AND k.account_id = $2 AND k.idempotency_key = $3 AND r.state = 'published'`
 
 // insertPull inserts all three rows, or none if the key is taken. ON CONFLICT
 // waits for a concurrent insert of the key to end, and a later statement sees

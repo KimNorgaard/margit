@@ -31,7 +31,11 @@ var (
 	errRecorded = errors.New("pulls: the send already got its result")
 )
 
-const statePublished = "published"
+const (
+	statePending    = "pending"
+	statePublished  = "published"
+	stateSuperseded = "superseded"
+)
 
 // Registration is an attempt to register a version in storage before the forge
 // shows it. It holds what every send repeats. Nobody but the author may learn of
@@ -276,7 +280,7 @@ func (k keyUse) registration(ctx context.Context, tx *sql.Tx) (Registration, err
 func update(ctx context.Context, tx *sql.Tx, query string, args ...any) (int64, error) {
 	res, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
-		return 0, fmt.Errorf("pulls: account for a send: %w", err)
+		return 0, fmt.Errorf("pulls: change a registration: %w", err)
 	}
 	return res.RowsAffected()
 }
