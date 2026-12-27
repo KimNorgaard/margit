@@ -782,9 +782,9 @@ An approval and a withdrawal have keys of the same form, so without that rule on
 
 A valid approval record does not show that the approval counts.
 That also takes the version, the introducers, any withdrawal and the state of the reviewer's account.
-Section 3.5.13 has the rules that the index decides when a reviewer approves.
+Section 3.5.13 has the rules that the index decides when a reviewer approves, and Section 3.5.14 those for a merge.
 [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies the commit that writes either record, but no server takes a request for one yet.
-The checks for counting approvals are not specified yet.
+The check of the reviewer's account at a merge is not specified yet.
 
 #### 3.5.10. Merge bindings
 
@@ -1036,7 +1036,36 @@ A reviewer may approve the same version again, and the new record replaces the o
 These rules don't cover the caller's account and access, the marker, whether the index is current, or a retry of an earlier request.
 [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, says when the writer checks the marker, the index and a retry.
 Section 3.5.1 there says who may send an approval or a withdrawal.
-How a merge counts approvals is not specified yet.
+Section 3.5.14 has the rules for a merge.
+
+#### 3.5.14. Counting approvals for a merge
+
+A merge into a branch that requires approvals has to know which ones still count.
+An approval that was right when it was written can stop counting later, because the reviewer pushed a proposed commit, someone withdrew the approval, or a branch moved.
+The writer therefore decides again from the index that the merge replaces ([ADR 0086](../adr/0086-approval-attestations.md#what-counts-at-merge)).
+The binding (Section 3.5.10) names the version and the commits, and the proposed commits are those of Section 3.5.13.
+
+- A writer MUST refuse the merge if its binding is invalid or names another repository.
+- A writer MUST refuse the merge if the index lacks the pull request or the version, or if a ref, a tip or the merge base in the binding differs from the registered one.
+  Approvals of one comparison would otherwise count for another.
+- A writer MUST refuse the merge if the ref record of the source or the target is missing or has a later `seq` than the version record.
+- A writer MUST refuse the merge if a proposed commit has an introducer record under `unattributed` or has none.
+  One of the reviewers could be the person who introduced it.
+- A writer MUST refuse the merge if the version has more than 1,000 proposed commits, if these have more than 2,000 introducer records together, or if the index holds more than 100 approval records for the version.
+  A withdrawn approval still has its record and counts towards the 100.
+- A writer MUST NOT count an approval by the account that opened the pull request, or by any account with an introducer record for a proposed commit.
+  A push after the approval can add such a record.
+- A writer MUST NOT count an approval unless its `seq` is later than that of the withdrawal record for the same version and reviewer, if the index has one.
+- A writer MUST NOT count any approval if a node or record that these rules need can't be read or is refused.
+
+A reviewer has one approval record for a version, so each account counts at most once.
+Who merges makes no difference to the count.
+A version can have any number of withdrawal records, because a withdrawal needs no approval and is never refused for a limit.
+The reader therefore looks up only the withdrawals of reviewers whose approval could still count.
+
+The index doesn't know whether an account is suspended.
+Its answer therefore has two parts for a check against the account directory, the accounts that opened the pull request or introduced a proposed commit, and the reviewers left with the `credential_issued_at` of their approvals.
+How a merge makes that check, compares the number with the ref policy and commits is not specified yet.
 
 ### 3.6. Ref policy
 
