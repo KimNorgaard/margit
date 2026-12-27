@@ -3,14 +3,19 @@ package pulls_test
 import (
 	"database/sql"
 	"encoding/json/v2"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
@@ -786,5 +791,151 @@ WHERE pull_request_id = $1 AND expected_version_id = $2`, id, version).Scan(&sta
 				t.Errorf("another request: got %v, want %q", got["message"], reused)
 			}
 		})
+	}
+}
+
+// registeringRole is documentedRole with the documented grants to register.
+func registeringRole(t *testing.T, db *sql.DB, cfg *pgx.ConnConfig) *sql.DB {
+	t.Helper()
+	serve := documentedRole(t, db, cfg)
+	var role string
+	if err := serve.QueryRowContext(t.Context(), `SELECT current_user`).Scan(&role); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := os.ReadFile("../../../docs/deployment.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const start = "```sql\nBEGIN;\nGRANT INSERT (created_at) ON "
+	_, block, _ := strings.Cut(string(doc), start)
+	block, _, ok := strings.Cut(block, "```\n")
+	if !ok {
+		t.Fatal("docs/deployment.md has no block with the grants to register")
+	}
+	exec(t, db, strings.ReplaceAll(strings.TrimPrefix(start, "```sql\n")+block, "forge_serve", role))
+	return serve
+}
+
+// Without INSERT, nothing is recorded under the key, so a pod without the
+// credential opens the pull request unregistered. Without UPDATE, the registration
+// is pending before the first send, and the same retry opens nothing.
+func TestHandlerRegisterMissingGrants(t *testing.T) {
+	for _, tt := range []struct {
+		privilege, recorded string
+		retry               int
+	}{
+		{"INSERT", "0 0", http.StatusCreated},
+		{"UPDATE", "1 1", http.StatusServiceUnavailable},
+	} {
+		t.Run(tt.privilege, func(t *testing.T) {
+			db, cfg := newDatabase(t)
+			serve := registeringRole(t, db, cfg)
+			var role string
+			if err := serve.QueryRowContext(t.Context(), `SELECT current_user`).Scan(&role); err != nil {
+				t.Fatal(err)
+			}
+			exec(t, db, "REVOKE "+tt.privilege+" ON margit_collaboration.pull_request_registrations FROM "+role)
+
+			open := func(a *api, tok string, status int) map[string]any {
+				t.Helper()
+				r := a.request(tok, pullsPath, openBody)
+				r.Header.Set("Idempotency-Key", "open")
+				return a.want(r, status)
+			}
+			a, s := newRegistering(t, serve)
+			open(a, aliceToken, http.StatusServiceUnavailable)
+			s.want("without the grant", 0, 0)
+			wantRows(t, db, 0)
+			var recorded string
+			if err := db.QueryRowContext(t.Context(), `
+SELECT (SELECT count(*) FROM margit_collaboration.idempotency_keys) || ' ' ||
+	(SELECT count(*) FROM margit_collaboration.pull_request_registrations WHERE state = 'pending')`).Scan(&recorded); err != nil {
+				t.Fatal(err)
+			}
+			if recorded != tt.recorded {
+				t.Errorf("%q keys and pending registrations, want %q", recorded, tt.recorded)
+			}
+
+			pod := newAPI(t, serve)
+			got := open(pod, "mgt_alice", tt.retry)
+			if tt.retry == http.StatusCreated {
+				pod.wantEligible("retry without the credential", got, false)
+			} else {
+				wantRows(t, db, 0)
+			}
+		})
+	}
+}
+
+// The documented grants are enough for every outcome of a registration, and the
+// role can't change what one names or insert a published one.
+func TestHandlerRegistersWithDocumentedGrants(t *testing.T) {
+	db, cfg := newDatabase(t)
+	serve := registeringRole(t, db, cfg)
+	a, s := newRegistering(t, serve)
+	id, first := a.openAlice("open")
+	s.want("open", 0, 1)
+	a.wantShown("open", id, true)
+
+	a.move()
+	refresh := func(key string, status int) map[string]any {
+		t.Helper()
+		return a.want(a.refresh(aliceToken, key, id, first), status)
+	}
+	s.answers = []http.HandlerFunc{refuse(http.StatusConflict, client.CodeRegistrationRefused)}
+	refresh("refused", http.StatusConflict)
+	s.want("refused", 0, 1)
+	s.answers = []http.HandlerFunc{refuse(http.StatusConflict, client.CodeRegistrationConflict), s.commitLost}
+	refresh("refresh", http.StatusServiceUnavailable)
+	refresh("refresh", http.StatusServiceUnavailable)
+	refreshed := refresh("refresh", http.StatusCreated)
+	s.want("conflict, lost reply and retry", 1, 2)
+	a.wantEligible("refresh", refreshed, true)
+	_, second := idsOf(t, refreshed)
+
+	other := newAPI(t, serve)
+	s.answers = []http.HandlerFunc{func(w http.ResponseWriter, r *http.Request) {
+		other.want(other.close("mgt_alice", "close", id, second), http.StatusOK)
+		s.commit(w, r)
+	}}
+	a.want(a.refresh(aliceToken, "superseded", id, second), http.StatusConflict)
+	s.want("superseded", 0, 1)
+
+	var states string
+	if err := db.QueryRowContext(t.Context(), `
+SELECT string_agg(state || ' ' || unresolved_sends, ', ' ORDER BY state, unresolved_sends)
+FROM margit_collaboration.pull_request_registrations`).Scan(&states); err != nil {
+		t.Fatal(err)
+	}
+	if want := "published 1, published 1, refused 0, superseded 1"; states != want {
+		t.Errorf("the registrations are %q, want %q", states, want)
+	}
+
+	const registrations = "margit_collaboration.pull_request_registrations"
+	denied := map[string]string{
+		"insert a state":              `INSERT INTO ` + registrations + ` (state) VALUES ('published')`,
+		"insert sends":                `INSERT INTO ` + registrations + ` (unresolved_sends) VALUES (1)`,
+		"insert a time":               `INSERT INTO ` + registrations + ` (created_at) VALUES (now())`,
+		"delete a registration":       `DELETE FROM ` + registrations,
+		"truncate the registrations":  `TRUNCATE ` + registrations,
+		"insert a closed state":       `INSERT INTO margit_collaboration.pull_requests (state) VALUES ('closed')`,
+		"change the time of a pull":   `UPDATE margit_collaboration.pull_requests SET created_at = now()`,
+		"change the opener":           `UPDATE margit_collaboration.pull_requests SET opener_subject = opener_subject`,
+		"change a version":            `UPDATE margit_collaboration.pull_request_versions SET source_oid = target_oid`,
+		"change a key's registration": `UPDATE margit_collaboration.idempotency_keys SET registration_version_id = NULL`,
+		"change a key's version":      `UPDATE margit_collaboration.idempotency_keys SET version_id = NULL`,
+		"delete a key":                `DELETE FROM margit_collaboration.idempotency_keys`,
+	}
+	for _, column := range []string{
+		"repository_id", "pull_request_id", "version_id", "expected_version_id", "marker", "author_account_id", "author_subject",
+		"source_ref", "target_ref", "source_oid", "target_oid", "merge_base_oid", "created_at",
+	} {
+		denied["change "+column] = `UPDATE ` + registrations + ` SET ` + column + ` = ` + column
+	}
+	for name, query := range denied {
+		_, err := serve.ExecContext(t.Context(), query)
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != "42501" {
+			t.Errorf("%s: got %v, want insufficient_privilege", name, err)
+		}
 	}
 }

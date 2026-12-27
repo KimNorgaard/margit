@@ -12,6 +12,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Nothing protects a branch, and there is no check.
   Storage has routes that register a pull request and its versions and read a registration, for a forge with its client credential.
   They take the person's access token, or their browser session to register.
+  `margit-forge` calls them with the access token, and only if it has `-forge-credential-file`.
   Two more routes approve a version and withdraw an approval, with the person's access token only.
   A route for merges takes the person's token and the forge's client credential, and one that cancels a merge takes the client credential alone.
   They all work only in a repository with review enabled, so none can use them yet.
@@ -379,6 +380,8 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestRegistrationRequests`, `TestRegistrationNotSent`, `TestRegistrationLongestToken`, `TestTokenSourceErrorRedacted`, `TestTokenNotSent`, `TestRegistrationRefsCopied`, `TestRegistrationLongValues`, `TestRegistrationUnlistedCode`, `TestRegisterOutcomes`, `TestRegistrationExactMatch`, `TestGetRegistrationErrors`, `TestRegistrationLostReply`, `TestRegistrationTimeout`, `TestRegistrationMalformedLocation`, `TestRegisterNoHTTP2Replay`, `FuzzRegistrationError` and `FuzzMatchRegistration` in `pkg/client`.
       `TestClientRegistrationReplacedAnswer` and `TestClientRegistrationRefused` in `internal/transport/storageapi` run it against the real routes, and `TestClientRegistrationForms` there compares its checks with those of storage.
     - Done when `independent_review_eligible` is true only for registered pull requests, the API works as before where storage can't register, and the forge handles the outcome of each send as [ADR 0102](adr/0102-registration-manifest-cap.md#refusal-and-unknown-outcome) requires.
+        - Accepted exception: with the credential, opening a pull request can be 422 where it succeeded before, also where storage can't register.
+          The comparison then has a field for the marker, even a null one, which can push an answer just below the client's 16 MiB limit over it ([deployment.md](deployment.md#register-pull-requests-in-storage)).
         - Exact match: after an unknown outcome, a retry gets the registration by its exact IDs first, and the forge publishes only if every registered value matches.
           If the lookup finds nothing, the registration stays pending, and the retry can send the same IDs and values again.
         - Send accounting: the forge adds each send to the pending registration in PostgreSQL before it makes it, and only while the attempt is pending.
@@ -411,7 +414,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestDispatch`, `TestDispatchOutcomes`, `TestDispatchNotSent`, `TestDispatchLostReply`, `TestDispatchLookupFails`, `TestDispatchRefusedAfterUnknown`, `TestDispatchOverlap`, `TestDispatchRefusedBeforeAnswer`, `TestDispatchEndedByOther`, `TestDispatchEndedBeforeSend`, `TestDispatchAccessLost`, `TestDispatchOtherLogin`, `TestDispatchSuperseded`, `TestDispatchLooksUpOverlappingSend`, `TestDispatchSupersededBeforeRetry`, `TestDispatchRefusedDuringLookup`, `TestDispatchSupersededDuringLookup`, `TestDispatchSupersededDuringFailure`, `TestDispatchWithoutCredential`, `TestDispatchUnregisteredPullRequest`, `TestDispatchNotStarted` and `TestDispatchInvalid` cover the forge's side of the ADR 0102 tests on PostgreSQL, against a fake of storage's routes.
       The fake counts entries and has no WAL or manifest.
     - Built so far: the routes to open and refresh start a registration and dispatch it, if `pulls.NewHandler` gets the forge's own credential.
-      `margit-forge` passes none, so production registers nothing.
+      `margit-forge` passes the one in `-forge-credential-file`, and none without the flag.
       `TestRegisterAnswers` and `TestCompareForRegistration` in `internal/forge/pulls` cover the answers and the marker without a database.
       `TestHandlerRegisters`, `TestHandlerRegisterRacesSameKey`, `TestHandlerRegistersNothing`, `TestHandlerRegisterCompareFails`, `TestHandlerRegisterLostReply`, `TestHandlerRegisterRefused`, `TestHandlerRegisterOtherLogin`, `TestHandlerRegisterLosesAccess`, `TestHandlerRegisterSuperseded` and `TestHandlerRegisterSupersededBeforeRetry` there cover both routes on PostgreSQL, against a fake of storage's routes.
     - Built so far: a forge without the credential answers a retry of a registration from the database and changes nothing.
@@ -435,11 +438,15 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       It needs no further grant, because the four columns tell whether a version is registered.
       `TestHandlerEligible` in `internal/forge/pulls` covers the field on PostgreSQL, against a fake of storage's routes.
       `TestDocumentedGrants` there reads registered and unregistered versions with only the documented grants.
-    - Left: the flag of `margit-forge` for the credential, and the grants of the database role to register.
-      The grants have to include `INSERT` on `pull_requests.created_at`, which publication sets, and `SELECT` on all of `pull_request_registrations`.
+    - Built so far: `margit-forge serve -forge-credential-file` turns registration on, and [deployment.md](deployment.md#register-pull-requests-in-storage) has the additional grants of the database role and the rollout.
+      `TestForgeCredentialFlag`, `TestForgeCredentialInOIDCSecret` and `TestForgeCredentialInDatabasePassword` in `cmd/margit-forge` cover the refusals at startup, and `TestServeReadsSecretsOnce` that no secret changes after its check.
+      `TestServeRegisters` there runs the forge with and without the flag as that role on PostgreSQL, against a fake of storage's routes, and checks the documented query and the way back.
+      `TestHandlerRegistersWithDocumentedGrants` in `internal/forge/pulls` covers a lost reply, a conflict, a refusal and a close during the send with only those grants, and the privileges that the role lacks.
+      The grants include `INSERT` on `pull_requests.created_at`, which publication sets, and `SELECT` on all of `pull_request_registrations`.
       On `pull_request_registrations`, `INSERT` covers only `repository_id`, `pull_request_id`, `version_id`, `author_account_id`, `author_subject`, `source_ref`, `target_ref`, `source_oid`, `target_oid`, `merge_base_oid`, `expected_version_id` and `marker`, and `UPDATE` only `state` and `unresolved_sends`.
       With `UPDATE` on the whole table, the role could change `expected_version_id` of a pending refresh, and publication would replace a version that the request never named.
       Publication never changes a key, so the role needs no `UPDATE` on `idempotency_keys`.
+    - Left: the parts above that aren't on `main` yet, with their PostgreSQL tests passing in CI.
 - [x] **B2. Close form.** POST `/{org}/{repo}/pulls/{id}/close` behind `-browser-pull-requests`.
   [#51], [#53], ADR [0090].
     - Evidence: the pull request from branch `feat/browser-close`.

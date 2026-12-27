@@ -65,6 +65,9 @@ type profileStore struct {
 	db      *sql.DB
 	handles *profiles.Handles
 	canAdd  bool
+
+	// password is the one that db signs in with, for comparison with other secrets.
+	password string
 }
 
 // openProfiles returns nil if profiles are off. It reads the DSN file but opens
@@ -93,7 +96,7 @@ func openProfiles(c profileConfig) (*profileStore, error) {
 	}
 	db := stdlib.OpenDB(*cfg)
 	db.SetMaxOpenConns(profileMaxConns)
-	return &profileStore{db: db, handles: handles, canAdd: c.assign}, nil
+	return &profileStore{db: db, handles: handles, canAdd: c.assign, password: cfg.Password}, nil
 }
 
 // show turns on the profiles of the web UI.

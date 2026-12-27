@@ -5,8 +5,12 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"flag"
 	"fmt"
+	"io/fs"
 	"net/http"
+	"os"
+	"regexp"
 	"strings"
 
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
@@ -15,24 +19,103 @@ import (
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
-// readReviewerSecret returns the text of the secret that storage's active
-// accounts route accepts. It must differ from the forge's other keys, so that
-// a leak of one opens nothing else.
-func readReviewerSecret(file string, c authConfig) (string, error) {
+// forgeClientID is the form of a client ID that storage accepts (Spec 12 section 7).
+var forgeClientID = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+
+// pullConfig holds the flags of the pull request API and of the web UI's forms.
+type pullConfig struct {
+	reviewerSecretFile  string
+	forgeCredentialFile string
+	forms               bool
+}
+
+func addPullFlags(flags *flag.FlagSet, c *pullConfig) {
+	flags.StringVar(&c.reviewerSecretFile, "reviewer-secret-file", "", "`file` with the store's reviewer secret, which turns on the pull request API and needs -database-dsn-file")
+	flags.StringVar(&c.forgeCredentialFile, "forge-credential-file", "", "`file` with <client ID>:<secret> of this forge from the store's -forge-clients-file, which registers pull requests in storage and needs -reviewer-secret-file")
+	flags.BoolVar(&c.forms, "browser-pull-requests", false, "let signed-in users comment on and close pull requests, list themselves as reviewers, and find, assign and remove reviewers in the web UI; needs sign-in, -reviewer-secret-file and storage pods with the session write access and active accounts routes")
+}
+
+// check returns what is wrong with the flags, or "".
+func (c pullConfig) check(flags *flag.FlagSet, dsnFile string) string {
+	credentialSet := false
+	flags.Visit(func(f *flag.Flag) { credentialSet = credentialSet || f.Name == "forge-credential-file" })
+	switch {
+	case c.forms && c.reviewerSecretFile == "":
+		return "-browser-pull-requests needs sign-in and -reviewer-secret-file"
+	case credentialSet && c.forgeCredentialFile == "":
+		// An unset variable must not turn registration off without notice.
+		return "-forge-credential-file must not be empty"
+	case credentialSet && c.reviewerSecretFile == "":
+		return "-forge-credential-file needs -reviewer-secret-file"
+	case c.reviewerSecretFile != "" && dsnFile == "":
+		return "-reviewer-secret-file needs -database-dsn-file"
+	}
+	return ""
+}
+
+// read returns the secrets of the API, each "" without its flag. They must differ
+// from the sign-in secrets s, and the credential also from the
+// password of store, which is nil only without the flags of the API.
+func (c pullConfig) read(s authSecrets, store *profileStore) (reviewerSecret, forgeCredential string, err error) {
+	if c.reviewerSecretFile == "" {
+		return "", "", nil
+	}
+	reviewer, err := readReviewerSecret(c.reviewerSecretFile, s)
+	if err != nil {
+		return "", "", err
+	}
+	if c.forgeCredentialFile != "" {
+		if forgeCredential, err = readForgeCredential(c.forgeCredentialFile, reviewer, s, store.password); err != nil {
+			return "", "", fmt.Errorf("-forge-credential-file: %w", err)
+		}
+	}
+	return base64.RawURLEncoding.EncodeToString(reviewer[:]), forgeCredential, nil
+}
+
+// readForgeCredential returns the forge's own credential, <client ID>:<secret>,
+// for storage's registration routes. The secret must differ from every other one
+// of the forge (docs/adr/0087-review-storage.md).
+func readForgeCredential(file string, reviewer [32]byte, s authSecrets, databasePassword string) (string, error) {
+	b, err := os.ReadFile(file) // #nosec G304 -- The path comes only from the operator's -forge-credential-file flag.
+	if err != nil {
+		// The path is left out, because it is the credential when an operator passes
+		// that in place of a file.
+		if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+			err = pathErr.Err
+		}
+		return "", err
+	}
+	id, text, _ := strings.Cut(string(b), ":")
+	secret, ok := parseKey(text)
+	if !ok || !forgeClientID.MatchString(id) {
+		return "", errors.New("the file must hold <client ID>:<secret>, with a client ID of a-z, 0-9 and - and a secret of 32 bytes in unpadded base64url")
+	}
+	text = base64.RawURLEncoding.EncodeToString(secret[:])
+
+	// The OIDC client secret and the database password are free text that other
+	// services get, so they must not hold the secret in any form, such as the whole
+	// credential. The whole file of the client secret is searched, because a decoded
+	// secret can end in whitespace, which is trimmed from the value in use.
+	inText := func(s string) bool { return strings.Contains(s, text) || strings.Contains(s, string(secret[:])) }
+	if secret == s.session || secret == s.login || secret == s.csrf || secret == reviewer ||
+		inText(s.clientFile) || inText(databasePassword) {
+		return "", errors.New("the secret must differ from the session secret, the login key, the csrf key and the reviewer secret, and neither the OIDC client secret nor the database password may contain it")
+	}
+	return id + ":" + text, nil
+}
+
+// readReviewerSecret returns the secret that storage's active accounts route
+// accepts. It must differ from the forge's other keys, so that a leak of one opens
+// nothing else.
+func readReviewerSecret(file string, s authSecrets) ([32]byte, error) {
 	secret, err := readKey(file)
 	if err != nil {
-		return "", fmt.Errorf("reviewer secret: %w", err)
+		return secret, fmt.Errorf("reviewer secret: %w", err)
 	}
-	for _, other := range []string{c.sessionSecretFile, c.loginKeyFile, c.csrfKeyFile} {
-		key, err := readKey(other)
-		if err != nil {
-			return "", err
-		}
-		if key == secret {
-			return "", errors.New("the reviewer secret must differ from the session secret, the login key and the csrf key")
-		}
+	if secret == s.session || secret == s.login || secret == s.csrf {
+		return secret, errors.New("the reviewer secret must differ from the session secret, the login key and the csrf key")
 	}
-	return base64.RawURLEncoding.EncodeToString(secret[:]), nil
+	return secret, nil
 }
 
 // showPulls turns on the web UI's pull request pages, which read from db. They

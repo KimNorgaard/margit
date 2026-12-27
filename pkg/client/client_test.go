@@ -619,17 +619,18 @@ func TestCompareForRegistrationRefusesReview(t *testing.T) {
 // The review counts toward the limit, and Compare has the same limit without it.
 func TestCompareForRegistrationLimit(t *testing.T) {
 	oid := strings.Repeat("a", 40)
-	const review = `,"review":{"marker":"initial-01ARYZ6S41TSV4RRFFQ69G5FAV"}`
 	for _, over := range []int{0, 1} {
 		member := func(end string) string {
 			pad := commitsLimit + over - len(reviewBody(oid, `,"x":""`+end))
 			return `,"x":"` + strings.Repeat("x", pad) + `"` + end
 		}
-		c, _, _ := serve(t, http.StatusOK, reviewBody(oid, member(review)), nil)
-		if _, err := c.CompareForRegistration(t.Context(), "acme", "app", oid, oid); (err == nil) != (over == 0) || over == 1 && !errors.Is(err, ErrTooLarge) {
-			t.Errorf("%d bytes over: CompareForRegistration gave %v", over, err)
+		for _, marker := range []string{"null", `"initial-01ARYZ6S41TSV4RRFFQ69G5FAV"`} {
+			c, _, _ := serve(t, http.StatusOK, reviewBody(oid, member(`,"review":{"marker":`+marker+`}`)), nil)
+			if _, err := c.CompareForRegistration(t.Context(), "acme", "app", oid, oid); (err == nil) != (over == 0) || over == 1 && !errors.Is(err, ErrTooLarge) {
+				t.Errorf("%d bytes over with the marker %s: CompareForRegistration gave %v", over, marker, err)
+			}
 		}
-		c, _, _ = serve(t, http.StatusOK, reviewBody(oid, member("")), nil)
+		c, _, _ := serve(t, http.StatusOK, reviewBody(oid, member("")), nil)
 		if _, err := c.Compare(t.Context(), "acme", "app", oid, oid); (err == nil) != (over == 0) || over == 1 && !errors.Is(err, ErrTooLarge) {
 			t.Errorf("%d bytes over: Compare gave %v", over, err)
 		}
