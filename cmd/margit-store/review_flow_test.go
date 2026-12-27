@@ -82,8 +82,8 @@ func newReviewHost(t *testing.T, alice string) *reviewHost {
 }
 
 // pod starts another pod, which uses the account directory through b and writes to
-// repositories through st.
-func (h *reviewHost) pod(b accountBootstrap, st store) *httptest.Server {
+// repositories through st. change edits its configuration.
+func (h *reviewHost) pod(b accountBootstrap, st store, change ...func(*storageapi.Config)) *httptest.Server {
 	t := h.t
 	t.Helper()
 	clients, err := loadForgeClients(h.clients)
@@ -100,12 +100,12 @@ func (h *reviewHost) pod(b accountBootstrap, st store) *httptest.Server {
 				t.Fatal(err)
 			}
 		},
-		change: []func(*storageapi.Config){func(c *storageapi.Config) {
+		change: append([]func(*storageapi.Config){func(c *storageapi.Config) {
 			c.Guard = wal.NewGuard(st, signingtest.Verifier(t, fake.New(nil)))
 			c.WAL = wal.NewWriter(st, c.Guard, signingtest.Signer(), time.Now).WithReviewMarkers(map[string]string{h.repo: sessionMarker})
 			c.Cache, c.Git = cache.New(t.TempDir(), st, c.Guard, cache.Options{}), gitexectest.Runner()
 			c.ForgeClients = clients
-		}},
+		}}, change...),
 	})
 }
 
@@ -331,6 +331,75 @@ func TestReviewApprovalOnlyOnSubmit(t *testing.T) {
 	if got := h.approvals(); len(got) != 1 || got[0].GetApprove().GetOperationId() != rc.GetOperationId() ||
 		got[0].GetActorAccountId() != account || got[0].GetActorTokenId() != rc.GetTokenId() {
 		t.Errorf("approvals %v, want only the one that alice confirmed", got)
+	}
+}
+
+// carol registers a second version without moving a branch, so both versions have the same
+// refs and commits and neither is stale. alice opens the pages of both and submits one
+// form. Only that version has her approval, whichever of the two it is.
+// See docs/adr/0086-approval-attestations.md and docs/adr/0091-browser-approval.md.
+func TestReviewApprovalSameCommits(t *testing.T) {
+	const older, newer = "01ARYZ6S41TSV4RRFFQ69G5FA2", "01ARYZ6S41TSV4RRFFQ69G5FA3"
+	for name, tc := range map[string]struct{ approved, other string }{
+		"older version": {older, newer},
+		"newer version": {newer, older},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newReviewHost(t, "alice")
+			second := h.registrations()[1]
+			if r := h.post(second.path, second.as(newWriteSession(t, h.srv, h.idp, true)), "forge:"+forgeSecret(7)); r.status != http.StatusOK {
+				t.Fatalf("register the second version: %d %s", r.status, r.body)
+			}
+			registered := h.read().Version
+
+			// open signs alice in for one version and returns its page.
+			open := func(version string) (*http.Cookie, reply) {
+				t.Helper()
+				callback := h.followApproval(strings.Replace(h.approveURL(), older, version, 1), h.srv)
+				c, _ := h.confirmed(callback)
+				page := h.get(h.srv.URL+callback.location, c)
+				if page.status != http.StatusOK || !strings.Contains(page.body, "<code>"+version+"</code>") {
+					t.Fatalf("page: %d, want version %s\n%s", page.status, version, page.body)
+				}
+				return c, page
+			}
+
+			_, page := open(tc.other)
+			unsent := approvalFields(page)
+			c, page := open(tc.approved)
+			form := approvalFields(page)
+			if form.Get("version_id") != tc.approved || unsent.Get("version_id") != tc.other {
+				t.Fatalf("forms for versions %q and %q, want %q and %q", form.Get("version_id"), unsent.Get("version_id"), tc.approved, tc.other)
+			}
+			for _, field := range []string{"source_ref_raw", "target_ref_raw", "source_oid", "target_oid", "merge_base"} {
+				if form.Get(field) == "" || form.Get(field) != unsent.Get(field) {
+					t.Errorf("%s: %q and %q, want the same value for both versions", field, form.Get(field), unsent.Get(field))
+				}
+			}
+			if h.read().Version != registered {
+				t.Error("opening the pages changed the manifest")
+			}
+
+			if r := h.submit(h.srv, c, form); r.status != http.StatusOK {
+				t.Fatalf("form: %d\n%s", r.status, r.body)
+			}
+			approved := h.read().Version
+
+			// The page answers from the review index, and the log has the entries.
+			if _, page := open(tc.approved); !strings.Contains(page.body, "already counts") || strings.Contains(page.body, "<form") {
+				t.Errorf("approved version: want no form and an approval that counts\n%s", page.body)
+			}
+			if _, page := open(tc.other); strings.Contains(page.body, "already counts") || approvalFields(page).Get("version_id") != tc.other {
+				t.Errorf("other version: want its form and no approval\n%s", page.body)
+			}
+			if got := h.approvals(); len(got) != 1 || got[0].GetApprove().GetVersionId() != tc.approved ||
+				got[0].GetActorAccountId() != h.binding("alice").GetAccountId() {
+				t.Errorf("approvals %v, want only alice's of version %s", got, tc.approved)
+			}
+			if h.read().Version != approved {
+				t.Error("opening the pages again changed the manifest")
+			}
+		})
 	}
 }
 
