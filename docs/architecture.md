@@ -929,6 +929,25 @@ The same callback completes the sign-in for a merge ([Spec 9](spec/09-auth.md#74
   `ErrMergeEnded` means a receipt with the same digest, and `wal.ErrOperationReused` one with another digest.
 - It writes nothing and doesn't check the manifest size cap.
 
+`Merger.ConfirmMerge` in `internal/usecases/decide/confirmmerge.go` commits the merge that a person confirmed on that page ([Spec 9](spec/09-auth.md#813-committing-a-confirmed-merge)).
+No route calls it yet, because the POST that takes the form isn't built.
+
+- It makes attempts as `Merger.Merge` does, with the same limits.
+  Each one runs `BrowserMerge.authorize` before it reads the manifest and again before it calls the writer.
+- Each attempt builds the binding from the registration again and runs `Merger.checkMerge`, so the page and the commit apply the same rules in the same code.
+  `checkMerge` reports a receipt in a result of its own, and `ConfirmMerge` then goes on to the writer, which answers from the receipt.
+  An error always stops the merge, also one from admission or the ref policy that matches `ErrMergeEnded`.
+- It copies the ticket and the principal before the first check.
+  A change of the caller's request during a check or between attempts therefore can't change the operation or extend the deadline.
+- For a new merge, `Decider.approvalPatch` then has to be able to show the patch.
+  `Decider.RequirePatch` has no effect here, because the browser always requires it.
+- One `wal.ReviewReads` serves the registration, the checks, the writer and every retry.
+- It gets no value of the form.
+  The route has to compare the form token, the IDs, the digest and the account in the form with the confirmation.
+  It also has to check that the digest of the marker, the refs and the commits in the form is that of the ticket.
+  They then equal the registration, because `ConfirmMerge` compares the registration with the same digest.
+- The caller has to look at the outcome in the receipt, which can be that of a cancellation.
+
 `reviewpage.WriteMerge` renders that data as the page of [Spec 9](spec/09-auth.md#811-the-merge-page), with the template, the escapes and the headers of `Write`.
 
 - `action` holds the words and the form's path, which are all that differ between the two pages apart from three fields of the form.

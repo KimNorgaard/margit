@@ -1606,8 +1606,8 @@ Section 10 lists the statuses.
 After the sign-in for a merge, storage decides whether the person may confirm it, and collects what they have to see first ([ADR 0092](../adr/0092-browser-merge.md#confirmation)).
 The ticket shows only that the forge asked for a merge.
 It leaves out the refs, the commits and the person, and covers them with the request digest.
-Section 8.11 specifies the page that shows the data, and Section 8.12 its route.
-The request that commits the merge is not specified yet.
+Section 8.11 specifies the page that shows the data, Section 8.12 its route, and Section 8.13 the commit.
+The route that takes the form of the page is not specified yet.
 
 A pod first checks that the forge client in the ticket may still act on the repository ID.
 It then makes the access check of Section 8.5 with the names and the repository ID of the ticket, and last compares the ticket's deadline with the current time.
@@ -1645,14 +1645,14 @@ The rules for who may approve don't apply.
 The opener, whoever introduced the commits and a reviewer can all merge.
 
 The answer is only advice.
-The merge has to make every check again on the manifest that it replaces.
+The merge makes every check again on the manifest that it replaces (Section 8.13).
 The data doesn't say whether the receipt would fit the manifest ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.3), which only the commit can tell.
 
 ### 8.11. The merge page
 
 The merge page puts the data of Section 8.10 in front of the person, with a form that merges the version.
 It is the page of Section 8.7 with other words, so a person who knows one can read the other.
-Section 8.12 specifies the route that serves the page, and the request that its form sends is not specified yet.
+Section 8.12 specifies the route that serves the page, and the route that takes its form is not specified yet.
 
 The page shows the same account, repository, IDs, refs, commits and patch as the approval page, and links only to the pull request.
 A merge moves a branch and an approval doesn't, so the title, the heading and the button name the merge.
@@ -1714,6 +1714,34 @@ Showing the page writes nothing, so the person can reload it until the deadline.
 
 The error pages have the headers of the routes in Section 8.8.
 Section 10 lists the statuses.
+
+### 8.13. Committing a confirmed merge
+
+A person confirms the merge with the form of Section 8.11, and storage then commits it under the name of the person who signed in.
+Nothing that the page found still has to hold, because a branch can move, an approval can be withdrawn and access can end while the person reads.
+The commit therefore repeats all of it.
+The route that takes the form, with its checks of the origin, the cookie and the form, is not specified yet.
+
+The merge follows [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.7, with its limits on attempts and time.
+The confirmation takes the place of the access token, and the ticket that of the forge credential.
+
+- A pod MUST check the forge client, the access of Section 8.5 and the deadline, as for the page, in every attempt before it reads the registration and again before it calls for the commit.
+  The answer of an earlier attempt or of the page doesn't count, and a receipt needs these checks too.
+- In every attempt, a pod MUST build the merge binding from its own records as for the page, and MUST refuse the merge before it looks for a receipt unless the digest of the binding equals the one in the ticket.
+  The registration, the marker and the account are then the ones that the forge named and the page showed.
+- Without a receipt, a pod MUST apply every rule for a new merge in every attempt, on the manifest that the compare-and-swap replaces.
+  If a withdrawal that commits first leaves too few approvals, it stops the merge, and so does a required check that no longer succeeds.
+  Other withdrawals and the results of checks that no rule requires don't.
+- Without a receipt, a pod MUST refuse the merge in each attempt if the page couldn't show the whole patch (Section 8.6).
+  The page has no form then, but a person could write one by hand.
+
+The deadline is checked before the commit begins, and the compare-and-swap can land after it.
+That is safe, because the cancellation that the forge sends after the deadline has the same operation ID, and only one of the two can commit.
+
+The operation ID comes from the ticket, so sending the form again with the same cookie is the same operation.
+The person gets its receipt, also if a rule would refuse the merge by then.
+The receipt can say that the merge was cancelled.
+A refusal or an unknown outcome leaves the merge pending for the forge.
 
 ## 9. Admission
 

@@ -608,7 +608,9 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestWriteMerge`, `TestWriteMergeRefused` and `TestWriteMergeFails` there cover it.
       `GET /-/review/merge/confirm` reads the confirmation and serves that page ([Spec 9](spec/09-auth.md#812-route-of-the-merge-page)), but only tests turn it on.
       `TestConfirmMerge`, `TestConfirmMergeNoForm`, `TestConfirmMergeCookie`, `TestConfirmMergeRefused`, `TestConfirmMergeSame`, `TestConfirmMergeBusy` and `TestConfirmMergeMethod` there, and `TestReviewMergeConfirm` and `TestReviewMergeOff` in `cmd/margit-store` cover it.
-      The POST that commits the merge isn't built.
+      `Merger.ConfirmMerge` in `internal/usecases/decide` commits the confirmed merge, and repeats every check of the page in each attempt ([Spec 9](spec/09-auth.md#813-committing-a-confirmed-merge)).
+      `TestConfirmMerge`, `TestConfirmMergeRefused`, `TestConfirmMergePatch`, `TestConfirmMergeAccess`, `TestConfirmMergeLostCAS`, `TestConfirmMergeEndedWithoutReceipt`, `TestConfirmMergeFrozen`, `TestConfirmMergeUnknownOutcome` and `TestConfirmMergeReadsNodesOnce` there cover it.
+      No route calls `ConfirmMerge` yet, because the POST that takes the form isn't built.
       Storage's route that issues a ticket to a forge client is built too, with the credential and the errors of ADR 0110 ([Spec 13](spec/13-storage-api.md#472-merge-tickets)).
       `TestMergeTicketRoute`, `TestMergeTicketDisabled`, `TestMergeTicketPermissions`, `TestMergeTicketDeadline`, `TestMergeTicketRefused`, `TestMergeTicketReviewUnavailable`, `TestMergeTicketLookupFails` and `FuzzMergeTicketBody` in `internal/transport/storageapi` cover it.
       `serve` turns on neither this route nor the one that accepts a ticket.

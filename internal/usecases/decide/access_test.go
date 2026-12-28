@@ -58,6 +58,9 @@ type browser struct {
 	denied   map[authz.Action]bool
 	authzErr error
 
+	// uncovered says that the forge client has lost the repository.
+	uncovered bool
+
 	// runner runs git for the page. Nil means the real one.
 	runner *gitexec.Runner
 }

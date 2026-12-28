@@ -72,17 +72,21 @@ func (m Merger) MergePage(ctx context.Context, access BrowserAccess, r BrowserMe
 	if err := m.ready(); err != nil {
 		return MergePage{}, err
 	}
-	if r.Covers == nil {
-		return MergePage{}, errors.New("decide: nothing authorizes the forge client")
+	if err := r.check(); err != nil {
+		return MergePage{}, err
 	}
 	var page MergePage
+	reads := m.Decider.WAL.ReviewReads()
 	authorize := samePerson(&page.By, func(ctx context.Context) (wal.Actor, error) { return r.authorize(ctx, access) })
 	_, _, err := m.Decider.prepare(ctx, authorize, r.Ticket.GetRepoId(), func(ctx context.Context, snap manifest.Snapshot) ([]string, error) {
 		var err error
-		if page.Binding, err = m.Decider.mergeBinding(ctx, snap, page.By, r); err != nil {
+		if page.Binding, err = m.Decider.mergeBinding(ctx, snap, page.By, r, reads); err != nil {
 			return nil, err
 		}
-		err = m.checkMerge(ctx, r, snap, page.Binding)
+		ended, err := m.checkMerge(ctx, r, snap, page.Binding, reads)
+		if ended {
+			page.Refusal = ErrMergeEnded
+		}
 		if isMergeRefusal(err) {
 			page.Refusal, err = err, nil
 		}
@@ -102,6 +106,13 @@ func (m Merger) MergePage(ctx context.Context, access BrowserAccess, r BrowserMe
 		return MergePage{}, err
 	}
 	return page, nil
+}
+
+func (r BrowserMerge) check() error {
+	if r.Covers == nil {
+		return errors.New("decide: nothing authorizes the forge client")
+	}
+	return nil
 }
 
 // authorize checks the forge client, the person and the deadline. The deadline comes
@@ -134,8 +145,8 @@ func (r BrowserMerge) version() BrowserVersion {
 // mergeBinding returns the binding of the merge in r by the person by. The refs, the
 // commits and the marker are storage's own, so CheckBinding can tell whether the forge
 // asked for this merge.
-func (d Decider) mergeBinding(ctx context.Context, snap manifest.Snapshot, by wal.Actor, r BrowserMerge) (*margitv1.MergeBinding, error) {
-	got, err := d.registration(ctx, snap, r.version())
+func (d Decider) mergeBinding(ctx context.Context, snap manifest.Snapshot, by wal.Actor, r BrowserMerge, reads *wal.ReviewReads) (*margitv1.MergeBinding, error) {
+	got, err := d.registration(ctx, snap, r.version(), reads)
 	if err != nil {
 		return nil, err
 	}
@@ -149,40 +160,46 @@ func (d Decider) mergeBinding(ctx context.Context, snap manifest.Snapshot, by wa
 	}, nil
 }
 
-// checkMerge returns nil if the merge b may commit on snap. A refusal is one that
-// MergePage.Refusal can hold, and any other error means that nothing was decided.
-func (m Merger) checkMerge(ctx context.Context, r BrowserMerge, snap manifest.Snapshot, b *margitv1.MergeBinding) error {
-	t, reads := r.Ticket, m.Decider.WAL.ReviewReads()
+// checkMerge returns false and nil if the merge b may commit on snap, and true and nil if
+// the index has the receipt of b already. A refusal is one that MergePage.Refusal can
+// hold, and any other error means that nothing was decided. reads are the request's.
+//
+// No error means that b has a receipt, because the checks wrap the errors of admission,
+// the ref policy and the accounts, which can match any sentinel.
+func (m Merger) checkMerge(ctx context.Context, r BrowserMerge, snap manifest.Snapshot, b *margitv1.MergeBinding, reads *wal.ReviewReads) (ended bool, err error) {
+	t := r.Ticket
 	if err := CheckBinding(b, t.GetForgeClientId(), t.GetRepoId()); errors.Is(err, ErrInvalid) {
-		return ErrOtherMerge
+		return false, ErrOtherMerge
 	} else if err != nil {
-		return err
+		return false, err
 	}
 
 	// MergeReceipt checks neither the marker nor that the index is complete.
 	if err := m.Decider.WAL.CheckReview(t.GetRepoId(), snap.Manifest, b.GetMarker()); err != nil {
-		return err
+		return false, err
 	}
 	receipt, found, err := reads.MergeReceipt(ctx, t.GetRepoId(), snap.Manifest, b.GetForgeClientId(), b.GetOperationId())
 	if err != nil {
-		return err
+		return false, err
 	}
 	if found {
 		if !bytes.Equal(receipt.Operation.GetMerge().GetRequestDigest(), b.GetRequestDigest()) {
-			return wal.ErrOperationReused
+			return false, wal.ErrOperationReused
 		}
-		return ErrMergeEnded
+		return true, nil
 	}
 	if err := m.checkRules(ctx, MergeRequest{
 		Principal: r.Principal, Org: t.GetOrg(), Repo: t.GetRepo(), RepoID: t.GetRepoId(), Binding: b,
 	}, snap, reads); err != nil {
-		return err
+		return false, err
 	}
-	return wal.CheckMergeable(ctx, reads, t.GetRepoId(), snap.Manifest, b)
+	return false, wal.CheckMergeable(ctx, reads, t.GetRepoId(), snap.Manifest, b)
 }
 
+// isMergeRefusal reports whether err is a refusal of checkMerge or approvalPatch.
+// ErrMergeEnded isn't one, because only a receipt shows that a merge has ended.
 func isMergeRefusal(err error) bool {
-	for _, refusal := range []error{ErrOtherMerge, ErrMergeEnded, wal.ErrOperationReused, reviewindex.ErrMergeRefused, admission.ErrDenied, ErrPatchNotShown} {
+	for _, refusal := range []error{ErrOtherMerge, wal.ErrOperationReused, reviewindex.ErrMergeRefused, admission.ErrDenied, ErrPatchNotShown} {
 		if errors.Is(err, refusal) {
 			return true
 		}
