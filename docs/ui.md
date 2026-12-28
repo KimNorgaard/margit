@@ -110,7 +110,7 @@ Whoever opened it can edit the description there.
   If the pull request was closed, merged or refreshed meanwhile, or the form's key was used for another request, the page says that this form closed nothing and links to the current version.
 - While a merge is pending, a close or a refresh is refused, and the page keeps the form for the case that the merge is cancelled.
   The page of the pull request has neither form and no Approve link until then, but still takes comments.
-  Nothing starts a merge yet.
+  Only the [Forge API](deployment.md#merge-through-the-api) can start a merge, if the operator turns that on.
 
 With the same flag on, a writer can list themselves as a reviewer in the browser ([ADR 0095](adr/0095-browser-reviewer-assignment.md)).
 

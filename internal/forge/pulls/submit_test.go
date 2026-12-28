@@ -102,8 +102,7 @@ func newMerger(t *testing.T, db *sql.DB) merger {
 	t.Helper()
 	x := merger{newPreflight(t, db), &merges{t: t, held: map[string]storageapiv1.MergeReceipt{}}}
 	x.a.merges = x.m
-	x.a.useKey(db, csrfKey)
-	pulls.ServeMerge(x.a.handler)
+	x.a.usePod(db, csrfKey, true)
 	return x
 }
 
@@ -251,8 +250,7 @@ func TestMergeStoppedBeforeSend(t *testing.T) {
 	x := newMerger(t, db)
 	x.a.serveMerge(db, csrfKey)
 	x.must(x.request("merge-1"), "pending", 1)
-	x.a.useKey(db, csrfKey)
-	pulls.ServeMerge(x.a.handler)
+	x.a.usePod(db, csrfKey, true)
 	x.answers("retry", x.request("merge-1"), http.StatusServiceUnavailable, mergePending)
 	x.sends("retry", 0)
 }

@@ -9,12 +9,12 @@ When a feature is built, its text moves to `architecture.md` and the [specs](spe
 ## Overview
 
 The storage pods gain SSH, OpenFGA and the rest of policy.
-The optional forge adds review and merging to the repository browser and the pull requests it has today.
+The optional forge adds review, and merging in the browser, to the repository browser and the pull requests it has today.
 The diagram shows the proposed full deployment.
 The forge UI that runs today browses public repositories, and private ones after sign-in ([ADR 0075](adr/0075-browser-sessions.md)).
 It also shows pull requests, their changes and their comments to signed-in users, who can comment on, close and describe them if the operator turns the [pull request forms](deployment.md#pull-request-forms) on, and open and refresh them if the forge can also [register them](deployment.md#forms-to-open-and-refresh).
 It calls the Storage API directly from the server ([architecture.md](architecture.md#web-ui)).
-The diagram shows the complete Forge API, of which only [pull requests with their versions and descriptions, closing them, their diffs and comments on a version](architecture.md#forge-pull-requests) exist.
+The diagram shows the complete Forge API, of which only [pull requests with their versions and descriptions, closing and merging them, their diffs and comments on a version](architecture.md#forge-pull-requests) exist.
 
 ```mermaid
 flowchart TB
@@ -194,7 +194,7 @@ The Storage API gains rename, transfer, provenance, ref policy, getting and list
 | API | Served by | Covers |
 |---|---|---|
 | Status compat | Storage | Gitea-compatible subset for commit statuses, so Tekton and Flux work unmodified. Needs its own decision on the order of reports ([ADR 0098](adr/0098-required-status-checks.md#consequences)) |
-| Forge API | Forge | Reviews and line comments, besides opening, listing, reading, refreshing and closing pull requests, their diffs, and comments on a version |
+| Forge API | Forge | Reviews and line comments, besides opening, listing, reading, refreshing, closing and merging pull requests, their diffs, and comments on a version |
 
 - Browse and compare need git objects, so they stay in storage.
   The Forge API proxies them.
@@ -230,12 +230,6 @@ The Storage API gains rename, transfer, provenance, ref policy, getting and list
       The operator replaces the forge's CSRF key, which makes the intent value of a Forge API write ([ADR 0099](adr/0099-forge-writes-after-restore.md)), the consent value of a listing request ([ADR 0097](adr/0097-reviewer-consent-after-restore.md)) and the token of a browser form stale.
 - Storage verifies identity, permissions and admission independently of PostgreSQL.
   It records the facts needed to enforce independent review and decides whether a fast-forward can commit.
-  Before the forge reserves a merge, it requests the registration from storage again, with the marker that the merge will use.
-  Unless storage returns the matching registration, the forge reserves nothing and the pull request stays open, because after a restore storage would refuse both the merge and its cancellation ([ADR 0099](adr/0099-forge-writes-after-restore.md#merge)).
-  The forge then records the pending merge before it asks storage to merge.
-  A retry whose key already has a reservation skips the registration check.
-  If the reply is lost, resolve or cancel the operation through storage before releasing the reservation.
-  Only a matching committed result proves success.
 
 ## Open questions
 
