@@ -38,7 +38,7 @@ var (
 	ErrInvalid = errors.New("register: invalid request")
 
 	// ErrMismatch means that the pull request or version ID is registered with
-	// other values.
+	// other values. An automatic version always has other values than a person's.
 	ErrMismatch = errors.New("register: registered with other values")
 
 	// ErrNotRegistered means that the index holds no such pull request or
@@ -91,15 +91,31 @@ type ID struct {
 	RepositoryID, Marker, PullRequestID, VersionID string
 }
 
-// Comparison holds the commits of a version, as the request gives them.
+// Comparison holds the commits of a version.
 type Comparison struct {
 	SourceOID, TargetOID, MergeBase string
 }
 
-// Registration is a registered version and its pull request.
+// Registration is a registered version and its pull request. Exactly one of Version
+// and Automatic is set.
 type Registration struct {
 	PullRequest *margitv1.ReviewPullRequest
-	Version     *margitv1.ReviewVersion
+
+	// Version is a version that a person registered.
+	Version *margitv1.ReviewVersion
+
+	// Automatic is a version that a forge client registered by itself. Only Get and
+	// GetWithReads return one. It names the client, which no answer may show. See
+	// docs/adr/0112-automatic-pull-request-versions.md.
+	Automatic *margitv1.ReviewAutomaticVersion
+}
+
+// Comparison returns the commits of the version, whoever registered it.
+func (g Registration) Comparison() Comparison {
+	if a := g.Automatic; a != nil {
+		return Comparison{SourceOID: a.GetSourceOid(), TargetOID: a.GetTargetOid(), MergeBase: a.GetMergeBase()}
+	}
+	return Comparison{SourceOID: g.Version.GetSourceOid(), TargetOID: g.Version.GetTargetOid(), MergeBase: g.Version.GetMergeBase()}
 }
 
 // Registrar registers and reads registrations. Its caller checks the forge
@@ -161,7 +177,7 @@ func (r Registrar) GetWithReads(ctx context.Context, reads *wal.ReviewReads, rep
 	if err != nil {
 		return Registration{}, err
 	}
-	if got.PullRequest == nil || got.Version == nil {
+	if got.PullRequest == nil || got.Version == nil && got.Automatic == nil {
 		return Registration{}, ErrNotRegistered
 	}
 	return got, nil
@@ -266,21 +282,8 @@ func (r Registrar) prepare(ctx context.Context, by Caller, repoID string, id ID,
 	if err != nil {
 		return fail(err)
 	}
-	if want.PullRequest == nil {
-		if got.PullRequest == nil {
-			return fail(ErrNotRegistered)
-		}
-		want.PullRequest = got.PullRequest
-	}
-	switch {
-	case got.PullRequest != nil && !proto.Equal(got.PullRequest, want.PullRequest),
-		got.Version != nil && !proto.Equal(got.Version, want.Version):
-		return fail(ErrMismatch)
-	case got.PullRequest != nil && got.Version != nil:
-		want, registered = got, true
-	case got.Version != nil, got.PullRequest.GetFirstVersionId() == id.VersionID:
-		// One commit writes both records.
-		return fail(errors.New("register: the index holds only one of a pull request and its first version"))
+	if want, registered, err = match(id, want, got); err != nil {
+		return fail(err)
 	}
 	if !registered {
 		if err := r.check(ctx, reads, repoID, snap, want); err != nil {
@@ -303,6 +306,31 @@ func (r Registrar) prepare(ctx context.Context, by Caller, repoID string, id ID,
 		return fail(fmt.Errorf("register: prepare the commit: %w", err))
 	}
 	return snap, want, registered, nil
+}
+
+// match compares want, which a person asks for, with got, what lookUp found under
+// the IDs in id. It returns want with its pull request, and whether got holds it
+// already.
+func match(id ID, want, got Registration) (_ Registration, registered bool, err error) {
+	if want.PullRequest == nil {
+		if got.PullRequest == nil {
+			return Registration{}, false, ErrNotRegistered
+		}
+		want.PullRequest = got.PullRequest
+	}
+	switch {
+	// Nobody can take over an automatic version, even with the same commits.
+	case got.Automatic != nil,
+		got.PullRequest != nil && !proto.Equal(got.PullRequest, want.PullRequest),
+		got.Version != nil && !proto.Equal(got.Version, want.Version):
+		return Registration{}, false, ErrMismatch
+	case got.PullRequest != nil && got.Version != nil:
+		return got, true, nil
+	case got.PullRequest.GetFirstVersionId() == id.VersionID:
+		// One commit writes both records.
+		return Registration{}, false, errors.New("register: the index holds a pull request without its first version")
+	}
+	return want, false, nil
 }
 
 // lookUp returns what the index of m holds under the IDs in id, with nil for a
@@ -328,12 +356,27 @@ func (r Registrar) lookUp(ctx context.Context, reads *wal.ReviewReads, repoID st
 	if err != nil {
 		return Registration{}, fmt.Errorf("register: look up the pull request: %w", err)
 	}
-	rec, found, err = reads.Lookup(ctx, repoID, m, versionKey)
-	if err == nil && found {
+	rec, found, err = reads.LookupVersion(ctx, repoID, m, id.PullRequestID, id.VersionID)
+	switch {
+	case err != nil || !found:
+	case bytes.Equal(rec.Key, versionKey):
 		got.Version, err = reviewindex.DecodeVersion(rec)
+	default:
+		got.Automatic, err = reviewindex.DecodeAutomaticVersion(rec)
 	}
 	if err != nil {
 		return Registration{}, fmt.Errorf("register: look up the version: %w", err)
+	}
+
+	// No commit writes a version without its pull request, so this index is damaged and
+	// can't show that the version isn't registered.
+	if got.PullRequest == nil && (got.Version != nil || got.Automatic != nil) {
+		return Registration{}, errors.New("register: the index holds a version without its pull request")
+	}
+
+	// A person registers the first version, in one commit with the pull request.
+	if got.Automatic != nil && got.PullRequest.GetFirstVersionId() == id.VersionID {
+		return Registration{}, errors.New("register: the index holds the first version as an automatic one")
 	}
 	return got, nil
 }

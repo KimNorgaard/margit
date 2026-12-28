@@ -274,6 +274,9 @@ func TestRegisterBody(t *testing.T) {
 			for _, field := range []string{"opener_account_id", "opener_subject", "author_account_id", "author_subject", "account_id"} {
 				checkCode(t, w.name+", "+field, sendJSON(e, w.path, "carol", w.body.with(field, aliceID), forgeCredential), http.StatusBadRequest, "")
 			}
+
+			// Nor can a person register an automatic version.
+			checkCode(t, w.name+", automatic", sendJSON(e, w.path, "carol", w.body.with("automatic", true), forgeCredential), http.StatusBadRequest, "")
 			for field := range w.body {
 				missing := maps.Clone(w.body)
 				delete(missing, field)

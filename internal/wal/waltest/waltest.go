@@ -114,6 +114,24 @@ func AddReviewRecord(tb testing.TB, s Store, signer wal.Signer, repoID string, r
 	})
 }
 
+// ReviewManifest stores one leaf with records, which must be in key order, and
+// returns a manifest of repoID at seq whose complete index is that leaf. It doesn't
+// store the manifest. With version 5 the leaf can hold automatic versions, although
+// no guard accepts such a manifest yet.
+func ReviewManifest(tb testing.TB, s Store, repoID, marker string, version uint32, seq uint64, records ...reviewindex.Record) *margitv1.Manifest { //nolint:revive // argument-limit: every value differs between tests.
+	tb.Helper()
+	n := &margitv1.ReviewNode{SchemaVersion: 1, RepoId: repoID}
+	for _, r := range records {
+		n.Records = append(n.Records, &margitv1.ReviewRecord{Key: r.Key, Seq: r.Seq, Value: r.UncheckedValue})
+	}
+	b, err := proto.Marshal(n)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	root := put(tb, s, "repos/"+repoID+"/review/"+ulid.New(time.Now()), b)
+	return &margitv1.Manifest{SchemaVersion: version, Seq: seq, Review: &margitv1.ReviewState{Marker: marker, ThroughSeq: seq, Root: root}}
+}
+
 // update stores the nodes that add records to the index of m and returns the new
 // root.
 func update(tb testing.TB, s Store, repoID string, m *margitv1.Manifest, records []reviewindex.Record) *margitv1.ObjectRef {

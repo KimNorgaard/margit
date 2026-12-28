@@ -2,6 +2,7 @@ package waltest_test
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -196,5 +197,31 @@ func TestAddReviewRecord(t *testing.T) {
 	rec, found, err := reviewindex.Lookup(t.Context(), s, reviewindex.Tree{RepoID: repoID, ManifestVersion: m.GetSchemaVersion(), Review: r}, key)
 	if err != nil || !found || rec.Seq != m.GetSeq() || string(rec.UncheckedValue) != "garbage" {
 		t.Errorf("record = %v, %t, %v, want garbage at seq %d", rec, found, err, m.GetSeq())
+	}
+}
+
+// Only the index of a version 5 manifest can hold an automatic version.
+func TestReviewManifest(t *testing.T) {
+	const (
+		repoID, marker        = "01JF0000000000000000000000", "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"
+		pull, previous, later = "01ARYZ6S41TSV4RRFFQ69G5FP1", "01ARYZ6S41TSV4RRFFQ69G5FV1", "01ARYZ6S41TSV4RRFFQ69G5FV2"
+		oid                   = "1111111111111111111111111111111111111111"
+	)
+	rec, err := reviewindex.AutomaticVersionRecord(pull, later, 7, &margitv1.ReviewAutomaticVersion{
+		ForgeClientId: "forge", PreviousVersionId: previous, SourceSeq: 6, SourceOid: oid, TargetOid: oid, MergeBase: oid,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for version, want := range map[uint32]error{4: reviewindex.ErrNode, 5: nil} {
+		s := fake.New(time.Now)
+		m := waltest.ReviewManifest(t, s, repoID, marker, version, 7, rec)
+		if m.GetSeq() != 7 || m.GetReview().GetThroughSeq() != 7 || m.GetReview().GetMarker() != marker {
+			t.Errorf("manifest = %v, want a complete index at seq 7", m)
+		}
+		got, found, err := reviewindex.LookupVersion(t.Context(), s, reviewindex.Tree{RepoID: repoID, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}, pull, later)
+		if !errors.Is(err, want) || found != (want == nil) || found && !bytes.Equal(got.Key, rec.Key) {
+			t.Errorf("version %d: LookupVersion = %v, %t, %v, want %v", version, got, found, err, want)
+		}
 	}
 }

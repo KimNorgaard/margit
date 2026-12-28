@@ -31,6 +31,13 @@ func answer(reg pulls.Registration) storageapiv1.Registration {
 	}
 }
 
+// automatic returns got as storage answers for a version that a forge registered
+// by itself.
+func automatic(got storageapiv1.Registration) storageapiv1.Registration {
+	got.Automatic, got.AuthorAccountId, got.AuthorSubject = true, "", ""
+	return got
+}
+
 func mustPublish(t *testing.T, a attempt, got storageapiv1.Registration) pulls.PullRequest {
 	t.Helper()
 	pr, err := a.publish(got)
@@ -234,6 +241,8 @@ func TestPublishMismatch(t *testing.T) {
 				field.SetString(field.String() + "x")
 			case []byte:
 				field.SetBytes(append(field.Bytes(), 'x'))
+			case bool:
+				field.SetBool(!field.Bool())
 			default:
 				t.Fatalf("%s has another type", name)
 			}
@@ -243,6 +252,9 @@ func TestPublishMismatch(t *testing.T) {
 		}
 		if pr, err := a.publish(storageapiv1.Registration{}); !errors.Is(err, pulls.ErrMismatch) {
 			t.Errorf("no answer: got %+v, %v, want ErrMismatch", pr, err)
+		}
+		if pr, err := a.publish(automatic(answer(reg))); pr != (pulls.PullRequest{}) || !errors.Is(err, pulls.ErrMismatch) {
+			t.Errorf("automatic version: got %+v, %v, want ErrMismatch", pr, err)
 		}
 		wantSends(t, db, "mismatch", reg, "pending 0")
 		wantHidden(t, db, reg)

@@ -4597,11 +4597,19 @@
           },
           "author_account_id": {
             "type": "string",
-            "description": "The ULID of the account that registered the version."
+            "description": "The ULID of the account that registered the version. Empty for an automatic version."
           },
           "author_subject": {
             "type": "string",
-            "description": "The subject which that account acted as."
+            "description": "The subject which that account acted as. Empty for an automatic version."
+          },
+          "automatic": {
+            "type": "boolean",
+            "x-go-type": "bool",
+            "x-go-type-skip-optional-pointer": true,
+            "x-omitempty": false,
+            "x-omitzero": true,
+            "description": "True for a version that a forge registered by itself, which has no author. The answer never says which forge. Left out for a version that a person registered, also by a server without automatic versions."
           },
           "source_oid": {
             "type": "string",

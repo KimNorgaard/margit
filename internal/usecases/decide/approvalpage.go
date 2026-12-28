@@ -58,15 +58,9 @@ func (d Decider) ApprovalPage(ctx context.Context, access BrowserAccess, p authn
 	})
 	_, _, err := d.prepare(ctx, authorize, v.RepositoryID, func(ctx context.Context, snap manifest.Snapshot) ([]string, error) {
 		page.Marker = snap.Manifest.GetReview().GetMarker()
-		got, err := d.registration(ctx, snap, v, d.WAL.ReviewReads())
-		if err != nil {
+		var err error
+		if page.Approval, err = d.pageApproval(ctx, snap, v, latestWithdrawal); err != nil {
 			return nil, err
-		}
-		page.Approval = &margitv1.Approve{
-			PullRequestId: v.PullRequestID, VersionId: v.VersionID,
-			SourceRef: got.PullRequest.GetSourceRef(), TargetRef: got.PullRequest.GetTargetRef(),
-			SourceOid: got.Version.GetSourceOid(), TargetOid: got.Version.GetTargetOid(), MergeBase: got.Version.GetMergeBase(),
-			LatestWithdrawalSeq: latestWithdrawal,
 		}
 		err = d.checkApproval(ctx, access, page.Reviewer, v.RepositoryID, snap, page.Approval)
 		if errors.Is(err, reviewindex.ErrApprovalRefused) || errors.Is(err, ErrAlreadyApproved) {
@@ -107,11 +101,27 @@ func samePerson(by *wal.Actor, check func(context.Context) (wal.Actor, error)) f
 }
 
 // registration returns the registration of v in the index of snap, whose marker must be
-// the pod's. reads are the request's.
+// the pod's. A person or a forge client can have registered it. reads are the request's.
 func (d Decider) registration(ctx context.Context, snap manifest.Snapshot, v BrowserVersion, reads *wal.ReviewReads) (register.Registration, error) {
 	return register.Registrar{WAL: d.WAL}.GetWithReads(ctx, reads, v.RepositoryID, snap.Manifest, register.ID{
 		RepositoryID: v.RepositoryID, Marker: snap.Manifest.GetReview().GetMarker(), PullRequestID: v.PullRequestID, VersionID: v.VersionID,
 	})
+}
+
+// pageApproval returns the approval of v, without an operation ID. The refs and the
+// commits are storage's own.
+func (d Decider) pageApproval(ctx context.Context, snap manifest.Snapshot, v BrowserVersion, latestWithdrawal uint64) (*margitv1.Approve, error) {
+	got, err := d.registration(ctx, snap, v, d.WAL.ReviewReads())
+	if err != nil {
+		return nil, err
+	}
+	c := got.Comparison()
+	return &margitv1.Approve{
+		PullRequestId: v.PullRequestID, VersionId: v.VersionID,
+		SourceRef: got.PullRequest.GetSourceRef(), TargetRef: got.PullRequest.GetTargetRef(),
+		SourceOid: c.SourceOID, TargetOid: c.TargetOID, MergeBase: c.MergeBase,
+		LatestWithdrawalSeq: latestWithdrawal,
+	}, nil
 }
 
 // checkApproval returns nil if by may approve r on snap and has no approval of the

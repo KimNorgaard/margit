@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -327,6 +328,39 @@ func TestDispatchLookupFails(t *testing.T) {
 
 		x.must(t, db)
 		x.want("lookup finds nothing", 1, 1, 1)
+	})
+}
+
+// An automatic version under the ID of a person's is never published, whether
+// storage answers the send with it or the lookup of a retry.
+func TestDispatchAutomaticAnswer(t *testing.T) {
+	eachDispatch(t, func(t *testing.T, db *sql.DB, _ attempt, x dispatch) {
+		t.Helper()
+		var mu sync.Mutex
+		var methods []string
+		wrong := x
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			methods = append(methods, r.Method)
+			mu.Unlock()
+			reply(w, http.StatusOK, automatic(answer(x.reg)))
+		}))
+		defer srv.Close()
+		wrong.d.Storage = client.New(srv.URL, nil, srv.Client()).WithToken(dispatchToken)
+		for _, try := range []string{"send", "first retry", "second retry"} {
+			wrong.fails(t, try, pulls.ErrUnpublished)
+			wantSends(t, db, try, x.reg, "pending 1")
+			wantHidden(t, db, x.reg)
+		}
+		mu.Lock()
+		got := slices.Clone(methods)
+		mu.Unlock()
+		if want := []string{http.MethodPost, http.MethodGet, http.MethodGet}; !slices.Equal(got, want) {
+			t.Errorf("requests %v, want %v", got, want)
+		}
+
+		x.must(t, db)
+		x.want("valid retry", 1, 1, 1)
 	})
 }
 

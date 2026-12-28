@@ -106,16 +106,18 @@ func registrationID(r *http.Request) (id register.ID, msg string) {
 	return id, ""
 }
 
+// toRegistration leaves out the client that registered an automatic version, and an
+// empty author shows that no person did.
 func toRegistration(id register.ID, g register.Registration) *storageapiv1.Registration {
-	p, v := g.PullRequest, g.Version
+	p, c := g.PullRequest, g.Comparison()
 	return &storageapiv1.Registration{
 		RepositoryId: id.RepositoryID, Marker: id.Marker, PullRequestId: id.PullRequestID, VersionId: id.VersionID,
 		OpenerAccountId: p.GetOpenerAccountId(), OpenerSubject: p.GetOpenerSubject(),
 		SourceRef: validUTF8(p.GetSourceRef()), SourceRefRaw: p.GetSourceRef(),
 		TargetRef: validUTF8(p.GetTargetRef()), TargetRefRaw: p.GetTargetRef(),
 		FirstVersionId:  p.GetFirstVersionId(),
-		AuthorAccountId: v.GetAuthorAccountId(), AuthorSubject: v.GetAuthorSubject(),
-		SourceOid: v.GetSourceOid(), TargetOid: v.GetTargetOid(), MergeBase: v.GetMergeBase(),
+		AuthorAccountId: g.Version.GetAuthorAccountId(), AuthorSubject: g.Version.GetAuthorSubject(), Automatic: g.Automatic != nil,
+		SourceOid: c.SourceOID, TargetOid: c.TargetOID, MergeBase: c.MergeBase,
 	}
 }
 

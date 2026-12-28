@@ -22,13 +22,17 @@ func TestConfirmRegistration(t *testing.T) {
 	oid := strings.Repeat("1", 40)
 	subject := "oidc-0123456789abcdef0123456789abcdef:alice"
 	want := storageapiv1.Registration{
-		RepositoryId: id, Marker: "initial-" + id, PullRequestId: id, VersionId: id, FirstVersionId: id,
+		RepositoryId: id, Marker: "initial-" + id, PullRequestId: id, VersionId: id, FirstVersionId: "01JR0000000000000000000002",
 		OpenerAccountId: id, OpenerSubject: subject, AuthorAccountId: id, AuthorSubject: subject,
 		SourceRefRaw: []byte("refs/heads/topic"), TargetRefRaw: []byte("refs/heads/main"),
 		SourceOid: oid, TargetOid: oid, MergeBase: oid,
 	}
 	other := want
 	other.AuthorSubject += "-2"
+	automatic := want
+	automatic.Automatic, automatic.AuthorAccountId, automatic.AuthorSubject = true, "", ""
+	authored := want
+	authored.Automatic = true
 	restored := want
 	restored.Marker = "restored-" + id
 	refused := func(code string) string { return `{"message":"sentinel` + after + code + `"}` }
@@ -41,6 +45,8 @@ func TestConfirmRegistration(t *testing.T) {
 	}{
 		"registered":       {http.StatusOK, want, "", 0},
 		"other values":     {http.StatusOK, other, "confirm", 0},
+		"automatic":        {http.StatusOK, automatic, "confirm", 0},
+		"automatic author": {http.StatusOK, authored, "no valid answer", 0},
 		"other marker":     {http.StatusOK, restored, "no valid answer", 0},
 		"malformed":        {http.StatusOK, "{}", "no valid answer", 0},
 		"restored":         {http.StatusConflict, `{"message":"sentinel","request_id":"` + id + `"}`, "confirm", 0},
