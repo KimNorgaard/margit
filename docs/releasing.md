@@ -116,6 +116,31 @@ The tag message becomes the release notes.
 `TestOlderReleaseRefuses` in `internal/compat` runs a release that doesn't know manifest versions 3 and 4, and expects it to refuse both.
 That release is the constant `beforeVersion3`, which stays the same when `previousRelease` changes, also when `previousRelease` is `""`.
 
+`TestPreviousReviewReader` in `internal/wal` checks that a build that knows only manifest versions up to 4 refuses a version 5 manifest stored as version 3 or 4 because of its review hash ([ADR 0114](adr/0114-version-five-review-hash.md#releases-that-dont-know-version-5)).
+No release is such a build, so the test is skipped by default and runs by hand in a checkout of commit `5e569068`.
+Run it after a change to the review hash or to the way a push commits to a version 5 manifest.
+Set `old` to the absolute path of that checkout, and run this from the root of the current one:
+
+```sh
+(
+  set -eu
+  : "${old:?}"
+  f=internal/wal/previous_review_internal_test.go
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+  trap 'exit 1' HUP INT TERM
+  export MARGIT_TEST_PREVIOUS_REVIEW_DIR="$dir"
+  printf '{"Replace":{"%s":"%s"}}\n' "$old/$f" "$PWD/$f" > "$dir/overlay.json"
+  go test -count=1 -run '^TestPushRetryAcrossVersion5$' ./internal/wal
+  go test -C "$old" -overlay "$dir/overlay.json" -count=1 -v -run '^TestPreviousReviewReader$' ./internal/wal
+)
+```
+
+The first test writes the buckets with the current code, and the second reads them with the old code.
+The overlay adds the test file to the build only, so the old checkout doesn't change.
+The subshell stops at the first failure and removes its temporary directory when it exits.
+The test fails if the build it runs in knows version 5.
+
 A patch release must also share a bucket with the minor version before its own.
 Before you tag `v0.2.1`, set `previousRelease` to the latest `v0.1.x` locally and run `go test -count=1 -race -tags e2e -run TestAdjacentReleases ./internal/compat`.
 
