@@ -17,6 +17,10 @@ var ErrNotDue = errors.New("pulls: the automatic version request isn't due")
 // commits when the next send is due. The first wait is 10 seconds, and each claim doubles
 // the next one, up to 15 minutes. It sends nothing to storage.
 //
+// canceled is how many merges of m.Version were canceled before the claim. The caller sets
+// it as CanceledMerges of the report about that version that it asks for after the claim
+// and passes to PublishAutomaticVersion.
+//
 // It returns ErrNotDue until the stored wait has passed, and ErrNotFound if the move has
 // no request. The wait starts at the update of the last claim and is checked at the
 // update of this one. Its other errors are those of ReserveAutomaticVersion. All of them
@@ -35,9 +39,15 @@ var ErrNotDue = errors.New("pulls: the automatic version request isn't due")
 // start to merge during a send, so a publication has to check it again.
 //
 // See docs/adr/0112-automatic-pull-request-versions.md#forge.
-func ClaimAutomaticSend(ctx context.Context, db *sql.DB, m SourceMove) (AutomaticRequest, error) {
-	var req AutomaticRequest
-	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
+func ClaimAutomaticSend(ctx context.Context, db *sql.DB, m SourceMove) (req AutomaticRequest, canceled int64, err error) {
+	return m.claim(ctx, db, m.SourceSeq)
+}
+
+// claim is ClaimAutomaticSend for the request for the move at seq. That can be an earlier
+// move than the last one, which m reports. Storage then answers that the request is
+// superseded, or repeats its first answer.
+func (m SourceMove) claim(ctx context.Context, db *sql.DB, seq uint64) (req AutomaticRequest, canceled int64, err error) {
+	err = collabdb.Write(ctx, db, func(tx *sql.Tx) error {
 		// The pull request comes first, as in every transaction that changes its state.
 		// The next claim waits here and then sees the new due time, which can have passed
 		// if this commit took longer than the wait.
@@ -51,7 +61,9 @@ func ClaimAutomaticSend(ctx context.Context, db *sql.DB, m SourceMove) (Automati
 		if _, _, err := m.reservable(ctx, tx); err != nil {
 			return err
 		}
-		req, err = m.recorded(ctx, tx)
+		requested := m
+		requested.SourceSeq = seq
+		req, err = requested.recorded(ctx, tx)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -70,12 +82,15 @@ func ClaimAutomaticSend(ctx context.Context, db *sql.DB, m SourceMove) (Automati
 		if n == 0 {
 			return ErrNotDue
 		}
-		return nil
+
+		// The pull request is locked and open, so no merge is pending now.
+		canceled, err = m.Version.canceledMerges(ctx, tx)
+		return err
 	})
 	if err != nil {
-		return AutomaticRequest{}, err
+		return AutomaticRequest{}, 0, err
 	}
-	return req, nil
+	return req, canceled, nil
 }
 
 // claimAutomatic uses clock_timestamp(), because now() is from before the wait for the

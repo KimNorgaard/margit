@@ -13,19 +13,20 @@ import (
 func claims(t *testing.T, db *sql.DB, m pulls.SourceMove) func() error {
 	t.Helper()
 	return func() error {
-		got, err := pulls.ClaimAutomaticSend(t.Context(), db, m)
-		if err != nil && got != (pulls.AutomaticRequest{}) {
-			t.Errorf("got %+v with the error %v", got, err)
+		got, canceled, err := pulls.ClaimAutomaticSend(t.Context(), db, m)
+		if err != nil && (got != (pulls.AutomaticRequest{}) || canceled != 0) {
+			t.Errorf("got %+v and %d canceled merges with the error %v", got, canceled, err)
 		}
 		return err
 	}
 }
 
-// wantClaim claims a send and checks that it gets want.
+// wantClaim claims a send and checks that it gets want and as many canceled merges as m has.
 func wantClaim(t *testing.T, db *sql.DB, name string, m pulls.SourceMove, want pulls.AutomaticRequest) {
 	t.Helper()
-	if got, err := pulls.ClaimAutomaticSend(t.Context(), db, m); err != nil || got != want {
-		t.Errorf("%s: got %+v, %v, want %+v", name, got, err, want)
+	got, canceled, err := pulls.ClaimAutomaticSend(t.Context(), db, m)
+	if err != nil || got != want || canceled != m.CanceledMerges {
+		t.Errorf("%s: got %+v, %d canceled merges, %v, want %+v and %d", name, got, canceled, err, want, m.CanceledMerges)
 	}
 }
 
@@ -191,6 +192,7 @@ func TestClaimAutomaticSendMerge(t *testing.T) {
 				t.Errorf("the merge changed %s to %s", row, got)
 			}
 			if want == nil {
+				m.CanceledMerges = 1
 				wantClaim(t, db, "canceled merge", m, req)
 				return
 			}
@@ -246,7 +248,7 @@ func TestClaimAutomaticSendRefused(t *testing.T) {
 	wantClaim(t, db, "pending", m, req)
 }
 
-// Besides what reserving needs, a claim needs only UPDATE of the two columns that
+// Besides what reserving needs, a claim needs only the two grants that
 // docs/architecture.md names.
 func TestClaimAutomaticSendRole(t *testing.T) {
 	db, cfg := newDatabase(t)
@@ -260,10 +262,15 @@ func TestClaimAutomaticSendRole(t *testing.T) {
 	}
 	exec(t, db, "GRANT SELECT, INSERT ON margit_collaboration.automatic_version_requests TO "+role)
 	exec(t, db, "GRANT SELECT (org, repo) ON margit_collaboration.pull_requests TO "+role)
-	if err := claims(t, serve, m)(); err == nil {
-		t.Error("the grants to reserve are enough to claim a send")
+	for _, grant := range []string{
+		"UPDATE (retry_wait_seconds, next_send_at) ON margit_collaboration.automatic_version_requests",
+		"SELECT (repository_id, pull_request_id, version_id, state) ON margit_collaboration.merge_operations",
+	} {
+		if err := claims(t, serve, m)(); err == nil {
+			t.Errorf("claimed a send without %s", grant)
+		}
+		exec(t, db, "GRANT "+grant+" TO "+role)
 	}
-	exec(t, db, "GRANT UPDATE (retry_wait_seconds, next_send_at) ON margit_collaboration.automatic_version_requests TO "+role)
 	wantClaim(t, serve, "granted", m, req)
 }
 

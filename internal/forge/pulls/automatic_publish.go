@@ -31,21 +31,23 @@ type AutomaticAnswer struct {
 // published version from got, ErrOtherMarker and ErrOtherClient if m doesn't match the
 // request, and ErrNotPending if the request has ended. For a pending request it also
 // returns the ErrClosed, ErrMerged, ErrMerging, ErrStale, ErrUnregistered and
-// ErrOtherMarker of ReserveAutomaticVersion. All of them change nothing.
+// ErrOtherMarker of ReserveAutomaticVersion, and ErrReportOutdated. All of them change
+// nothing.
 //
 // After ErrMerging the caller waits until the pull request is open again, and then gets a
 // new m from storage before it calls again. The source can have moved during the merge,
 // and the version ID doesn't show that, because a canceled merge leaves it unchanged.
-// Nothing here can detect an m from before the cancellation. If the new report names a
-// later move, that move needs its own request, and req must not be published.
+// m.CanceledMerges shows it. If the number of canceled merges of the version isn't the
+// same anymore, this returns ErrReportOutdated, and the caller needs a new count and then a
+// new report. If that report names a later move, that move needs its own request, and req
+// must not be published.
 //
 // After ErrStale the caller needs a report about the new current version. The request
 // stays pending after every error, also one that can never be published.
 //
 // After any other error the version may be published, because the reply to the commit
-// can be lost. Calling again with the same m is safe, unless a call returned ErrMerging
-// since storage reported it. If the schema doesn't match this build, it returns
-// the errors of collabdb.Check.
+// can be lost. Calling again with the same m is safe. If the schema doesn't match this
+// build, it returns the errors of collabdb.Check.
 //
 // See docs/adr/0112-automatic-pull-request-versions.md#forge.
 func PublishAutomaticVersion(ctx context.Context, db *sql.DB, m SourceMove, req AutomaticRequest, got AutomaticAnswer) error {
@@ -83,6 +85,13 @@ func PublishAutomaticVersion(ctx context.Context, db *sql.DB, m SourceMove, req 
 		}
 		if reg.Marker != m.Marker {
 			return ErrOtherMarker
+		}
+		canceled, err := m.Version.canceledMerges(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if canceled != m.CanceledMerges {
+			return ErrReportOutdated
 		}
 
 		ids := []any{req.RepositoryID, req.PullRequestID, req.VersionID}

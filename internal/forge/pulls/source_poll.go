@@ -11,15 +11,21 @@ import (
 var errMovedReport = errors.New("pulls: storage's report about moved versions doesn't match the request")
 
 // SourcePoll finds the source branches that have moved and records a request for each
-// move. It holds no person's credentials.
+// move. It also continues the recorded requests. It holds no person's credentials.
 type SourcePoll struct {
-	// ForgeClientID is the client that Moved authenticates as.
+	// ForgeClientID is the client that Moved and Register authenticate as.
 	ForgeClientID string
 
 	// Moved asks storage about versions, which all belong to scope, with the forge's own
 	// credential. It returns one report for all of them, from one manifest. Storage must
 	// have checked the repository ID, the marker and that the review index is complete.
 	Moved func(ctx context.Context, scope MovedScope, versions []VersionRef) (MovedReport, error)
+
+	// Register sends exactly req to storage, once, with the forge's own credential, and
+	// returns storage's answer. A refusal is a *client.Error with storage's code, and wraps
+	// client.ErrOutcomeUnknown if storage can still register the version. Only Continue
+	// uses it.
+	Register func(ctx context.Context, req AutomaticRequest) (AutomaticAnswer, error)
 }
 
 // MovedScope is what the versions in one question to storage have in common. The path
@@ -121,34 +127,56 @@ func (p SourcePoll) scope(ctx context.Context, db *sql.DB, s MovedScope, version
 	return failures, first
 }
 
-// moves returns the moves of the sources of versions. It returns none unless the whole
-// report is about s and has exactly versions, in their order.
+// moves returns the moves of the sources of versions, from one report.
 func (p SourcePoll) moves(ctx context.Context, s MovedScope, versions []VersionRef) ([]SourceMove, error) {
+	report, err := p.report(ctx, s, versions)
+	if err != nil {
+		return nil, err
+	}
+	var moves []SourceMove
+	for _, v := range report {
+		if v.SourceMoved {
+			moves = append(moves, p.move(s, v))
+		}
+	}
+	return moves, nil
+}
+
+// move is v, whose source has moved, as a SourceMove.
+func (p SourcePoll) move(s MovedScope, v MovedVersion) SourceMove {
+	return SourceMove{Version: v.Version, Marker: s.Marker, ForgeClientID: p.ForgeClientID, SourceSeq: v.SourceSeq}
+}
+
+// report asks storage about versions. It returns nothing unless the whole report is about
+// s and has exactly versions, in their order.
+func (p SourcePoll) report(ctx context.Context, s MovedScope, versions []VersionRef) ([]MovedVersion, error) {
 	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
 	report, err := p.Moved(ctx, s, versions)
 	if err != nil {
-		if code := status(err); code != 0 {
-			return nil, fmt.Errorf("pulls: storage answered the moved versions request with status %d", code)
-		}
-		return nil, storageError("moved versions", err)
+		return nil, pollError("moved versions", err)
 	}
 	if report.Marker != s.Marker || len(report.Versions) != len(versions) {
 		return nil, errMovedReport
 	}
-	var moves []SourceMove
-	for i, v := range report.Versions {
+	for i, asked := range versions {
+		v := report.Versions[i]
+
 		// Sequence 1 creates the repository, so no branch has its last move there.
-		if v.Version != versions[i] || v.SourceSeq < 2 || v.TargetSeq < 2 {
+		if v.Version != asked || v.SourceSeq < 2 || v.TargetSeq < 2 {
 			return nil, errMovedReport
 		}
-		if v.SourceMoved {
-			moves = append(moves, SourceMove{
-				Version: v.Version, Marker: s.Marker, ForgeClientID: p.ForgeClientID, SourceSeq: v.SourceSeq,
-			})
-		}
 	}
-	return moves, nil
+	return report.Versions, nil
+}
+
+// pollError gives err, from the request to storage named step, a fixed text. Unlike
+// storageError it makes no refusal for a person, because none asked.
+func pollError(step string, err error) error {
+	if code := status(err); code != 0 {
+		return fmt.Errorf("pulls: storage answered the %s request with status %d", step, code)
+	}
+	return storageError(step, err)
 }
 
 // reserveMove records a request for m, unless the pull request or the request has changed
@@ -157,12 +185,18 @@ func reserveMove(ctx context.Context, db *sql.DB, m SourceMove) error {
 	ctx, cancel := context.WithTimeout(ctx, databaseTimeout)
 	defer cancel()
 	_, err := ReserveAutomaticVersion(ctx, db, m)
-	for _, changed := range []error{ErrStale, ErrClosed, ErrMerging, ErrMerged, ErrNotPending} {
+	return automaticError(err)
+}
+
+// automaticError returns nil if err says only that the pull request or the request has
+// changed or has to wait. Any other error gets a fixed text.
+func automaticError(err error) error {
+	for _, changed := range []error{ErrStale, ErrClosed, ErrMerging, ErrMerged, ErrNotPending, ErrStillPending, ErrNotDue, ErrReportOutdated} {
 		if errors.Is(err, changed) {
 			return nil
 		}
 	}
-	for _, fixed := range []error{ErrOtherMarker, ErrOtherClient, ErrNoRepositoryName} {
+	for _, fixed := range []error{ErrOtherMarker, ErrOtherClient, ErrNoRepositoryName, ErrMismatch} {
 		if errors.Is(err, fixed) {
 			return fixed
 		}

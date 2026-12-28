@@ -591,7 +591,7 @@ ALTER TABLE margit_collaboration.pull_request_versions
 	//
 	// Closed and merged pull requests stay too, so the second index does the same for a
 	// page of the open ones. It leaves out those without a repository name, because
-	// storage's paths need one. Nothing reads it yet.
+	// storage's paths need one.
 	//
 	// The third index finds the published opening of a pull request, whose marker automatic
 	// versions need, without reading the registrations of all its refreshes. It isn't
@@ -600,7 +600,7 @@ ALTER TABLE margit_collaboration.pull_request_versions
 	// The fourth index counts the canceled merges of one version without reading the
 	// other merges of the repository. Settled operations stay, and no lock can be held
 	// while a request to storage runs. So a publication has to compare the count with the
-	// one at the claim to find a merge that was canceled in between. Nothing reads it yet.
+	// one at the claim to find a merge that was canceled in between.
 	{name: "index pending automatic version requests, open pull requests, published openings and canceled merges", sql: `
 CREATE INDEX automatic_version_requests_pending_idx
 	ON margit_collaboration.automatic_version_requests
