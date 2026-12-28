@@ -843,7 +843,7 @@ Only `pulls.MergeTicket` calls `IssueMergeTicket`, and no build calls that yet.
   A custom transport must not log or export the operation ID in a receipt URL either ([Spec 13](spec/13-storage-api.md#471-reading-receipts)).
   That ID is the last path segment of a lookup, and the cursor in the query and the `Link` header of a list.
   A custom transport must not log or export the body of a request or an answer, because these hold the binding and the ticket.
-- A custom transport must not retry the POST of a merge, a cancellation, a registration or an account change either.
+- A custom transport must not retry the POST of a merge, a cancellation, a registration, an account change or a [check report](#check-reports) either.
   The client sees only the last answer.
   If the first request gets a 503 with `outcome_unknown` and a retry gets a 409 with `merge_refused`, for example from a pod with another marker, `SubmitMerge` reports a refusal although the first request can still commit.
   The client clears `GetBody` on these requests, which keeps Go's own transport from sending the body again, but it can't stop a wrapper that buffers the body.
@@ -1335,6 +1335,29 @@ The Storage API has a route for each, `reportCheck` and `listChecks` in `interna
   Its cursor holds that key and the manifest's `seq`, and another `seq` gives a 409, so all pages come from one manifest.
 - The count of optional results stops at the 100th.
   A policy requires at most 100 checks, so a report reads at most 200 results, however many the commit has.
+
+`ReportCheck` and `ListChecks` in `pkg/client/checks.go` call the two routes with the client's token.
+No command calls them yet.
+
+- `ReportCheck` sends the caller's report once and never fills in or changes a value.
+  A report without `after` is refused before anything is sent, because it would state that there is no result to replace.
+  So is every other value, name or token that storage would refuse for its form.
+  `pkg/client` repeats storage's checks for that, and `TestClientCheckForms` in `internal/transport/storageapi` compares the two.
+- It returns a result only if that has every value of the report.
+  Only a 409 with a code of the route proves that this request recorded nothing.
+  Every other answer, a lost reply and a result with other values are `ErrOutcomeUnknown`.
+  The caller then calls it again with the same report, except after a 409.
+  A 409 without a known code makes it stop, and the outcome stays unknown ([Spec 13](spec/13-storage-api.md#491-reporting)).
+- A 409 doesn't settle an earlier request with the same report.
+  After `manifest_too_large` the caller can send the report again, and after `check_conflict` or `check_refused` it stops.
+- The errors of both hold no text from the answer, the transport or the token source, because a proxy or a transport can echo a token.
+  Those of `ReportCheck` hold no value of the report either, because a link can hold a secret.
+  They have no request ID, because a proxy can put the ID of the report there.
+- `ListChecks` reads one page of up to 100 results and at most 1 MiB, and takes only a 200.
+  It refuses the page if any value is missing or is one that storage never records.
+  It takes only the cursor from the `Link` header, and only if the rest of the link repeats the request.
+  A `Link` header without a next link is an error, because the list would otherwise look complete.
+  After `list_changed` the caller starts again without a cursor, and it has every result only after a page without `Next`.
 
 ### Automatic version format
 

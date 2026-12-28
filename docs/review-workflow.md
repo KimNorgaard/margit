@@ -64,9 +64,8 @@ These items can proceed at the same time.
 
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
-| Review storage | R2, R3 and R4 | None | Policy, in `internal/manifest` and `internal/wal` |
+| Review storage | R2, R3 and R4 | None | None |
 | Browser review and merge | B4 | B6 after B4 | None |
-| Ref policy | C2 | None | Review storage, in `internal/manifest` and `internal/wal` |
 | Reviewers | D1 | B9 | None |
 
 B9 can start when the server API of D1 is merged, before D1 is checked.
@@ -384,12 +383,13 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - Races: `TestMergeChecksLostCAS` there loses the CAS to a `failure`, a new run and a policy change, and expects the retry to be refused.
         - Pushes: `TestCheckRefs` in `internal/admission/policy`, and `TestPushAfterCheckSuccess` in `internal/transport/smarthttp`, which pushes a commit with a success to an existing and a missing branch at 0 approvals.
         - Route: `TestMergePolicy` in `internal/transport/storageapi`.
-- [ ] **C2. Report a check.** The scope `check`, and the Storage API routes that commit a result and read the results of a commit.
+- [x] **C2. Report a check.** The scope `check`, and the Storage API routes that commit a result and read the results of a commit.
     - Needs C4 and R8.
-    - Built so far: the scope, the commit and the reads in `internal/wal` and `internal/usecases/decide`, and the Storage API routes with their OpenAPI description.
-      The client in `pkg/client` is missing, and so is the `just perf` run with 20 reports per push that ADR [0098] requires before M+1.
+    - Evidence: PR 1227 for the scope, PR 1243 for the commit and the reads, PR 1246 for the Storage API routes, PR 1260 for the measurement, and the pull request that checks this box for the client in `pkg/client`.
+        - Scope: `TestCheckReport`, `TestCheckScope`, `TestCheckGroupScope` and `FuzzCheckScope` in `internal/authz/builtin`.
+          `TestSessionCreateRefused` in `internal/authn/token` and `TestOIDCFiles` in `cmd/margit-store` refuse it for a browser session and in the group map.
         - Order and states: `TestReportCheckOrder` and `TestReportCheckCommit` in `internal/wal`.
-        - Limits: `TestReportCheckOptionalLimit`, `TestReportCheckLimitAfterPolicyChange` and `TestReportCheckManifestSize` there.
+        - Limits: `TestReportCheckOptionalLimit`, `TestReportCheckLimitAfterPolicyChange`, `TestReportCheckManifestSize`, `TestReportCheckManifestSizeRequired` and `TestReportCheckRacesRefPolicyAtManifestSize` there.
         - Marker: `TestReportCheckRefusedBeforeUpload` there.
         - Bounded reads: `TestCheckReadsBounded` and `TestCheckResultsSnapshot` there.
         - Races, crashes and lost replies: `TestReportCheckLinearizable`, `TestReportCheckCrash` and `TestReportCheckLostReply` there, and `TestReportCheckLostCAS` and `TestReportCheckUnknownOutcome` in `internal/usecases/decide`.
@@ -398,7 +398,14 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
           `TestReportCheckBody`, `TestReportCheckRefused`, `TestReportCheckTooMany`, `TestReportCheckManifestTooLarge`, `TestReportCheckConflict`, `TestReportCheckUnknownOutcome`, `TestReportCheckTakesReadSlot` and `FuzzCheckReportBody` there cover the values, the limits and the outcomes.
           `TestListChecksPages`, `TestListChecksRequest`, `TestListChecksUnavailable` and `FuzzCheckCursor` there cover the list.
           `TestMergeChecksReported` there merges only after the newest run's `success`, under a rule set through the API.
-    - Done when the ADR 0098 tests of the order, states, scope, limits and marker pass, and those of [ADR 0119](adr/0119-check-and-policy-manifest-cap.md) for reports, including an old run's late `success` and a lost reply retried on another pod.
+        - Client: `TestReportCheck`, `TestReportCheckNotSent`, `TestReportCheckOutcomes`, `TestReportCheckMalformed`, `TestReportCheckLostReply`, `TestReportCheckBrokenAnswer`, `TestReportCheckTransportError`, `TestReportCheckRequestID` and `TestReportCheckValuesCopied` in `pkg/client` cover a report, and `TestListChecks`, `TestListChecksLink`, `TestListChecksRefused`, `TestListChecksErrors`, `TestCheckListDecodeLimit` and `FuzzCheckList` there the list.
+          `TestClientChecks` and `TestClientCheckForms` in `internal/transport/storageapi` run it against the routes and compare its checks of the values with storage's.
+    - Measurement: [`TestPerfCheckReports`](performance.md#check-report-cost) is the `just perf` run with 20 reports per push that ADR [0098] requires before M+1.
+      In one run, all 200 updates were accepted and all 4,000 reports recorded.
+      The update p95 was 8,781 ms with reports and 9,301 ms without, and the pods sent 297.1 store requests per update instead of 46.3.
+      One client sent the reports one at a time and recorded 2.60 per second.
+      Each scenario ran once and only 40 reports overlapped a push, so the run doesn't show whether reports make pushes slower.
+      It doesn't measure reports at a steady rate or from several clients at once, and [#1249] tracks the contention.
 - [x] **C5. Set required checks.** PUT of a policy accepts `required_checks`.
     - Evidence: the pull request that checks this box.
       `TestRefPolicyChecks` in `internal/transport/storageapi` covers the stored order, a retry in another order and the removal of checks, and `TestRefPolicyRefused` there covers invalid checks and the limits on them.
@@ -880,6 +887,7 @@ The work below isn't needed for either, except the client tests of ADR [0097] in
 [#720]: https://github.com/KimNorgaard/margit/issues/720
 [#721]: https://github.com/KimNorgaard/margit/issues/721
 [#1122]: https://github.com/KimNorgaard/margit/issues/1122
+[#1249]: https://github.com/KimNorgaard/margit/issues/1249
 [0074]: adr/0074-web-ui-architecture.md
 [0076]: adr/0076-pull-request-versions.md
 [0077]: adr/0077-storage-accounts.md
