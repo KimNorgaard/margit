@@ -61,7 +61,7 @@ These items can proceed at the same time.
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
 | Review storage | R1 | S9 | Policy, in `internal/manifest` and `internal/wal` |
-| Browser review and merge | B4 and B5 | B6 after B4 and B5 | None |
+| Browser review and merge | B4 | B6 after B4 | None |
 | Ref policy | P3 after R1 | C2 and C5 after R8 | Review storage, in `internal/manifest` and `internal/wal` |
 | Reviewers | D1 | B9 | None |
 
@@ -503,27 +503,31 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       [recovery.md](recovery.md#restore-with-the-pull-request-api) has the restore steps.
       margit has no client of the Forge API yet, so D10 owns the ADR's tests of what a client does.
       D1 owns the tests for assignments, and B5 those for merges.
-- [ ] **B5. Merge reservation and recovery.** `merge_operations`, the state `merging`, the merge route of the Forge API and recovery on every pod.
+- [x] **B5. Merge reservation and recovery.** `merge_operations`, the state `merging`, the merge route of the Forge API and recovery on every pod.
   [#50], [#51], ADRs [0076], [0078], [0092], [0099], [0107](adr/0107-merge-manifest-cap.md) and [0108](adr/0108-merge-receipt-credentials.md).
     - Needs B1, B10 and S14.
-    - Built so far: `pkg/client` gets and lists merge receipts.
+    - Evidence: PRs 1045, 1076, 1084, 1085, 1088, 1089, 1091 to 1101, 1104, 1106 and 1169, PR 1201, this pull request, and the tests named below.
+      The flag's pull request adds `-api-merges`, `TestServeAPIMergeLostReply` and `TestForgeMergeLostReply`.
+      This one adds `TestMergeStoppedBeforeNewCSRFKey` and the cancelled case of `TestMergeLosesRead`.
+      The tests use fixtures for the review state and the policy, because nothing can enable review before S9 or set a policy before P3.
+    - `pkg/client` gets and lists merge receipts.
       `TestMergeReceiptRequests`, `TestMergeReceiptsNoCallerCredentials`, `TestMergeReceiptsCustomTransport`, `TestMergeReceiptsNotSent`, `TestMergeReceiptsMalformed`, `TestMergeReceiptsDecodeLimit`, `TestMergeReceiptsCancelled`, `TestMergeReceiptMismatch`, `TestListMergeReceiptsLink`, `TestMergeReceiptsErrors`, `TestMergeReceiptsRequestID`, `TestMergeReceiptsMalformedLocation` and `FuzzMergeReceipts` in `pkg/client`.
       `TestClientMergeReceipts` in `internal/transport/storageapi` runs it against the real routes, over two pages and after a restore.
-    - Built so far: `CancelMerge` in `pkg/client`, which cancels a merge and returns the receipt that storage then holds.
+    - `CancelMerge` in `pkg/client` cancels a merge and returns the receipt that storage then holds.
       `TestCancelMerge`, `TestCancelMergeRefused` and `FuzzMergeReceipt` in `pkg/client` cover it, with the tests above that also run it.
       `TestClientCancelMerge` in `internal/transport/storageapi` runs it against the real route, with a lost reply, after a merge, after a restore and at the manifest cap.
       Its caller has to check the deadline and get no receipt first, as `RecoverMerge` does.
-    - Built so far: `SubmitMerge` in `pkg/client`, which sends a merge once with the person's token and the forge credential, and returns the receipt that storage then holds.
+    - `SubmitMerge` in `pkg/client` sends a merge once with the person's token and the forge credential, and returns the receipt that storage then holds.
       `TestSubmitMerge`, `TestSubmitMergeNotSent`, `TestSubmitMergeOutcomes`, `TestSubmitMergeLostReply` and `TestSubmitMergeRefsCopied` in `pkg/client` cover it, with the tests above that take a whole binding.
       `TestClientSubmitMerge` and `TestClientSubmitMergeFull` in `internal/transport/storageapi` run it against the real route, with a lost reply, after a cancellation, after a restore and at the manifest cap.
-    - Built so far: schema version 12 of the forge database, with `merge_operations`, the key column that names an operation, and the states `merging` and `merged` (`TestUpgradeKeepsRegistrations`, `TestMergeOperationConstraints`, `TestMergeStates` and `TestMergeKeyConstraints` in `internal/forge/collabdb`).
-    - Built so far: close, refresh and the publication of a pending refresh require `open` and say that a merge is pending or done.
+    - Schema version 12 of the forge database adds `merge_operations`, the key column that names an operation, and the states `merging` and `merged` (`TestUpgradeKeepsRegistrations`, `TestMergeOperationConstraints`, `TestMergeStates` and `TestMergeKeyConstraints` in `internal/forge/collabdb`).
+    - Close, refresh and the publication of a pending refresh require `open` and say that a merge is pending or done.
       A pending merge leaves a registration pending, and only a close, a finished merge or another refresh supersedes it.
       `TestMergeRacesChange`, `TestMergeCanceledBeforeReason`, `TestMergeCanceledSameKey`, `TestStartRefreshMergeCanceled`, `TestMergeStatesRefuse`, `TestDispatchMerging`, `TestDispatchMergingDuringSend`, `TestDispatchMergingDuringFailure`, `TestDispatchMergingDuringLookup` and `TestHandlerMergeStates` in `internal/forge/pulls` cover this.
       They settle a merge directly in the database, and `TestSettleMergeThenChange` repeats the changes after a receipt.
-    - Built so far: `ReserveMerge` in `internal/forge/pulls`, the transaction that reserves a merge.
+    - `ReserveMerge` in `internal/forge/pulls` is the transaction that reserves a merge.
       `TestReserveMerge`, `TestReserveMergeReplay`, `TestReserveMergeRefused`, `TestReserveMergeKeyScope`, `TestReserveMergeInvalid`, `TestConcurrentReserveMerge`, `TestReserveMergeRetryDuringCancel`, `TestReserveMergeRacesKey`, `TestReserveMergeRacesFirstPublication`, `TestReserveMergeWithoutKey`, `TestReserveMergeLostReply`, `TestMergeDigest` and `TestCheckBinding` cover it, and `TestMergeRacesChange` races it against a close, a refresh and a publication.
-    - Built so far: the steps of the merge route before the reservation, in `internal/forge/pulls/preflight.go`.
+    - The steps of the merge route before the reservation are in `internal/forge/pulls/preflight.go`.
       `reserveMerge` checks access and then the intent value on every request, before any lookup.
       `call.merge` then calls `ReplayMerge`, and gets the registration from storage again only if that finds no operation for the key (`TestReplayMerge`).
       `TestMergeIntent` and `TestConfirmRegistration` run without a database.
@@ -534,53 +538,56 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       In each case another request reserves a merge with the same or another key, closes or refreshes the pull request, or takes away write access, while storage looks up the registration.
       `TestMergeAfterRestore`, `TestMergeHeldOldKey` and `TestMergeReservedBeforeRestore` cover the merge cases of ADR 0099 up to the reservation, against a storage stand-in.
       `TestMergeNotServed` checks that a handler doesn't have the route by default.
-    - Built so far: the merge route, in `internal/forge/pulls/submit.go`, with the statuses in [Spec 14](spec/14-forge-api.md#623-merging).
+    - The merge route is in `internal/forge/pulls/submit.go`, with the statuses in [Spec 14](spec/14-forge-api.md#623-merging).
       It sends a merge once, in the request that reserved it, and a retry only reads the operation.
       `TestSubmitMergeAnswers` and `TestMergeRefusal` cover the statuses without a database.
-      `TestMerge`, `TestMergeLostReply`, `TestMergeRefused`, `TestMergeCommitsAfterRefusal`, `TestMergeCanceledFirst`, `TestMergeStoppedBeforeSend`, `TestMergeNotRecorded`, `TestMergeLosesRead`, `TestConcurrentMerge` and `TestMergeNotReserved` run it on PostgreSQL against a storage stand-in.
-    - Built so far: `margit-forge serve -api-merges` serves the route, and refuses to start without `-recover-merges`.
+      `TestMerge`, `TestMergeLostReply`, `TestMergeRefused`, `TestMergeCommitsAfterRefusal`, `TestMergeCanceledFirst`, `TestMergeStoppedBeforeSend`, `TestMergeNotRecorded`, `TestMergeLosesRead`, `TestConcurrentMerge`, `TestMergeNotReserved` and `TestMergeStoppedBeforeNewCSRFKey` run it on PostgreSQL against a storage stand-in.
+      `TestMergeLosesRead` takes away read access before the answer about a committed and about a cancelled merge.
+      `TestMergeStoppedBeforeNewCSRFKey` stops after the reservation, replaces the CSRF key and retries with a new intent value.
+      It expects a pending answer and one reservation, and then the recorded cancellation once recovery has settled the merge.
+    - `margit-forge serve -api-merges` serves the route, and refuses to start without `-recover-merges`.
       `TestAPIMergesFlag` and `TestServeMergeRoute` in `cmd/margit-forge` check this, and that `serve` answers 404 without the flag, also with the forge credential, the browser forms and `-recover-merges` on.
       `TestServeAPIMergeLostReply` there loses the reply to a merge with both flags on, and expects `serve` to settle it in the background.
       [deployment.md](deployment.md#merge-through-the-api) says what has to hold before an operator sets the flag.
       Every storage pod has to enforce required checks, which C3 built and R8 releases, and the forge can't check that.
-    - Built so far: tests in `internal/transport/storageapi` that send merges through the route's handler, on PostgreSQL and storage's real routes, for a branch that needs an approval.
+    - Tests in `internal/transport/storageapi` send merges through the route's handler, on PostgreSQL and storage's real routes, for a branch that needs an approval.
       `TestForgeMerge` covers a merge that storage refuses and recovery cancels, and then one with a new key that commits.
       `TestForgeMergeLostReply` loses the reply to a commit, and recovery on another pod records the receipt.
       Both check that no retry sends a merge again, on the same pod or another.
       `TestForgeMergeNotReserved` covers a stale intent value and a registration that storage doesn't confirm.
-    - Built so far: `SettleMerge` in `internal/forge/pulls`, the transaction that ends a reserved merge with storage's receipt.
+    - `SettleMerge` in `internal/forge/pulls` is the transaction that ends a reserved merge with storage's receipt.
       `TestSettleMerge`, `TestSettleMergeReplay`, `TestSettleMergeMismatch`, `TestSettleMergeInconsistent`, `TestSettleMergeRaces`, `TestSettleMergeThenChange`, `TestSettleMergeLostReply` and `TestSettleMergeStopped` cover it.
-    - Built so far: `PendingMerges` in `internal/forge/pulls`, which lists the pending operations page by page and moves on whether or not they could be settled.
+    - `PendingMerges` in `internal/forge/pulls` lists the pending operations page by page and moves on whether or not they could be settled.
       `TestPendingMerges`, `TestPendingMergesProgress`, `TestPendingMergesArrivals`, `TestPendingMergesIndex` and `TestPendingMergesError` cover it.
-    - Built so far: `RecoverMerge` in `internal/forge/pulls`, one attempt to end one pending operation from its row.
+    - `RecoverMerge` in `internal/forge/pulls` makes one attempt to end one pending operation from its row.
       It gets the receipt, cancels only if storage has none after the deadline, and passes the receipt to `SettleMerge`.
       `TestStoredReceipt` covers each answer of storage and `TestReceiptTimeouts` the time limits of the two requests, both without a database, and `TestRecoverMerge` the deadline, the rows, a restore with and without the receipt, a later merge and a second pod.
-    - Built so far: `MergeRecovery` in `internal/forge/pulls`, the loop that every pod runs over the pages of `PendingMerges`.
+    - `MergeRecovery` in `internal/forge/pulls` is the loop that every pod runs over the pages of `PendingMerges`.
       It calls `RecoverMerge`, which limits the time of each step, and retries with a backoff.
       `TestRecoveryBackoff`, `TestRecoveryProgress`, `TestRecoveryBounds`, `TestRecoveryOverflow`, `TestRecoveryForgets`, `TestRecoveryListFails`, `TestRecoveryStops`, `TestRecoveryPodsSpread` and `TestRecoveryLog` cover the schedule and the log without a database.
       `TestMergeRecoveryPods` runs three pods on one database and holds each merge until all three have asked for its receipt, and `TestMergeRecoveryRestart` stops a pod during a cancellation.
-    - Built so far: `margit-forge serve -recover-merges` runs that loop until the process stops, and [deployment.md](deployment.md#recover-merges) has the grants that it needs, which can't reserve a merge.
+    - `margit-forge serve -recover-merges` runs that loop until the process stops, and [deployment.md](deployment.md#recover-merges) has the grants that it needs, which can't reserve a merge.
       `TestRecoverMergesFlag` and `TestServeRecoveryLifecycle` in `cmd/margit-forge` cover the flag, a forge without it, a stop during a query and the log without a database.
       `TestServeRecoversMerges` there runs it with only the documented grants, and stops it during a cancellation.
       It also checks that the documented query lists each missing grant and that the blocks named for it restore the grant.
       While the merge is pending, it gives the role all the grants to merge and follows the steps that leave only those to recover, and the documented queries then find none missing and none in excess.
       It runs without the forge's `-browser-merge`, which isn't built, and the code that builds that flag has to require it, as `-api-merges` does.
-    - Built so far: [recovery.md](recovery.md#finish-a-merge-at-the-manifest-cap) says how to make room at the manifest cap and confirm the receipt.
+    - [recovery.md](recovery.md#finish-a-merge-at-the-manifest-cap) says how to make room at the manifest cap and confirm the receipt.
       `TestMergeRecoveryAtManifestCap` in `cmd/margit-store` runs the forge's recovery on PostgreSQL against storage's real routes.
       Storage refuses a merge and its cancellation at the cap, recovery restarts, and after one push makes room, the receipt of the cancellation or of a late merge ends the operation.
       The test reserves the merge and sends it to storage itself.
-    - Built so far: [deployment.md](deployment.md#grants-to-merge) has the additional grants for a role that merges, with the lines for the check query and the upgrade order.
+    - [deployment.md](deployment.md#grants-to-merge) has the additional grants for a role that merges, with the lines for the check query and the upgrade order.
       `TestMergeWithDocumentedGrants` in `internal/forge/pulls` reserves, retries, reads and settles merges with only the documented grants, still registers a version, and checks what the role can't do.
       `TestDocumentedGrants` there checks that a role without them can't use the table, and `TestServeRegisters` in `cmd/margit-forge` runs the check query.
       `TestUpgradeKeepsRegisteringRole` in `internal/forge/collabdb` upgrades a populated version 11 whose role registers, runs the block of grants to register again for `org` and `repo`, and then adds the grants to merge.
       `TestTakeBackMergeGrants` in `internal/forge/pulls` takes the grants back with a merge pending, and then still registers a version.
       `TestServeRegisters` runs the check query after each step.
-    - Built so far: the page after a refused close or refresh in the browser names a pending or finished merge.
+    - The page after a refused close or refresh in the browser names a pending or finished merge.
       While the merge is pending, the page keeps the form and its key (`TestCloseMerging` and `TestRefreshMerging` in `internal/transport/webui`, `TestFormError`, `TestServeComment` and `TestServeRegistrationForms` in `cmd/margit-forge`).
-    - Built so far: the web UI shows `merging` and `merged` as such, and [Spec 14](spec/14-forge-api.md#63-the-pull-request-body) describes every `state` (`TestPullStates`, `TestClose` and `TestRegisterFormsHidden` in `internal/transport/webui`, `TestServeComment` in `cmd/margit-forge`, `TestHandlerMergeStates` and `TestHandlerList` in `internal/forge/pulls`).
-    - Built so far: assigning and removing reviewers, in the API and in the browser, say that a merge is pending or done, and not that the pull request is closed.
+    - The web UI shows `merging` and `merged` as such, and [Spec 14](spec/14-forge-api.md#63-the-pull-request-body) describes every `state` (`TestPullStates`, `TestClose` and `TestRegisterFormsHidden` in `internal/transport/webui`, `TestServeComment` in `cmd/margit-forge`, `TestHandlerMergeStates` and `TestHandlerList` in `internal/forge/pulls`).
+    - Assigning and removing reviewers, in the API and in the browser, say that a merge is pending or done, and not that the pull request is closed.
       While the merge is pending, the page keeps the form and its key (`TestAssignRefused`, `TestAssignAfterWait`, `TestRemoveRefused`, `TestRemoveAfterWait`, `TestHandlerAssignmentMergeStates` and `TestPostAssignmentMergeStates` in `internal/forge/reviewers`, `TestReviewerFormMerging` in `internal/transport/webui`, `TestFormError` and `TestServeAssignment` in `cmd/margit-forge`).
-    - Built so far: the code keeps the rules that the tables don't ([architecture.md](architecture.md#forge-database-migrations)), which a route needs before it reserves a merge.
+    - The code keeps the rules that the tables don't ([architecture.md](architecture.md#forge-database-migrations)), which a route needs before it reserves a merge.
       These tests in `internal/forge/pulls` cover the rules for merges:
         - The refs, commits and marker of a binding are those of the current version and of its own registration, and the forge computes the digest (`TestReserveMerge`, `TestReserveMergeLaterVersion` and `TestReserveMergeRefused`).
         - The 15 minutes to the deadline start after any wait for the lock on the pull request (`TestReserveMerge` and `TestReserveMergeDeadlineAfterWait`).
@@ -591,18 +598,6 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - A branch name has no NUL (`TestOpenInvalid`).
         - A refresh keeps the refs (`TestRefresh`, `TestStartRefreshRegistration` and `TestPublishRefusesOtherRefs`).
         - A registration starts with its key, and each send and its result count once (`TestConcurrentRegistrationStart`, `TestSends`, `TestCopiedSend` and `TestSendRacesRefusal`).
-    - Left: two tests of the merge route in `internal/forge/pulls`.
-      One loses read access before the answer about a cancelled merge.
-      The other stops after the reservation, replaces the CSRF key and retries with a new intent value, and then expects the recorded result once recovery has settled the merge.
-    - Gate: no production build serves the merge route of the Forge API without the [intent value and the registration check of ADR 0099](adr/0099-forge-writes-after-restore.md#merge).
-    - Done when close, refresh and merge can't both win, and recovery finishes from the row alone after the forge stops at any step.
-      An operation without a receipt stays pending after a restore.
-      The merge tests of ADR 0099 pass, so a stale value or a refused registration check creates no reservation and records no key.
-      A stale value also leaves an existing reservation and its key unchanged.
-      A retry with a fresh value and that key skips the registration check and creates no second reservation, and recovery needs no value.
-      The forge's client gets and lists receipts with only its forge credential, and after a 401 it sends no request with an `Authorization` header (ADR 0108).
-      The forge checks a person's access before it shows them a value from a receipt.
-      If storage refuses a merge and its cancellation at the manifest cap, the pull request stays `merging`, also after a restart, until one matching receipt ends the operation (ADR 0107).
 - [ ] **B6. Browser merge.** Tickets, storage's confirmation page and the merge form.
   [#51], [#53], ADRs [0092], [0110](adr/0110-merge-ticket-credential.md) and [0113](adr/0113-browser-merge-handoff.md).
     - Needs B4 and B5.
