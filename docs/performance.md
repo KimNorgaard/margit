@@ -163,6 +163,76 @@ It needs no servers, and measures nothing.
 
 The [performance gate](review-workflow.md#production-rollout) (R2) stays open until every workload it lists has been measured.
 
+### Check reports
+
+`just perf '^TestPerfCheckReports$'` measures what check reports cost the pushes to the same repository, as [ADR 0098](adr/0098-required-status-checks.md#consequences) requires.
+See [one run](#check-report-cost).
+
+The test makes two runs, one without reports and one with 20 reports for each push.
+Both start from copies of the same objects in a fresh bucket, with one compacted repository that has review enabled and about 1,000 branches.
+Each has three new pods with the injected store latency and their normal maintenance.
+
+A run has one round that isn't measured and 10 that are.
+In each round, 20 bots make one update each, all at once and each to its own branch, with real `git` processes and the retries in [Setup](#setup).
+Each bot starts with an empty clone, so the latency includes the fetch of its branch.
+Both runs therefore attempt the same 200 updates, and the second plans 4,000 reports.
+
+With reports, the commits that the round before pushed get theirs while the bots push:
+
+- A service account sends the reports over HTTP to the route of [Spec 13](spec/13-storage-api.md#491-reporting), spread over the three pods.
+- Each commit has 10 checks.
+  A check sends `pending` and, once that is recorded, `success` with the `seq` it got.
+- One client sends all reports, one at a time.
+  Storage retries a report at most five times after a lost compare-and-swap, so reports sent at the same time would refuse each other.
+- The round ends when every report has ended.
+  The pushes of a round can finish long before its reports, so many reports compete with no push.
+- After a 429, a 503, `manifest_too_large` or no answer, the client sends the identical report again, up to 10 requests in all, with the backoff of a bot.
+  It stops after any other 409, also one with an unknown code or one that only means that other writes won every attempt ([ADR 0119](adr/0119-check-and-policy-manifest-cap.md)).
+
+A run is complete only if:
+
+- All 200 updates were accepted.
+- With reports, all 4,000 were recorded.
+- With reports, every `git push` ran while the only request of a recorded report was in flight.
+  A report that was sent again doesn't count, because its last request can return what an earlier one recorded, without a write.
+  The fetch and the commit of a bot don't count as part of its push.
+
+Otherwise the test fails with "incomplete measurement" and what is missing, and the row of the run says "incomplete".
+A run without an accepted update has a row too, with "-" for each latency and each number per update.
+Don't use such a run as the result for 20 reports per push.
+
+The first table has one row per run, named after the reports recorded per accepted update.
+"CAS conflicts" and "Push retries in pods" are the two counters that [Review storage](#review-storage) explains, and neither counts a report.
+The store requests include those of the reports and of the pods' maintenance.
+
+The second table counts every planned report as one of these:
+
+- "Recorded" had a 200 with the result.
+  The latencies cover only these reports, resent requests included.
+- "Refused" ended with proof that nothing was recorded, which is a 409 with one of the route's codes and no earlier request in doubt.
+- "Unknown" ended without that proof, so storage may have recorded it.
+- "Not sent" is a `success` whose `pending` wasn't recorded.
+
+"Overlapped a push" counts the reports recorded by their first request while a `git push` ran, and the column after it the pushes that such a request overlapped.
+Both leave out every report that was sent again, so they can be too low.
+
+Below the table, the test prints how often each answer without a result came.
+Afterwards it lists the results of the commits, and fails if storage doesn't have the last recorded result of a check whose reports all have a known outcome.
+It also fails on an answer that isn't a 200, 409, 429 or 503.
+A lost reply doesn't fail it if a later request returns the result.
+It compares no latency with a limit, because ADR 0098 sets none.
+
+The test has these limits:
+
+- The checks do no work between `pending` and `success`, but real ones do.
+- Reports never compete with each other, but those of several CI jobs can.
+- The client doesn't list the results before its first report, as a CI run has to.
+- The review index is much smaller than in `TestPerfReview`, so don't compare the two.
+- No rule requires the checks, so each first report also counts the commit's optional results.
+
+`TestCheckReporter` checks how the client counts and resends reports, with a small HTTP server in the test, `TestCheckWorkload` checks when a run is complete, and `TestUpdateRow` checks the row of an incomplete one.
+None of them needs another server.
+
 ### Branch movement lookups
 
 `just perf '^TestPerfMovements$'` measures how storage looks up whether the branches of registered versions have moved ([Spec 5](spec/05-wal.md#344-reading-branch-movement)).
@@ -592,6 +662,56 @@ On 2026-12-28, one run of `TestPerfReviewRefs` created 5,000 branches without ne
 The pod sent 51 store requests with 20 ms of injected delay per request, and the repository ended with 6,002 refs.
 It ran on an Apple M3 Pro with Go 1.27.5, git 2.98.0 and versitygw 1.12.0, with the [review storage setup](#review-storage) at `fe93aeb6` and the benchmark changes.
 This measures one push through one pod, so it doesn't establish a latency percentile or cover contention.
+
+### Check report cost
+
+`TestPerfCheckReports`, one run on 2026-12-28 with the default sizes ([what it measures](#check-reports)).
+The storage code was that of [#1246](https://github.com/KimNorgaard/margit/pull/1246), with the benchmark changes.
+
+- Go 1.27.5, git 2.98.0, macOS on arm64, Apple M3 Pro.
+- versitygw 1.12.0 in a container of its own with new volumes, on Docker with 4 CPUs and 8,309,272,576 bytes of memory.
+- 20 ms of injected store latency.
+
+Both parts were complete.
+20 bots on 3 pods, each on its own branch, for 10 rounds:
+
+| Scenario | Updates | Attempts per update | p50 ms | p95 ms | max ms | Gave up | 429 | CAS conflicts | Push retries in pods | Store requests | Store requests per update | Total s |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| No reports | 200 of 200 | 1.01 | 5774 | 9301 | 10234 | 0 | 0 | 2 | 349 | 9258 | 46.3 | 97.9 |
+| 20 reports per push | 200 of 200 | 1.00 | 5402 | 8781 | 10331 | 0 | 0 | 0 | 362 | 59420 | 297.1 | 1538.3 |
+
+The reports of the second row, sent one at a time by one client:
+
+| Reports planned | Recorded | Refused | Unknown | Not sent | Resent requests | Overlapped a push | Pushes that overlapped a report | p50 ms | p95 ms | max ms | Recorded per s |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 4000 | 4000 | 0 | 0 | 0 | 0 | 40 | 200 of 200 | 371 | 416 | 8092 | 2.60 |
+
+- **Store requests.**
+  With 20 reports per push, the pods sent 251 more store requests per update, about 12.5 per report.
+  This includes the pods' maintenance during the 1,440 seconds that the second part took longer.
+- **Report throughput.**
+  One client recorded 2.60 reports per second.
+  At that rate, the 20 reports of one push take 7.7 seconds, so one serial client keeps up with about 0.13 pushes per second.
+  The rate covers the whole second part, including the bursts of pushes.
+- **Update latency.**
+  The latencies in the first table run from just before the first `git fetch` of an update to its accepted push.
+  They include the reset to the fetched branch, the local commit, the push, and any retries with their backoff.
+  With reports, the p50 was 372 ms lower, the p95 520 ms lower and the maximum 97 ms higher.
+  These differences don't show whether reports make updates slower or faster, because each scenario ran once and always in the same order.
+- **Overlap.**
+  Every push overlapped a report, but only 40 of the 4,000 reports overlapped a push, about 4 per burst of 20 pushes.
+  The other 3,960 ran while no `git push` did, most of them after the pushes of their round (inferred from the times).
+  The test doesn't count the reports that ran during the fetch or the commit of an update.
+  The update latencies therefore don't show the effect of 20 reports competing with each push.
+
+The run has these limits, besides those of [the test](#check-reports):
+
+- It doesn't show what pushes cost while reports arrive at a steady rate, or from several clients at once.
+- The report p50 and p95 cover all 4,000 reports, including the 40 that overlapped a push.
+  The test doesn't report separate percentiles for reports with and without a competing push.
+- The test counts no compare-and-swap that a report lost inside storage.
+- The pods, the bots and versitygw shared one machine.
+  A real object store wasn't measured.
 
 ### Branch movement lookup cost
 

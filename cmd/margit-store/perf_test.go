@@ -322,8 +322,12 @@ func pct(d []time.Duration, p float64) time.Duration {
 
 func ms(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }
 
+// span is when something ran.
+type span struct{ start, end time.Time }
+
 // botResult is what one bot measured.
 type botResult struct {
+	pushes   []span          // each git push, also a rejected one
 	latency  []time.Duration // first attempt to accepted push, per update
 	attempts int
 	busy     int // 429 from a full pod
@@ -385,7 +389,9 @@ func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(
 				keepClone(t, dir)
 				return r
 			}
+			pushStart := time.Now()
 			out, err := git(t, dir, "push", "-q", "origin", "HEAD:refs/heads/"+branch)
+			r.pushes = append(r.pushes, span{pushStart, time.Now()})
 			if err == nil {
 				r.latency = append(r.latency, time.Since(start))
 				if each != nil {
@@ -573,6 +579,7 @@ func (e *perfEnv) burst(scenario, repo string, w int, ownRefs bool, dur time.Dur
 func sumBots(results []botResult) (botResult, error) {
 	var sum botResult
 	for _, r := range results {
+		sum.pushes = append(sum.pushes, r.pushes...)
 		sum.latency = append(sum.latency, r.latency...)
 		sum.attempts += r.attempts
 		sum.busy += r.busy
