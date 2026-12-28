@@ -46,7 +46,7 @@ func (v *view) later(t Text, set func(template.HTML)) {
 	}
 }
 
-// format formats the texts of a page, and then finishes its diff.
+// format formats the texts of a page, and then finishes its diff or its wrapped lines.
 func (h *handler) format(r *http.Request, v *view) {
 	if h.formatter != nil && len(v.pending) > 0 {
 		texts := make([]Text, len(v.pending))
@@ -60,6 +60,9 @@ func (h *handler) format(r *http.Request, v *view) {
 				v.pending[i].set(template.HTML(themeMedia(theme(r), f.HTML))) // #nosec G203 -- The formatter returns only safe HTML (ADR 0103).
 			}
 		}
+	}
+	if v.Wrap {
+		v.Wrapped = wrapLines(v.Text, v.Code)
 	}
 	if v.Diff != nil && v.DiffOptions.Split {
 		for i := range v.Diff.Files {

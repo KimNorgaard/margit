@@ -60,12 +60,23 @@ for (const code of document.querySelectorAll(".code:has(.mark)")) lines(code);
 // Marks the lines that the address names, as in #L3 or #L3-L7. A click on a number names
 // that line, and one with shift extends it to a range.
 function lines(code) {
-  const numbers = code.firstElementChild;
   const mark = code.querySelector(".mark");
-  const last = numbers.textContent.split("\n").length - 1;
+  // Wrapped lines have an element each, and others have the numbers in a text of their own.
+  const wrapped = code.querySelector(".wrapped");
+  const rows = wrapped?.querySelectorAll("code > span");
+  const numbers = rows ? wrapped.firstElementChild : code.firstElementChild;
+  const last = rows ? rows.length : numbers.textContent.split("\n").length - 1;
   const style = getComputedStyle(numbers);
   const height = parseFloat(style.lineHeight);
   const top = parseFloat(style.paddingTop);
+  // Where a line starts, from the top of the numbers or, if it is wrapped, of the code.
+  const start = (line) => !rows ? top + (line - 1) * height : line > last ? numbers.getBoundingClientRect().bottom - code.getBoundingClientRect().top - code.clientTop : rows[line - 1].getBoundingClientRect().top - code.getBoundingClientRect().top - code.clientTop;
+  const clicked = (e) => {
+    if (!rows) return Math.min(Math.max(Math.floor((e.clientY - numbers.getBoundingClientRect().top - top) / height) + 1, 1), last);
+    const row = e.target.closest(".wrapped code > span");
+    if (!row || e.clientX > row.getBoundingClientRect().left + parseFloat(getComputedStyle(row).paddingLeft)) return 0;
+    return [...rows].indexOf(row) + 1;
+  };
   let first = 0;
   const show = () => {
     const found = /^#L(\d+)(?:-L(\d+))?$/.exec(location.hash);
@@ -73,19 +84,21 @@ function lines(code) {
     mark.hidden = from < 1 || from > last;
     if (mark.hidden) return;
     first ||= from;
-    mark.style.top = `${top + (from - 1) * height}px`;
-    mark.style.height = `${(Math.min(to, last) - from + 1) * height}px`;
+    mark.style.top = `${start(from)}px`;
+    mark.style.height = `${start(Math.min(to, last) + 1) - start(from)}px`;
   };
   const jump = () => { if (!mark.hidden) mark.scrollIntoView({ block: mark.offsetHeight < innerHeight ? "center" : "start" }); };
-  numbers.style.cursor = "pointer";
+  if (rows) wrapped.classList.add("lines");
+  else numbers.style.cursor = "pointer";
   numbers.addEventListener("click", (e) => {
-    const y = e.clientY - numbers.getBoundingClientRect().top - top;
-    const line = Math.min(Math.max(Math.floor(y / height) + 1, 1), last);
+    const line = clicked(e);
+    if (!line) return;
     if (!e.shiftKey || !first) first = line;
     history.replaceState(null, "", line === first ? `#L${line}` : `#L${Math.min(first, line)}-L${Math.max(first, line)}`);
     show();
   });
   addEventListener("hashchange", () => { first = 0; show(); jump(); });
+  if (rows) addEventListener("resize", show);
   show();
   jump();
 }

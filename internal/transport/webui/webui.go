@@ -310,6 +310,14 @@ type view struct {
 	Markdown, Code          template.HTML
 	SourceURL, FormattedURL string
 
+	// WrapURL is the file's page with long lines wrapped, or without that if Wrap is
+	// set. Wrapped is then the text with an element for each line, and Wide is set if a
+	// line number has more than four digits.
+	Wrap    bool
+	Wide    bool
+	WrapURL string
+	Wrapped template.HTML
+
 	// Permalink is the page of the file at the commit it was read from. Storage that
 	// doesn't name that commit yet gets the last one that changed the file, and it is
 	// empty if that can't be read either.
@@ -1453,8 +1461,32 @@ func (h *handler) file(ctx context.Context, r *http.Request) (*view, error) {
 	if markdown && h.formatter != nil {
 		v.FormattedURL = pageURL(repo, "blob", ref, path)
 	}
+	if v.Text != "" {
+		v.Wrap, v.WrapURL = r.URL.Query().Get("wrap") == "1", pageURL(repo, "blob", ref, path)
+		if plain {
+			v.WrapURL += "&plain=1"
+		}
+		if !v.Wrap {
+			v.WrapURL += "&wrap=1"
+		}
+		v.Wide = strings.Count(v.Lines, "\n") > 9999
+	}
 	v.later(Text{Kind: textCode, Name: path, Text: v.Text}, func(out template.HTML) { v.Code = out })
 	return v, nil
+}
+
+// wrapLines returns the lines of a file as elements, because a wrapped line is higher
+// than its number would be in a text of its own. Code has whole elements on each line.
+func wrapLines(text string, code template.HTML) template.HTML {
+	src := string(code)
+	if src == "" {
+		src = template.HTMLEscapeString(text)
+	}
+	var b strings.Builder
+	for line := range strings.Lines(src) {
+		b.WriteString("<span>" + line + "</span>")
+	}
+	return template.HTML(b.String()) // #nosec G203 -- The text is escaped, and the formatter returns only safe HTML (ADR 0103).
 }
 
 // setText sets the size and the text of a file, or Message if it isn't UTF-8
