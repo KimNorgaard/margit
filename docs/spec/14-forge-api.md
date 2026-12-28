@@ -408,6 +408,10 @@ Storage has to record who opened the pull request at the moment it is opened, an
 Registering a pull request later would rest on the forge's word alone, so one that was opened without registration stays false.
 A registered pull request gets a version without registration when storage says that review has ended in the repository, or when the forge has no credential anymore.
 The field is false for that version, and can be true again for a later one that is registered.
+It is true for an automatic version, which a forge registers by itself without a person ([Spec 13, Storage API](13-storage-api.md), section 4.5), because the forge publishes one only with its registration.
+Storage registers one only for a pull request that was opened with registration, so the field is false if the forge has no published registration of the opening.
+The response doesn't say that a version is automatic.
+margit doesn't make automatic versions yet.
 
 A true value doesn't promise that an approval can count.
 Storage registers a version even if it can't tell which person introduced one of the commits, for example because a service account pushed it, and then refuses every approval.
@@ -417,6 +421,7 @@ Storage decides about each approval itself, and never asks the forge.
 - A forge MUST NOT give the `state` of a pull request with a pending merge as `closed` or `merged`, or show it as either on the list or the page of a pull request, because the merge can still commit or be cancelled.
 - A server MUST set `independent_review_eligible` to false for a pull request that was opened without registration in storage.
 - A server MUST set it to true only for a version that it published with its registration in storage, because storage refuses every approval of an unregistered version.
+- A server MUST answer 503 in place of a pull request with a version that its records name both as automatic and as registered by a person, because storage keeps only one kind under an ID and the forge can't tell which.
 - A server MUST NOT put an account ID or a subject in a response.
   A subject identifies a person at the identity provider, and reading a repository gives no right to it.
 
@@ -1372,6 +1377,7 @@ A 401, 403 or 429 from storage on the merge itself is a 503 too, because it can 
 
 - A server MUST ask storage for the registration again before it reserves a merge, with the marker that it recorded, and MUST NOT reserve anything unless every value matches the recorded one, because after a restore storage would refuse both the merge and its cancellation.
   A retry whose key has a reservation skips this.
+- For an automatic version, a server MUST expect a registration with `automatic` set to true and no author, and with the opener and the first version that it recorded for the pull request, because a registration by a person under the same ID is another version.
 - A server MUST check that the pull request is open, that the version is the current one and that it is registered in the same atomic step that reserves the merge and records the key and the whole binding, because a close or a refresh could otherwise win too.
 - A server MUST send a merge only in the request that reserved it, only after the reservation is committed, and at most once, because a retry could otherwise commit a merge that storage had refused.
   A proxy can still deliver that one request twice.

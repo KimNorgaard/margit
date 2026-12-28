@@ -1826,7 +1826,7 @@ Version 10 adds the columns `description`, `description_revision` and `descripti
 Existing pull requests get an empty description.
 Version 11 adds the `pull_request_registrations` table, and the columns `registration_pull_request_id` and `registration_version_id` to `idempotency_keys`, for registering pull requests in storage.
 The columns are null on every existing key.
-Only a forge that [registers](#register-pull-requests-in-storage) writes them, but the pull request API always reads four columns of the table and both new columns of `idempotency_keys`, and needs new grants for that.
+Only a forge that [registers](#register-pull-requests-in-storage) writes them, but the pull request API always reads five columns of the table and both new columns of `idempotency_keys`, and needs new grants for that.
 Existing pull requests stay unregistered.
 Version 12 adds the `merge_operations` table, the column `merge_operation_id` to `idempotency_keys`, and the states `merging` and `merged` for pull requests.
 The column is null on every existing key, and existing pull requests keep their state.
@@ -1839,12 +1839,12 @@ Run the block to register again after the migration, before you start the new `s
 Without them, opening and refreshing where review is enabled are 503 after storage has registered the version, and the same request finishes once the grants are there.
 Nothing writes the new table or `automatic_source_seq` yet.
 Until a build uses them, don't grant anything on the table, and don't grant `INSERT` on `automatic_source_seq`.
-The role of the pull request API keeps `SELECT` on the whole `pull_request_versions` table, which lets it read `automatic_source_seq`.
+The role of the pull request API keeps `SELECT` on the whole `pull_request_versions` table, because every route that returns a pull request reads `automatic_source_seq`.
 An existing role of `serve` can already insert `automatic_source_seq` through its old grant, so [take that back](#take-back-insert-on-whole-versions).
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after the migration, before you start the new `serve` pods.
 Also run it if the schema already has version 9 or later but an earlier build served the API, because older blocks have no grants on the reviewer tables.
-Run it again if the schema already has version 11 too, because older blocks have no grants for registrations.
+Run it again if the schema already has version 11 too, because older blocks have no grants for registrations, or lack the one on `expected_version_id`.
 Skip that last case for a role that already has the [grants to register](#register-pull-requests-in-storage), because the block would take some of them back.
 For such a role, run only the [block for versions](#take-back-insert-on-whole-versions) and the block to register.
 
@@ -1855,7 +1855,7 @@ For such a role, run only the [block for versions](#take-back-insert-on-whole-ve
   Without the one on `pull_request_comments`, adding and listing comments is 503.
   Without `UPDATE` on `state` and the closer columns, only closing is 503.
   Without `UPDATE` on `current_version_id`, only refreshing is 503.
-  Without those on the three description columns, or `SELECT` on the four columns of `pull_request_registrations`, every route that returns a pull request or a diff is 503.
+  Without those on the three description columns, or `SELECT` on the five columns of `pull_request_registrations`, every route that returns a pull request or a diff is 503.
   Without `SELECT` on the two registration columns of `idempotency_keys`, every request that starts a registration is 503 and stores nothing, and so is every retry of one that started earlier.
   Without those on `reviewer_listings` and `reviewer_assignments`, the reviewer routes are 503, except `GET {repo}/reviewers/self`, which returns the consent value without using the database.
   Earlier builds with version 5 had a block without one or both of these grants, so run the block again if you used it.
@@ -2248,7 +2248,7 @@ The API needs all of these:
       source_ref, target_ref, source_oid, target_oid, merge_base_oid, created_at)
     ON margit_collaboration.pull_request_versions TO forge_serve;
   GRANT SELECT, INSERT ON margit_collaboration.pull_request_comments TO forge_serve;
-  GRANT SELECT (repository_id, pull_request_id, version_id, state)
+  GRANT SELECT (repository_id, pull_request_id, version_id, expected_version_id, state)
     ON margit_collaboration.pull_request_registrations TO forge_serve;
   REVOKE SELECT ON margit_collaboration.idempotency_keys FROM forge_serve;
   GRANT
@@ -2280,9 +2280,10 @@ The API needs all of these:
   They can also set the states `merging` and `merged`, which margit doesn't use yet and which stop closing, refreshing and changing the reviewers.
   They can also make another version of the same pull request the current one, and replace anyone's description.
   The role can't read the closer columns, and the API never returns them.
-  The four columns of `pull_request_registrations` tell whether a version is registered, and every route that returns a pull request reads them.
+  The five columns of `pull_request_registrations` tell whether a person registered a version, and every route that returns a pull request reads them.
+  For a version that the forge registered by itself, `automatic_source_seq` and the registration that opened the pull request, the one with a null `expected_version_id`, tell it, so reading one needs nothing on `automatic_version_requests`.
   It reads the two registration columns of `idempotency_keys` because the key of a registered version names only its registration, and a retry finds the version through it.
-  With the same four columns, that is also enough to answer a retry with 409 after storage refused the registration, or after a close or another refresh came first.
+  With the same five columns, that is also enough to answer a retry with 409 after storage refused the registration, or after a close or another refresh came first.
   The role can't read the rest of a registration, and can't insert, change or delete one.
   A forge that [registers](#register-pull-requests-in-storage) needs more grants.
   A key never changes after its insert, and the role has no `UPDATE` on `idempotency_keys`, so it can't make a retry return another pull request or version.
@@ -2322,7 +2323,7 @@ The API needs all of these:
         source_ref, target_ref, source_oid, target_oid, merge_base_oid, created_at}'),
     ('pull_request_comments', 'SELECT', '{*}'),
     ('pull_request_comments', 'INSERT', '{*}'),
-    ('pull_request_registrations', 'SELECT', '{repository_id, pull_request_id, version_id, state}'),
+    ('pull_request_registrations', 'SELECT', '{repository_id, pull_request_id, version_id, expected_version_id, state}'),
     ('idempotency_keys', 'SELECT',
       '{repository_id, account_id, idempotency_key, request_digest, pull_request_id, version_id, comment_id,
         listing_expires_at, listing_subject, assignment_operation, assignment_account_id,
@@ -2612,7 +2613,7 @@ BEGIN;
 REVOKE INSERT (created_at) ON margit_collaboration.pull_requests FROM forge_serve;
 REVOKE INSERT (org, repo), UPDATE (org, repo) ON margit_collaboration.pull_requests FROM forge_serve;
 REVOKE SELECT, INSERT, UPDATE ON margit_collaboration.pull_request_registrations FROM forge_serve;
-GRANT SELECT (repository_id, pull_request_id, version_id, state)
+GRANT SELECT (repository_id, pull_request_id, version_id, expected_version_id, state)
   ON margit_collaboration.pull_request_registrations TO forge_serve;
 COMMIT;
 ```
@@ -2628,6 +2629,7 @@ No build of `serve` reserves a merge yet, so no role needs all of these grants t
 A role that only [recovers merges](#recover-merges) needs fewer.
 You can give them ahead of a build that merges, but only to the role of a forge that will merge and that already has the [grants to register](#register-pull-requests-in-storage).
 Reserving a merge reads the registration of the version and that of the first version, which those grants cover.
+For an automatic version it reads only that of the first version, so it needs no grant on `automatic_version_requests`.
 
 Run this as the owner of the tables:
 

@@ -135,7 +135,7 @@ func (d Dispatcher) Refresh(ctx context.Context, db *sql.DB, r RefreshRequest) (
 // the version that a refresh replaces, and "" to open.
 //
 // It reads only columns that docs/deployment.md grants to a forge without the
-// credential, which don't include expected_version_id of the registration.
+// credential.
 func (k keyUse) outcome(ctx context.Context, db *sql.DB, expectedVersionID string, result func(*sql.Tx) (PullRequest, error)) (PullRequest, error) {
 	var pr PullRequest
 	err := collabdb.Read(ctx, db, func(tx *sql.Tx) error {

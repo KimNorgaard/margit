@@ -172,11 +172,12 @@ func (r Registration) match(ctx context.Context, tx *sql.Tx, got storageapiv1.Re
 // wanted returns the only registration that storage may answer with for r,
 // without the text of the refs. The opener and the first version of a later
 // version come from the published pull request. If that was opened without
-// registration, no answer can match, and wanted returns ErrMismatch.
+// registration, no answer can match, and wanted returns ErrMismatch. An automatic
+// version is always a later one.
 func (r Registration) wanted(ctx context.Context, tx *sql.Tx) (storageapiv1.Registration, error) {
 	v := r.Version
 	opener, first := v.Author, v.ID
-	if r.ExpectedVersionID != "" {
+	if r.ExpectedVersionID != "" || v.automatic {
 		err := tx.QueryRowContext(ctx, selectOpening, r.RepositoryID, r.PullRequestID).
 			Scan(&opener.AccountID, &opener.Subject, &first)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -189,7 +190,7 @@ func (r Registration) wanted(ctx context.Context, tx *sql.Tx) (storageapiv1.Regi
 	return storageapiv1.Registration{
 		RepositoryId: r.RepositoryID, Marker: r.Marker, PullRequestId: r.PullRequestID, VersionId: v.ID,
 		OpenerAccountId: opener.AccountID, OpenerSubject: opener.Subject, FirstVersionId: first,
-		AuthorAccountId: v.Author.AccountID, AuthorSubject: v.Author.Subject,
+		AuthorAccountId: v.Author.AccountID, AuthorSubject: v.Author.Subject, Automatic: v.automatic,
 		SourceRefRaw: []byte(v.SourceRef), TargetRefRaw: []byte(v.TargetRef),
 		SourceOid: v.SourceOID, TargetOid: v.TargetOID, MergeBase: v.MergeBaseOID,
 	}, nil
