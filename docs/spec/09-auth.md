@@ -892,7 +892,7 @@ sequenceDiagram
     IdP->>Forge: id_token
     Forge->>Storage: POST /-/sessions (id_token, nonce, digest)
     Storage->>Bucket: SessionGrant event, then session record
-    Forge->>Browser: 303 to / + session cookie
+    Forge->>Browser: 303 to the target + session cookie
     Browser->>Forge: GET a private page
     Forge->>Storage: POST /-/sessions/token (id, digest)
     Storage->>Bucket: GET record, revocations, logout marker
@@ -906,7 +906,7 @@ Cookies ignore ports, so the names differ from storage's `__Host-margit-login` i
 
 | Name | Value | `Max-Age` |
 | --- | --- | --- |
-| `__Host-margit-forge-login` | `state`, `nonce`, `code_verifier` and expiry, sealed with AES-256-GCM | 600 |
+| `__Host-margit-forge-login` | `state`, `nonce`, `code_verifier`, expiry and optionally the target, sealed with AES-256-GCM, at most 1,024 bytes in all | 600 |
 | `__Host-margit-forge-session` | `<session ID>.<secret>`, the secret being 32 random bytes in unpadded base64url | What is left of the session, in seconds |
 
 The login cookie is sealed under a random nonce, with the cookie's name as additional data.
@@ -917,6 +917,17 @@ Both are 32 bytes, and the forge refuses to start when either equals the other o
 
 The forge is a confidential OIDC client of its own, uses the same issuer as storage, and derives its callback, `https://<forge host>/-/callback`, from configuration and never from a request.
 `GET /-/login` generates `state`, `nonce` and `code_verifier` from 32 random bytes each, sets the login cookie, and redirects with 303 to the `authorization_endpoint` with PKCE S256, as in Section 7.4.
+
+A sign-in leads back to the page that it was started from, because a person who opens a link to a private repository has to sign in first.
+That page's link names it, as in `/-/login?to=/acme/app`.
+The forge keeps this target in the login cookie.
+It MUST NOT send the target to the identity provider, which would otherwise learn the paths of private files.
+
+The target comes from a link that anyone can write.
+The forge MUST NOT redirect to one that isn't the path and query of a page on its own host, because the link could otherwise lead to a copy of the forge that asks for a password.
+It MUST NOT redirect to a path under `/-/` except `/-/profile`, or to the link that continues a merge ([Spec 14, Forge API](14-forge-api.md)), because those do more than show a page.
+It checks the decoded path, and refuses one with a `.` or `..` segment or an empty segment before the last, because a browser or a router would turn it into another path.
+A target that is refused, repeated or too long for the cookie is no error, and the sign-in ends at `/`.
 
 `GET /-/callback` runs these steps.
 
@@ -933,7 +944,7 @@ The forge is a confidential OIDC client of its own, uses the same issuer as stor
 1. If profiles are on, it checks whose session storage created and assigns the profile (Section 7.6.6).
 1. It works out how much of the session is left after the steps above.
    A session that has expired by then is a 503 page without a session cookie.
-1. It sets the session cookie and redirects with 303 to `/`, a fixed page, so a callback can't send the browser elsewhere.
+1. It sets the session cookie and redirects with 303 to the target in the login cookie, or to `/` if there is none.
 
 An error from the IdP, a refused code and an ID token that the forge or storage refuses are a 400 page.
 A person whom storage's account checks refuse (Section 7.7) gets a 403 page without a session cookie, which doesn't say why.

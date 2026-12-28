@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -14,9 +15,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
@@ -278,6 +281,9 @@ type loginState struct {
 	Nonce    string `json:"nonce"`
 	Verifier string `json:"verifier"`
 	Expires  int64  `json:"expires"`
+
+	// To is the page that the sign-in leads back to, or "" for the front page.
+	To string `json:"to,omitempty"`
 }
 
 // session is the content of a session cookie.
@@ -463,7 +469,14 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		State: randomString(), Nonce: randomString(), Verifier: randomString(),
 		Expires: h.auth.Now().Add(loginLifetime).Unix(),
 	}
+	if to := r.URL.Query()["to"]; len(to) == 1 {
+		ls.To = signInTarget(to[0])
+	}
 	v, err := h.auth.sealLogin(ls)
+	if err == nil && len(v) > maxLoginCookie {
+		ls.To = ""
+		v, err = h.auth.sealLogin(ls)
+	}
 	if err != nil {
 		h.fail(w, r, fmt.Errorf("%w: seal login: %w", errUnavailable, err))
 		return
@@ -496,7 +509,54 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setCookie(w, sessionCookie, s.cookie(), maxAge)
-	redirect(w, "/")
+	redirect(w, cmp.Or(ls.To, "/"))
+}
+
+// signInTarget returns to if a sign-in can lead back there, and "" otherwise. It must be
+// a page of this host that only shows something. The path is checked as the router sees
+// it, and one that a browser or the router would change is refused.
+func signInTarget(to string) string {
+	// A browser ends the path at a #, and ParseRequestURI doesn't. The cookie holds only
+	// valid UTF-8.
+	if len(to) > maxLoginCookie || localPath(to) != to || strings.Contains(to, "#") || !utf8.ValidString(to) {
+		return ""
+	}
+	u, err := url.ParseRequestURI(to)
+	if err != nil || to == "/" {
+		return ""
+	}
+	// The router splits the escaped path and then decodes each segment. A proxy can decode
+	// the path first.
+	decoded, routed := strings.Split(u.Path[1:], "/"), strings.Split(u.EscapedPath()[1:], "/")
+	for i, s := range routed {
+		if routed[i], err = url.PathUnescape(s); err != nil {
+			return ""
+		}
+	}
+	for i, s := range decoded {
+		// A path in a repository ends with a slash at its root.
+		if s == "." || s == ".." || s == "" && i < len(decoded)-1 {
+			return ""
+		}
+	}
+	for _, s := range [][]string{decoded, routed} {
+		// /{org}/{repo}/pulls/{id}/merge/{continuation} continues a merge.
+		if s[0] == "-" && u.EscapedPath() != "/-/profile" || len(s) > 4 && s[2] == "pulls" && s[4] == "merge" {
+			return ""
+		}
+	}
+	return to
+}
+
+// loginURL returns the link to sign in from the page of r, which leads back there if it
+// can.
+func loginURL(r *http.Request) string {
+	if r.Method == http.MethodGet {
+		if to := signInTarget(r.URL.RequestURI()); to != "" {
+			return "/-/login?" + url.Values{"to": {to}}.Encode()
+		}
+	}
+	return "/-/login"
 }
 
 // createSession redeems code, starts a session and assigns the user's profile.

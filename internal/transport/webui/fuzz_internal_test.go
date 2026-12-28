@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/url"
@@ -162,6 +163,50 @@ func FuzzParseDiff(f *testing.F) {
 		}
 		if sides.Len() < rows.Len()-strings.Count(rows.String(), "\n") {
 			t.Fatalf("%q: the split diff has %d bytes, and the unified one %d", patch, sides.Len(), rows.Len())
+		}
+	})
+}
+
+// FuzzSignInTarget checks that a sign-in can lead only to a path of this host, and never
+// to a route that does more than show a page.
+func FuzzSignInTarget(f *testing.F) {
+	for _, seed := range []string{
+		"/acme/app", "/acme/app/blob/a%20b?ref=refs%2Fheads%2Fmain", "/-/profile", "/-/login", "/%2d/login", "/%2D%2Flogin", "/a/../-/login", "/a/%2e%2e/-/login",
+		"//evil.example", "/\\evil.example", "/\t/evil.example", "https://evil.example", "/a//b", "/a/b/pulls/1/%6derge/x", "/a%2Fb/c/pulls/1/merge/x", "/a/b/pulls/1%2F2/merge/x", "/a/..#", "/-#0", "/-%2Flogin", "/a/b/pulls/1%2Fmerge/x", "/\xff", "?", "",
+	} {
+		f.Add(seed)
+	}
+	// The patterns conflict in one router.
+	own, merges := http.NewServeMux(), http.NewServeMux()
+	nothing := func(http.ResponseWriter, *http.Request) {}
+	own.HandleFunc("GET /-/profile", nothing)
+	own.HandleFunc("GET /-/{rest...}", nothing)
+	merges.HandleFunc("GET /{org}/{repo}/pulls/{id}/merge/{continuation}", nothing)
+	base := &url.URL{Scheme: "https", Host: "forge.example.com", Path: "/-/callback"}
+	f.Fuzz(func(t *testing.T, to string) {
+		got := signInTarget(to)
+		if got == "" {
+			return
+		}
+		if got != to {
+			t.Fatalf("%q became %q", to, got)
+		}
+		u, err := base.Parse(got)
+		if err != nil || u.Scheme != base.Scheme || u.Host != base.Host || u.User != nil {
+			t.Fatalf("%q leads to %v, %v", to, u, err)
+		}
+		r := &http.Request{Method: http.MethodGet, Host: u.Host, URL: u}
+		if _, pattern := own.Handler(r); pattern != "" && pattern != "GET /-/profile" {
+			t.Fatalf("%q reaches %q", to, pattern)
+		}
+		if _, pattern := merges.Handler(r); pattern != "" {
+			t.Fatalf("%q reaches %q", to, pattern)
+		}
+		if strings.HasPrefix(u.Path, "/-/") && u.Path != "/-/profile" {
+			t.Fatalf("%q decodes to %q", to, u.Path)
+		}
+		if _, err := json.Marshal(loginState{To: got}); err != nil {
+			t.Fatalf("%q doesn't fit into the cookie: %v", to, err)
 		}
 	})
 }

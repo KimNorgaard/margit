@@ -23,7 +23,7 @@
   {{- if .CSRF}}
   <form class="account" action="/-/logout" method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Sign out</button></form>
   {{- else if .SignIn}}
-  <a class="account" href="/-/login"{{if or .CommentForm .CloseForm .OpenForm .RefreshForm .MergeForm .ListForm .WithdrawForm .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Sign in</a>
+  <a class="account"{{if or .CommentForm .CloseForm .OpenForm .RefreshForm .MergeForm .ListForm .WithdrawForm .ReviewerForm}} href="/-/login" target="_blank" rel="noopener"{{else}} href="{{.Login}}"{{end}}>Sign in</a>
   {{- end}}
 </header>
 {{template "tabs" .}}<main>
@@ -585,11 +585,11 @@
 
 {{define "error"}}{{template "head" .}}
 <div class="bar"><h1>{{.Title}}</h1></div>
-<p>{{.Message}}{{if and .Hidden .SignIn}} If you have access to it, <a href="/-/login">sign in</a> to see it.{{end}}</p>
+<p>{{.Message}}{{if and .Hidden .SignIn}} If you have access to it, <a href="{{$.Login}}">sign in</a> to see it.{{end}}</p>
 {{template "comment-form" .}}{{template "close-form" .}}{{template "open-form" .}}{{template "refresh-form" .}}{{template "merge-form" .}}{{template "list-form" .}}{{template "withdraw-form" .}}{{template "reviewer-form" .}}{{if .Reviewers}}<p><a href="{{.Reviewers.URL}}"{{if .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Open the reviewers page</a></p>
 {{end}}{{if .Listing}}<p><a href="{{.Listing}}"{{if or .ListForm .WithdrawForm}} target="_blank" rel="noopener"{{end}}>Open the reviewer listing</a></p>
 {{end}}{{if .PullList}}<p><a href="{{.PullList}}"{{if .OpenForm}} target="_blank" rel="noopener"{{end}}>Show pull requests</a></p>
 {{end}}{{if .Restart}}<p><a href="{{.Restart}}">Show the current version</a></p>
-{{end}}{{if .OfferSignIn}}<p><a href="/-/login"{{if or .CommentForm .CloseForm .OpenForm .RefreshForm .MergeForm .ListForm .WithdrawForm .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Sign in again</a></p>
+{{end}}{{if .OfferSignIn}}<p><a{{if or .CommentForm .CloseForm .OpenForm .RefreshForm .MergeForm .ListForm .WithdrawForm .ReviewerForm}} href="/-/login" target="_blank" rel="noopener"{{else}} href="{{.Login}}"{{end}}>Sign in again</a></p>
 {{end}}<p><a href="/">Browse repositories</a></p>
 {{template "foot" .}}{{end}}

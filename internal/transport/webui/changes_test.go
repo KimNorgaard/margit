@@ -372,6 +372,7 @@ func TestChangesRefused(t *testing.T) {
 			check := func(target string) {
 				t.Helper()
 				w, body := b.get(t, pod, target)
+				body = withoutReturn(t, body, target)
 				if w.Code != tt.status || strings.Contains(body, "<pre") || strings.Contains(body, versionID) || strings.Contains(body, "step failed") {
 					t.Errorf("%s: status %d, want %d and no record:\n%s", target, w.Code, tt.status, body)
 				}

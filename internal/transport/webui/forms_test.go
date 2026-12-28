@@ -514,6 +514,7 @@ func TestCommentFormSessionRefused(t *testing.T) {
 			w, body := e.b.get(t, e.pod, secretPull)
 			e.check(t, w, body, http.StatusUnauthorized)
 			contains(t, body, "Session ended", "Sign in again")
+			body = withoutReturn(t, body, secretPull)
 			for _, s := range []string{"Really.", "Add search", "topic", pullID, "acme", testVersionID} {
 				if strings.Contains(body, s) {
 					t.Errorf("%q in the page:\n%s", s, body)

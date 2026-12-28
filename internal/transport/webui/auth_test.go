@@ -332,7 +332,7 @@ func TestSessionAcrossPods(t *testing.T) {
 	e := newAuthEnv(t)
 	b := browser{}
 	_, body := b.get(t, e.pods[0], "/acme")
-	contains(t, body, `<a class="account" href="/-/login">Sign in</a>`, "Public repositories")
+	contains(t, body, `<a class="account" href="/-/login?to=%2Facme">Sign in</a>`, "Public repositories")
 	if strings.Contains(body, "secret") {
 		t.Errorf("an anonymous visitor sees the private repository:\n%s", body)
 	}
@@ -602,7 +602,7 @@ func TestInvalidSession(t *testing.T) {
 					t.Errorf("%s: content in:\n%s", target, body)
 				}
 				if tt.status == http.StatusUnauthorized {
-					contains(t, body, `<a href="/-/login">Sign in again</a>`)
+					contains(t, body, `<a href="/-/login?to=`+url.QueryEscape(target)+`">Sign in again</a>`)
 				}
 			}
 			if b[sessionCookie] != before {
