@@ -1,6 +1,6 @@
 # 0118. List of all readable repositories
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-28
 - Feature: Repository list on the front page, [#1226](https://github.com/KimNorgaard/margit/issues/1226)
 
