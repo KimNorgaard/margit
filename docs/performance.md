@@ -78,7 +78,20 @@ The test holds the maintenance lease while it writes these records, so no pod co
 A repack that commits during a push to a repository with a review index makes the push fail with `fetch and push again` ([ADR 0087](adr/0087-review-storage.md)).
 The test then compacts the repository once and releases the lease.
 
-Three new pods then serve the repository with the injected latency and run their normal maintenance.
+`just perf '^TestPerfReviewRefs$'` measures a push of 5,000 refs without commits, which [ADR 0089](adr/0089-review-index.md#consequences) requires.
+See [one run](#creating-5000-branches).
+It starts from the same repository, always with 100,001 introducer records, and doesn't run the workloads of `TestPerfReview`.
+One new pod serves the repository with the injected latency, and the test clones it once from that pod.
+A single `git push` over smart HTTP then creates 5,000 branches at the tip of `main`, a commit that the repository already has.
+
+- The test prints how long the `git push` command took and how many store requests the pod sent meanwhile.
+  It holds the maintenance lease, so compaction and GC add none, but the pod's other background requests count.
+- It fails unless the push is one commit, and the manifest has exactly the old refs and the 5,000 new ones.
+- The signed WAL entry must create exactly these 5,000 refs and have no pack.
+- The index must have a ref record with the `seq` of the push for each new ref, and otherwise the same records as before.
+- It compares the time with no limit, because the ADR sets none.
+
+For `TestPerfReview`, three new pods then serve the repository with the injected latency and run their normal maintenance.
 The test clones it once from each pod before the first table, and again right before the burst.
 The test prints two tables:
 
@@ -497,7 +510,14 @@ The conflict count alone misses most of the contention.
 The test doesn't time the retries separately, so it can't say how much they contribute to the p95.
 
 The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
-The burst misses its criterion, and pushes into full leaves and the gate's other workloads haven't been measured.
+The burst misses its criterion, and the remaining workloads include pushes into full leaves and GC during pushes.
+
+#### Creating 5,000 branches
+
+On 2026-12-28, one run of `TestPerfReviewRefs` created 5,000 branches without new commits in 2,519 ms.
+The pod sent 51 store requests with 20 ms of injected delay per request, and the repository ended with 6,002 refs.
+It ran on an Apple M3 Pro with Go 1.27.5, git 2.98.0 and versitygw 1.12.0, with the [review storage setup](#review-storage) at `fe93aeb6` and the benchmark changes.
+This measures one push through one pod, so it doesn't establish a latency percentile or cover contention.
 
 ### Branch movement lookup cost
 

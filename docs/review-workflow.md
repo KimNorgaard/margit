@@ -728,6 +728,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
         - Pushes from 20 writers, and a push, an approval and a merge of 1,000 commits, with 100,000 introducers, 1,000 pull requests and 20 ms of store latency.
           Pushes must meet the push criterion, and the merge must finish within 60 seconds.
         - Pushes of 5,000 refs without commits, and of 1,000 commits into full leaves.
+          [TestPerfReviewRefs](performance.md#creating-5000-branches) measured the first in 2,519 ms.
         - A GC pass with 1.1 million live nodes, a day's dead nodes, 20 ms of store latency, 1 push per second and a pod restart during the pass.
           Record the pass time, the garbage left, the memory and the push p95.
           `BenchmarkWalk` in `internal/reviewindex` covers only a small tree in memory and doesn't replace this run.
