@@ -1,6 +1,6 @@
 # 0116. Raw files and image files in the web UI
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-28
 - Feature: Web UI, [#53](https://github.com/KimNorgaard/margit/issues/53)
 - Supersedes, only for the raw route and the page of an image file:
