@@ -104,6 +104,9 @@ func (h *handler) walEntries(ctx context.Context, c *call, from uint64, n int) (
 		if err != nil {
 			return nil, err
 		}
+		if err := wal.CheckAutomaticVersion(c.snap.Manifest, e); err != nil {
+			return nil, fmt.Errorf("storageapi: entry %s %w", ref.GetKey(), err)
+		}
 		out = append(out, toWALEntry(se, e))
 	}
 	return out, nil
@@ -166,8 +169,7 @@ func toWALEntry(se *margitv1.SignedEntry, e *margitv1.Entry) storageapiv1.WALEnt
 		out.Actor = "forge"
 	case *margitv1.Entry_RegisterAutomaticVersion:
 		// The body is a registration, and the signed actor holds the forge's client
-		// ID. wal.Read still refuses such an entry. See
-		// docs/adr/0112-automatic-pull-request-versions.md.
+		// ID. See docs/adr/0112-automatic-pull-request-versions.md.
 		out.Actor = "forge"
 	case *margitv1.Entry_ReportCheck:
 		// The log doesn't compare markers, so a result from before a restore would

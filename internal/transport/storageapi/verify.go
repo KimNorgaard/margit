@@ -195,6 +195,12 @@ func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 			case err != nil:
 				return err
 			default:
+				if err := wal.CheckAutomaticVersion(m, e); err != nil {
+					// The guard refuses a manifest with such a head entry, so it
+					// doesn't vouch for the review index either.
+					v.problem(descs[i].GetKey(), "the entry %v", err)
+					head = false
+				}
 				if e.GetSeq() == m.GetSeq() {
 					if err := v.signed(ctx, m, e, descs[i].GetKey(), head); err != nil {
 						return err
@@ -230,8 +236,8 @@ func (v *check) chain(ctx context.Context, m *margitv1.Manifest) error {
 }
 
 // signed compares m's review state and ref policy with e, the entry at key and at
-// m's seq. If e is the head entry and signs the review state, it also reads the
-// review index, whether or not the policy matches.
+// m's seq. If head is set and e signs the review state, it also reads the review
+// index, whether or not the policy matches.
 func (v *check) signed(ctx context.Context, m *margitv1.Manifest, e *margitv1.Entry, key string, head bool) error {
 	if err := wal.CheckRefPolicyHash(m, e); err != nil {
 		v.problem(key, "the entry %v", err)

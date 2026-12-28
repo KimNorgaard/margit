@@ -394,6 +394,48 @@ func TestGuardRefusesVersion5StoredLower(t *testing.T) {
 	}
 }
 
+// An automatic version at the head of a version 3 or 4 manifest is refused, even if the
+// entry signs the review state of that version.
+func TestGuardRefusesAutomaticVersion(t *testing.T) {
+	for _, version := range []uint32{manifest.ReviewSchemaVersion, manifest.RefPolicySchemaVersion} {
+		s, _ := seeded(t)
+		waltest.EnableReview(t, s, signingtest.Signer(), repo, "initial-01ARYZ6S41TSV4RRFFQ69G5FAV")
+		if version == manifest.RefPolicySchemaVersion {
+			waltest.SetRefPolicy(t, s, signingtest.Signer(), repo, threeRules())
+		}
+		forge(t, s, func(m *margitv1.Manifest) {
+			if m.GetSchemaVersion() != version {
+				t.Fatalf("stored version %d, want %d", m.GetSchemaVersion(), version)
+			}
+			head := m.GetEntries()[len(m.GetEntries())-1]
+			_, e, err := wal.Read(t.Context(), s, signingtest.Verifier(t, fake.New(time.Now)), repo, head)
+			if err != nil {
+				t.Fatal(err)
+			}
+			automatic := registerAutomatic()
+			automatic.GetRegisterAutomaticVersion().Version.SourceSeq = 2
+			e.Actor, e.ActorTokenId, e.ActorAccountId, e.RequestId, e.Body = automatic.GetActor(), "", "", requestID, automatic.GetBody()
+
+			// Encode signs no automatic version.
+			eb := marshal(t, e)
+			sigs, err := signingtest.Signer().Sign(wal.Message(eb))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Entries[len(m.GetEntries())-1] = putEntry(t, s, e.GetSeq(), marshal(t, &margitv1.SignedEntry{Entry: eb, Signatures: sigs}))
+		})
+
+		g, refusals := newGuard(t, s)
+		want := fmt.Sprintf("registers an automatic version, and manifest version %d", version)
+		if _, err := g.Read(t.Context(), repo); !errors.Is(err, wal.ErrStateRefused) || !strings.Contains(err.Error(), want) {
+			t.Errorf("version %d: Read = %v, want a refusal with %q", version, err, want)
+		}
+		if refusals.Value() != 1 || g.HighWater(repo) != 0 {
+			t.Errorf("version %d: %v refusals and high-water seq %d, want 1 and 0", version, refusals.Value(), g.HighWater(repo))
+		}
+	}
+}
+
 // signReview sets a review hash, as the entry of a repository with review
 // enabled has.
 func signReview(e *margitv1.Entry) { e.ReviewSha384 = bytes.Repeat([]byte{8}, 48) }

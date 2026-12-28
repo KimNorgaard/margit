@@ -1443,7 +1443,7 @@ It carries ten header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id
 | 25 | `cancel_merge` | `CancelMerge` | `oneof body` case for cancelling a merge that didn't commit. |
 | 26 | `set_ref_policy` | `SetRefPolicy` | `oneof body` case for a change of the ref policy. |
 | 27 | `report_check` | `ReportCheck` | `oneof body` case for the reported result of a check. |
-| 28 | `register_automatic_version` | `RegisterAutomaticVersion` | `oneof body` case for registering a version that a forge asked for by itself, which every reader still rejects (Section 4.13). |
+| 28 | `register_automatic_version` | `RegisterAutomaticVersion` | `oneof body` case for registering a version that a forge asked for by itself, which no writer signs yet (Section 4.13). |
 
 `Entry` carries both `repo_id` and `seq` inside the signed bytes because `Manifest` is unsigned.
 Without those two fields, a corrupted or tampered manifest could point `Manifest.entries` at a validly signed entry copied from another repository or from a different position in the same repository.
@@ -1456,7 +1456,7 @@ Pods do not share a synchronized clock, so log order comes from `seq`, never fro
 The WAL is the repository's audit log, so every entry says who caused it ([ADR 0026](../adr/0026-audit-log.md)).
 `actor` is a subject in the forms of [Spec 9, Authentication and authorization](09-auth.md), such as `serviceaccount:ci` or `oidc-<issuer-key>:<sub>`.
 The exceptions are a merge cancellation (Section 4.11) and the registration of an automatic version (Section 4.13), which a forge requests without a principal.
-Only the cancellation is in use, because writers don't sign the registration yet and readers reject it.
+Readers accept both, but writers sign only the cancellation so far.
 `actor_token_id` lets an operator who revokes a leaked token find every entry that token caused.
 `request_id` is the value of the `X-Request-Id` response header, which the server generates per request and also logs, so an entry can be matched to its log lines.
 The three fields are signed with the rest of `Entry` and committed with the change they describe, so the record and the change cannot disagree.
@@ -1813,7 +1813,7 @@ A forge sends a cancellation with only its own credential, so the entry names th
 These hold for a cancellation too.
 
 - `actor` is `forge:` followed by the `forge_client_id` of the binding.
-  Of the other bodies, only `RegisterAutomaticVersion` takes an `actor` of this form, and no reader accepts that body yet (Section 4.13).
+  Of the other bodies, only `RegisterAutomaticVersion` takes an `actor` of this form (Section 4.13).
 - `actor_token_id` and `actor_account_id` are empty.
 - `request_id` is a ULID as Section 3.5.1 spells it.
 
@@ -1829,7 +1829,8 @@ A cancellation changes no ref, default branch or visibility, so its `state_sha38
 - A reader MUST reject an entry with an invalid merge or cancellation as corrupt.
   A reader that took an invalid merge for an ordinary push would hide that the log no longer says which merge moved the branch.
 - A writer MUST NOT sign an entry whose `actor` starts with `forge:` unless its body is `CancelMerge`.
-- A reader MUST reject such an entry as corrupt, also when it doesn't recognize the body type.
+  The registration of an automatic version has such an `actor` too, but no writer signs one yet (Section 4.13).
+- A reader MUST reject an entry as corrupt if its `actor` starts with `forge:` and its body is neither `CancelMerge` nor `RegisterAutomaticVersion`, also when it doesn't recognize the body type.
   WAL read hides the client ID only in a cancellation and an automatic version ([Spec 13, Storage API](13-storage-api.md), section 9), so it would show the ID in any other entry.
 
 These rules look at one entry.
@@ -1894,16 +1895,26 @@ A `RegisterAutomaticVersion` is valid if it follows these rules.
 
 The last three rules are those of a cancellation (Section 4.11), for the same reason.
 
-No reader accepts this entry yet, valid or not.
-It commits records that no index can hold before manifest version `5` (Section 3.5.15), so such an entry in the log of an earlier version is damage.
-A reader that skipped the entry would hide a version ID that is in use.
+Readers accept a valid entry before any writer signs one, because two releases can share a bucket (Section 6.2).
+The commit that writes it is not specified yet.
 
 - A writer MUST NOT sign an entry with a `RegisterAutomaticVersion`, even a valid one.
-- A reader MUST reject an entry as corrupt if its stored bytes hold a `register_automatic_version` field, whatever its value or wire type, and even if a later body replaces it.
+- A reader MUST reject an entry as corrupt if it holds a `RegisterAutomaticVersion` that breaks these rules, or if its stored bytes hold a `register_automatic_version` field of another wire type or next to a second `body` field.
 
-The second rule also covers a field that a decoder drops or takes for an unknown one, because the entry would then look like an ordinary one.
-The release that reads manifest version `5` replaces both rules.
-Its rules are not specified yet.
+A decoder keeps only the last of several bodies and takes a field of another wire type for an unknown one.
+The entry could then pass for another one and hide a version ID that is in use.
+
+The entry commits records that no index can hold before manifest version `5` (Section 3.5.15), and the first one raises the manifest to that version for good.
+Such an entry in the log of an earlier version is therefore damage.
+An entry doesn't say which manifest version it belongs to, so a reader of the entry alone can't tell.
+Every reader that finds the entry through a manifest therefore compares it with that manifest's `schema_version`.
+
+- A pod refuses a manifest with such an entry at its `seq` ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1).
+- WAL read fails, and verify reports a problem ([Spec 13, Storage API](13-storage-api.md), sections 9 and 12).
+- Webhook delivery stops below the entry ([Spec 10, Webhooks](10-webhooks.md), section 5.1).
+- The tool that revokes a key pair stops ([Spec 7, Signatures](07-signatures.md), section 9).
+
+No reader accepts a version `5` manifest yet, so for now every such entry is damage.
 
 ## 5. NameClaim, Organization, KeySet, Revocations, Lease, Cursor, and Endorsement
 
@@ -2720,9 +2731,8 @@ message ReportCheck {
 // RegisterAutomaticVersion registers a version of a pull request that a forge
 // client asked for after the source branch moved. The entry's actor is
 // forge:<client-id>, with the client in version. It has a request ID, but no
-// token ID or account ID, because no person made the request. Nothing writes it
-// yet, and readers refuse every entry that holds one. See
-// docs/adr/0112-automatic-pull-request-versions.md.
+// token ID or account ID, because no person made the request. Readers accept it,
+// and nothing writes it yet. See docs/adr/0112-automatic-pull-request-versions.md.
 message RegisterAutomaticVersion {
   // The IDs of the pull request and the new version, both ULIDs.
   string pull_request_id = 1;

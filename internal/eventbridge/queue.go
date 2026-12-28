@@ -316,8 +316,9 @@ func (b *Bridge) snapshot(ctx context.Context, t target) (*pass, *margitv1.Curso
 			Private:       !manifest.Public(snap.Manifest.GetVisibility()),
 			PublicURL:     b.cfg.PublicURL,
 		},
-		seq:     snap.Manifest.GetSeq(),
-		entries: entries,
-		older:   snap.Manifest.GetCheckpoint(),
+		seq:      snap.Manifest.GetSeq(),
+		manifest: snap.Manifest,
+		entries:  entries,
+		older:    snap.Manifest.GetCheckpoint(),
 	}, c, nil
 }

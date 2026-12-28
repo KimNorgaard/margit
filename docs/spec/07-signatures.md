@@ -1,7 +1,7 @@
 # 7. Signatures
 
 - Status: draft
-- Updated: 2026-12-27
+- Updated: 2026-12-28
 
 ## Abstract
 
@@ -331,6 +331,7 @@ An operator revokes a compromised key pair in three steps.
    It endorses exactly the bytes it verified.
    It verifies only the messages the pair signed, so messages an earlier revocation left unendorsed don't stop it.
    A message counts as the pair's only through a signature by the pair with an algorithm of section 2, because a verifier checks those and skips every other signature.
+   It MUST stop at a `RegisterAutomaticVersion` in the log of a manifest whose `schema_version` is below `5`, whichever pair signed it, because that log is damaged ([Spec 4, Data formats](04-formats.md), section 4.13).
    It first reports what it would endorse and every later message, and writes only when the operator asks it to.
 1. Move the compromised key IDs from the trusted list to the revoked list on every pod and verifier.
 

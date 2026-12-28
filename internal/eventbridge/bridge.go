@@ -548,6 +548,9 @@ type pass struct {
 	repo Repo
 	seq  uint64
 
+	// manifest is the snapshot that every entry is read through.
+	manifest *margitv1.Manifest
+
 	// entries starts as the manifest's entries. Older ones are added from the
 	// checkpoint chain, starting at older, only when a webhook needs them.
 	entries []seqRef
@@ -588,11 +591,19 @@ func (p *pass) extend(ctx context.Context, seq uint64) error {
 	return nil
 }
 
+// entry reads the entry of sr. An entry that the log of the manifest can't have is
+// damage, so neither a delivery nor the search for a start gets past it.
 func (p *pass) entry(ctx context.Context, sr seqRef) (*margitv1.Entry, error) {
 	rctx, cancel := p.b.readContext(ctx)
 	defer cancel()
 	_, e, err := wal.Read(rctx, p.b.cfg.Store, p.b.cfg.Verifier, p.repo.ID, sr.ref)
-	return e, err
+	if err != nil {
+		return nil, err
+	}
+	if err := wal.CheckAutomaticVersion(p.manifest, e); err != nil {
+		return nil, fmt.Errorf("eventbridge: entry %s %w", sr.ref.GetKey(), err)
+	}
+	return e, nil
 }
 
 // safeSend is send, with a panic turned into an error. Delivery runs in the

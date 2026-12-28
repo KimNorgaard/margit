@@ -412,6 +412,45 @@ func TestFindReadError(t *testing.T) {
 	}
 }
 
+// An automatic version in the log of a manifest below version 5 is damage, so Find
+// fails and endorses nothing, whichever pair signed it.
+func TestFindAutomaticVersion(t *testing.T) {
+	for _, folded := range []bool{false, true} {
+		e := newEnv(t)
+		snap := e.manifest(t)
+		m := proto.CloneOf(snap.Manifest)
+		const id = "01ARYZ6S41TSV4RRFFQ69G5FC1"
+		oid := strings.Repeat("a", 40)
+		msg := marshal(t, &margitv1.Entry{
+			Seq: m.GetSeq(), RepoId: e.repoID, Actor: "forge:client-7", RequestId: id,
+			Body: &margitv1.Entry_RegisterAutomaticVersion{RegisterAutomaticVersion: &margitv1.RegisterAutomaticVersion{
+				PullRequestId: id, VersionId: "01ARYZ6S41TSV4RRFFQ69G5FC3",
+				Version: &margitv1.ReviewAutomaticVersion{
+					ForgeClientId: "client-7", PreviousVersionId: id, SourceSeq: m.GetSeq() - 1, SourceOid: oid, TargetOid: oid, MergeBase: oid,
+				},
+			}},
+		})
+		b := marshal(t, &margitv1.SignedEntry{Entry: msg, Signatures: e.resign(t, wal.Message(msg))})
+		key := e.rotated.GetKey()[:len(e.rotated.GetKey())-len(id)] + id
+		put(t, e.st, key, b, objectstore.CreateOnly())
+		sum := sha512.Sum384(b)
+		m.Entries[len(m.GetEntries())-1] = &margitv1.ObjectRef{Key: key, Size: uint64(len(b)), Sha384: sum[:]}
+		mb, err := manifest.Encode(e.repoID, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, e.st, manifest.Key(e.repoID), mb, objectstore.IfMatch(snap.Version))
+		if folded {
+			e.fold(t)
+		}
+
+		p, err := revokekey.Find(t.Context(), e.st, e.config())
+		if p != nil || err == nil || !strings.Contains(err.Error(), key+" registers an automatic version") || strings.Contains(err.Error(), "client-7") {
+			t.Errorf("folded %t: Find = %v, %v, want an error for %s", folded, p, err, key)
+		}
+	}
+}
+
 // An endorsement that a later revocation left unendorsed fails readers of its
 // scope, and doesn't stop a revocation of another pair.
 func TestFindSkipsOtherEndorsements(t *testing.T) {

@@ -129,7 +129,13 @@ func (v *reviewVerify) resign(t *testing.T, below int, edit func(e *margitv1.Ent
 	if err := v.s.Delete(t.Context(), key); err != nil {
 		t.Fatal(err)
 	}
-	v.m.Entries[i] = v.putEntry(t, e)
+
+	// Some tests sign an entry that wal.Encode refuses.
+	raw, err := proto.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.m.Entries[i] = v.putSigned(t, e.GetSeq(), raw)
 	return key
 }
 
@@ -243,6 +249,39 @@ func TestVerifyReviewUnsigned(t *testing.T) {
 				t.Errorf("read nodes %q, want none", nodes)
 			}
 		})
+	}
+}
+
+// TestVerifyReviewAutomaticHead registers an automatic version at the head of a
+// version 3 or 4 manifest, whose review state the entry signs. The guard refuses
+// that manifest, so verify reads no node, and it still reads every entry.
+func TestVerifyReviewAutomaticHead(t *testing.T) {
+	for _, version := range []uint32{manifest.ReviewSchemaVersion, manifest.RefPolicySchemaVersion} {
+		v := newReviewVerify(t, 8, false)
+		v.m.SchemaVersion = version
+		oid := strings.Repeat("c", 40)
+		head := v.resign(t, 0, func(e *margitv1.Entry) {
+			e.Actor, e.ActorTokenId, e.ActorAccountId, e.RequestId = "forge:client-7", "", "", "01ARYZ6S41TSV4RRFFQ69G5FB2"
+			e.Body = &margitv1.Entry_RegisterAutomaticVersion{RegisterAutomaticVersion: &margitv1.RegisterAutomaticVersion{
+				PullRequestId: pullRequestID, VersionId: "01ARYZ6S41TSV4RRFFQ69G5FC3",
+				Version: &margitv1.ReviewAutomaticVersion{
+					ForgeClientId: "client-7", PreviousVersionId: "01ARYZ6S41TSV4RRFFQ69G5FC1", SourceSeq: e.GetSeq() - 1,
+					SourceOid: oid, TargetOid: oid, MergeBase: oid,
+				},
+			}}
+			if err := wal.CheckReviewHash(v.id, v.m, e); err != nil {
+				t.Fatalf("version %d: the entry %v, want a matching hash", version, err)
+			}
+		})
+
+		nodes, _, entries, problems, err := v.chain(t)
+		want := fmt.Sprintf("registers an automatic version, and manifest version %d", version)
+		if err != nil || entries != 8 || len(problems) == 0 || problems[0].Key != head || !strings.Contains(problems[0].Message, want) {
+			t.Errorf("version %d: %d entries, problems %v, error %v, want 8 and %q for %s first", version, entries, problems, err, want, head)
+		}
+		if len(nodes) != 0 {
+			t.Errorf("version %d: read nodes %q, want none", version, nodes)
+		}
 	}
 }
 

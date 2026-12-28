@@ -365,7 +365,7 @@ Users have no personal namespaces, and only a host admin creates organizations.
 Every request resolves to a principal before any authorization runs, and a request without credentials resolves to the anonymous one.
 The exceptions are the Storage API routes that cancel a merge, read merge receipts, issue merge tickets and tell which versions have moved, which authenticate only the forge ([ADR 0101](adr/0101-forge-cancellation-actor.md), [ADR 0108](adr/0108-merge-receipt-credentials.md), [ADR 0110](adr/0110-merge-ticket-credential.md), [ADR 0112](adr/0112-automatic-pull-request-versions.md#storage-routes)).
 A principal carries a subject, groups and token scopes.
-No subject starts with `forge:`, which is reserved for the actor of a merge cancellation ([ADR 0101](adr/0101-forge-cancellation-actor.md)).
+No subject starts with `forge:`, which is reserved for the actor of a merge cancellation and of the registration of an automatic version ([ADR 0101](adr/0101-forge-cancellation-actor.md), [ADR 0112](adr/0112-automatic-pull-request-versions.md#formats)).
 Token and session code refuses to issue or accept one.
 The authorizer and admission get the same principal that authentication returned.
 For a human token that passed the account check below, authentication also returns the ID of the account that the check found, separate from the principal.
@@ -1296,9 +1296,13 @@ Nothing registers such a version, and no pod accepts the manifest version for it
 - No pod reads a version 5 manifest yet, so none of these readers and writers accepts such an index outside the tests.
 - A `RegisterAutomaticVersion` entry holds both IDs and the value of the first record.
   Its actor is the forge client, and it names no token or account.
-- Writers sign no such entry and readers refuse every one, even a valid one, because every manifest version that a pod reads can also be read by a release that doesn't know the entry.
-- WAL read and `verify` already have the code for such an entry, for the release that accepts it.
-  WAL read would show it with the actor `forge` and no body, and `verify` would replay it as no change.
+- `wal.Decode` accepts a valid entry, and `wal.Encode` signs none, because the first release that reads the entry must not write it.
+  `wal.Decode` refuses one with another wire type or a second body, because decoding would hide it.
+- Such an entry in the log of a manifest below version 5 is damage.
+  `wal.CheckAutomaticVersion` finds it, and every reader that finds entries through a manifest calls it.
+  The guard refuses the manifest if it is the head entry, WAL read answers 500, the event bridge sends nothing past it and starts no webhook on it, and `key revoke` stops.
+  `verify` reports it anywhere in the log and replays it as no change, but doesn't read the review index if it is the head entry.
+- WAL read has the code to show the entry with the actor `forge` and no body, for the release that reads version 5.
 
 [Spec 4](spec/04-formats.md#3515-automatic-version-and-source-move-records) defines the records and [the entry](spec/04-formats.md#413-registerautomaticversion).
 
@@ -1314,7 +1318,7 @@ Nothing registers such a version, and no pod accepts the manifest version for it
 - A host action, such as issuing a token or creating an organization, is a signed event under `audit/`.
   The event is written before the action, and a failed write stops the action.
   Publishing a pod's new signing key is the exception, because its event is signed with that key.
-  The audit writer refuses an actor that starts with `forge:`, which only a merge cancellation in the WAL may have.
+  The audit writer refuses an actor that starts with `forge:`, which only a merge cancellation and the registration of an automatic version in the WAL may have.
 - An account directory intent identifies the proposed generation and writer token.
   A bind intent also names the issuer, subject and proposed account ID.
   An intent to suspend or reactivate an account names that account, and is refused without the administrator's token ID.

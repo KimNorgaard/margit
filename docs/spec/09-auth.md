@@ -80,8 +80,8 @@ Earlier versions gave humans the subject `oidc:<sub>`, which does not name the i
 Pods no longer issue tokens with that prefix and refuse any token that carries it (Section 4.3).
 
 The prefix `forge:` belongs to no principal.
-It is reserved for the `actor` of a WAL entry that cancels a merge, which a forge requests with its own credential and no caller's token ([Spec 4, Data formats](04-formats.md), section 4.11, and [Spec 11, Audit log](11-audit-log.md), section 2).
-If a principal could have such a subject, its actions would look like those of a forge in the log ([ADR 0101](../adr/0101-forge-cancellation-actor.md)).
+It is reserved for the `actor` of a WAL entry that cancels a merge or registers an automatic version, which a forge requests with its own credential and no caller's token ([Spec 4, Data formats](04-formats.md), sections 4.11 and 4.13, and [Spec 11, Audit log](11-audit-log.md), section 2).
+If a principal could have such a subject, its actions would look like those of a forge in the log ([ADR 0101](../adr/0101-forge-cancellation-actor.md), [ADR 0112](../adr/0112-automatic-pull-request-versions.md#formats)).
 An issuer MUST NOT sign a token or create a browser session for a subject that starts with `forge:`.
 A verifier MUST reject a token or a session whose subject starts with `forge:`.
 The comparison is on exact bytes at the start of the subject, so `serviceaccount:forge` and a human whose `<sub>` starts with `forge:` are not affected.

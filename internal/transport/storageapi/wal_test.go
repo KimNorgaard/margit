@@ -433,8 +433,8 @@ func TestWALCancelMergeCorrupt(t *testing.T) {
 	}
 }
 
-// Until a manifest version for automatic versions exists, a valid signed one is
-// damage. WAL read fails and verify reports it, and neither names the client or
+// A valid signed automatic version in the log of a manifest below version 5 is
+// damage. Both WAL routes fail and verify reports it, and neither names the client or
 // the version.
 func TestWALAutomaticVersionRefused(t *testing.T) {
 	var log lockedBuffer
@@ -443,7 +443,7 @@ func TestWALAutomaticVersionRefused(t *testing.T) {
 	m := proto.CloneOf(read(t, v.env, v.id).Manifest)
 	m.Seq++
 	const previousID, versionID = "01ARYZ6S41TSV4RRFFQ69G5FC1", "01ARYZ6S41TSV4RRFFQ69G5FC3"
-	source, target := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	source, target := strings.Repeat("c", 40), strings.Repeat("d", 40)
 	raw, err := proto.Marshal(&margitv1.Entry{
 		Seq: m.GetSeq(), RepoId: v.id, Actor: "forge:client-7", RequestId: "01ARYZ6S41TSV4RRFFQ69G5FB2", StateSha384: stateHash(t, m),
 		Body: &margitv1.Entry_RegisterAutomaticVersion{RegisterAutomaticVersion: &margitv1.RegisterAutomaticVersion{
@@ -459,13 +459,15 @@ func TestWALAutomaticVersionRefused(t *testing.T) {
 	}
 
 	d, texts := v.refuseBelowHead(t, m, raw)
-	const unsupported = "automatic versions aren't supported"
-	if !strings.Contains(log.String(), unsupported) {
+	const reason = "registers an automatic version, and manifest version 2"
+	if !strings.Contains(log.String(), reason) {
 		t.Errorf("log %q, want the reason", log.String())
 	}
+
+	// The replay goes on to creation, so the entry is the only problem.
 	rep := v.report(t)
-	if len(rep.Problems) != 1 || rep.Problems[0].Key != d.GetKey() || !strings.Contains(rep.Problems[0].Message, unsupported) {
-		t.Errorf("problems %v, want %q for %s", rep.Problems, unsupported, d.GetKey())
+	if len(rep.Problems) != 1 || rep.Problems[0].Key != d.GetKey() || !strings.Contains(rep.Problems[0].Message, reason) || rep.ReplayStoppedAt != nil {
+		t.Errorf("problems %v, replay stopped at %v, want only %q for %s", rep.Problems, rep.ReplayStoppedAt, reason, d.GetKey())
 	}
 	texts["verify"], texts["log"] = fmt.Sprint(rep.Problems), log.String()
 	for name, text := range texts {

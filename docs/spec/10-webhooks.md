@@ -1,7 +1,7 @@
 # 10. Webhooks
 
 - Status: draft
-- Updated: 2026-12-27
+- Updated: 2026-12-28
 
 ## Abstract
 
@@ -139,6 +139,9 @@ Anything else is damage, and the pod MUST treat it as a failed delivery and MUST
 The pod also checks the lease before each checkpoint it reads, as it does before each event (Section 5.2).
 An entry or checkpoint that does not verify, or cannot be read, counts as a failed delivery and is retried (Section 5.4).
 It is never skipped.
+An entry that registers an automatic version has no events, but in the log of a manifest below version `5` it is damage ([Spec 4, Data formats](04-formats.md), section 4.13).
+A pod MUST treat a `RegisterAutomaticVersion` as an entry that does not verify when the `schema_version` of the manifest it read in the same pass is below `5`.
+If the pod counted it as delivered, a push that an operator later puts back at that sequence number would never be sent.
 
 A webhook name that the cursor does not hold gets a start value the first time a sweep reads that repository (Section 5.2).
 The start is the newest committed entry whose signed time is at least one hour old, or `0` when there is none.
