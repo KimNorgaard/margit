@@ -52,6 +52,9 @@ func TestAutomaticBytes(t *testing.T) {
 	if err != nil || string(r.Key) != "\x0b"+idC || r.Seq != 7 || string(r.UncheckedValue) != "\x08\x05" {
 		t.Errorf("SourceMoveRecord = %+v, %v", r, err)
 	}
+	if key, err := reviewindex.SourceMoveKey(idC); err != nil || string(key) != "\x0b"+idC {
+		t.Errorf("SourceMoveKey = %q, %v", key, err)
+	}
 }
 
 func TestAutomaticVersionValues(t *testing.T) {
@@ -126,7 +129,8 @@ func TestAutomaticRefused(t *testing.T) {
 	_, badVersion := reviewindex.AutomaticVersionRecord(idC, "", 7, automaticVersion())
 	_, shifted := reviewindex.AutomaticVersionRecord(idC+idB[:1], idB[1:], 7, automaticVersion())
 	_, badMove := reviewindex.SourceMoveRecord(strings.ToLower(idC), 7, move)
-	for name, err := range map[string]error{"pull request ID": badPullRequest, "version ID": badVersion, "shifted IDs": shifted, "source move ID": badMove} {
+	_, badMoveKey := reviewindex.SourceMoveKey(idC + idB)
+	for name, err := range map[string]error{"pull request ID": badPullRequest, "version ID": badVersion, "shifted IDs": shifted, "source move ID": badMove, "source move key": badMoveKey} {
 		if !errors.Is(err, reviewindex.ErrKey) {
 			t.Errorf("%s: %v, want ErrKey", name, err)
 		}

@@ -348,6 +348,53 @@ No route returns this answer yet.
   An automatic version registers the last move of its source branch ([ADR 0112](../adr/0112-automatic-pull-request-versions.md#storage-routes)), so any other value means that one of the two records is wrong.
 - An answer MUST NOT hold a ref name, a commit ID, an account ID, a subject or a forge client ID, because the forge that asks presents no person's credentials.
 
+#### 3.4.5. Deciding on an automatic version
+
+A forge that saw the source branch move asks for a version of its own ([ADR 0112](../adr/0112-automatic-pull-request-versions.md#storage-routes)).
+It names the repository ID, the marker, the pull request ID, the new and the previous version ID, and `source_seq`, the `seq` of the last move that it observed.
+It names no commit, because storage takes the tips from the manifest.
+The forge can lose the reply, or lose its own record of the request, and another push can come first.
+The review index decides all of these cases before Git runs.
+
+| First match | Decision |
+| --- | --- |
+| The new version ID is an automatic version with the same client, previous version ID and `source_seq` | The registered tips and merge base, and no write |
+| The new version ID is any other version, or the pull request or the previous version isn't registered | Refused |
+| `source_seq` is greater than the `seq` of the source branch's ref record | Refused as ahead, which isn't final, because a newer manifest can hold the move |
+| `source_seq` is less than that `seq`, isn't greater than the `seq` of the previous version's record, or is the one in the source move record | Refused as superseded, which is final, because `seq` only grows |
+| The source or the target branch is gone | Refused |
+| None of these | Both tips in the manifest, which Git compares next |
+
+If the source branch hasn't moved since review was enabled, its ref record holds the `seq` at which it was enabled.
+That is before every version, so such a request is superseded.
+
+- It MUST take the client ID from the authenticated forge credential and never from the request.
+  Another client could otherwise get the first answer to a request that it didn't make.
+- A writer MUST take every value of one decision from one manifest and the index that it names, and MUST make the checks of the repository ID, the marker and `through_seq` in Section 3.4.1 on that manifest.
+  A move from one manifest and a tip from another could belong to different commits.
+- It MUST answer with the first row of the table that applies.
+  A request whose reply was lost therefore gets its answer even after a branch moved or was deleted.
+- It MUST fail the request without a decision if a record that it needs is missing or invalid, or if a node on the path to one can't be read.
+  A pull request, version or source move record that no other record requires can be absent, and the table says what that means.
+  An automatic version requires its previous version, so the index is also damaged if the previous version in the request itself follows the new version ID.
+- It MUST also fail the request without a decision if Section 3.4.4 refuses the movement of the previous version, or of the registered one in the first row.
+  Such an index is damaged, and an answer from it could be final.
+- It MUST also fail the request without a decision if the source move record contradicts the ref record of either branch, or a version that the decision reads.
+  The commit that registers an automatic version moves no branch, names the last move before it and replaces the source move record.
+  For every such version, the source move record therefore holds its two sequence numbers, or a `source_seq` greater than the `seq` of its record.
+  The commit that registers a person's version moves no branch either, and registers no automatic version, so neither number in the source move record can be the `seq` of that version's record.
+  That `seq` can lie between the two numbers, because an automatic version can follow an older version than the person's.
+  The first version has no older one, so `source_seq` in the source move record is greater than the `seq` of the first version's record.
+  A decision that doesn't read that record still knows that `source_seq` is at least `5`, because the creation of the repository, a push of the branches, the commit that enabled review and the first version take four commits before it.
+  This holds for the source move record and for every automatic version that the decision reads, even one whose ID the request can't use.
+  A later automatic version replaces the source move record, so that record can be valid while an earlier version is not.
+  Both branches exist when an automatic version is registered, so the `seq` of the source move record can't be greater than that of the ref record of a branch that is gone.
+- A refusal MUST NOT name a ref, a commit ID, an account ID, a subject or a forge client ID, because the forge that asks presents no person's credentials.
+
+The last row registers nothing.
+The merge base, the limits, the manifest cap and the commit of an automatic version are not specified yet, and neither is the route.
+Only the index of a version `5` manifest can hold an automatic version or a source move record ([Spec 4, Data formats](04-formats.md), section 3.5.15), so with an older manifest the first row never applies and no move has a version.
+
 ### 3.5. Approvals and withdrawals
 
 An approval that arrives late must not undo a withdrawal, and a client that lost a reply must not record its decision twice ([ADR 0086](../adr/0086-approval-attestations.md#withdrawal-replay-and-races)).

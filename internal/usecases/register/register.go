@@ -44,6 +44,10 @@ var (
 	// ErrNotRegistered means that the index holds no such pull request or
 	// version.
 	ErrNotRegistered = errors.New("register: not registered")
+
+	// errNoFirstVersion means that the index is damaged, because one commit writes both
+	// records.
+	errNoFirstVersion = errors.New("register: the index holds a pull request without its first version")
 )
 
 const (
@@ -331,8 +335,7 @@ func match(id ID, want, got Registration) (_ Registration, registered bool, err 
 	case got.PullRequest != nil && got.Version != nil:
 		return got, true, nil
 	case got.PullRequest.GetFirstVersionId() == id.VersionID:
-		// One commit writes both records.
-		return Registration{}, false, errors.New("register: the index holds a pull request without its first version")
+		return Registration{}, false, errNoFirstVersion
 	}
 	return want, false, nil
 }
