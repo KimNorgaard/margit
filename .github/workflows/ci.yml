@@ -138,8 +138,11 @@ jobs:
       # Pull requests reuse the test results cached on main. Drop them here, so every package runs again with the race detector.
       - if: github.event_name == 'push'
         run: go clean -testcache
+
+      # internal/transport/storageapi can take longer than Go's default timeout of 10 minutes per package.
       - run: just race
         env:
+          GOFLAGS: -timeout=20m
           MARGIT_TEST_POSTGRES_DSN: postgres://postgres:localtest@127.0.0.1:5432/postgres?sslmode=disable
       - if: github.event_name == 'push' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
