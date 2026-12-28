@@ -58,7 +58,7 @@ func (e *env) accepted(version uint32) *margitv1.Manifest {
 	if m.GetReview() == nil {
 		return m
 	}
-	if err := reviewindex.Walk(e.t.Context(), e.s, repoID, m.GetReview().GetRoot(), m.GetReview().GetThroughSeq(), func(string) error { return nil }); err != nil {
+	if err := reviewindex.Walk(e.t.Context(), e.s, reviewindex.Tree{RepoID: repoID, ManifestVersion: version, Review: m.GetReview()}, func(string) error { return nil }); err != nil {
 		e.t.Fatal(err)
 	}
 	return m

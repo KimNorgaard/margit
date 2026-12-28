@@ -9,10 +9,21 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// Walk reads and checks every node in the index of repoID, one at a time, and
-// calls visit with the object key of each. A node comes before its children, and
-// no key comes twice. The caller has authenticated root and throughSeq, and ctx
-// bounds the requests.
+// Tree is the index of one repository. The caller has authenticated Review.
+type Tree struct {
+	RepoID string
+
+	// ManifestVersion is the schema version of the manifest that Review comes
+	// from. It decides which kinds of records the nodes can have, as in
+	// DecodeRootFor.
+	ManifestVersion uint32
+
+	Review *margitv1.ReviewState
+}
+
+// Walk reads and checks every node in t, one at a time, and calls visit with the
+// object key of each. A node comes before its children, and no key comes twice.
+// ctx bounds the requests.
 //
 // Walk stops at the first node it can't read or that is invalid, and at the first
 // error of visit, which it returns as is. The other errors are those of Lookup,
@@ -21,10 +32,10 @@ import (
 // After an error, the keys passed to visit are only part of the tree. A caller
 // that looks for unreferenced nodes must then discard them and delete nothing.
 //
-// A nil error means that the tree under root is whole. It doesn't mean that root
-// is still the current one, or that the values of the records are valid.
-func Walk(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64, visit func(key string) error) error { //nolint:revive // argument-limit: the arguments of Lookup with a callback in place of the key
-	n, err := readRoot(ctx, g, repoID, root, throughSeq)
+// A nil error means that the tree is whole. It doesn't mean that its root is
+// still the current one, or that the values of the records are valid.
+func Walk(ctx context.Context, g objectstore.Getter, t Tree, visit func(key string) error) error {
+	n, err := readTree(ctx, g, t)
 	if err != nil {
 		return err
 	}
@@ -39,7 +50,7 @@ func Walk(ctx context.Context, g objectstore.Getter, repoID string, root *margit
 		}
 		for i, child := range n.Children {
 			key := child.GetNode().GetKey()
-			c, err := n.readChild(ctx, g, i, throughSeq)
+			c, err := n.readChild(ctx, g, i, t.Review.GetThroughSeq())
 			if err != nil {
 				return fmt.Errorf("node %s: %w", key, err)
 			}
@@ -49,7 +60,7 @@ func Walk(ctx context.Context, g objectstore.Getter, repoID string, root *margit
 		}
 		return nil
 	}
-	return walk(root.GetKey(), n)
+	return walk(t.Review.GetRoot().GetKey(), n)
 }
 
 // WalkParallel is Walk with up to maxRequests reads at a time, so g must allow
@@ -64,8 +75,8 @@ func Walk(ctx context.Context, g objectstore.Getter, repoID string, root *margit
 // ctx that is canceled before then always gives an error, which can be its cause.
 //
 // At most maxRequests*(maxLevel+1) nodes are in memory, however large the tree is.
-func WalkParallel(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64, visit func(key string) error) error { //nolint:revive // argument-limit: the arguments of Walk
-	n, err := readRoot(ctx, g, repoID, root, throughSeq)
+func WalkParallel(ctx context.Context, g objectstore.Getter, t Tree, visit func(key string) error) error {
+	n, err := readTree(ctx, g, t)
 	if err != nil {
 		return err
 	}
@@ -108,7 +119,7 @@ func WalkParallel(ctx context.Context, g objectstore.Getter, repoID string, root
 					return
 				}
 				key := child.GetNode().GetKey()
-				c, err := n.readChild(ctx, g, i, throughSeq)
+				c, err := n.readChild(ctx, g, i, t.Review.GetThroughSeq())
 				if err != nil {
 					cancel(fmt.Errorf("node %s: %w", key, err))
 					return
@@ -131,7 +142,7 @@ func WalkParallel(ctx context.Context, g objectstore.Getter, repoID string, root
 			}
 		}
 	}
-	walk(root.GetKey(), n)
+	walk(t.Review.GetRoot().GetKey(), n)
 	wg.Wait()
 
 	// The first error, because later calls of cancel change nothing.

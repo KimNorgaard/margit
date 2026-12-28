@@ -243,22 +243,22 @@ func (v *check) signed(ctx context.Context, m *margitv1.Manifest, e *margitv1.En
 	if !head {
 		return nil
 	}
-	return v.review(ctx, m.GetReview())
+	return v.review(ctx, m)
 }
 
-// review reads every node of the index that r names, or nothing without review
-// state. The caller has checked r against the signed head entry. An index that
+// review reads every node of the index that m names, or nothing without review
+// state. The caller has checked that state against the signed head entry. An index that
 // ends below the manifest's seq is valid, and its nodes are checked too.
 //
 // A missing node is always a problem, even if a commit replaced it and GC deleted
 // it during a very long walk. The nodes below it go unchecked, so skipping it
 // would pass an index that nobody read. A new run checks the current index.
-func (v *check) review(ctx context.Context, r *margitv1.ReviewState) error {
-	if r == nil {
+func (v *check) review(ctx context.Context, m *margitv1.Manifest) error {
+	if m.GetReview() == nil {
 		return nil
 	}
 	g := &lastGet{Getter: v.h.Store}
-	err := reviewindex.Walk(ctx, g, v.repoID, r.GetRoot(), r.GetThroughSeq(), func(string) error { return nil })
+	err := reviewindex.Walk(ctx, g, reviewindex.Tree{RepoID: v.repoID, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}, func(string) error { return nil })
 	if damage(err) {
 		// The nodes below a damaged one can't be found, and Walk stops there.
 		v.problem(g.key, "review index: %v", err)

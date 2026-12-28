@@ -646,7 +646,7 @@ func verifyIndex(t *testing.T, s objectstore.Getter, first *margitv1.Manifest) {
 	}
 
 	// Walk checks every node against its reference, which the decoders don't.
-	if err := reviewindex.Walk(t.Context(), s, repo, r.GetRoot(), r.GetThroughSeq(), func(string) error { return nil }); err != nil {
+	if err := reviewindex.Walk(t.Context(), s, reviewindex.Tree{RepoID: repo, ManifestVersion: m.GetSchemaVersion(), Review: r}, func(string) error { return nil }); err != nil {
 		t.Fatalf("index: %v", err)
 	}
 
@@ -845,7 +845,7 @@ func (c *committedTrees) walk(ctx context.Context) error {
 	c.mu.Unlock()
 	for _, tree := range trees {
 		var nodes []string
-		if err := reviewindex.Walk(ctx, c.gcStore, repo, tree.review.GetRoot(), tree.review.GetThroughSeq(), func(key string) error {
+		if err := reviewindex.Walk(ctx, c.gcStore, reviewindex.Tree{RepoID: repo, ManifestVersion: manifest.ReviewSchemaVersion, Review: tree.review}, func(key string) error {
 			nodes = append(nodes, key)
 			return nil
 		}); err != nil {

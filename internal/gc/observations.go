@@ -66,11 +66,11 @@ func (g *GC) observe(ctx context.Context, id string) error {
 	// The time comes from before the read, so an observation never claims that
 	// a tree was current later than it was.
 	at := g.now()
-	r, err := g.usableReview(ctx, id, marker)
+	m, err := g.usableReview(ctx, id, marker)
 	if err != nil {
 		return fmt.Errorf("gc: observe %s: %w", id, err)
 	}
-	if r == nil {
+	if m == nil {
 		return nil
 	}
 	observed, err := g.observedSince(ctx, id, marker, at.Add(-observeEvery))
@@ -79,7 +79,7 @@ func (g *GC) observe(ctx context.Context, id string) error {
 	}
 
 	name := ulid.New(at)
-	record, err := g.observations.Seal(id, name, marker, r)
+	record, err := g.observations.Seal(id, name, marker, m.GetReview())
 	if err != nil {
 		return fmt.Errorf("gc: observe %s: %w", id, err)
 	}
@@ -102,9 +102,9 @@ func (g *GC) reviewMarker(id string) (marker string, ok bool) {
 	return marker, initial && ulid.Valid(epoch)
 }
 
-// usableReview returns the review state in the manifest of repository id. It
-// returns nil if there is none, its marker isn't marker, or it has a gap.
-func (g *GC) usableReview(ctx context.Context, id, marker string) (*margitv1.ReviewState, error) {
+// usableReview returns the manifest of repository id. It returns nil if the
+// manifest has no review state, or one with a gap or a marker other than marker.
+func (g *GC) usableReview(ctx context.Context, id, marker string) (*margitv1.Manifest, error) {
 	snap, err := g.observations.Read(ctx, id)
 	if err != nil {
 		return nil, err
@@ -113,7 +113,7 @@ func (g *GC) usableReview(ctx context.Context, id, marker string) (*margitv1.Rev
 	if r.GetMarker() != marker || r.GetThroughSeq() != snap.Manifest.GetSeq() {
 		return nil, nil
 	}
-	return r, nil
+	return snap.Manifest, nil
 }
 
 // observedSince reports whether repository id has a valid observation that the

@@ -1180,6 +1180,10 @@ As in Section 3.5.8, these sizes are not limits for a reader.
 - A reader MUST refuse an automatic version or source move record in the index of a version `3` or `4` manifest, and a writer MUST NOT add one to it.
 - A reader MUST accept a first byte of `0x0a` or `0x0b` in a node only if the root came from a version `5` manifest, and it MUST apply this to every node below that root.
 
+An observation (Section 3.5.7) copies `review` without the `schema_version` beside it.
+For the two rules above, its tree therefore counts as the index of the manifest that garbage collection reads together with it ([Spec 3, Bucket layout](03-bucket-layout.md), section 7.2).
+The first automatic version raises a manifest to version `5` for good, so that manifest allows every record that the older tree can have.
+
 The rule of Section 3.5.8 for a key of another kind applies here too.
 
 A valid record shows only that its fields are well formed.

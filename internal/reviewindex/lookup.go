@@ -59,10 +59,17 @@ func Lookup(ctx context.Context, g objectstore.Getter, repoID string, root *marg
 	return n.Records[i], true, nil
 }
 
-// readRoot reads and checks the root of the index of repoID. It refuses an
-// invalid reference before it sends a request.
+// readRoot is readTree for the callers that don't know the manifest's version.
+// They refuse the records that only a version 5 manifest can have.
 func readRoot(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64) (*Node, error) {
-	if !ulid.Valid(repoID) {
+	return readTree(ctx, g, Tree{RepoID: repoID, ManifestVersion: 4, Review: &margitv1.ReviewState{Root: root, ThroughSeq: throughSeq}})
+}
+
+// readTree reads and checks the root of t. It refuses an invalid reference before
+// it sends a request.
+func readTree(ctx context.Context, g objectstore.Getter, t Tree) (*Node, error) {
+	root, throughSeq := t.Review.GetRoot(), t.Review.GetThroughSeq()
+	if !ulid.Valid(t.RepoID) {
 		return nil, fmt.Errorf("%w: invalid repository ID", ErrNode)
 	}
 	if throughSeq == 0 {
@@ -71,14 +78,14 @@ func readRoot(ctx context.Context, g objectstore.Getter, repoID string, root *ma
 	if len(root.ProtoReflect().GetUnknown()) > 0 {
 		return nil, fmt.Errorf("%w: root reference: unknown field", ErrNode)
 	}
-	if err := CheckRef(root, repoID); err != nil {
+	if err := CheckRef(root, t.RepoID); err != nil {
 		return nil, fmt.Errorf("%w: root reference: %w", ErrNode, err)
 	}
 	b, err := readNode(ctx, g, root)
 	if err != nil {
 		return nil, err
 	}
-	n, err := DecodeRoot(b, repoID)
+	n, err := DecodeRootFor(b, t.RepoID, t.ManifestVersion)
 	if err != nil {
 		return nil, err
 	}

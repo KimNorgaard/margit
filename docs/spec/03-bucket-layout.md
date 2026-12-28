@@ -1,7 +1,7 @@
 # 3. Bucket layout
 
 - Status: draft
-- Updated: 2026-12-27
+- Updated: 2026-12-28
 
 ## Abstract
 
@@ -954,6 +954,9 @@ Section 7.4 has those for a repository without it.
 - It MUST NOT treat a node as unreferenced if the current tree or the observed tree names it.
   It reads and checks every node of both trees, because a damaged branch hides the nodes below it.
   It reads one tree after the other and sends at most 32 requests at a time.
+- It MUST check the nodes of both trees by the rules for the `schema_version` of the manifest it read for the batch ([Spec 4, Data formats](04-formats.md), section 3.5.15).
+  The observation doesn't say which version its manifest had.
+  A record that this version doesn't allow makes its node a damaged one.
 - It MUST list `repos/<id>/review/` again after it read both trees, and MUST NOT delete a node unless that listing ends without an error and still shows the node as a candidate.
   Reading the trees can take long, and an operator may have restored a node in the meantime.
   It lists them also when the two trees name every candidate of the batch, so a listing that fails always ends the pass.

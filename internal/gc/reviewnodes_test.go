@@ -64,7 +64,7 @@ func newIndexed(t *testing.T) (x *indexed, empty string) {
 	// ULIDs from the same millisecond have no order, and newBatched needs this
 	// node before those of the tree.
 	root := x.put("repos/"+x.id+"/review/"+ulid.New(x.clock.now().Add(-time.Hour)), parts[0].Bytes)
-	x.m = &margitv1.Manifest{Seq: 6, Review: &margitv1.ReviewState{Marker: obsMarker, ThroughSeq: 6, Root: root}}
+	x.m = &margitv1.Manifest{SchemaVersion: manifest.ReviewSchemaVersion, Seq: 6, Review: &margitv1.ReviewState{Marker: obsMarker, ThroughSeq: 6, Root: root}}
 	x.before = x.m
 	if nodes := x.commit(1000); len(nodes) < 4 {
 		t.Fatalf("the tree has %d nodes, want a root and several leaves", len(nodes))
@@ -97,7 +97,7 @@ func (x *indexed) commit(n int) []string {
 	for i, n := range nodes {
 		keys[i] = x.put(n.Ref.GetKey(), n.Bytes).GetKey()
 	}
-	x.m = &margitv1.Manifest{Seq: seq, Review: &margitv1.ReviewState{Marker: obsMarker, ThroughSeq: seq, Root: root}}
+	x.m = &margitv1.Manifest{SchemaVersion: manifest.ReviewSchemaVersion, Seq: seq, Review: &margitv1.ReviewState{Marker: obsMarker, ThroughSeq: seq, Root: root}}
 	return keys
 }
 
@@ -105,8 +105,7 @@ func (x *indexed) commit(n int) []string {
 func (x *indexed) tree() []string {
 	x.t.Helper()
 	var keys []string
-	r := x.m.GetReview()
-	err := reviewindex.Walk(x.t.Context(), x.s.Store, x.id, r.GetRoot(), r.GetThroughSeq(), func(key string) error {
+	err := reviewindex.Walk(x.t.Context(), x.s.Store, reviewindex.Tree{RepoID: x.id, ManifestVersion: x.m.GetSchemaVersion(), Review: x.m.GetReview()}, func(key string) error {
 		keys = append(keys, key)
 		return nil
 	})
@@ -220,6 +219,119 @@ func TestReviewNodesUnreferenced(t *testing.T) {
 	x.wantDeleted(append(replaced, young)...)
 	if got, want := x.tree(), first; len(got) != len(want) {
 		t.Errorf("the current tree has %d nodes, want %d", len(got), len(want))
+	}
+}
+
+// commitAutomatic commits a version 5 manifest whose tree is the current one with
+// a leaf for the source move of a pull request at its end, in place of any earlier
+// such leaf. It returns the new leaf. No writer makes such a tree yet, and the
+// manifest package refuses the version, so only the tests' Read can return it.
+func (x *indexed) commitAutomatic() string {
+	x.t.Helper()
+	seq := x.m.GetSeq() + 1
+	move, err := reviewindex.SourceMoveRecord("01JF000000000000000000000Q", seq, &margitv1.ReviewSourceMove{SourceSeq: 2})
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	put := func(n *margitv1.ReviewNode) *margitv1.ObjectRef {
+		b, err := proto.Marshal(n)
+		if err != nil {
+			x.t.Fatal(err)
+		}
+		return x.put(x.node(), b)
+	}
+	leaf := put(&margitv1.ReviewNode{SchemaVersion: 1, RepoId: x.id, Records: []*margitv1.ReviewRecord{{Key: move.Key, Seq: move.Seq, Value: move.UncheckedValue}}})
+
+	o, err := x.s.Store.Get(x.t.Context(), x.m.GetReview().GetRoot().GetKey(), "")
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	defer func() { _ = o.Body.Close() }()
+	b, err := io.ReadAll(o.Body)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	root := &margitv1.ReviewNode{}
+	if err := proto.Unmarshal(b, root); err != nil {
+		x.t.Fatal(err)
+	}
+	if n := len(root.GetChildren()); bytes.Equal(root.GetChildren()[n-1].GetFirstKey(), move.Key) {
+		root.Children = root.GetChildren()[:n-1]
+	}
+	root.Children = append(root.Children, &margitv1.ReviewChild{FirstKey: move.Key, Node: leaf})
+	x.m = &margitv1.Manifest{SchemaVersion: 5, Seq: seq, Review: &margitv1.ReviewState{Marker: obsMarker, ThroughSeq: seq, Root: put(root)}}
+	return leaf.GetKey()
+}
+
+// TestReviewNodesAutomatic checks that GC keeps the nodes of both trees when only
+// the current one, and when both, come from a version 5 manifest.
+func TestReviewNodesAutomatic(t *testing.T) {
+	x, empty := newIndexed(t)
+	x.clock.add(gc.Retention + time.Second)
+	x.wantDeleted()
+
+	// The observed tree is of version 3. Only it names its root.
+	oldRoot := x.m.GetReview().GetRoot().GetKey()
+	x.clock.add(time.Hour)
+	first := x.commitAutomatic()
+
+	// The run observes the tree more than the window after its upload, so age alone
+	// doesn't keep these nodes when GC judges by that observation.
+	x.clock.add(gc.Retention + time.Second)
+	x.wantDeleted(empty)
+
+	// Only the observed tree names the first leaf, until a newer one is old enough.
+	firstRoot := x.m.GetReview().GetRoot().GetKey()
+	x.clock.add(time.Hour)
+	second := x.commitAutomatic()
+	x.clock.add(gc.Retention + time.Second)
+	x.wantDeleted(oldRoot)
+	x.clock.add(gc.Retention + time.Second)
+	x.wantDeleted(first, firstRoot)
+	if !slices.Contains(x.tree(), second) {
+		t.Error("the current tree doesn't have the last leaf")
+	}
+}
+
+// TestReviewNodesAutomaticRefused checks that GC deletes nothing if a manifest
+// below version 5 has the new records in the current or the observed tree, or if
+// its version is unknown.
+func TestReviewNodesAutomaticRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		version uint32
+		current bool // Whether the current tree has the records.
+	}{
+		"version 3, current tree":  {3, true},
+		"version 4, current tree":  {4, true},
+		"version 3, observed tree": {3, false},
+		"version 4, observed tree": {4, false},
+		"unknown version":          {6, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x, empty := newIndexed(t)
+			older := x.m
+			if !tc.current {
+				x.commitAutomatic()
+			}
+			x.clock.add(gc.Retention + time.Second)
+			x.wantDeleted()
+			if tc.current {
+				x.commitAutomatic()
+			} else {
+				seq := x.m.GetSeq() + 1
+				x.m = proto.CloneOf(older)
+				x.m.Seq, x.m.Review.ThroughSeq = seq, seq
+			}
+			x.m.SchemaVersion = tc.version
+			x.clock.add(gc.Retention + time.Second)
+			nodes, _, err := x.collect()
+			if !errors.Is(err, reviewindex.ErrNode) || len(nodes)+len(x.retired) != 0 {
+				t.Errorf("deleted %q and %q, %v, want nothing and ErrNode", nodes, x.retired, err)
+			}
+			if !x.keys()[empty] {
+				t.Error("the unreferenced node is gone")
+			}
+		})
 	}
 }
 

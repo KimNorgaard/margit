@@ -486,8 +486,7 @@ func storeReview(t *testing.T, s *fake.Store, m *margitv1.Manifest) manifest.Sna
 	m = proto.CloneOf(m)
 
 	// The guard checks only the signed root, so it would accept a broken index.
-	r := m.GetReview()
-	if err := reviewindex.Walk(t.Context(), s, reviewRepo, r.GetRoot(), r.GetThroughSeq(), func(string) error { return nil }); err != nil {
+	if err := reviewindex.Walk(t.Context(), s, reviewindex.Tree{RepoID: reviewRepo, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}, func(string) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 

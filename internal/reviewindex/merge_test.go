@@ -351,7 +351,7 @@ func TestApprovalLimitStopsReads(t *testing.T) {
 	s := fake.New(nil)
 	root := c.updated(s)
 	nodes := 0
-	if err := reviewindex.Walk(t.Context(), s, idA, root, c.seq()-1, func(string) error {
+	if err := reviewindex.Walk(t.Context(), s, tree(root, c.seq()-1), func(string) error {
 		nodes++
 		return nil
 	}); err != nil {
