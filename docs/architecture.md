@@ -659,6 +659,9 @@ Only `internal/usecases/decide` calls them.
 - Each call makes one attempt on the snapshot it gets.
   It checks the marker and the index, then looks for a receipt.
   It checks a new approval with `CheckEligible`, and a new withdrawal only for the registration of its pull request and version.
+  For a new withdrawal, a missing version gives `ErrNotRegistered`.
+  A version without its pull request is a damaged index and gives `reviewindex.ErrRecord`.
+  So does a version that the pull request names as its first, if it is missing or automatic.
 - They take the person and the token from the authenticated actor and compute the request digest themselves.
 - The same request returns its receipt and writes nothing, and another request under the same operation ID gives `ErrOperationReused`.
 - `ErrConflict`, `ErrManifestTooLarge` and every other error before the CAS mean that the call committed nothing.

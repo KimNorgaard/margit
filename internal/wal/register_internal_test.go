@@ -323,6 +323,8 @@ func TestCheckRegistered(t *testing.T) {
 		return rec
 	}
 	pullRequest := must(reviewindex.PullRequestRecord(pullRequestID, r.GetPullRequest()))
+	r.PullRequest.FirstVersionId = laterVersionID
+	opened := must(reviewindex.PullRequestRecord(pullRequestID, r.GetPullRequest()))
 	person := must(reviewindex.VersionRecord(pullRequestID, laterVersionID, 7, registeredVersion()))
 	automatic := automaticRecord(t)
 	garbage := func(rec reviewindex.Record) reviewindex.Record {
@@ -343,11 +345,19 @@ func TestCheckRegistered(t *testing.T) {
 		"version 4, automatic":      {version: 4, records: []reviewindex.Record{pullRequest, automatic}, want: reviewindex.ErrNode},
 		"version 4, no version":     {version: 4, records: []reviewindex.Record{pullRequest}, want: ErrNotRegistered},
 		"version 5, no version":     {version: 5, records: []reviewindex.Record{pullRequest}, want: ErrNotRegistered},
-		"no pull request":           {version: 5, records: []reviewindex.Record{automatic}, want: ErrNotRegistered},
+		"neither record":            {version: 5, want: ErrNotRegistered},
+		"version 4, orphan":         {version: 4, records: []reviewindex.Record{person}, want: reviewindex.ErrRecord},
+		"version 5, orphan":         {version: 5, records: []reviewindex.Record{person}, want: reviewindex.ErrRecord},
+		"automatic orphan":          {version: 5, records: []reviewindex.Record{automatic}, want: reviewindex.ErrRecord},
+		"version 4, no first":       {version: 4, records: []reviewindex.Record{opened}, want: reviewindex.ErrRecord},
+		"version 5, no first":       {version: 5, records: []reviewindex.Record{opened}, want: reviewindex.ErrRecord},
+		"version 5, first":          {version: 5, records: []reviewindex.Record{opened, person}},
+		"automatic first":           {version: 5, records: []reviewindex.Record{opened, automatic}, want: reviewindex.ErrRecord},
 		"both kinds":                {version: 5, records: []reviewindex.Record{pullRequest, person, automatic}, want: reviewindex.ErrRecord},
 		"damaged person's version":  {version: 5, records: []reviewindex.Record{pullRequest, garbage(person)}, want: reviewindex.ErrRecord},
 		"damaged automatic version": {version: 5, records: []reviewindex.Record{pullRequest, garbage(automatic)}, want: reviewindex.ErrRecord},
 		"damaged pull request":      {version: 5, records: []reviewindex.Record{garbage(pullRequest), automatic}, want: reviewindex.ErrRecord},
+		"only a damaged one":        {version: 5, records: []reviewindex.Record{garbage(pullRequest)}, want: reviewindex.ErrRecord},
 		"missing node":              {version: 5, records: []reviewindex.Record{pullRequest, automatic}, fault: fake.Fail(objectstore.ErrNotFound), want: objectstore.ErrNotFound},
 		"damaged node":              {version: 5, records: []reviewindex.Record{pullRequest, automatic}, fault: fake.Corrupt(), want: reviewindex.ErrNode},
 		"version without an index":  {version: 2, records: []reviewindex.Record{pullRequest, person}, want: reviewindex.ErrNode},

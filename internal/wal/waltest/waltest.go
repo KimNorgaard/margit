@@ -97,8 +97,9 @@ func ReportCheck(tb testing.TB, s Store, signer wal.Signer, repoID string, e *ma
 }
 
 // AddReviewRecord commits rec in the review index of repoID, which must be complete,
-// with an entry that changes nothing else. It fills in the sequence and doesn't check
-// the value, so a test can store one that no writer would. It never retries.
+// with an entry that changes nothing else. It fills in the sequence, which a pull
+// request record doesn't have, and doesn't check the value, so a test can store one
+// that no writer would. It never retries.
 func AddReviewRecord(tb testing.TB, s Store, signer wal.Signer, repoID string, rec reviewindex.Record) manifest.Snapshot {
 	tb.Helper()
 	snap, next := read(tb, s, repoID)
@@ -106,7 +107,11 @@ func AddReviewRecord(tb testing.TB, s Store, signer wal.Signer, repoID string, r
 	if r == nil || r.GetThroughSeq() != snap.Manifest.GetSeq() {
 		tb.Fatalf("review state %v at seq %d, want a complete index", r, snap.Manifest.GetSeq())
 	}
-	rec.Seq = next.GetSeq()
+
+	// A pull request record, whose keys start with 3, has no sequence.
+	if len(rec.Key) == 0 || rec.Key[0] != 3 {
+		rec.Seq = next.GetSeq()
+	}
 	r.Root = update(tb, s, repoID, next, []reviewindex.Record{rec})
 	r.ThroughSeq = next.GetSeq()
 	return commit(tb, s, signer, repoID, snap, next, &margitv1.Entry{

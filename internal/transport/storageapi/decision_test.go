@@ -15,9 +15,12 @@ import (
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/usecases/register"
 	"github.com/KimNorgaard/margit/internal/wal"
+	"github.com/KimNorgaard/margit/internal/wal/waltest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
@@ -278,6 +281,45 @@ func TestDecisionRefused(t *testing.T) {
 	d.unchanged("operation ID used again", func() {
 		checkCode(t, "other values", sendJSON(e, approvalsPath, "carol", d.approval(1, 7)), http.StatusConflict, "operation_reused")
 		checkCode(t, "other kind", sendJSON(e, withdrawPath, "carol", d.withdrawal(1, carolID)), http.StatusConflict, "operation_reused")
+	})
+}
+
+// A version without its pull request, or a missing one that the pull request names as
+// its first, is damage, so the answer doesn't say that it isn't registered. Another
+// missing version of the same pull request isn't registered.
+func TestWithdrawDamagedRegistration(t *testing.T) {
+	d := newDecisionEnv(t)
+	version, err := reviewindex.VersionRecord(unknownID, decidedVersion, 1, &margitv1.ReviewVersion{
+		AuthorAccountId: aliceID, AuthorSubject: alice, SourceOid: d.source, TargetOid: d.target, MergeBase: d.mergeBase,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const opened = "01JF000000000000000000000F"
+	pullRequest, err := reviewindex.PullRequestRecord(opened, &margitv1.ReviewPullRequest{
+		OpenerAccountId: aliceID, OpenerSubject: alice,
+		SourceRef: []byte("refs/heads/proposal"), TargetRef: []byte("refs/heads/release"), FirstVersionId: decidedVersion,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waltest.AddReviewRecord(t, d.s, signingtest.Signer(), d.repoID, version)
+	waltest.AddReviewRecord(t, d.s, signingtest.Signer(), d.repoID, pullRequest)
+	e := d.registering(nil)
+	d.unchanged("damaged registrations", func() {
+		for name, tc := range map[string]struct {
+			pullRequest, version string
+			status               int
+			code                 string
+		}{
+			"no pull request":  {unknownID, decidedVersion, http.StatusInternalServerError, ""},
+			"no first version": {opened, decidedVersion, http.StatusInternalServerError, ""},
+			"neither":          {unknownID, unknownID, http.StatusNotFound, "not_registered"},
+			"no later version": {opened, unknownID, http.StatusNotFound, "not_registered"},
+		} {
+			path := registerPath + "/" + tc.pullRequest + "/versions/" + tc.version + "/withdrawals"
+			checkCode(t, name, sendJSON(e, path, "carol", d.withdrawal(1, carolID)), tc.status, tc.code)
+		}
 	})
 }
 
