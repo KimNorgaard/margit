@@ -65,7 +65,14 @@
 {{end}}
 
 {{define "home"}}{{template "head" .}}
-<div class="bar"><h1>Repositories</h1></div>
+{{template "bidi" .}}{{with .Home.Waiting}}<section class="waiting"><h2>Waiting for you</h2>
+{{if .Failed}}<p class="notice">The pull requests that wait for you can't be shown right now.</p>
+{{else}}{{if .First}}<p class="muted">You are assigned to review these. A comment from you on the current version takes one off the list.</p>
+{{template "waiting-rows" .First}}{{end}}{{if .Rest}}<details><summary>Show all {{.Len}}</summary>
+{{template "waiting-rows" .Rest}}</details>
+{{end}}{{if .Missing}}<p class="notice">Pull requests can be missing from this list.</p>
+{{end}}{{end}}</section>
+{{end}}<div class="bar"><h1>Repositories</h1></div>
 {{with .Home}}{{if .ByName}}{{if .Note}}<p class="notice">{{.Note}}</p>
 {{end}}<form class="home" action="/" method="get">
   <label for="org">Organization</label>
@@ -75,6 +82,11 @@
 {{if $.Message}}<p class="error" id="org-error" role="alert">{{$.Message}}</p>
 {{end}}{{end}}{{end}}{{with .Listed}}{{if .Groups}}{{template "repo-list" $}}{{else if not $.Home.ByName}}<p>{{if $.CSRF}}There are no repositories that you can read.{{else}}There are no public repositories.{{if $.SignIn}} Sign in to see the ones that you can read.{{end}}{{end}}</p>
 {{end}}{{end}}{{template "foot" .}}{{end}}
+
+{{define "waiting-rows"}}<ul class="commits">
+{{range .}}  <li><a href="{{.URL}}"><bdi>{{.Title}}</bdi></a> <span class="muted">{{.Repo}} · {{template "when" .}}</span></li>
+{{end}}</ul>
+{{end}}
 
 {{define "repo-list"}}<div class="overview"><form action="/{{.Org}}" method="get">
   <input type="search" name="q" value="{{.Search}}" aria-label="Filter repositories" placeholder="Filter repositories" autocapitalize="none" autocomplete="off" spellcheck="false">

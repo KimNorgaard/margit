@@ -19,6 +19,11 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
   Without JavaScript, Enter loads the page again with the filter.
 - If the list on the front page is incomplete or can't be read, a form asks for the name of an organization, and a message says why.
   With a storage server that is too old to have the list, there is only the form.
+- With `-browser-pull-requests`, the front page starts with the pull requests that wait for a signed-in person ([ADR 0120](adr/0120-pull-requests-waiting.md)).
+  Those are the open ones that they are assigned to review and whose current version they haven't commented on, in repositories that they may read.
+  The five oldest are shown, and "Show all" opens the rest.
+  An approval doesn't take one off the list, because the forge can't see approvals, and the section says that a comment does.
+  There is no section if nothing waits, and a message if the pull requests can't be read or some can be missing.
 - With the pull request API on, every page of a repository except an error page has two tabs, Files and Pull requests.
   Files keeps the branch, tag or commit of the page, and opens the default branch from a pull request page.
   Without that API there are no tabs, because Files would be the only one.
@@ -185,7 +190,7 @@ ADR 0090 sets these limits:
 - The web UI gets forms to open, comment on, refresh and close a pull request.
 - Approval, withdrawal of an approval, merge and reviewer assignment are outside that decision.
 - Pull request pages call the Forge API's code in the same process and offer no operation or data that the API lacks.
-  Repository pages still use only the public APIs, except the reviewer listing page.
+  Repository pages still use only the public APIs, except the reviewer listing page and the pull requests on the front page.
 - The forms are behind `-browser-pull-requests`, which is off by default and needs sign-in and the pull request API.
 - Open and refresh register with storage through new session routes, and session tokens stay read-only.
   They need a forge client credential and ship only in a release where the API registers too.
@@ -270,7 +275,7 @@ The core content is in the initial HTML response, so it is server-rendered.
 
 ## Constraints from the architecture
 
-- Repository pages use only the public APIs, except the reviewer listing page.
+- Repository pages use only the public APIs, except the reviewer listing page and the pull requests on the front page.
   Pull request pages follow the [boundary above](#pull-request-pages).
 - Raw file content is served as `text/plain` with `nosniff`, or as an attachment.
   Repository content is never rendered as HTML from margit's origin.
