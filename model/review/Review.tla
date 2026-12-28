@@ -1,11 +1,13 @@
 ------------------------------- MODULE Review -------------------------------
 (***************************************************************************)
 (* Garbage collection of the nodes of one repository's review index, and   *)
-(* the race of a merge with its cancellation. The rules are in             *)
-(* docs/adr/0094-review-node-retention.md and                              *)
-(* docs/adr/0087-review-storage.md. Margit.tla models the commit protocol, *)
-(* so a commit here has only the steps that decide what a manifest names   *)
-(* and when.                                                               *)
+(* the races of a merge with its cancellation and with the reports of a    *)
+(* required check. The rules are in                                        *)
+(* docs/adr/0094-review-node-retention.md,                                 *)
+(* docs/adr/0087-review-storage.md and                                     *)
+(* docs/adr/0098-required-status-checks.md. Margit.tla models the commit   *)
+(* protocol, so a commit here has only the steps that decide what a        *)
+(* manifest names and when.                                                *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC
 
@@ -15,6 +17,8 @@ CONSTANTS
   GCs,
   Merges,     \* requests to merge one version, all with the same operation ID
   Cancels,    \* requests to cancel that merge
+  Successes,  \* requests to report the success of an older CI run, all with one ID
+  Pendings,   \* requests to report the pending of a newer CI run, all with one ID
   MaxRebase,  \* retries of a commit or a request on a newer manifest
   MaxTime,    \* last tick of the store's clock
 
@@ -32,10 +36,11 @@ VARIABLES
   obj,        \* node -> LastModified, for each node in the bucket
   man,        \* the manifest: the commit that wrote it, the nodes of its tree, the
               \* two branches of the version, the receipt of the merge or its
-              \* cancellation, and the log of the entries of both
+              \* cancellation, the log of the entries of both, the current check
+              \* results, and the entries of all reports
   net,        \* the manifest CASes that the store may still apply
   commit,
-  req,        \* the merge and cancel requests
+  req,        \* the merge, cancel and report requests
   obs,        \* the observations in the bucket
   rec,        \* GC run -> the observation it is about to write
   gc,         \* GC run -> its pass over the nodes
@@ -58,12 +63,31 @@ FirstUpload == 0 - 2 * R - 1
 FirstRefs == [source |-> [at |-> "head", moved |-> FALSE],
               target |-> [at |-> "base", moved |-> FALSE]]
 NoReceipt == <<>>
-M0 == [by |-> <<"init", 0>>, tree |-> {}, refs |-> FirstRefs, receipt |-> NoReceipt, log |-> <<>>]
+
+\* The check that the target requires, as a commit and a reporter. Without reports, no
+\* rule requires one.
+Reports == Successes \cup Pendings
+Required == <<FirstRefs.source.at, "ci">>
+
+\* An entry stands for its seq, because each seq has one entry.
+FirstEntry == <<"init", 0>>
+NoEntry == <<>>
+
+\* The older run has reported pending. The reviewed head has a success from another
+\* reporter, and another commit has one from the right reporter.
+FirstChecks ==
+  IF Reports = {} THEN <<>>
+  ELSE (Required :> [by |-> FirstEntry, state |-> "pending"])
+       @@ (<<Required[1], "other">> :> [by |-> FirstEntry, state |-> "success"])
+       @@ (<<"other", Required[2]>> :> [by |-> FirstEntry, state |-> "success"])
+
+M0 == [by |-> <<"init", 0>>, tree |-> {}, refs |-> FirstRefs, receipt |-> NoReceipt, log |-> <<>>,
+       checks |-> FirstChecks, reported |-> {}]
 
 NoObs == [at |-> 0, time |-> 0, tree |-> {}]
 C0 == [pc |-> "idle", snap |-> M0, start |-> -1, rebases |-> 0,
        tree |-> {}]
-Q0 == [pc |-> "idle", snap |-> M0, tries |-> 0, res |-> <<"none">>]
+Q0 == [pc |-> "idle", snap |-> M0, tries |-> 0, res |-> <<"none">>, after |-> NoEntry]
 G0 == [pc |-> "idle", seen |-> NoObs, tree |-> {}, limit |-> 0, del |-> {}]
 
 Init ==
@@ -72,7 +96,8 @@ Init ==
   /\ obj = [k \in man.tree |-> FirstUpload]
   /\ net = {} /\ obs = {} /\ viol = {}
   /\ commit = [x \in Commits |-> C0]
-  /\ req = [x \in Merges \cup Cancels |-> Q0]
+  /\ req = [x \in Merges \cup Cancels \cup Reports |->
+              IF x \in Successes THEN [Q0 EXCEPT !.after = FirstEntry] ELSE Q0]
   /\ rec = [x \in GCs |-> NoObs]
   /\ gc = [x \in GCs |-> G0]
   /\ named = [k \in {} |-> 0]
@@ -147,6 +172,10 @@ Apply(r) ==
        \cup (IF r.from \in Merges /\ man.refs # FirstRefs THEN {"stale"} ELSE {})
        \cup (IF r.from \in Merges \cup Cancels /\ r.next.refs # RefsAfter(r.from)
              THEN {"refs"} ELSE {})
+       \cup (IF r.from \in Merges /\ Reports # {} /\ man.checks[Required].state # "success"
+             THEN {"check"} ELSE {})
+       \cup (IF r.from \in Reports /\ man.checks[Required].by # r.after
+             THEN {"after"} ELSE {})
   /\ UNCHANGED <<now, obj, obs, rec, gc>>
 
 -----------------------------------------------------------------------------
@@ -171,6 +200,14 @@ Mergeable(refs) ==
     /\ refs[b].at = FirstRefs[b].at
     /\ ~refs[b].moved \/ Broken = "tipsOnly"
 
+\* The exact commit and reporter need a success. What another pair has doesn't count.
+Checked(checks) ==
+  \/ Reports = {}
+  \/ \E k \in DOMAIN checks :
+       /\ checks[k].state = "success"
+       /\ k[1] = Required[1] \/ Broken = "anyCommit"
+       /\ k[2] = Required[2] \/ Broken = "anyReporter"
+
 \* The receipt that a request finds, whole, so the forge learns which entry committed.
 Found(x) ==
   IF Broken = "ownReceipt" THEN <<man.receipt[1], x, req[x].tries>> ELSE man.receipt
@@ -181,12 +218,16 @@ SkipsLookup(x) ==
 
 \* Reads the manifest and decides on it. A request whose CAS lost starts over on the
 \* newer manifest, unless that has its own entry. The order of the checks matters. A
-\* receipt comes before the branches, because the merge itself moved the target.
+\* receipt comes before the branches, because the merge itself moved the target, and
+\* before the required check, because a newer run can report after the merge. A merge
+\* without a success isn't refused for good, so it has another result than a stale one.
 ReqRead(x) ==
   /\ \/ req[x].pc = "idle"
      \/ req[x].pc = "wait" /\ man # req[x].snap
   /\ LET again == req[x].pc = "wait"
          stale == x \in Merges /\ ~Mergeable(man.refs)
+         unchecked == /\ x \in Merges /\ ~Checked(man.checks)
+                      /\ ~(again /\ Broken = "noCheckRecheck")
          Done(res) == SetReq(x, [Q0 EXCEPT !.pc = "done", !.res = res])
          Commit == SetReq(x, [req[x] EXCEPT !.pc = "send", !.snap = man,
                                            !.tries = IF again THEN @ + 1 ELSE @])
@@ -195,10 +236,15 @@ ReqRead(x) ==
         ELSE IF again /\ req[x].tries = MaxRebase THEN Done(NoAnswer(x))
         ELSE IF again /\ Broken = "noRecheck" THEN Commit
         ELSE IF stale /\ Broken = "refsFirst" THEN Done(<<"refused">>)
+        ELSE IF unchecked /\ Broken = "checkFirst" THEN Done(<<"unchecked">>)
         ELSE IF man.receipt # NoReceipt /\ ~SkipsLookup(x) THEN Done(Found(x))
         ELSE IF stale THEN Done(<<"refused">>)
+        ELSE IF unchecked THEN Done(<<"unchecked">>)
         ELSE Commit
-  /\ UNCHANGED <<now, obj, man, net, commit, obs, rec, gc, named, viol>>
+  /\ viol' = viol \cup (IF /\ req'[x].res \in {<<"refused">>, <<"unchecked">>}
+                           /\ man.log # <<>>
+                        THEN {"replay"} ELSE {})
+  /\ UNCHANGED <<now, obj, man, net, commit, obs, rec, gc, named>>
 
 \* The branches that a request writes. RefsAfter says what they have to be.
 ReqRefs(x, refs) ==
@@ -228,6 +274,64 @@ ReqEnd(x) ==
   /\ req[x].pc \in {"send", "wait"}
   /\ SetReq(x, [Q0 EXCEPT !.pc = "done", !.res = NoAnswer(x)])
   /\ UNCHANGED <<now, obj, man, net, commit, obs, rec, gc, named, viol>>
+
+-----------------------------------------------------------------------------
+\* Reports of the required check, Spec 5 section 3.9 and ADR 0098. A resend after a lost
+\* reply is another request with the same ID and after. ReqEnd ends a report too.
+
+\* The newer run reads the seq of the current result before it starts. All requests for
+\* its pending name that seq in after, whatever commits meanwhile.
+RunStart ==
+  /\ Pendings # {} /\ \A x \in Pendings : req[x] = Q0
+  /\ req' = [x \in DOMAIN req |->
+               IF x \in Pendings THEN [Q0 EXCEPT !.after = man.checks[Required].by] ELSE req[x]]
+  /\ UNCHANGED <<now, obj, man, net, commit, obs, rec, gc, named, viol>>
+
+\* The entry has the ID of the report that x sends.
+SameReport(x, entry) ==
+  \/ x \in Successes /\ entry[1] \in Successes
+  \/ x \in Pendings /\ entry[1] \in Pendings
+
+SkipsAfter(x) ==
+  \/ Broken = "noAfter"
+  \/ Broken = "stalePending" /\ x \in Pendings
+
+ReportEntry(x) == <<x, req[x].tries>>
+
+\* Reads the manifest and decides on it. A report whose CAS lost starts over, unless the
+\* newer manifest has its own entry, which a later report can have replaced already.
+ReportRead(x) ==
+  /\ req[x].after # NoEntry
+  /\ \/ req[x].pc = "idle"
+     \/ req[x].pc = "wait" /\ man # req[x].snap
+  /\ LET again == req[x].pc = "wait"
+         current == man.checks[Required]
+         same == SameReport(x, current.by)
+         Done(res) == SetReq(x, [Q0 EXCEPT !.pc = "done", !.res = res])
+     IN /\ IF again /\ ReportEntry(x) \in man.reported
+           THEN Done(<<"reported", IF Broken = "currentReport" THEN current.by ELSE ReportEntry(x)>>)
+           ELSE IF again /\ req[x].tries = MaxRebase THEN Done(<<"none">>)
+           ELSE IF same /\ Broken # "noReportReplay"
+           THEN Done(<<"reported", IF Broken = "ownReport" THEN ReportEntry(x) ELSE current.by>>)
+           ELSE IF current.by # req[x].after /\ ~SkipsAfter(x) THEN Done(<<"conflict">>)
+           ELSE SetReq(x, [req[x] EXCEPT !.pc = "send", !.snap = man,
+                                         !.tries = IF again THEN @ + 1 ELSE @])
+        /\ viol' = viol \cup (IF same /\ req'[x].res = <<"conflict">> THEN {"replay"} ELSE {})
+  /\ UNCHANGED <<now, obj, man, net, commit, obs, rec, gc, named>>
+
+\* One CAS writes the entry and makes the report the current result. It carries after for
+\* the check in Apply, because the request can end before the store applies the CAS.
+ReportSend(x) ==
+  /\ req[x].pc = "send"
+  /\ LET s == req[x].snap
+         result == [by |-> ReportEntry(x),
+                    state |-> IF x \in Successes THEN "success" ELSE "pending"]
+         next == [s EXCEPT !.by = ReportEntry(x), !.checks = [@ EXCEPT ![Required] = result],
+                           !.reported = @ \cup {ReportEntry(x)}]
+     IN net' = IF man # s THEN net
+               ELSE net \cup {[from |-> x, at |-> now, next |-> next, after |-> req[x].after]}
+  /\ SetReq(x, [req[x] EXCEPT !.pc = "wait"])
+  /\ UNCHANGED <<now, obj, man, commit, obs, rec, gc, named, viol>>
 
 -----------------------------------------------------------------------------
 \* Garbage collection. A run first writes an observation if that is due, and then
@@ -358,6 +462,8 @@ Next ==
         \/ Forge
      /\ UNCHANGED req
   \/ \E x \in Merges \cup Cancels : ReqRead(x) \/ ReqSend(x) \/ ReqEnd(x)
+  \/ \E x \in Reports : ReportRead(x) \/ ReportSend(x) \/ ReqEnd(x)
+  \/ RunStart
 
 Spec == Init /\ [][Next]_vars
 
@@ -398,6 +504,28 @@ MergeCurrent == "stale" \notin viol
 \* The CAS that commits a merge moves the target to the reviewed head and leaves the
 \* source, and the one that commits a cancellation leaves both.
 RefsAtomic == "refs" \notin viol
+
+\* A merge commits only on a manifest in which the reviewed head has a success from the
+\* required reporter.
+MergeChecked == "check" \notin viol
+
+\* Once the newer run has reported pending, the older run's success is never current.
+NewerRunKept ==
+  (\E e \in man.reported : e[1] \in Pendings) => man.checks[Required].by[1] \in Pendings
+
+\* A report commits only on a manifest whose current result is the one that its after names.
+ReportOrdered == "after" \notin viol
+
+\* Every seq that a reporter got is that of a committed report with the ID it sent. The
+\* run's next report names it in after.
+ReportKept ==
+  \A x \in Reports : req[x].res[1] = "reported" =>
+    /\ req[x].res[2] \in man.reported
+    /\ SameReport(x, req[x].res[2])
+
+\* No merge is refused once the merge has a receipt, and no report while it is the
+\* current result.
+ReplayAnswered == "replay" \notin viol
 
 \* Not properties of the protocol. broken.txt expects both to fail, which shows that
 \* a merge and a cancellation can commit.
