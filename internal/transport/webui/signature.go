@@ -16,9 +16,9 @@ const (
 	// useful without them.
 	signersTimeout = time.Second
 
-	// tagsTimeout bounds the wait for the tags with their signatures. The page
-	// falls back to the refs, which need no git.
-	tagsTimeout = 5 * time.Second
+	// detailsTimeout bounds the wait for tags with their signatures and branches with
+	// their commits. The page falls back to the refs, which need no git.
+	detailsTimeout = 5 * time.Second
 )
 
 // signature is what a page says about the signature of a commit or a tag. See
@@ -105,27 +105,41 @@ func (h *handler) nameSigners(ctx context.Context, v *view) {
 	}
 }
 
-// listRefs reads a page of refs. For tags it also returns the results for their
-// signatures by full name, unless storage is too old, too busy or too slow for
-// them.
-func (h *handler) listRefs(ctx context.Context, repo *storageapiv1.Repository, q client.RefQuery) (*client.RefPage, map[string]storageapiv1.SignatureResult, error) {
+// refList is a page of refs. signed holds the results for the signatures of tags by
+// full name, and commits the commits at the tips of branches by ID.
+type refList struct {
+	*client.RefPage
+	signed  map[string]storageapiv1.SignatureResult
+	commits map[string]storageapiv1.Commit
+}
+
+// listRefs reads a page of refs. It leaves out the signatures and the commits if
+// storage is too old, too busy or too slow for them.
+func (h *handler) listRefs(ctx context.Context, repo *storageapiv1.Repository, q client.RefQuery) (*refList, error) {
+	detailsCtx, cancel := context.WithTimeout(ctx, detailsTimeout)
+	defer cancel()
+	var err error
+	failure := "read commits of branches"
 	if strings.HasPrefix(q.Prefix, "refs/tags/") {
-		tagsCtx, cancel := context.WithTimeout(ctx, tagsTimeout)
-		defer cancel()
-		tags, err := h.client.ListTags(tagsCtx, repo.Org, repo.Name, q)
-		if err == nil {
-			page := &client.RefPage{Next: tags.Next}
-			signed := make(map[string]storageapiv1.SignatureResult, len(tags.Tags))
+		failure = "read signatures of tags"
+		var tags *client.TagPage
+		if tags, err = h.client.ListTags(detailsCtx, repo.Org, repo.Name, q); err == nil {
+			list := &refList{RefPage: &client.RefPage{Next: tags.Next}, signed: make(map[string]storageapiv1.SignatureResult, len(tags.Tags))}
 			for _, t := range tags.Tags {
-				page.Refs = append(page.Refs, storageapiv1.Ref{Name: t.Name, NameRaw: t.NameRaw, Oid: t.Oid})
-				signed[string(t.NameRaw)] = t.Signature
+				list.Refs = append(list.Refs, storageapiv1.Ref{Name: t.Name, NameRaw: t.NameRaw, Oid: t.Oid})
+				list.signed[string(t.NameRaw)] = t.Signature
 			}
-			return page, signed, nil
+			return list, nil
 		}
-		if statusCode(err) != http.StatusNotFound && ctx.Err() == nil {
-			h.log.WarnContext(ctx, "read signatures of tags", "error", err)
+	} else {
+		var branches *client.BranchPage
+		if branches, err = h.client.ListBranches(detailsCtx, repo.Org, repo.Name, q); err == nil {
+			return &refList{RefPage: &client.RefPage{Refs: branches.Branches, Next: branches.Next}, commits: branches.Commits}, nil
 		}
 	}
+	if statusCode(err) != http.StatusNotFound && ctx.Err() == nil {
+		h.log.WarnContext(ctx, failure, "error", err)
+	}
 	page, err := h.client.ListRefs(ctx, repo.Org, repo.Name, q)
-	return page, nil, err
+	return &refList{RefPage: page}, err
 }

@@ -31,6 +31,8 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 - Directory and file pages and the first page of a history have a menu of branches and tags that opens the same page at another one.
   Typing in it filters the names, and Search finds names that aren't in the menu by how they start.
   Without JavaScript, only the filter is missing.
+- The page of branches shows the subject and age of the last commit on each branch.
+  If the commits can't be read, the names are still there.
 - A directory shows the subject and age of the last commit that changed each entry.
   Narrow screens show only the age.
 - The root directory of a repository shows its README below the files.

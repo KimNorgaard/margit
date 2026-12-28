@@ -137,7 +137,8 @@
 {{- if .Default}} <span class="tag">Default</span>{{end}}
 {{- if .Selected}} <span class="tag">Selected</span>{{end}}
 {{- template "signature" .Signature}}
-{{- if .Root}} <span><a href="{{.Root}}" aria-label="Root of {{.Name}}">Root</a></span>{{end}}</li>
+{{- with .Last}} <span class="last"><a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a> {{template "when" .Author}}{{end}}
+{{- if .Root}} <span><a href="{{.Root}}" aria-label="Root of {{.Name}}">Root</a></span>{{end}}{{if .Last}}</span>{{end}}</li>
 {{end}}</ul>
 {{else}}<p>{{if eq .Heading "Tags"}}No tags found.{{else}}No branches found.{{end}}</p>
 {{end}}{{if or .First .Next}}<nav class="bar" aria-label="Pages of {{.Heading}}">{{if .First}}<a href="{{.First}}">First</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Next</a>{{end}}</nav>

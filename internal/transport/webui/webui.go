@@ -363,11 +363,13 @@ type run struct{ Kind, Text string }
 
 // refRow is one branch or tag. Quoted is the exact name as a Go string, and is
 // empty when Name shows it exactly. Root is the URL of the ref's root
-// directory, and is empty when URL is the same page.
+// directory, and is empty when URL is the same page. Last is the commit at the tip of
+// a branch, if storage answered it.
 type refRow struct {
 	Name, Quoted, URL, Root string
 	Default, Selected       bool
 	Signature               *signature
+	Last                    *commitRow
 }
 
 // refMenu is the menu of branches and tags. Branches and Tags are the paths of
@@ -726,7 +728,7 @@ func (h *handler) refs(ctx context.Context, r *http.Request, prefix string) (*vi
 	if kind != viewFile && kind != viewHistory && kind != viewFileHistory {
 		kind = ""
 	}
-	page, signed, err := h.listRefs(ctx, repo, client.RefQuery{Prefix: prefix + search, Cursor: cursor})
+	page, err := h.listRefs(ctx, repo, client.RefQuery{Prefix: prefix + search, Cursor: cursor})
 	if err != nil {
 		return nil, err
 	}
@@ -760,8 +762,14 @@ func (h *handler) refs(ctx context.Context, r *http.Request, prefix string) (*vi
 	for _, item := range page.Refs {
 		full := string(item.NameRaw)
 		row := v.refRow(repo, place{kind, ref, path}, full)
-		if s, ok := signed[full]; ok {
+		if s, ok := page.signed[full]; ok {
 			row.Signature = v.signature(&s, "tag")
+		}
+		if c, ok := page.commits[item.Oid]; ok {
+			// Only text on the page counts for the notice about bidi characters.
+			c.Author = storageapiv1.Signature{Time: c.Author.Time, TzOffset: c.Author.TzOffset}
+			last := v.commitRow(repo, c)
+			row.Last = &last
 		}
 		v.Refs = append(v.Refs, row)
 	}

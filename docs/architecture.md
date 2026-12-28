@@ -2584,6 +2584,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   If it can't be read within 3 seconds, the page leaves it out.
 - A ref page shows at most 100 refs, marks the default branch and the selected ref, and follows storage's cursor with the same check as a history.
   Its links use the raw bytes of ref names, and it shows a name as a quoted string too when replaced or invisible characters could hide a difference.
+  On the page of branches, each has the subject and age of its last commit, unless the commit is past storage's bound, or storage answers with an error or not within 5 seconds.
 - An annotated tag opens the commit it tags, which storage resolves.
 - History, commit and pull request pages and the page of tags have a label on each signed commit or tag ([ADR 0104](adr/0104-ssh-commit-signatures.md#web-ui)).
     - "Verified" comes with the signer's handle, because anyone can write any author name in a commit.

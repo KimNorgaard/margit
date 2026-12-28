@@ -63,6 +63,11 @@ type storage struct {
 	tagResults map[string]storageapiv1.SignatureResult
 	tagsStatus int
 
+	// tips maps the full name of a branch to its commit. branchesStatus, when set,
+	// answers every request for branches.
+	tips           map[string]storageapiv1.Commit
+	branchesStatus int
+
 	// link, when set, is the Link header of every history and list of refs.
 	link string
 
@@ -147,6 +152,13 @@ func (s *storage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.listRefs(w, r)
 	})
+	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/branches", func(w http.ResponseWriter, r *http.Request) {
+		if s.branchesStatus != 0 {
+			s.error(w, s.branchesStatus)
+			return
+		}
+		s.listRefs(w, r)
+	})
 	mux.ServeHTTP(w, r)
 }
 
@@ -187,6 +199,17 @@ func (s *storage) listRefs(w http.ResponseWriter, r *http.Request) {
 			tags.Tags = append(tags.Tags, storageapiv1.Tag{Name: ref.Name, NameRaw: ref.NameRaw, Oid: ref.Oid, Signature: result})
 		}
 		s.write(w, tags)
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/branches") {
+		branches := storageapiv1.BranchList{Branches: list.Refs, Commits: []storageapiv1.Commit{}}
+		for i, ref := range list.Refs {
+			if c, ok := s.tips[string(ref.NameRaw)]; ok {
+				list.Refs[i].Oid = c.Oid
+				branches.Commits = append(branches.Commits, c)
+			}
+		}
+		s.write(w, branches)
 		return
 	}
 	s.write(w, list)
@@ -1071,8 +1094,10 @@ func TestRefBadLinks(t *testing.T) {
 	} {
 		s := newStorage()
 		s.link = "<" + target + `>; rel="next"`
+
+		// Both lists have the link, that of branches with their commits and that of refs.
 		w, body := get(t, start(t, s), "/acme/app/branches/")
-		if w.Code != http.StatusBadGateway || strings.Contains(body, "evil") || len(s.requests) != 2 {
+		if w.Code != http.StatusBadGateway || strings.Contains(body, "evil") || len(s.requests) != 3 {
 			t.Errorf("%s: status %d after %d storage requests\n%s", target, w.Code, len(s.requests), body)
 		}
 	}
