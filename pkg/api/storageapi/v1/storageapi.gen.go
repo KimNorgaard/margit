@@ -539,6 +539,13 @@ type FileChange struct {
 // FileChangeStatus How the file changed.
 type FileChangeStatus string
 
+// HostRepositoryList The repositories of all organizations that the caller may read, in the order of their names in the bucket.
+type HostRepositoryList struct {
+	// Incomplete Whether the server has more names than it looked up, couldn't read one of the repositories, or left one out for its long default branch.
+	Incomplete   bool         `json:"incomplete"`
+	Repositories []Repository `json:"repositories"`
+}
+
 // IssueTokenRequest Issues a token for the service account serviceaccount:<name>.
 type IssueTokenRequest struct {
 	Name string `json:"name"`

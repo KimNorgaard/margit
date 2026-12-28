@@ -123,7 +123,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 | The organization in the path | Repository create |
 | The repository in the path | Repository get and update, active accounts, registrations, approvals and withdrawals, merges, refs, browse, write-ahead log |
 
-The repository list checks `Read` on each item instead (section 6.1).
+The two repository lists check `Read` on each item instead (sections 6.1 and 6.2).
 The cancellation of a merge, the reads of merge receipts, the request for a merge ticket and the question about moved versions have no action, because there is no principal to check it for.
 
 ### 4.1. Caller identity
@@ -957,6 +957,7 @@ An organization is never deleted, so a name taken by mistake stays taken.
 | Method and path | Action | Success |
 | --- | --- | --- |
 | `GET /-/api/v1/orgs/{org}/repos` | `Read` on each repository | 200 and a `RepositoryList` |
+| `GET /-/api/v1/repos` | `Read` on each repository | 200 and a `HostRepositoryList` |
 | `POST /-/api/v1/orgs/{org}/repos` | `Admin` on the organization | 201 and a `Repository` |
 | `GET /-/api/v1/repos/{org}/{repo}` | `Read` on the repository | 200 and a `Repository` |
 | `PATCH /-/api/v1/repos/{org}/{repo}` | `Admin` on the repository | 200 and a `Repository` |
@@ -986,6 +987,35 @@ A check error, or a failed read of a repository the check allows, fails the whol
 The list of an organization that doesn't exist is empty, so the answer doesn't tell which organizations exist.
 A page carries `Link` only when the server has found another repository the caller may read.
 Otherwise the header itself would say that unreadable repositories follow.
+
+### 6.2. Listing all repositories
+
+A visitor who knows no organization has nowhere to start.
+`GET /-/api/v1/repos` returns the repositories of all organizations that the caller may read, so the names of public repositories are open to everyone who can reach the server.
+
+`HostRepositoryList` has `repositories` and `incomplete`.
+The server lists `names/` and looks up the first 500 valid names in the order of their keys, whether or not the caller may read them.
+For each one it reads the claim and the manifest and checks `Read`.
+A repository the check denies is left out, and so is a name whose claim is gone.
+A list can't be continued.
+
+- A server MUST set `incomplete` when more names follow the last one it looked up.
+- A server MUST leave out a repository whose claim or state it can't read, and MUST set `incomplete` for every caller.
+  Without its manifest the server can't tell whether the repository is public, so it can't tell who misses it either.
+  One damaged repository would otherwise take the list away from everyone, or shorten it without a word.
+- A server MUST also leave out a repository whose default branch is over 4096 bytes, and MUST set `incomplete` for the callers who may read it.
+  A branch name can be as long as a request body, so a few repositories could otherwise make the list too large for any client.
+- A server MUST answer 500, and no part of the list, when it can't list `names/` or when a check fails with an error.
+- A server MUST bound the lists that run at once, because each one can read a thousand objects and more, and anyone can ask for it.
+  margit runs 4 per pod, with 8 lookups at once in each.
+  A request that gets no slot within 5 seconds is 429 with `Retry-After: 10` on a closed connection.
+
+The request needs no body and defines no body fields.
+A body follows section 3.1 all the same.
+
+`incomplete` tells a caller a little about repositories that the caller may not read.
+Section 16 says what.
+A server older than this route answers 404.
 
 ## 7. Refs
 
@@ -1977,6 +2007,7 @@ This table covers the routes under `/-/api/v1/`.
 | The signer keys can't be read or trusted (section 4.8) | 503 |
 | A signer key request gets no slot in time (section 4.8) | 429 |
 | A signer key request reaches a server with accounts off (section 4.8) | 501 |
+| A list of all repositories gets no slot in time (section 6.2) | 429 |
 | A caller or active accounts request gets no account lookup slot in time (section 4.1) | 429 |
 | A suspension or reactivation gets no slot in time (section 4.3) | 429 |
 | A git check already runs on the pod (section 12.1) | 429 |
@@ -1995,6 +2026,11 @@ A retry after the first create succeeded gets 409, and the read tells the two ca
 
 Every route under `/-/api/v1/` passes the single check of section 4, with the forge credential in place of a principal for a cancellation, a read of merge receipts, a merge ticket and a question about moved versions, and each route declares its action and target in one place, so no route can skip the check.
 Responses never depend on whether a repository exists unless the caller may read it, including the `Link` header of a list.
+The list of all repositories is the exception (section 6.2).
+Its `incomplete` tells a caller that the server has more than 500 names, or that a repository can't be read, whether or not the caller may read it.
+Above 500 names, a new private repository can push a public one off the end, so a caller who compares two answers can learn that a name was added before it.
+The time it takes to answer grows with the number of names, hidden ones included.
+The answer never names a repository that the caller may not read.
 The caller route tells a caller only about itself, so it can't be used to find out who else has an account.
 The active accounts route does tell whether a known account ID is active, so it needs the forge's secret as well as a writer's token.
 A compromised forge that holds such a token can check any ID it knows or guesses.

@@ -8,7 +8,7 @@
 This document specifies how margit identifies callers, issues and verifies access tokens, revokes credentials, integrates with an OpenID Connect identity provider, keeps browser sessions for the web UI, authorizes Git over HTTP requests, and runs push admission.
 Every caller resolves to an anonymous or named principal whose scopes control read and write access to repositories.
 Access tokens are self-contained, HMAC-authenticated protobuf messages checked against one shared revocation object in the bucket, so stateless pods verify requests without a database.
-Every failure path fails closed, and HTTP responses never reveal whether an unauthorized repository exists.
+Every failure path fails closed, and HTTP responses never reveal whether an unauthorized repository exists, with the one exception that [Spec 13, Storage API](13-storage-api.md), section 16, describes.
 
 ## 1. Introduction
 

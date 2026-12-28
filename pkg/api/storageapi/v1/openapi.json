@@ -650,6 +650,52 @@
         ]
       }
     },
+    "/-/api/v1/repos": {
+      "get": {
+        "operationId": "listAllRepositories",
+        "summary": "List the repositories of all organizations that the caller may read. The server looks up at most 500 names, and the list can't be continued.",
+        "responses": {
+          "200": {
+            "description": "The repositories.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostRepositoryList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      }
+    },
     "/-/api/v1/repos/{org}/{repo}": {
       "get": {
         "operationId": "getRepository",
@@ -4432,6 +4478,26 @@
         },
         "required": [
           "repositories"
+        ]
+      },
+      "HostRepositoryList": {
+        "type": "object",
+        "description": "The repositories of all organizations that the caller may read, in the order of their names in the bucket.",
+        "properties": {
+          "repositories": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Repository"
+            }
+          },
+          "incomplete": {
+            "type": "boolean",
+            "description": "Whether the server has more names than it looked up, couldn't read one of the repositories, or left one out for its long default branch."
+          }
+        },
+        "required": [
+          "repositories",
+          "incomplete"
         ]
       },
       "LastCommitEntry": {

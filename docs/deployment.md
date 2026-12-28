@@ -745,6 +745,7 @@ Set request rate and connection limits per address at the ingress.
 
 Every request is authenticated with a margit access token, sent as the Basic password or a Bearer token ([Spec 9](spec/09-auth.md)).
 A request without credentials is anonymous and can read only public repositories.
+It can also list the names of all public repositories and their organizations, and no setting turns that off ([ADR 0118](adr/0118-repository-list.md)).
 
 ### Service-account tokens
 

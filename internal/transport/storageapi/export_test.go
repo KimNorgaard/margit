@@ -55,6 +55,26 @@ const MaxAccountChanges = maxAccountChanges
 // MaxSignerRequests is the number of requests about signer keys that run at once.
 const MaxSignerRequests = maxSignerRequests
 
+// MaxListed is the number of names that a list of all repositories looks up, and
+// MaxLists the number of those lists that run at once.
+const (
+	MaxListed = maxListed
+	MaxLists  = maxLists
+
+	// ListLookups is the number of lookups that one list runs at once, and
+	// MaxListedBranch the longest default branch in it.
+	ListLookups     = listLookups
+	MaxListedBranch = maxListedBranch
+)
+
+// SetListWait changes the wait for a turn to list all repositories until the
+// returned function runs.
+func SetListWait(d time.Duration) (restore func()) {
+	old := listWait
+	listWait = d
+	return func() { listWait = old }
+}
+
 // SetReadWait changes the wait for a read slot, an account lookup slot or an
 // account change slot until the returned function runs.
 func SetReadWait(d time.Duration) (restore func()) {

@@ -351,6 +351,16 @@ func (c *Client) ListRepos(ctx context.Context, org string) ([]storageapiv1.Repo
 	return repos, err
 }
 
+// ListAllRepos reads the repositories of all organizations that the caller may
+// read, as far as storage looks them up in one request.
+func (c *Client) ListAllRepos(ctx context.Context) (*storageapiv1.HostRepositoryList, error) {
+	var list storageapiv1.HostRepositoryList
+	if _, err := c.getLimited(ctx, "/-/api/v1/repos", commitsLimit, &list); err != nil {
+		return nil, err
+	}
+	return &list, nil
+}
+
 // ListReposLimited reads up to maxPages pages and reports whether another
 // page exists. A nonpositive maxPages reads all pages.
 func (c *Client) ListReposLimited(ctx context.Context, org string, maxPages int) ([]storageapiv1.Repository, bool, error) {

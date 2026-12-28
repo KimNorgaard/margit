@@ -357,6 +357,8 @@ Users have no personal namespaces, and only a host admin creates organizations.
 | Public | Anyone, including anonymous clients, except for the WAL, which needs a signed-in caller | Principals with write access |
 
 - Visibility is stored in the manifest, so a change is atomic and recorded in the WAL.
+- Anyone can find public repositories as well as read them, because `GET /-/api/v1/repos` lists the repositories of all organizations that the caller may read ([ADR 0118](adr/0118-repository-list.md)).
+  It looks up at most 500 names, and `incomplete` says that there are more, that one couldn't be read, or that one was left out for a default branch over 4 KiB.
 - Readers treat every value other than public as private, including one a later release adds ([ADR 0021](adr/0021-visibility-and-builtin-authorizer.md)).
 - A repository can turn private while a request runs.
   A git read that was authorized on the public state is authorized again when the snapshot git serves is not public.

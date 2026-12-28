@@ -124,6 +124,14 @@ func TestMethods(t *testing.T) {
 			}},
 		},
 		{
+			name: "ListAllRepos", method: "GET", path: "/-/api/v1/repos",
+			resp: `{"repositories":[{"id":"01K","org":"acme","name":"app","visibility":"public","default_branch":"refs/heads/main"}],"incomplete":true}`,
+			call: func(c *Client) (any, error) { return c.ListAllRepos(ctx) },
+			want: &storageapiv1.HostRepositoryList{Incomplete: true, Repositories: []storageapiv1.Repository{
+				{Id: "01K", Org: "acme", Name: "app", Visibility: "public", DefaultBranch: "refs/heads/main"},
+			}},
+		},
+		{
 			name: "ListPaths", method: "GET", path: "/-/api/v1/repos/acme/app/paths?ref=refs%2Fheads%2Fx%26y",
 			resp: `{"paths_raw":["YS//"],"truncated":true}`,
 			call: func(c *Client) (any, error) { return c.ListPaths(ctx, "acme", "app", "refs/heads/x&y") },

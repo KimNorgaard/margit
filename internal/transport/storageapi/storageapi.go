@@ -301,6 +301,7 @@ var routes = []route{
 	{"GET /-/api/v1/repos/{org}/{repo}/usage", authz.HostAdmin, host, (*handler).usage, anyone},
 	{"GET /-/api/v1/audit/{id}", authz.HostAdmin, host, (*handler).getAudit, anyone},
 	{"GET /-/api/v1/orgs/{org}/repos", authz.Read, perItem, (*handler).listRepos, anyone},
+	{"GET /-/api/v1/repos", authz.Read, perItem, (*handler).listAllRepos, anyone},
 	{"POST /-/api/v1/orgs/{org}/repos", authz.Admin, organization, (*handler).createRepo, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}", authz.Read, repository, (*handler).getRepo, anyone},
 	{"PATCH /-/api/v1/repos/{org}/{repo}", authz.Admin, repository, (*handler).updateRepo, anyone},
@@ -364,6 +365,10 @@ type handler struct {
 	// signers holds one slot for each request about signer keys that
 	// maxSignerRequests allows.
 	signers chan struct{}
+
+	// lists holds one slot for each list of all repositories that maxLists
+	// allows.
+	lists chan struct{}
 }
 
 // New returns the Storage API handler, for paths under /-/api/. It panics if
@@ -385,6 +390,7 @@ func newHandler(c Config) *handler {
 		Config: c, mux: http.NewServeMux(), refusals: authn.NewRefusalLog(c.Log, time.Now),
 		lookups: make(chan struct{}, maxLookups), changes: make(chan struct{}, maxAccountChanges),
 		signers:   make(chan struct{}, maxSignerRequests),
+		lists:     make(chan struct{}, maxLists),
 		registrar: register.Registrar{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git},
 		decider:   decide.Decider{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git},
 	}

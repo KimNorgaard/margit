@@ -53,7 +53,11 @@ func TestRoutesWrapped(t *testing.T) {
 		path = strings.NewReplacer("{org}", "acme", "{repo}", "app", "{ref...}", "heads/main", "{path...}", "docs", "{oid}", strings.Repeat("a", 40), "{seq}", "1", "{id}", "01JF0000000000000000000000", "{pull_request_id}", "01JF0000000000000000000000", "{version_id}", "01JF0000000000000000000000", "{fingerprint}", strings.Repeat("a", 43), "{operation_id}", "01JF0000000000000000000000").Replace(path)
 		checked = nil
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader("{}")))
+		body := "{}"
+		if method == http.MethodGet {
+			body = ""
+		}
+		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body)))
 		switch {
 		case rt.caller == signedIn, rt.caller.byForge():
 			// A caller without credentials is refused before any lookup or check.
