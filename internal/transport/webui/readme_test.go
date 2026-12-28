@@ -50,11 +50,26 @@ func TestReadme(t *testing.T) {
 		})
 	}
 
-	// Only the root directory has one.
+	// Every directory shows its own, and its links start there.
 	s := newStorage()
-	s.trees[key+"src"] = storageapiv1.Tree{Entries: []storageapiv1.TreeEntry{file("README.md", "100644", 9)}}
-	if _, body := get(t, start(t, s), "/acme/app/tree/src"); strings.Contains(body, section) {
-		t.Errorf("a subdirectory shows its README:\n%s", body)
+	s.trees[key+"src/a b"] = storageapiv1.Tree{Entries: []storageapiv1.TreeEntry{file("README.md", "100644", 9)}}
+	s.blobs[key+"src/a b/README.md"], s.blobs[key+"README.md"] = "nested", "root"
+	h, f := startFormatted(t, s)
+	_, body := get(t, h, "/acme/app/tree/src/a%20b")
+	contains(t, body, section, "<i>nested</i>", `<h2 id="readme"><a href="/acme/app/blob/src/a%20b/README.md?ref=refs%2Fheads%2Fmain">README.md</a></h2>`)
+	want := webui.Text{Kind: "file", Name: "src/a b/README.md", Text: "nested", Repo: "/acme/app", Ref: mainRef}
+	if len(f.texts) != 1 || f.texts[0] != want {
+		t.Errorf("formatted %+v", f.texts)
+	}
+
+	s.blobStatus = http.StatusServiceUnavailable
+	_, body = get(t, h, "/acme/app/tree/src/a%20b")
+	contains(t, body, `>README.md</a></h2>`, "can&#39;t be read right now")
+	s.blobStatus = 0
+
+	// A directory without one doesn't show the one above it.
+	if _, body := get(t, h, "/acme/app/tree/src"); strings.Contains(body, section) || strings.Contains(body, "root") {
+		t.Errorf("a directory shows the README of its parent:\n%s", body)
 	}
 }
 
