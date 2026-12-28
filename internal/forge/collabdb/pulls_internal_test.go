@@ -223,7 +223,7 @@ func TestPullRequestConstraints(t *testing.T) {
 		"long sub":          {func(_ *pullRow, v *versionRow) { v.subject = longSub }, versions + "author_subject_check"},
 		"author key case":   {func(_ *pullRow, v *versionRow) { v.subject = upperKey }, versions + "author_subject_check"},
 		"NUL in author key": {func(_ *pullRow, v *versionRow) { v.subject = nulInKey }, versions + "author_subject_check"},
-		"null subject":      {func(_ *pullRow, v *versionRow) { v.subject = nil }, "author_subject"},
+		"null subject":      {func(_ *pullRow, v *versionRow) { v.subject = nil }, versions + "author_check"},
 		"short source name": {func(_ *pullRow, v *versionRow) { v.sourceRef = []byte("main") }, versions + "source_ref_check"},
 		"target is a tag":   {func(_ *pullRow, v *versionRow) { v.targetRef = []byte("refs/tags/v1") }, versions + "target_ref_check"},
 		"empty branch":      {func(_ *pullRow, v *versionRow) { v.targetRef = []byte("refs/heads/") }, versions + "target_ref_check"},

@@ -1832,11 +1832,18 @@ Version 12 adds the `merge_operations` table, the column `merge_operation_id` to
 The column is null on every existing key, and existing pull requests keep their state.
 Nothing writes any of them yet, so no role needs a new grant for them.
 A later build that merges needs the [grants to merge](#grants-to-merge).
+Version 13 adds the `automatic_version_requests` table, the columns `org` and `repo` to `pull_requests`, and the column `automatic_source_seq` to `pull_request_versions`, for versions that the forge will register by itself.
+The columns are null on every existing row, and existing versions keep their author.
+Nothing writes any of them yet, so no role needs a new grant for them.
+Until a build uses them, don't grant anything on the new table or on `org` and `repo`, and don't grant `INSERT` on `automatic_source_seq`.
+The role of the pull request API keeps `SELECT` on the whole `pull_request_versions` table, which lets it read `automatic_source_seq`.
+An existing role of `serve` can already insert `automatic_source_seq` through its old grant, so [take that back](#take-back-insert-on-whole-versions).
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after the migration, before you start the new `serve` pods.
 Also run it if the schema already has version 9 or later but an earlier build served the API, because older blocks have no grants on the reviewer tables.
 Run it again if the schema already has version 11 too, because older blocks have no grants for registrations.
 Skip that last case for a role that already has the [grants to register](#register-pull-requests-in-storage), because the block would take one of them back.
+Run only the [block for versions](#take-back-insert-on-whole-versions) for such a role.
 
 - Earlier instructions granted `SELECT` and `INSERT` on the whole `pull_requests` table, and such a grant also covers columns added later.
   Until you revoke it, the role can insert a pull request that is already closed and name anyone as its closer.
@@ -1861,6 +1868,33 @@ After a lost connection, check the ledger before retrying.
 If an existing installation reports a missing schema, stop and investigate the target and backups.
 Bootstrapping an empty replacement cannot restore collaboration data.
 [recovery.md](recovery.md#forge-database) describes restores, drills and partial failures.
+
+### Take back INSERT on whole versions
+
+Earlier instructions granted `INSERT` on the whole `pull_request_versions` table, which also covers `automatic_source_seq` from schema version 13.
+With that grant, whoever has the credentials of the role can add an automatic version for any pending row in `automatic_version_requests`, even though the role can't use that table.
+PostgreSQL checks a foreign key without the privileges of the role, so the key doesn't stop this.
+The migration doesn't change grants.
+
+Run this block for every role of `serve` that has used the pull request API, unless you run the [block of that API](#pull-request-api), which contains the same statements.
+Run it as the owner of the tables:
+
+```sql
+BEGIN;
+REVOKE INSERT ON margit_collaboration.pull_request_versions FROM forge_serve;
+GRANT INSERT (repository_id, pull_request_id, id, author_account_id, author_subject,
+    source_ref, target_ref, source_oid, target_oid, merge_base_oid, created_at)
+  ON margit_collaboration.pull_request_versions TO forge_serve;
+COMMIT;
+```
+
+- The `REVOKE` is needed because a grant on columns doesn't narrow a grant on the whole table.
+- You can run it before or after the migration to version 13 and while `serve` runs, because the role never lacks a privilege that a build uses.
+  Run it before any build writes automatic version requests.
+- It changes nothing else, so the grants to [register](#register-pull-requests-in-storage), to [merge](#grants-to-merge) and to [recover merges](#recover-merges) stay.
+  Registering needs `INSERT` on `created_at`, which the block includes.
+- To check the result, run the query of the [pull request API](#pull-request-api) with the lines for the other grants that the role has.
+  With the old grant it lists `column pull_request_versions.automatic_source_seq` with `INSERT`.
 
 ## Web UI
 
@@ -2190,7 +2224,7 @@ The API needs all of these:
 - [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open, refresh, describe or close a pull request, comment or use the reviewer routes.
 - The same reviewer secret on every storage pod, in the flag of the same name on `margit-store serve`.
   While storage has no secret or another one, every attempt to open, refresh, describe or close a pull request or to comment is 503, and so is every reviewer route.
-- The [forge database](#forge-database) at schema version 12.
+- The [forge database](#forge-database) at schema version 13.
 - These grants besides those for [profiles](#database-role), for a new role and for one from an earlier version.
   Run the block as the owner of the tables, which is the role that ran the migrations:
 
@@ -2204,7 +2238,12 @@ The API needs all of these:
     UPDATE (state, current_version_id, closer_account_id, closer_subject,
       description, description_revision, description_edited_at)
     ON margit_collaboration.pull_requests TO forge_serve;
-  GRANT SELECT, INSERT ON margit_collaboration.pull_request_versions TO forge_serve;
+  REVOKE INSERT ON margit_collaboration.pull_request_versions FROM forge_serve;
+  GRANT
+    SELECT,
+    INSERT (repository_id, pull_request_id, id, author_account_id, author_subject,
+      source_ref, target_ref, source_oid, target_oid, merge_base_oid, created_at)
+    ON margit_collaboration.pull_request_versions TO forge_serve;
   GRANT SELECT, INSERT ON margit_collaboration.pull_request_comments TO forge_serve;
   GRANT SELECT (repository_id, pull_request_id, version_id, state)
     ON margit_collaboration.pull_request_registrations TO forge_serve;
@@ -2229,6 +2268,8 @@ The API needs all of these:
   COMMIT;
   ```
 
+  The role can't use `automatic_version_requests`, or `org` and `repo` of `pull_requests`.
+  It can't insert `automatic_source_seq` either, so it can't add an automatic version, even for a pending row in that table.
   The role can't insert `state` or the closer columns, so every pull request it creates is open and has no closer.
   Closing needs `UPDATE` on those three columns and sets them together.
   Refreshing needs it on `current_version_id`, and editing a description on the three description columns.
@@ -2273,7 +2314,9 @@ The API needs all of these:
       '{state, current_version_id, closer_account_id, closer_subject,
         description, description_revision, description_edited_at}'),
     ('pull_request_versions', 'SELECT', '{*}'),
-    ('pull_request_versions', 'INSERT', '{*}'),
+    ('pull_request_versions', 'INSERT',
+      '{repository_id, pull_request_id, id, author_account_id, author_subject,
+        source_ref, target_ref, source_oid, target_oid, merge_base_oid, created_at}'),
     ('pull_request_comments', 'SELECT', '{*}'),
     ('pull_request_comments', 'INSERT', '{*}'),
     ('pull_request_registrations', 'SELECT', '{repository_id, pull_request_id, version_id, state}'),
@@ -2491,7 +2534,7 @@ Turn registration on in this order:
 1. Upgrade every storage pod to a build that has the registration routes and returns the review marker in a comparison.
    With an older pod, opening a pull request is 503 once the forge has the flag.
 1. Add the forge to [`-forge-clients-file`](#forge-clients) on storage, with the ID of every repository where review will be enabled, and roll out storage.
-1. [Migrate the forge database](#forge-database) to version 12, and then run the [block of grants of the API](#pull-request-api).
+1. [Migrate the forge database](#forge-database) to version 13, and then run the [block of grants of the API](#pull-request-api).
    Do both before you start the new forge pods, because they read `pull_request_registrations` even without the flag.
    Without the grants, every route that returns a pull request or a diff is 503.
 1. Upgrade every forge pod to a build that has the flag, because an older one exits on it.
@@ -2617,7 +2660,8 @@ It lists only privileges beyond the blocks, so it doesn't show that one is missi
 
 To add the grants to a role that already registers:
 
-1. [Migrate the forge database](#forge-database) to version 12, which creates the table and the column.
+1. [Migrate the forge database](#forge-database) to version 13, which has the table and the column.
+1. If the role still has the old grant on versions, [take it back](#take-back-insert-on-whole-versions).
 1. Run only the block above.
    It takes nothing back, so the grants to register stay.
    Don't run the block of the pull request API for this, because it takes back `INSERT` on `created_at` and `SELECT` on `merge_operation_id`.
@@ -2685,7 +2729,8 @@ Without `UPDATE` on `state` of `merge_operations`, recovery still reads the pend
 
 Turn recovery on in this order, before any forge pod can reserve a merge:
 
-1. [Migrate the forge database](#forge-database) to version 12.
+1. [Migrate the forge database](#forge-database) to version 13.
+1. If the role still has the old grant on versions, [take it back](#take-back-insert-on-whole-versions).
 1. Run the block above as the owner of the tables, and then both queries.
 1. Upgrade every forge pod to a build that has the flag, because an older one exits on it.
 1. Add `-recover-merges` to every forge pod.

@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/KimNorgaard/margit/internal/forge/collabdb"
@@ -33,9 +35,10 @@ func documentedSQL(t *testing.T, role, text string) string {
 	return ""
 }
 
-// A role that registers on version 11 keeps every privilege through the migration.
-// With only the grants to merge added, it merges a version that it registered
-// before, and still registers.
+// A role that registers on version 11, with the grant on the whole versions table
+// of that time, keeps every privilege through the migration. The block that
+// narrows that grant takes back only automatic versions. With the grants to merge
+// added, the role merges a version that it registered before, and still registers.
 func TestUpgradeKeepsRegisteringRole(t *testing.T) {
 	db := collabdb.NewDatabase(t)
 	ctx := t.Context()
@@ -71,6 +74,7 @@ func TestUpgradeKeepsRegisteringRole(t *testing.T) {
 	for _, block := range []string{"profiles TO forge_serve", "reviewer_listings TO forge_serve", "GRANT INSERT (created_at)"} {
 		exec(db, documentedSQL(t, role, block))
 	}
+	exec(db, "GRANT SELECT, INSERT ON margit_collaboration.pull_request_versions TO "+role)
 	cfg, err := pgx.ParseConfig(os.Getenv("MARGIT_TEST_POSTGRES_DSN"))
 	if err != nil {
 		t.Fatal("invalid MARGIT_TEST_POSTGRES_DSN")
@@ -118,7 +122,7 @@ FROM pg_class t
 JOIN pg_attribute c ON c.attrelid = t.oid AND c.attnum > 0 AND NOT c.attisdropped,
 	unnest('{SELECT, INSERT, UPDATE, DELETE}'::text[]) AS p (name)
 WHERE t.relnamespace = 'margit_collaboration'::regnamespace AND t.relkind = 'r'
-	AND (t.relname, c.attname) <> ('idempotency_keys', 'merge_operation_id')
+	AND (t.relname, c.attname) NOT IN (('idempotency_keys', 'merge_operation_id'), ('pull_request_versions', 'automatic_source_seq'))
 	AND CASE p.name WHEN 'DELETE' THEN has_table_privilege('` + role + `', t.oid, p.name)
 		ELSE has_column_privilege('` + role + `', t.oid, c.attnum, p.name) END`
 	before := text(privileges)
@@ -130,6 +134,37 @@ WHERE t.relnamespace = 'margit_collaboration'::regnamespace AND t.relkind = 'r'
 	}
 	if after := text(privileges); after != before {
 		t.Errorf("the migration changed the privileges from %s to %s", before, after)
+	}
+
+	// The old grant covers the new column, and the foreign key doesn't stop the role
+	// from using a pending request that it can't read.
+	const automatic = "01JV0000000000000000000001"
+	exec(db, `
+INSERT INTO margit_collaboration.automatic_version_requests
+	(repository_id, pull_request_id, version_id, previous_version_id, source_seq, org, repo, marker, forge_client_id)
+VALUES ('`+repo+`', '`+pull+`', '`+automatic+`', '`+version+`', 2, 'acme', 'app', '`+marker+`', 'forge')`)
+	addAutomatic := func() error {
+		tx, err := serve.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		_, err = tx.ExecContext(ctx, `
+INSERT INTO margit_collaboration.pull_request_versions
+	(repository_id, pull_request_id, id, source_ref, target_ref, source_oid, target_oid, merge_base_oid, automatic_source_seq)
+VALUES ('`+repo+`', '`+pull+`', '`+automatic+`', 'refs/heads/topic', 'refs/heads/main',
+	'`+source+`', '`+target+`', '`+target+`', 2)`)
+		return err
+	}
+	if err := addAutomatic(); err != nil {
+		t.Errorf("automatic version with the old grant: %v", err)
+	}
+	exec(db, documentedSQL(t, role, "REVOKE INSERT ON margit_collaboration.pull_request_versions"))
+	if pgErr, ok := errors.AsType[*pgconn.PgError](addAutomatic()); !ok || pgErr.Code != "42501" {
+		t.Errorf("automatic version with the narrowed grant: got %v, want insufficient_privilege", pgErr)
+	}
+	if after := text(privileges); after != before {
+		t.Errorf("narrowing the grant changed the other privileges from %s to %s", before, after)
 	}
 	exec(db, documentedSQL(t, role, "merge_operations TO forge_serve"))
 

@@ -348,6 +348,7 @@ func documentedRole(t *testing.T, db *sql.DB, cfg *pgx.ConnConfig) *sql.DB {
 	exec(t, db, "GRANT USAGE ON SCHEMA margit_collaboration TO "+role)
 	exec(t, db, "GRANT SELECT ON margit_collaboration.schema_migrations TO "+role)
 	exec(t, db, "GRANT SELECT, INSERT ON margit_collaboration.pull_requests TO "+role)
+	exec(t, db, "GRANT SELECT, INSERT ON margit_collaboration.pull_request_versions TO "+role)
 	exec(t, db, strings.ReplaceAll(block, "forge_serve", role))
 	limited := cfg.Copy()
 	limited.RuntimeParams["role"] = role
@@ -359,7 +360,8 @@ func documentedRole(t *testing.T, db *sql.DB, cfg *pgx.ConnConfig) *sql.DB {
 // version. The role can tell which versions are registered and retry the requests
 // that registered them, but can't register one or change a key. It can't read a
 // closer or insert a pull request that has one. Its UPDATE grant still lets it
-// replace the closer of a closed pull request.
+// replace the closer of a closed pull request. It can't add an automatic version,
+// even for a pending request that matches.
 func TestDocumentedGrants(t *testing.T) {
 	db, cfg := newDatabase(t)
 	serve := documentedRole(t, db, cfg)
@@ -398,7 +400,19 @@ func TestDocumentedGrants(t *testing.T) {
 	_, third := idsOf(t, refreshed)
 	a.wantEligible("close", a.want(a.close("mgt_alice", "close", id, third), http.StatusOK), false)
 
+	const automatic = "01JV0000000000000000000000"
+	exec(t, db, `
+INSERT INTO margit_collaboration.automatic_version_requests
+	(repository_id, pull_request_id, version_id, previous_version_id, source_seq, org, repo, marker, forge_client_id)
+VALUES ($1, $2, $3, $4, 2, 'acme', 'app', 'initial-01JM0000000000000000000000', 'forge')`, repo, pr.ID, automatic, pr.Version.ID)
+	addAutomatic := `
+INSERT INTO margit_collaboration.pull_request_versions
+	(repository_id, pull_request_id, id, source_ref, target_ref, source_oid, target_oid, merge_base_oid, automatic_source_seq)
+SELECT repository_id, pull_request_id, '` + automatic + `', source_ref, target_ref, source_oid, target_oid, merge_base_oid, 2
+FROM margit_collaboration.pull_request_versions WHERE id = '` + pr.Version.ID + `'`
+
 	for name, query := range map[string]string{
+		"add an automatic version":      addAutomatic,
 		"read the closer":               `SELECT closer_subject FROM margit_collaboration.pull_requests`,
 		"insert a state":                `INSERT INTO margit_collaboration.pull_requests (state) VALUES ('closed')`,
 		"insert an account of a closer": `INSERT INTO margit_collaboration.pull_requests (closer_account_id) VALUES ('x')`,
@@ -421,6 +435,13 @@ func TestDocumentedGrants(t *testing.T) {
 		"read a merge operation":        `SELECT operation_id FROM margit_collaboration.merge_operations`,
 		"insert a merge operation":      `INSERT INTO margit_collaboration.merge_operations (operation_id) VALUES ('x')`,
 		"settle a merge operation":      `UPDATE margit_collaboration.merge_operations SET state = 'committed'`,
+		"read a repository name":        `SELECT org FROM margit_collaboration.pull_requests`,
+		"insert a repository name":      `INSERT INTO margit_collaboration.pull_requests (org, repo) VALUES ('acme', 'app')`,
+		"change a repository name":      `UPDATE margit_collaboration.pull_requests SET org = 'acme', repo = 'app'`,
+		"read an automatic request":     `SELECT version_id FROM margit_collaboration.automatic_version_requests`,
+		"insert an automatic request":   `INSERT INTO margit_collaboration.automatic_version_requests (version_id) VALUES ('x')`,
+		"end an automatic request":      `UPDATE margit_collaboration.automatic_version_requests SET state = 'ended'`,
+		"delete an automatic request":   `DELETE FROM margit_collaboration.automatic_version_requests`,
 		"read a key's merge":            `SELECT merge_operation_id FROM margit_collaboration.idempotency_keys`,
 		"read a key's operation":        `SELECT listing_operation FROM margit_collaboration.idempotency_keys`,
 		"read a key's assigner":         `SELECT assignment_subject FROM margit_collaboration.idempotency_keys`,
@@ -436,6 +457,9 @@ func TestDocumentedGrants(t *testing.T) {
 			t.Errorf("%s: got %v, want insufficient_privilege", name, err)
 		}
 	}
+
+	// Only the privilege stopped it.
+	exec(t, db, addAutomatic)
 }
 
 func (a *api) close(tok, key, pull, version string) *http.Request {
