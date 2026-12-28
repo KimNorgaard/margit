@@ -1220,6 +1220,8 @@ Nothing registers such a version, and no manifest version for it exists.
 - A `RegisterAutomaticVersion` entry holds both IDs and the value of the first record.
   Its actor is the forge client, and it names no token or account.
 - Writers sign no such entry and readers refuse every one, even a valid one, for the same reason.
+- WAL read and `verify` already have the code for such an entry, for the release that accepts it.
+  WAL read would show it with the actor `forge` and no body, and `verify` would replay it as no change.
 
 [Spec 4](spec/04-formats.md#3515-automatic-version-and-source-move-records) defines the records and [the entry](spec/04-formats.md#413-registerautomaticversion).
 

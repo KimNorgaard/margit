@@ -373,6 +373,38 @@ func TestWALMerge(t *testing.T) {
 	}
 }
 
+// refuseBelowHead commits raw, an encoded entry at m's seq that wal.Read refuses,
+// and a valid entry above it. The guard reads only the newest entry, so a request
+// for raw reaches the WAL handlers. It checks that both routes answer 500 for raw
+// and still serve the entry above it. It returns raw's descriptor and the bodies
+// of the 500s.
+func (v *verifyEnv) refuseBelowHead(t *testing.T, m *margitv1.Manifest, raw []byte) (*margitv1.ObjectRef, map[string]string) {
+	t.Helper()
+	refused := v.putSigned(t, m.GetSeq(), raw)
+	m.Seq++
+	m.Entries = append(m.GetEntries(), refused, v.putEntry(t, &margitv1.Entry{
+		Seq: m.GetSeq(), StateSha384: stateHash(t, m),
+		Body: &margitv1.Entry_EnableReview{EnableReview: &margitv1.EnableReview{Marker: "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"}},
+	}))
+	v.putManifest(t, m)
+
+	const path = "/-/api/v1/repos/acme/app/wal"
+	for _, p := range []string{path + "?limit=1", fmt.Sprintf("%s/%d", path, m.GetSeq())} {
+		if r := v.do("GET", p, "appreader", ""); r.status != http.StatusOK {
+			t.Fatalf("%s, above the refused entry: status %d, want 200: %s", p, r.status, r.body)
+		}
+	}
+	bodies := map[string]string{}
+	for name, p := range map[string]string{"list": path, "single": fmt.Sprintf("%s/%d", path, m.GetSeq()-1)} {
+		r := v.do("GET", p, "appreader", "")
+		if r.status != http.StatusInternalServerError {
+			t.Errorf("%s: status %d, want 500", name, r.status)
+		}
+		bodies[name] = string(r.body)
+	}
+	return refused, bodies
+}
+
 // A signed cancellation that breaks a rule fails the read. Neither the response
 // nor the log says which client or merge it was.
 func TestWALCancelMergeCorrupt(t *testing.T) {
@@ -388,19 +420,59 @@ func TestWALCancelMergeCorrupt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.Entries = append(m.GetEntries(), v.putSigned(t, m.GetSeq(), raw))
-	v.putManifest(t, m)
 
-	r := v.do("GET", fmt.Sprintf("/-/api/v1/repos/acme/app/wal/%d", m.GetSeq()), "appreader", "")
-	if r.status != http.StatusInternalServerError {
-		t.Errorf("status %d, want 500", r.status)
+	_, texts := v.refuseBelowHead(t, m, raw)
+	texts["log"] = log.String()
+	if !strings.Contains(texts["log"], "cancel merge: ") {
+		t.Errorf("log %q, want the reason", texts["log"])
 	}
-	if !strings.Contains(log.String(), "cancel merge: ") {
+	for name, text := range texts {
+		if err := checkNoBinding(text, cancel.GetCancelMerge().GetMerge()); err != nil || strings.Contains(text, "client-8") {
+			t.Errorf("%s: %q names the client or the merge: %v", name, text, err)
+		}
+	}
+}
+
+// Until a manifest version for automatic versions exists, a valid signed one is
+// damage. WAL read fails and verify reports it, and neither names the client or
+// the version.
+func TestWALAutomaticVersionRefused(t *testing.T) {
+	var log lockedBuffer
+	env := newEnvWith(t, builtin.New(), func(c *storageapi.Config) { c.Log = slog.New(slog.NewTextHandler(&log, nil)) })
+	v := &verifyEnv{walEnv: walOn(t, env)}
+	m := proto.CloneOf(read(t, v.env, v.id).Manifest)
+	m.Seq++
+	const previousID, versionID = "01ARYZ6S41TSV4RRFFQ69G5FC1", "01ARYZ6S41TSV4RRFFQ69G5FC3"
+	source, target := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	raw, err := proto.Marshal(&margitv1.Entry{
+		Seq: m.GetSeq(), RepoId: v.id, Actor: "forge:client-7", RequestId: "01ARYZ6S41TSV4RRFFQ69G5FB2", StateSha384: stateHash(t, m),
+		Body: &margitv1.Entry_RegisterAutomaticVersion{RegisterAutomaticVersion: &margitv1.RegisterAutomaticVersion{
+			PullRequestId: pullRequestID, VersionId: versionID,
+			Version: &margitv1.ReviewAutomaticVersion{
+				ForgeClientId: "client-7", PreviousVersionId: previousID, SourceSeq: m.GetSeq() - 1,
+				SourceOid: source, TargetOid: target, MergeBase: target,
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d, texts := v.refuseBelowHead(t, m, raw)
+	const unsupported = "automatic versions aren't supported"
+	if !strings.Contains(log.String(), unsupported) {
 		t.Errorf("log %q, want the reason", log.String())
 	}
-	for _, text := range []string{string(r.body), log.String()} {
-		if err := checkNoBinding(text, cancel.GetCancelMerge().GetMerge()); err != nil || strings.Contains(text, "client-8") {
-			t.Errorf("%q names the client or the merge: %v", text, err)
+	rep := v.report(t)
+	if len(rep.Problems) != 1 || rep.Problems[0].Key != d.GetKey() || !strings.Contains(rep.Problems[0].Message, unsupported) {
+		t.Errorf("problems %v, want %q for %s", rep.Problems, unsupported, d.GetKey())
+	}
+	texts["verify"], texts["log"] = fmt.Sprint(rep.Problems), log.String()
+	for name, text := range texts {
+		for _, hidden := range []string{"client-7", pullRequestID, versionID, previousID, source, target} {
+			if strings.Contains(text, hidden) {
+				t.Errorf("%s: %q shows %q", name, text, hidden)
+			}
 		}
 	}
 }

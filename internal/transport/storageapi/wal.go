@@ -164,6 +164,11 @@ func toWALEntry(se *margitv1.SignedEntry, e *margitv1.Entry) storageapiv1.WALEnt
 		// The signed actor holds the forge's client ID. See
 		// docs/adr/0101-forge-cancellation-actor.md.
 		out.Actor = "forge"
+	case *margitv1.Entry_RegisterAutomaticVersion:
+		// The body is a registration, and the signed actor holds the forge's client
+		// ID. wal.Read still refuses such an entry. See
+		// docs/adr/0112-automatic-pull-request-versions.md.
+		out.Actor = "forge"
 	case *margitv1.Entry_ReportCheck:
 		// The log doesn't compare markers, so a result from before a restore would
 		// look current. See docs/adr/0098-required-status-checks.md.
