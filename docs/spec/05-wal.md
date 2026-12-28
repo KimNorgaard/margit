@@ -332,7 +332,8 @@ The review index does, because every update and deletion of a ref replaces its r
 A reader answers for a list of registered versions, each named by its pull request ID and version ID.
 For the source and the target branch of each, the answer holds whether the branch has moved and the `seq` of its ref record.
 If the branch hasn't moved since review was enabled, that is the `seq` at which it was enabled.
-No route returns this answer yet.
+[Spec 13, Storage API](13-storage-api.md), section 4.5.2, has the route that returns this answer.
+No configuration lets a client use it yet.
 
 - A reader MUST take every value of one answer from the index that one manifest names, and MUST make the checks of the repository ID, the marker and `through_seq` in Section 3.4.1 on that manifest.
   Values from two manifests could describe branches that never existed at the same time.
@@ -344,6 +345,7 @@ No route returns this answer yet.
   An unknown answer must not look like a branch that stayed where it was.
 - It MUST also refuse the whole request if a ref record has the same `seq` as the version's record, or if a branch that hasn't moved isn't at the version's commit in the manifest.
   A registration moves no branch and commits only while both are at its commits, so such an index is damaged.
+- It MUST also refuse the whole request if a ref record has a `seq` below 2, because `seq` 1 creates the repository and no branch has its last move there.
 - If the source branch of an automatic version hasn't moved, it MUST also refuse the whole request unless the `seq` of the ref record is the `source_seq` of the version.
   An automatic version registers the last move of its source branch ([ADR 0112](../adr/0112-automatic-pull-request-versions.md#storage-routes)), so any other value means that one of the two records is wrong.
 - An answer MUST NOT hold a ref name, a commit ID, an account ID, a subject or a forge client ID, because the forge that asks presents no person's credentials.

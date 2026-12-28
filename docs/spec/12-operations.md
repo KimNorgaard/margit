@@ -1,7 +1,7 @@
 # 12. Operations
 
 - Status: draft
-- Updated: 2026-12-27
+- Updated: 2026-12-28
 
 ## Abstract
 
@@ -234,7 +234,7 @@ The client file lists the forges that a pod accepts and the repositories that ea
 
 The client file is optional.
 A pod without it accepts no forge credential.
-Only the routes for registrations, merges, merge cancellations, merge receipts and merge tickets take the credential so far ([Spec 13, Storage API](13-storage-api.md), sections 4.5, 4.7 and 14.3).
+Only the routes for registrations, moved versions, merges, merge cancellations, merge receipts and merge tickets take the credential so far ([Spec 13, Storage API](13-storage-api.md), sections 4.5, 4.7 and 14.3).
 
 The file is one JSON object of at most 1 MiB (1,048,576 bytes).
 Its only member is `clients`, a list of objects with these members.

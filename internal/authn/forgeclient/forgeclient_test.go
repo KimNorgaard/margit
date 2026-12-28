@@ -202,6 +202,7 @@ func TestParseRefused(t *testing.T) {
 		"trailing data":         {file(good) + "{}", form},
 		"unknown member":        {`{"clients": [` + good + `], "x": 1}`, form},
 		"unknown client member": {file(strings.Replace(good, `"id"`, `"secret": "x", "id"`, 1)), form},
+		"automatic versions":    {file(strings.Replace(good, `"id"`, `"automatic_versions": [], "id"`, 1)), form},
 		"member in other case":  {strings.Replace(file(good), "clients", "Clients", 1), form},
 		"duplicate member":      {file(strings.Replace(good, `"id"`, `"id": "x", "\u0069d"`, 1)), form},
 		"invalid UTF-8":         {file(entry("one", d, "\"\xff\"")), form},

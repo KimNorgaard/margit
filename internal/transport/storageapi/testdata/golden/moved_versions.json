@@ -1,0 +1,22 @@
+{
+  "marker": "initial-01ARYZ6S41TSV4RRFFQ69G5FAV",
+  "repository_id": "<ulid>",
+  "versions": [
+    {
+      "pull_request_id": "<ulid>",
+      "source_moved": true,
+      "source_seq": 7,
+      "target_moved": false,
+      "target_seq": 4,
+      "version_id": "<ulid>"
+    },
+    {
+      "pull_request_id": "<ulid>",
+      "source_moved": false,
+      "source_seq": 7,
+      "target_moved": false,
+      "target_seq": 4,
+      "version_id": "<ulid>"
+    }
+  ]
+}
