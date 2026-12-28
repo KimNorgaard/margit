@@ -353,7 +353,13 @@ Several pushes between two questions are one move for the forge, because it only
 A pull request that was closed, merged or refreshed since the forge read its list gets no request from the old answer.
 The forge doesn't need to remember a failed question, because the next answer still names the last move.
 
-The Storage API request for this question, how often a forge asks and how it sends a request for a version are not specified yet.
+A poll is one round over both lists.
+The forge first asks about the open versions of every repository and records the moves, and then continues its pending requests, so a move can become a version in the round that finds it.
+A round keeps nothing for the next one except what is in the database, so another pod can go on after a restart.
+
+- A forge that polls MUST go on with the other requests after one fails, and with its pending requests after it can't read which versions to ask about, because one damaged repository or one failed read could otherwise keep every other request waiting.
+
+The Storage API request for this question, how often a forge polls and how it sends a request for a version are not specified yet.
 No forge looks for moves, or records, claims, publishes, looks up or ends a request yet either, because nothing starts one.
 
 ## 6. Pull requests
