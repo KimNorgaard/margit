@@ -691,6 +691,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 
 ADRs [0087] and [0093] each use N for the first release that reads their format.
 R1 assumes one release for both, and they can also ship in two.
+ADRs [0112] and [0114] use N for the first release that reads manifest version 5, and R1 covers that too.
 Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-release-candidates-for-v0.1.0.md#release-candidates).
 
 - [ ] **R1. Release N.** The first release that reads, writes and enforces versions 3 and 4, and can't turn on either.
@@ -720,6 +721,13 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
       For a `previousRelease` after `v0.1.0-rc.1`, `just golden` also writes a browser session, its logout and an account directory.
       `TestGolden` then requires all three, and checks the directory against the pin that `account init` printed.
       `TestGoldenAccounts` runs that part of `just golden` with the current code.
+    - Version 5, for [#1122] and ADRs [0112] and [0114]: release N reads, commits to and compacts a manifest that already has it.
+      It never raises a manifest to version 5 and never registers an automatic version.
+        - Existing manifests: `TestVersion5RoundTrip` in `internal/manifest`, `TestCommitsKeepVersion5` and `TestPushRetryAcrossVersion5` in `internal/wal`, and the version 5 cases of `TestCompactKeepsReview`, `TestVerifyStoredReview` and `TestMaintainerReviewNodes`.
+        - No registration: `TestRegisterAutomatic` in `internal/wal` expects that no such entry is signed, and `TestServeBadForgeClients` in `cmd/margit-store` that `serve` refuses a client file with `automatic_versions`.
+        - Version 5 stored as version 3 or 4: `TestGuardRefusesVersion5StoredLower` in `internal/wal` covers the current code.
+          `TestPreviousReviewReader` passed all six cases against commit `5e569068`, which knows only versions up to 4.
+          It runs [by hand](releasing.md#previous-release), and that commit isn't a release.
     - Release N still needs to be published and recorded in `previousRelease`.
 - [ ] **R2. Performance gates.** Run them before release N+1.
   [#39], [#51], ADRs [0087], [0089] and [0094].
@@ -757,6 +765,9 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
     - Done when the release is published, and its notes tell the operator to run every pod on N or later before enabling review or setting a policy.
       They also say that a repository with review or a policy can't go back to a release before N.
       This includes a repository that has only a policy, even an empty one, and so every repository after the [restore steps of ADR 0093](adr/0093-ref-policy.md#restore).
+    - Automatic versions ([#1122]) can start in this release or a later one, which is then N+1 in ADRs [0112] and [0114].
+      Before that release, the [mixed release test of ADR 0114](adr/0114-version-five-review-hash.md#consequences) has to pass with releases N and N+1 on one bucket.
+      It is outstanding, because neither release exists yet.
 - [ ] **R6. Browser rollout.** Turn on the flags in the order of ADRs [0090], [0091] and [0092], and the reviewer routes of ADR [0084].
   [#51], [#53], [#721].
     - Needs R5, B3, B4, B6 and B9.
@@ -818,6 +829,7 @@ The work below isn't needed for either, except the client tests of ADR [0097] in
 [#719]: https://github.com/KimNorgaard/margit/issues/719
 [#720]: https://github.com/KimNorgaard/margit/issues/720
 [#721]: https://github.com/KimNorgaard/margit/issues/721
+[#1122]: https://github.com/KimNorgaard/margit/issues/1122
 [0074]: adr/0074-web-ui-architecture.md
 [0076]: adr/0076-pull-request-versions.md
 [0077]: adr/0077-storage-accounts.md
@@ -839,3 +851,5 @@ The work below isn't needed for either, except the client tests of ADR [0097] in
 [0097]: adr/0097-reviewer-consent-after-restore.md
 [0098]: adr/0098-required-status-checks.md
 [0099]: adr/0099-forge-writes-after-restore.md
+[0112]: adr/0112-automatic-pull-request-versions.md
+[0114]: adr/0114-version-five-review-hash.md

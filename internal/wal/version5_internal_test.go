@@ -4,15 +4,21 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -211,8 +217,84 @@ func TestPushRetryAcrossVersion5(t *testing.T) {
 				if err != nil || !found || move.Seq != raised.Manifest.GetSeq() {
 					t.Errorf("Lookup of the source move = %v, %t, %v, want it at seq %d", move, found, err, raised.Manifest.GetSeq())
 				}
+				writePreviousReview(t, s, got.Manifest, version)
 			})
 		})
+	}
+}
+
+// writePreviousReview writes three buckets for TestPreviousReviewReader if
+// previousReviewDir is set. They hold m, whose head entry is a push, in version 5, stored
+// as version, and stored as version with a head entry that signs the hash of version.
+func writePreviousReview(t *testing.T, s *fake.Store, m *margitv1.Manifest, version uint32) {
+	t.Helper()
+	dir := os.Getenv(previousReviewDir)
+	if dir == "" {
+		return
+	}
+	dir = filepath.Join(dir, fmt.Sprint(version))
+
+	lower := proto.CloneOf(m)
+	lower.SchemaVersion = version
+
+	control := proto.CloneOf(lower)
+	last := len(control.GetEntries()) - 1
+
+	// Verifier publishes the signing keys to s, so each bucket has them.
+	_, e, err := Read(t.Context(), s, signingtest.Verifier(t, s), reviewRepo, control.GetEntries()[last])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.GetPush() == nil {
+		t.Fatalf("head entry %v, want a push", e)
+	}
+	if e.ReviewSha384, err = ReviewHash(reviewRepo, control); err != nil {
+		t.Fatal(err)
+	}
+	b, err := Encode(e, signingtest.Signer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if control.Entries[last], err = newPod(t, s).upload(t.Context(), entryPrefix(reviewRepo, e.GetSeq())+ulid.New(time.Now()), bytes.NewReader(b)); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, m := range map[string]*margitv1.Manifest{"version5": m, "copy": lower, "control": control} {
+		b, err := manifest.Encode(reviewRepo, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeBucket(t, filepath.Join(dir, name), s, b)
+	}
+}
+
+// writeBucket writes each object of s to the file under dir that its key names, with
+// stored in place of the manifest.
+func writeBucket(t *testing.T, dir string, s *fake.Store, stored []byte) {
+	t.Helper()
+	for entry, err := range s.List(t.Context(), "", "") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := stored
+		if entry.Key != manifest.Key(reviewRepo) {
+			o, err := s.Get(t.Context(), entry.Key, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err = io.ReadAll(o.Body)
+			_ = o.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		path := filepath.Join(dir, filepath.FromSlash(entry.Key))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
