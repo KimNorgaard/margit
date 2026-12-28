@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2026-12-27
+- Updated: 2026-12-28
 
 ## Abstract
 
@@ -272,6 +272,7 @@ An entry signs a hash of the review state (Section 4.2), and only valid review s
 A reader MUST treat a `ReviewState` that breaks any of these rules as one without a hash, and a writer MUST NOT sign a hash for it.
 
 Sections 3.5.8, 3.5.9, 3.5.11 and 3.5.12 define the values of the records that have one.
+Section 3.5.15 defines two more kinds of record, which no index can hold yet.
 
 #### 3.5.1. Index keys
 
@@ -295,6 +296,9 @@ An OID is its 40 ASCII characters (Section 1), and every ID except the forge cli
 A ULID here is uppercase Crockford base32 with a first character from `0` to `7`, so each ID has one spelling.
 A forge client ID is 1 to 64 characters from `a-z`, `0-9` and `-`.
 It is the only value of variable length with another value after it in the key, and it can't hold the zero byte that ends it.
+
+The first bytes `0x0a` and `0x0b` belong to the records of Section 3.5.15.
+They are unknown first bytes in the index of a version `3` or `4` manifest.
 
 The context of a check result is the name of the check, 1 to 255 bytes of UTF-8 without control characters (U+0000 to U+001F and U+007F to U+009F).
 Names are compared byte for byte.
@@ -1110,6 +1114,67 @@ A merge can still count an approval if the reviewer was suspended after the copy
 A reviewer who lost write access still counts, because storage can't look up another person's access.
 [Spec 9, Authentication and authorization](09-auth.md), section 9.2, compares the number with the ref policy.
 The commit of a merge is in [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.7, and it applies the first three rules of this section to every merge.
+
+#### 3.5.15. Automatic version and source move records
+
+A forge can register a version by itself after the source branch of a pull request moved ([ADR 0112](../adr/0112-automatic-pull-request-versions.md)).
+No person asks for such a version, so a version record (Section 3.5.8), whose author must be a person, can't hold it.
+It gets a kind of its own, the automatic version.
+The source move record remembers the last move that has an automatic version, so that a second request for the same move adds nothing, even if the forge lost its own record of the first.
+
+No index can hold either record yet.
+A pod that knows only version records would take the ID of an automatic version for an unused one and could register it again.
+Only a manifest version that such a pod refuses may therefore name an index with these records, and that version, `5`, is not specified yet.
+This section defines the two records alone, so that a release can read them before any release writes them (Section 6.2).
+
+| First byte | Kind | Bytes after the first | Key size |
+| --- | --- | --- | --- |
+| `0x0a` | Automatic version | Pull request ID, version ID | 53 |
+| `0x0b` | Source move | Pull request ID | 27 |
+
+`ReviewAutomaticVersion` is the `value` of an automatic version record.
+The `seq` of that record is the commit that registered the version.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `forge_client_id` | `string` | ID of the forge client that registered the version. |
+| 2 | `previous_version_id` | `string` | ID of the version that the forge named as the one before. |
+| 3 | `source_seq` | `uint64` | The `seq` of the last move of the source branch that the forge observed. |
+| 4 | `source_oid` | `string` | Commit OID of the source branch. |
+| 5 | `target_oid` | `string` | Commit OID of the target branch. |
+| 6 | `merge_base` | `string` | Commit OID of the merge base of the two. |
+
+The client, the two version IDs and `source_seq` are what a retry has to repeat to get the first answer again.
+The pull request ID and the version ID are in the key, and the repository ID and the marker are those of the index, so the value repeats none of them.
+
+`ReviewSourceMove` is the `value` of a source move record.
+A pull request has at most one, and its `seq` is the commit that registered the automatic version for that move.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `source_seq` | `uint64` | The `seq` of the move. |
+
+Every field is required, and these rules apply to them.
+
+- A pull request ID or version ID is a ULID, and a forge client ID has the form that Section 3.5.1 gives.
+- `previous_version_id` differs from the version ID in the key.
+- An OID follows Section 1.
+- `source_seq` is at least `2`, because `seq` `1` is always `CreateRepository` (Section 4.4) and moves no branch.
+  It is less than the `seq` of the record, because an earlier commit moved the branch.
+
+A writer encodes each field once, in ascending order of field number and with the shortest varint for every tag, length and number.
+Equal values therefore give equal bytes, at most 231 for an automatic version value and 11 for a source move value.
+As in Section 3.5.8, these sizes are not limits for a reader.
+
+- A writer MUST refuse to build an automatic version or source move record that breaks these rules or has an unknown field.
+- A reader MUST refuse an automatic version or source move record of more than 4,096 encoded bytes, and one whose `value` does not decode, has an unknown field or breaks these rules.
+- A reader MUST refuse an automatic version or source move record in the index of a version `3` or `4` manifest, and a writer MUST NOT add one to it.
+
+The rule of Section 3.5.8 for a key of another kind applies here too.
+
+A valid record shows only that its fields are well formed.
+It doesn't show that the previous version is registered, that the branch moved at `source_seq` or that the commits exist.
+The entry and the commit that write these records, and how a reader finds a version of either kind, are not specified yet.
 
 ### 3.6. Ref policy
 
@@ -2224,6 +2289,7 @@ This document relies on the BCP 14 requirement keywords and references the compa
 - [ADR 0093, Ref policy](../adr/0093-ref-policy.md).
 - [ADR 0094, Retention of review nodes](../adr/0094-review-node-retention.md).
 - [ADR 0098, Required status checks](../adr/0098-required-status-checks.md).
+- [ADR 0112, Automatic pull request versions](../adr/0112-automatic-pull-request-versions.md).
 
 ## Appendix A. Protobuf definitions
 
@@ -3320,6 +3386,32 @@ enum CheckState {
   CHECK_STATE_FAILURE = 3;
   CHECK_STATE_ERROR = 4;
   CHECK_STATE_SKIPPED = 5;
+}
+
+// ReviewAutomaticVersion is the value of an automatic version record, a version
+// that a forge client registered without a person after the source branch moved.
+// No node holds one yet. Every field is required, and readers refuse unknown
+// fields. See docs/adr/0112-automatic-pull-request-versions.md.
+message ReviewAutomaticVersion {
+  // 1 to 64 bytes of a-z, 0-9 and -.
+  string forge_client_id = 1;
+  // The version that the forge asked to follow, a ULID.
+  string previous_version_id = 2;
+  // The sequence of the source branch's last move that the forge observed.
+  uint64 source_seq = 3;
+  // Hex commit IDs of both branch tips and their merge base.
+  string source_oid = 4;
+  string target_oid = 5;
+  string merge_base = 6;
+}
+
+// ReviewSourceMove is the value of a source move record, which holds the last
+// move of a pull request's source branch that has an automatic version. No node
+// holds one yet. Readers refuse unknown fields. See
+// docs/adr/0112-automatic-pull-request-versions.md.
+message ReviewSourceMove {
+  // The sequence of the move.
+  uint64 source_seq = 1;
 }
 
 // ReviewChild names a node one level below the branch that holds it.

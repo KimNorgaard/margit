@@ -1,0 +1,140 @@
+package reviewindex
+
+import (
+	"errors"
+	"fmt"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/KimNorgaard/margit/internal/ulid"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+)
+
+// AutomaticVersionRecord returns the record of a version that a forge client
+// registered in the commit seq. It gives ErrKey for an invalid ID and ErrRecord
+// for an invalid v, or one that doesn't agree with versionID and seq. It checks
+// only the form of the values, not that the previous version, the move or the
+// commits exist.
+//
+// Nodes and Update refuse the record, because no manifest version that this code
+// reads can have it. See docs/adr/0112-automatic-pull-request-versions.md.
+func AutomaticVersionRecord(pullRequestID, versionID string, seq uint64, v *margitv1.ReviewAutomaticVersion) (Record, error) {
+	key, err := ulidKey(kindAutomaticVersion, pullRequestID, versionID)
+	if err != nil {
+		return Record{}, err
+	}
+	if err := checkAutomaticVersion(versionID, seq, v); err != nil {
+		return Record{}, fmt.Errorf("%w: automatic version: %w", ErrRecord, err)
+	}
+	return newUnindexedRecord(key, seq, v)
+}
+
+// DecodeAutomaticVersion returns the value of an automatic version record. Any
+// error wraps ErrRecord, also when r is of another kind. It checks no more than
+// AutomaticVersionRecord does.
+func DecodeAutomaticVersion(r Record) (*margitv1.ReviewAutomaticVersion, error) {
+	v := &margitv1.ReviewAutomaticVersion{}
+	if err := decodeUnindexed(r, kindAutomaticVersion, 2, v); err != nil {
+		return nil, err
+	}
+	if err := checkAutomaticVersion(string(r.Key[1+ulidSize:]), r.Seq, v); err != nil {
+		return nil, fmt.Errorf("%w: automatic version: %w", ErrRecord, err)
+	}
+	return v, nil
+}
+
+// SourceMoveRecord returns the record of the last source move of a pull request
+// that has an automatic version, registered in the commit seq. It gives ErrKey
+// for an invalid ID and ErrRecord for an invalid m, or one that doesn't agree
+// with seq. Nodes and Update refuse it, as they do an automatic version.
+func SourceMoveRecord(pullRequestID string, seq uint64, m *margitv1.ReviewSourceMove) (Record, error) {
+	key, err := ulidKey(kindSourceMove, pullRequestID)
+	if err != nil {
+		return Record{}, err
+	}
+	if err := checkSourceMove(seq, m); err != nil {
+		return Record{}, fmt.Errorf("%w: source move: %w", ErrRecord, err)
+	}
+	return newUnindexedRecord(key, seq, m)
+}
+
+// DecodeSourceMove returns the value of a source move record. Any error wraps
+// ErrRecord, also when r is of another kind.
+func DecodeSourceMove(r Record) (*margitv1.ReviewSourceMove, error) {
+	m := &margitv1.ReviewSourceMove{}
+	if err := decodeUnindexed(r, kindSourceMove, 1, m); err != nil {
+		return nil, err
+	}
+	if err := checkSourceMove(r.Seq, m); err != nil {
+		return nil, fmt.Errorf("%w: source move: %w", ErrRecord, err)
+	}
+	return m, nil
+}
+
+// newUnindexedRecord encodes m, which the caller has checked. It is newRecord
+// without the check that a leaf can hold the record.
+func newUnindexedRecord(key []byte, seq uint64, m proto.Message) (Record, error) {
+	b, err := proto.MarshalOptions{Deterministic: true}.Marshal(m)
+	if err != nil {
+		return Record{}, fmt.Errorf("%w: value can't be encoded", ErrRecord)
+	}
+	return Record{Key: key, Seq: seq, UncheckedValue: b}, nil
+}
+
+// decodeUnindexed decodes the value of r, whose key holds ids ULIDs, into m. The
+// caller checks the fields and the sequence. No field of either message is an
+// int32 or enum, which decodeValue has to check before decoding.
+func decodeUnindexed(r Record, kind byte, ids int, m proto.Message) error {
+	if proto.Size(&margitv1.ReviewRecord{Key: r.Key, Seq: r.Seq, Value: r.UncheckedValue}) > maxRecordSize {
+		return fmt.Errorf("%w: over the limit of %d bytes", ErrRecord, maxRecordSize)
+	}
+	if len(r.Key) == 0 || r.Key[0] != kind {
+		return fmt.Errorf("%w: not of kind %d", ErrRecord, kind)
+	}
+	if !validULIDs(r.Key[1:], ids) {
+		return fmt.Errorf("%w: malformed key of kind %d", ErrRecord, kind)
+	}
+
+	// The error of Unmarshal could repeat what the value holds.
+	if err := proto.Unmarshal(r.UncheckedValue, m); err != nil {
+		return fmt.Errorf("%w: value of kind %d can't be decoded", ErrRecord, kind)
+	}
+	return nil
+}
+
+func checkAutomaticVersion(versionID string, seq uint64, v *margitv1.ReviewAutomaticVersion) error {
+	switch {
+	case !ValidClientID(v.GetForgeClientId()):
+		return errors.New("invalid forge client ID")
+	case !ulid.Valid(v.GetPreviousVersionId()):
+		return errors.New("invalid previous version ID")
+	case v.GetPreviousVersionId() == versionID:
+		return errors.New("version follows itself")
+	case !validOID(v.GetSourceOid()):
+		return errors.New("invalid source OID")
+	case !validOID(v.GetTargetOid()):
+		return errors.New("invalid target OID")
+	case !validOID(v.GetMergeBase()):
+		return errors.New("invalid merge base")
+	case len(v.ProtoReflect().GetUnknown()) > 0:
+		return errors.New("unknown field")
+	}
+	return checkSourceSeq(seq, v.GetSourceSeq())
+}
+
+func checkSourceMove(seq uint64, m *margitv1.ReviewSourceMove) error {
+	if len(m.ProtoReflect().GetUnknown()) > 0 {
+		return errors.New("unknown field")
+	}
+	return checkSourceSeq(seq, m.GetSourceSeq())
+}
+
+// checkSourceSeq checks the sequence of a move against that of the commit that
+// registered a version for it.
+func checkSourceSeq(seq, sourceSeq uint64) error {
+	// Sequence 1 always creates the repository and moves no branch.
+	if sourceSeq < 2 || sourceSeq >= seq {
+		return errors.New("source move isn't from an earlier commit")
+	}
+	return nil
+}
