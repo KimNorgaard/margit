@@ -337,7 +337,8 @@ A pull request without a recorded repository name has no path to ask at, so it w
 The forge can also leave out a pull request whose records contradict each other, for example if two published registrations claim to have opened it, because it could record no request for it.
 What the database says can change before storage answers, so the forge checks it again when it records a request.
 
-One question to storage can be about several versions, and storage answers it from one manifest.
+The question is the request for moved versions of [Spec 13, Storage API](13-storage-api.md), section 4.5.2.
+It can be about up to 100 versions, and storage answers it from one manifest.
 The answer says for each version whether each branch has moved since the registration, and the `seq` of its last move.
 A branch that moved away and back has moved, so equal commits never mean that nothing happened.
 Several pushes between two questions are one move for the forge, because it only learns the last `seq`.
@@ -359,7 +360,7 @@ A round keeps nothing for the next one except what is in the database, so anothe
 
 - A forge that polls MUST go on with the other requests after one fails, and with its pending requests after it can't read which versions to ask about, because one damaged repository or one failed read could otherwise keep every other request waiting.
 
-The Storage API request for this question, how often a forge polls and how it sends a request for a version are not specified yet.
+How often a forge polls and how it sends a request for a version are not specified yet.
 No forge looks for moves, or records, claims, publishes, looks up or ends a request yet either, because nothing starts one.
 
 ## 6. Pull requests

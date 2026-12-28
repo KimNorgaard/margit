@@ -1,0 +1,218 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/KimNorgaard/margit/internal/authn/forgeclient"
+	"github.com/KimNorgaard/margit/internal/forge/pulls"
+	"github.com/KimNorgaard/margit/internal/transport/storageapi"
+	"github.com/KimNorgaard/margit/pkg/client"
+)
+
+// pollTransport records the paths of the questions about moved versions, and fails the
+// test if one has another credential than the forge's own.
+type pollTransport struct {
+	t          *testing.T
+	next       http.RoundTripper
+	credential string
+	asked      []string
+}
+
+func (pt *pollTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	pt.asked = append(pt.asked, r.URL.Path)
+	if got := r.Header.Values(forgeclient.Header); !slices.Equal(got, []string{pt.credential}) || r.Header["Authorization"] != nil || r.Header["Cookie"] != nil {
+		pt.t.Errorf("%s has other credentials than that of the forge", r.URL.Path)
+	}
+	return pt.next.RoundTrip(r)
+}
+
+// pollStorage returns the Moved of a poll that asks the pod p. The client has a person's
+// token, which no question may read.
+func (p *registerPod) pollStorage(credential string) (func(context.Context, pulls.MovedScope, []pulls.VersionRef) (pulls.MovedReport, error), *pollTransport) {
+	pt := &pollTransport{t: p.t, next: p.srv.Client().Transport, credential: credential}
+	storage := client.New(p.srv.URL, func(context.Context) (string, error) {
+		p.t.Error("a question read the person's token")
+		return "person", nil
+	}, &http.Client{Transport: pt})
+	return pulls.AskMoved(storage, credential), pt
+}
+
+// permittedPod is newRegisterPod with the permission for automatic versions while permitted
+// is true. No configuration can give it yet.
+func permittedPod(t *testing.T) (p *registerPod, permitted *atomic.Bool) {
+	t.Helper()
+	permitted = &atomic.Bool{}
+	permitted.Store(true)
+	p = newRegisterPod(t, func(o *podOptions) {
+		o.change = append(o.change, func(c *storageapi.Config) {
+			c.AutomaticVersions = func(clientID, repoID string) bool {
+				return permitted.Load() && clientID == "forge" && repoID == p.repo
+			}
+		})
+	})
+	return p, permitted
+}
+
+// Storage's own route answers the question of a poll, and its refusals reach the poll as
+// the client's errors, with no report.
+func TestAskMovedStorage(t *testing.T) {
+	p, permitted := permittedPod(t)
+	enabled := p.read().Manifest.GetSeq()
+	session := newWriteSession(t, p.srv, p.idp, true)
+	forge := "forge:" + forgeSecret(7)
+	regs := p.registrations()
+	for _, r := range regs {
+		if got := p.post(r.path, r.as(session), forge); got.status != http.StatusOK {
+			t.Fatalf("%s: %d %s", r.path, got.status, got.body)
+		}
+	}
+	ref := func(r sessionRegistration) pulls.VersionRef {
+		return pulls.VersionRef{RepositoryID: p.repo, PullRequestID: fmt.Sprint(r.body["pull_request_id"]), VersionID: fmt.Sprint(r.body["version_id"])}
+	}
+	first, second := ref(regs[0]), ref(regs[1])
+	scope := pulls.MovedScope{RepositoryID: p.repo, Org: "acme", Repo: "app", Marker: sessionMarker}
+	moved, _ := p.pollStorage(forge)
+
+	before := p.read().Version
+	report := func(name string, sourceMoved bool, sourceSeq uint64) {
+		t.Helper()
+		want := pulls.MovedReport{Marker: sessionMarker}
+		for _, v := range []pulls.VersionRef{second, first} {
+			want.Versions = append(want.Versions, pulls.MovedVersion{Version: v, SourceMoved: sourceMoved, SourceSeq: sourceSeq, TargetSeq: enabled})
+		}
+		if got, err := moved(t.Context(), scope, []pulls.VersionRef{second, first}); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, %v, want %+v", name, got, err, want)
+		}
+	}
+	report("no move", false, enabled)
+	if p.read().Version != before {
+		t.Error("a question changed the manifest")
+	}
+
+	// The branch ends where it was, and has still moved.
+	p.moveDev(p.dev, p.next)
+	p.moveDev(p.next, p.dev)
+	report("away and back", true, p.read().Manifest.GetSeq())
+
+	refused := func(name, credential string, scope pulls.MovedScope, v pulls.VersionRef, status int, code string) {
+		t.Helper()
+		ask, pt := p.pollStorage(credential)
+		got, err := ask(t.Context(), scope, []pulls.VersionRef{first, v})
+		if e, ok := errors.AsType[*client.Error](err); !ok || e.StatusCode != status || e.Code != code || !reflect.DeepEqual(got, pulls.MovedReport{}) {
+			t.Errorf("%s: got %+v, %v, want only status %d with code %q", name, got, err, status, code)
+		}
+		if len(pt.asked) != 1 {
+			t.Errorf("%s: %d requests, want 1", name, len(pt.asked))
+		}
+	}
+	change := func(f func(*pulls.MovedScope)) pulls.MovedScope {
+		s := scope
+		f(&s)
+		return s
+	}
+	refused("wrong secret", "forge:"+forgeSecret(8), scope, second, http.StatusUnauthorized, "")
+	refused("another client", "other:"+forgeSecret(7), scope, second, http.StatusUnauthorized, "")
+	refused("missing repository", forge, change(func(s *pulls.MovedScope) { s.Repo = "ghost" }), second, http.StatusForbidden, "")
+	refused("name of another repository", forge, change(func(s *pulls.MovedScope) { s.RepositoryID = markerRepo }), second, http.StatusConflict, "")
+	refused("another marker", forge, change(func(s *pulls.MovedScope) { s.Marker = "initial-" + markerRepo }), second, http.StatusConflict, "")
+	refused("unregistered version", forge, scope, pulls.VersionRef{RepositoryID: p.repo, PullRequestID: first.PullRequestID, VersionID: markerRepo}, http.StatusNotFound, client.CodeNotRegistered)
+	permitted.Store(false)
+	refused("no permission", forge, scope, second, http.StatusForbidden, "")
+}
+
+// A round finds a move through storage's own route and publishes its version. Without the
+// permission it records nothing, and a pull request whose repository name leads nowhere
+// doesn't keep the other one from its version. Register is a stand-in, because storage has
+// no route for it yet.
+func TestSourcePollRoundStorage(t *testing.T) {
+	const list = "/acme/app/pulls"
+	db := newForgeDatabase(t)
+	p, permitted := permittedPod(t)
+	forge, _ := registeringForge(t, p, db, [32]byte{2})
+	session := signIn(t, forge, forge)
+	open := func(title string) pulls.PullRequest {
+		t.Helper()
+		form := wantForm(t, "list", browse(t, forge, list, nil, session), http.StatusOK, list)
+		maps.Copy(form, url.Values{
+			"title": {title}, "description": {""}, "source_ref": {"refs/heads/dev"}, "target_ref": {"refs/heads/main"},
+		})
+		w := browse(t, forge, list, form, session)
+		if w.Code != http.StatusSeeOther {
+			t.Fatalf("open: status %d, want 303\n%s", w.Code, w.Body)
+		}
+		pr, err := pulls.Get(t.Context(), db, p.repo, strings.TrimPrefix(w.Header().Get("Location"), list+"/"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pr
+	}
+	pr, lost := open("Add search"), open("Add filters")
+	if _, err := db.ExecContext(t.Context(), `UPDATE margit_collaboration.pull_requests SET repo = 'ghost' WHERE id = $1`, lost.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	moved, pt := p.pollStorage("forge:" + forgeSecret(7))
+	var sent []pulls.AutomaticRequest
+	poll := pulls.SourcePoll{ForgeClientID: "forge", Moved: moved, Register: func(_ context.Context, req pulls.AutomaticRequest) (pulls.AutomaticAnswer, error) {
+		sent = append(sent, req)
+		return pulls.AutomaticAnswer{SourceOID: p.next, TargetOID: p.main, MergeBaseOID: p.main}, nil
+	}}
+	const app, ghost = "/-/api/v1/repos/acme/app/review/moved-versions", "/-/api/v1/repos/acme/ghost/review/moved-versions"
+
+	// round runs one round, in which refused questions fail, always with the one about the
+	// ghost, and nothing else does.
+	round := func(name string, refused, requests int, asked ...string) {
+		t.Helper()
+		pt.asked = nil
+		err := poll.Round(t.Context(), db, 100)
+		want := fmt.Sprintf("pulls: 1 pages or requests failed in a round of the source poll, the first: pulls: %d failures in a page of the source poll, the first: pulls: storage answered the moved versions request with status 403", refused)
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: got %v, want %s", name, err, want)
+		}
+		slices.Sort(pt.asked)
+		if !slices.Equal(pt.asked, asked) {
+			t.Errorf("%s: asked %q, want %q", name, pt.asked, asked)
+		}
+		var n int
+		if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM margit_collaboration.automatic_version_requests`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != requests || len(sent) != requests {
+			t.Errorf("%s: %d requests recorded and %d sent, want %d", name, n, len(sent), requests)
+		}
+	}
+	round("no move", 1, 0, app, ghost)
+	p.moveDev(p.dev, p.next)
+	permitted.Store(false)
+	round("no permission", 2, 0, app, ghost)
+	permitted.Store(true)
+
+	// The round asks again before the send and before the publication.
+	round("move", 1, 1, app, app, app, ghost)
+	if len(sent) != 1 {
+		t.FailNow()
+	}
+	want := pulls.AutomaticRequest{
+		RepositoryID: p.repo, PullRequestID: pr.ID, VersionID: sent[0].VersionID, PreviousVersionID: pr.Version.ID,
+		SourceSeq: p.read().Manifest.GetSeq(), Org: "acme", Repo: "app", Marker: sessionMarker, ForgeClientID: "forge",
+	}
+	if sent[0] != want {
+		t.Errorf("sent %+v, want %+v", sent[0], want)
+	}
+	if got, err := pulls.Get(t.Context(), db, p.repo, pr.ID); err != nil || got.Version.ID != want.VersionID || got.Version.SourceOID != p.next || got.Version.Author != (pulls.Actor{}) {
+		t.Errorf("got %+v, %v, want the version %s at %s without an author", got, err, want.VersionID, p.next)
+	}
+	if got, err := pulls.Get(t.Context(), db, p.repo, lost.ID); err != nil || got.Version.ID != lost.Version.ID {
+		t.Errorf("got %+v, %v, want the version %s", got, err, lost.Version.ID)
+	}
+}
