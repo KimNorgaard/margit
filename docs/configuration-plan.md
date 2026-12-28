@@ -1,0 +1,248 @@
+# Plan for configuration and policy
+
+This is a proposal for discussion alongside the [plan for repository ownership and access](organization-access-plan.md).
+The [feature list](features.md) tracks approved work, and the [architecture](architecture.md#policy) describes current behavior.
+This plan adds no features to the roadmap and changes no accepted decisions.
+
+Start with the management API for each resource.
+Let the CLI, web UI and external controllers use the same operations.
+Keep Git, repository administration and enforcement independent of the forge database.
+
+## What works today
+
+The [ref policy](adr/0093-ref-policy.md) is a useful first example.
+On `main`, a caller with `Read` can get the policy and a repository administrator can replace it through the [Storage API](spec/13-storage-api.md), section 6.3.
+Each rule protects one exact branch against deletion and non-fast-forward pushes.
+Requiring one or more approvals also blocks direct pushes, including the push that would create the branch.
+CI can [report and read check results](spec/13-storage-api.md#49-check-results) through the Storage API.
+Reporting a result alone never makes it a merge requirement.
+The branch must have a [ref policy](spec/13-storage-api.md#63-ref-policy) that requires the check from that reporter.
+
+| Operation | Effect |
+|---|---|
+| `GET /-/api/v1/repos/netic/gitops/ref-policy` | Read all rules and the current revision |
+| `PUT /-/api/v1/repos/netic/gitops/ref-policy` | Replace all rules together, naming the revision the caller read |
+
+Storage commits the policy in the repository manifest and records the change in the write-ahead log (WAL).
+Pushes and merges enforce the policy of the manifest they replace.
+No role bypasses it.
+The [host baseline](https://github.com/KimNorgaard/margit/issues/35) is planned work.
+Declarative configuration and [personal preferences](https://github.com/KimNorgaard/margit/issues/730) are unscheduled.
+
+## Who owns each fact
+
+Give each setting [one source of truth](principles.md#one-source-of-truth).
+Keep settings needed for [core operations](principles.md#keep-core-operations-independent-of-postgresql) outside the forge database.
+
+| Scope | Examples | Where to keep them |
+|---|---|---|
+| Instance | Trusted issuers, signing keys, host baseline | Deployment configuration and mounted secrets under operator control |
+| Organization | Repository creation defaults, restrictions on trusted issuers | The object store, once organization identity and update rules are settled |
+| Organization and team | Memberships, roles and grants | OpenFGA in the [planned authorization model](planned-design.md#policy), managed through the Storage API |
+| Repository | Owner, visibility, default branch, ref policy | Storage owns the repository identity and path. The manifest holds visibility, default branch and ref policy |
+| Account | Identity bindings, suspension and access credentials | Storage, keyed by stable identity rather than a profile handle |
+| Collaboration | Profiles, pull requests, versions and comments | Forge PostgreSQL under [ADR 0078](adr/0078-forge-persistence.md) |
+| Personal preferences | Appearance and notification subscriptions | Forge PostgreSQL, keyed by storage account ID |
+
+The table includes proposed settings.
+It doesn't make every deployment setting writable through an API.
+For example, an organization owner could select from issuers the instance administrator trusts, but couldn't introduce a new trust root.
+Keep enforceable approvals and check results in storage, even when the forge displays them alongside comments.
+
+### Test the boundary
+
+Test a deployment with no forge database configured and a running deployment that loses its connection to PostgreSQL.
+Keep the object store and the configured identity and authorization services available during both tests.
+
+- Clone, fetch and push with real Git clients.
+  Verify that a protected branch still refuses a forbidden push.
+- Browse a private repository with an authorized account and confirm that another account still cannot read it.
+- Create a repository, change its policy and read the committed revision through the Storage API.
+  Use a service account with `Check` and `Read` to submit a CI result and read it back without starting the forge.
+- When configured collaboration loses its database, expect 503 for affected operations.
+  Never replace missing collaboration state with empty data, accept anonymous access in place of a failed sign-in or relax a merge requirement.
+
+Check the storage binary's dependency graph for forge persistence packages and PostgreSQL drivers.
+Also test the outage, because an HTTP call to the forge can introduce the same dependency without a Go import.
+Run a separate test with OpenFGA unavailable.
+Requests that need its decision must fail closed.
+
+## A common contract for settings
+
+A scope says whose configuration this is.
+A resource says what a client can read, replace and reconcile independently.
+For example, changing a repository's default branch should never require sending its visibility or protection rules back.
+One repository manifest can hold several such resources.
+
+Use typed requests and responses with explicit validation for each resource.
+Share conventions across the Storage API and Forge API.
+Avoid a generic key-value settings table, interchangeable database and bucket implementations, or a framework for arbitrary inheritance.
+
+- Address the resource by its scope and stable identity.
+  Where an API uses a path, define how a client verifies the identity before writing after a rename, transfer or recreation.
+- Return the configured value and an opaque revision for a replaceable resource.
+  Define what omission, an explicit zero, an empty list and a reset mean.
+  Reject unknown keys and invalid combinations before changing anything.
+- Document concurrency, retry and error behavior in the API specification.
+  Include examples for a lost reply, a concurrent edit and a change that exceeds a limit.
+- Authorize every write at the service that owns the fact.
+  Record the authenticated actor and the change in that service's audit trail.
+  Never rely on a client-supplied manager name for attribution.
+- If another scope affects the result, show the configured and effective values separately, with the source of each restriction.
+  A client must be able to edit a local value without copying inherited restrictions into the local configuration.
+
+For example, the branch protection page could list protected branches, the approval count and whether direct pushes are allowed.
+Let readers inspect the rules and administrators edit them.
+Warn before removing protection or blocking creation of a branch.
+Show the full change before saving, because editing one row submits the entire policy.
+The CLI and browser should use the same validation and authorization as an external provider.
+
+### Reconcile a ref policy
+
+Suppose Crossplane manages the policy of `netic/gitops`.
+The same sequence should work for a Terraform provider, a Kubernetes operator or a script.
+
+1. Read the policy and compare the rules with the desired rules in canonical order.
+   If they agree, record the observed rules and revision in the controller and skip the write.
+   A successful PUT with the current revision writes a new revision even when the rules are equal.
+1. If they differ, compare the live rules with those from the last successful reconciliation.
+   If the rules changed unexpectedly, require an explicit choice to adopt or replace them.
+   Do the same when taking over an existing policy for the first time.
+1. To apply a change, send the complete desired policy with the revision just read.
+   After a lost reply, resend the identical request.
+   An old revision with matching rules succeeds without another write.
+1. On a 409 with `manifest_too_large`, [make room in the manifest](adr/0119-check-and-policy-manifest-cap.md) before retrying.
+   An earlier copy of the request could still succeed.
+1. On any other 409, read the policy again.
+   A push or compaction can win the conditional write without changing the policy.
+   If the revision is unchanged, retry with bounded backoff.
+   If the revision changed, compare the rules before writing again.
+
+| Rules after rereading | Controller action |
+|---|---|
+| Already match the desired rules | Record the new revision and rules without writing |
+| Still match the rules read before the edit | Retry with the new revision after backoff |
+| Differ from both | Stop writing and show the competing edit for resolution |
+
+A browser form should preserve the administrator's edit for comparison.
+
+During a [restore](adr/0093-ref-policy.md#restore), suspend reconciliation.
+The administrator must renew the policy revision even when the rules match, then verify the result before reopening access.
+An ordinary reconciliation that skips unchanged values cannot perform that step.
+
+## Several managers
+
+Keep three questions separate.
+
+| Question | Authority |
+|---|---|
+| Who may change the policy? | Storage authorization, including relationship grants when enabled |
+| Who changed it? | The authenticated actor in the WAL |
+| Who should keep it at the desired value? | The deployment's choice of reconciler |
+
+An organization can have several owners and a repository can have several administrators.
+Prefer one active reconciler per replaceable resource.
+For example, Crossplane could manage repository creation, an operator could manage the ref policy and Terraform could manage team grants.
+Give each its own service account and only the permissions it needs.
+Check the actual permission boundaries before delegating, because repository `Admin` covers more than one setting.
+Decide separately what happens when someone deletes a controller's configuration.
+For example, removing a Crossplane resource should leave branch protection intact unless the administrator explicitly requests its removal.
+
+If Crossplane manages `main` and an operator manages `release`, both replace the same list of rules.
+Revisions detect stale writes, but both controllers could read again and take turns removing each other's rules.
+Combine their desired rules before writing, or choose one controller to manage the whole policy.
+For a handover, stop the old reconciler, compare the live configuration with the new desired state and verify that the first reconciliation makes no unexpected changes.
+
+If operators need it, consider optional `managed_by` and `management_url` metadata on a resource.
+The UI could warn that an external manager may revert an edit and link to the source of configuration.
+Decide who can set and see that metadata before exposing it, since even a public repository can have a private management URL.
+Enforce read-only access through authorization.
+Defer ownership leases, controller registration, automatic arbitration and field-level ownership until a deployment needs them.
+
+## Defaults and constraints
+
+Start with defaults applied once, when a repository is created.
+Changing an organization's default visibility to private would affect new repositories only.
+Show the existing public repositories separately so the administrator can decide whether to change them.
+A host rule forbidding public repositories is a constraint and needs its own enforcement and rollout rules.
+
+For approval counts, consider this proposed example for an existing branch.
+
+| Source | Value | Effect |
+|---|---|---|
+| Host minimum | 1 approval | Applies to this branch across the instance |
+| Organization minimum | 2 approvals | Raises the minimum for this organization's repositories |
+| Repository rule | 3 approvals | Requires 3 approvals on this branch |
+
+Resetting the local rule would leave both minimums in force, so this branch would still require two approvals.
+If a minimum rises above an existing rule, enforce the higher minimum once it takes effect and show the discrepancy.
+Leave validation of a whole-policy PUT to the [host baseline decision](https://github.com/KimNorgaard/margit/issues/35).
+For example, if the minimum rises from one approval to two, editing `release` still sends the old value of one for `main`.
+Decide how to distinguish an unchanged value from a new request to weaken a rule.
+Test both an unrelated edit and the mandatory [revision renewal after a restore](adr/0093-ref-policy.md#restore).
+Decide how to initialize a protected branch before applying approval requirements to repositories that don't have it yet.
+For required checks, preserve every mandatory pair of check name and reporter.
+An approval count and a set of checks need different ways to combine values.
+
+### When does an organization rule take effect?
+
+Suppose an administrator raises the minimum for 10,000 repositories while a push is in flight.
+The repository's conditional write checks only its own manifest.
+An organization rule can change between the pod's last read of that rule and the write.
+
+| Approach | What remains to solve |
+|---|---|
+| Read the organization policy on each write | Adds a remote read and still leaves the race above |
+| Cache the policy on each pod | Different pods can enforce different revisions |
+| Copy effective rules into each repository manifest | Each repository changes atomically, but propagation can stop halfway |
+| Look up the policy in forge PostgreSQL | Git now depends on the forge database and the two writes still aren't atomic |
+
+Defer mandatory organization-wide inheritance until an ADR defines when a change takes effect, what happens to in-flight writes, how operators see incomplete rollout and how restore or transfer affects enforcement.
+Test a delayed push, a concurrent merge, a stale pod and a failed rollout against that decision.
+The host baseline must apply from the first push.
+If pods read it from deployment configuration, old and new pods can enforce different revisions during a rolling update.
+The decision for [#35](https://github.com/KimNorgaard/margit/issues/35) must specify when a new baseline takes effect and how to keep pods with an obsolete baseline from accepting writes.
+
+## Compatibility with the access plan
+
+- Use the [owner type and stable ID](organization-access-plan.md#owners-and-names) for owner-scoped configuration.
+  A matching handle alone establishes no relationship.
+  A future personal repository would have no organization defaults or team grants.
+  Host restrictions would still apply.
+- Follow the [roles and grants](organization-access-plan.md#roles-and-grants) proposal.
+  Leave open whether an organization owner inherits repository administration.
+  A team maintainer managing membership gets no implicit permission to change branch protection.
+  Keep the permission to report checks separate from Git write access.
+- Follow the [sign-in plan](organization-access-plan.md#sign-in-and-organization-sso) for provider restrictions, including their effect on existing credentials.
+  A preference or linked profile cannot satisfy an issuer requirement.
+- Use the [administration flow](organization-access-plan.md#administration) for browser forms.
+  Keep ordinary browser sessions free of `host:admin` and decide elevation separately.
+  A UI warning about a controller cannot grant or revoke access.
+
+## Suggested delivery order
+
+These are priorities for discussion, independent of the milestones.
+
+| Priority | Work | Evidence that it works |
+|---|---|---|
+| P0 | Exercise the ref policy contract with `curl`, as in the [restore procedure](recovery.md#renew-the-ref-policy) | A stale edit cannot silently replace a concurrent change. An unchanged reconciliation writes nothing |
+| P1 | Add CLI support, web controls and a Crossplane provider in parallel against the same stable API | The UI explains a conflicting change and the provider can adopt an existing policy without rewriting it |
+| P1 | Exercise the database boundary and implement the planned host baseline under its own decision | An outage leaves Git and repository administration available and never weakens protection |
+| P2 | Add creation defaults after owner identity and administration are settled. Add preferences independently in the forge | New repositories use the chosen defaults. A profile outage changes no access decision |
+| Later | Consider mandatory organization constraints and finer delegation | A documented rollout and failure model holds under concurrent writes and restores |
+
+Keep providers outside the server repository so the server needs no Kubernetes or Terraform dependency.
+Evaluate a Terraform provider, a native operator or a YAML client for Tekton against actual demand.
+They should all be able to configure storage without running the forge.
+
+Before starting unlisted work, follow the [feature and ADR process](../CONTRIBUTING.md#from-issue-to-implementation).
+Record decisions on persistence, trust, policy enforcement and consistency before implementing changes to those guarantees.
+
+## References
+
+- GitHub [combines rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets) and applies the most restrictive version of overlapping rules.
+  Its [rules API](https://docs.github.com/en/rest/repos/rules) is a reference for showing what applies to a branch.
+- GitLab's [cascading settings](https://docs.gitlab.com/development/cascading_settings/) distinguish inherited values from locked settings and describe the cost of propagating changes to descendants.
+- Forgejo separates [instance configuration](https://forgejo.org/docs/latest/admin/installation/binary/) from [branch protection in repository settings](https://forgejo.org/docs/latest/user/repository/protection/).
+- [Crossplane managed resources](https://docs.crossplane.io/latest/managed-resources/managed-resources/) illustrate reconciliation through an external API.
+  [Kubernetes Server-Side Apply](https://kubernetes.io/docs/reference/using-api/server-side-apply/) illustrates the additional machinery needed when several managers own fields of the same resource.

@@ -60,6 +60,23 @@ flowchart LR
 - Parts share contracts (the admission contract, the WAL entry format, API schemas), never internal packages.
 - Storage and the forge each build, test and deploy on their own.
 
+## Keep core operations independent of PostgreSQL
+
+Operators must be able to run Git in production without configuring the [forge database](adr/0078-forge-persistence.md#ownership-and-availability).
+The same operations must keep working if the database goes down.
+
+- With the forge stopped, Git clients must still be able to clone, fetch and push.
+  Administrators must still be able to create repositories and manage their policies through the Storage API.
+  Keep authentication, authorization, branch protection and the evidence needed to enforce it independent of the forge.
+- The forge must start and serve repository browsing without PostgreSQL, including private repositories for authorized users.
+  A missing profile must never change access.
+- When configured collaboration loses its database, return 503 for affected operations.
+  A pull request merge can be unavailable while Git still works.
+  A direct push must still satisfy every branch rule.
+- For changes that could make a core operation depend on PostgreSQL, test both startup without a database and loss of the database at runtime.
+  Check that an allowed operation still succeeds and a forbidden one still fails.
+  A required identity or authorization service can fail independently and must still [fail closed](#fail-closed).
+
 ## One source of truth
 
 - The WAL and the manifest are authoritative for Git state.
