@@ -2078,9 +2078,9 @@ The items below are left for later specifications.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.
   Groups are carried on principals and passed to admission, while the built-in authorizer grants nothing from groups.
-- Additional admission steps and reporting the result of a check are not specified yet.
+- Additional admission steps and the routes for reporting the result of a check are not specified yet.
   Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
-  A service account will report check results under the scope action `check` (Section 8.2).
+  A service account will report check results under the scope action `check` (Section 8.2), with the commit of [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.9.
 
 ## Appendix A. ReviewConfirmation
 

@@ -25,6 +25,7 @@ The examples use the buckets `margit` and `margit-backup`, the organization `acm
 | The account directory must move to a new epoch or to version 2 | [Recover the account directory](#recover-the-account-directory), which needs an intact live directory |
 | A pull request stays `merging` and the forge logs `code manifest_too_large` | Nothing to restore. [Make room in the manifest](#finish-a-merge-at-the-manifest-cap). |
 | Setting a ref policy gives a 409 with the code `manifest_too_large` | Nothing to restore. [Make room in the manifest](#make-room-for-a-ref-policy). |
+| A CI system's `pending` was refused with `manifest_too_large`, and the commit still has an earlier `success` | Nothing to restore. [Clear the earlier success](#clear-an-earlier-check-success). |
 | `auth/signer-keys` is lost, damaged, or may have been written with a stolen signing key | [Restore the signer keys](#restore-the-signer-keys) |
 
 ## Prepare
@@ -1531,6 +1532,26 @@ If the merge is still `pending`, read the size of the manifest again.
   Only if the merge is then still `pending` and the forge still logs `manifest_too_large`, go back to the check of compaction, and get approval for any further ref.
 
 After a cancellation the pull request can be merged again, but the new merge needs room for its own receipt too.
+
+## Clear an earlier check success
+
+Storage refuses a check report that would grow the repository's manifest past 2 MiB, also for a required check ([ADR 0119](adr/0119-check-and-policy-manifest-cap.md#earlier-success)).
+If the refused report is the `pending` of a new run, an earlier `success` stays current, and the commit can merge on it at any time.
+No route accepts reports yet, so this can't happen in production, and these steps are untested.
+
+If CI starts its work only after its `pending` has committed, a refused run fails visibly, and it is enough to make room and send the same report again.
+To also stop merges on the earlier success meanwhile:
+
+1. Shut out everyone else, including the forge, replace all storage pods and wait until the old ones have exited.
+1. Read the current result for each refused `pending` that CI lists.
+   Clear only a `success` whose `seq` is the `after` of that `pending`, because any other result is from a newer report.
+1. Make room as for [a ref policy](#make-room-for-a-ref-policy).
+   Each report needs about 150 bytes.
+1. Admit the reporter, and have it send those reports again unchanged, with the same `id` and `after`.
+1. Read the results again, and open storage only when no `success` is left to clear.
+
+A merge that an old pod already sent can commit until the `pending` does.
+If CI's list may be incomplete, keep storage closed or accept the risk.
 
 ## What is tested
 

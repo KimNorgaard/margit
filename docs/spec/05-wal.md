@@ -142,7 +142,7 @@ A `SetRefPolicy` entry replaces all rules, so the caller names the `revision` it
 For commits after creation, the writer MUST refuse a snapshot that carries no object-store version.
 Before uploading anything, the writer MUST also validate the constructed next manifest, checking ref names, OID form, and ref name prefixes.
 Those failures are reported as failed before commit rather than stale, and none of them writes any object to the bucket.
-The same holds for a push that has to advance the review index and can't prepare its new nodes, for a registration, an approval, a withdrawal, a merge or a merge cancellation that can't (Sections 3.4 to 3.7), and for any commit that has to advance it while the writer holds another marker than the manifest, or none ([Spec 4, Data formats](04-formats.md), section 3.5.6).
+The same holds for a push that has to advance the review index and can't prepare its new nodes, for a registration, an approval, a withdrawal, a merge, a merge cancellation or a check report that can't (Sections 3.4 to 3.7 and 3.9), and for any commit that has to advance it while the writer holds another marker than the manifest, or none ([Spec 4, Data formats](04-formats.md), section 3.5.6).
 
 ### 3.2. Manifest construction and upload order
 
@@ -183,7 +183,7 @@ This does not cover the nodes that the new root keeps from the old index, becaus
 The writer picks the entry's key before it uploads the nodes, because a record in them can name that key.
 Uploading the signed entry before the manifest compare-and-swap means every object the writer uploaded for the commit is already durable at the instant the manifest becomes visible.
 
-A commit that adds no objects, such as a ref deletion, a ref update to an existing commit, a default-branch change, a visibility change, a ref policy change, a registration, an approval, a withdrawal, a merge, or a merge cancellation, skips steps 1 and 2.
+A commit that adds no objects, such as a ref deletion, a ref update to an existing commit, a default-branch change, a visibility change, a ref policy change, a registration, an approval, a withdrawal, a merge, a merge cancellation, or a check report, skips steps 1 and 2.
 A commit that adds no node to the review index skips step 3.
 If step 1, 2, 3, or 4 fails with any error, including precondition failed or unknown outcome from the object store, the writer MUST stop without sending the manifest compare-and-swap and MUST NOT retry the upload.
 Retrying a create-only upload after a lost reply would receive a precondition failure from the writer's own first upload, while failing cleanly lets the caller retry with fresh keys.
@@ -214,6 +214,7 @@ Someone who keeps refreshing a pull request could therefore grow the manifest wi
 So could a reviewer who approves the same version again and again (Section 3.5, [ADR 0106](../adr/0106-approval-manifest-cap.md)).
 So could a forge that keeps reserving merges and cancelling them (Sections 3.6 and 3.7, [ADR 0107](../adr/0107-merge-manifest-cap.md)).
 So could an admin who sets the same ref policy again and again (Section 3.1, [ADR 0119](../adr/0119-check-and-policy-manifest-cap.md)).
+So could a CI system that reports the same check again and again (Section 3.9, [ADR 0119](../adr/0119-check-and-policy-manifest-cap.md)).
 
 Before each manifest compare-and-swap of a push that is no merge, including each retry of Section 6.1, the writer MUST refuse the push when the next manifest encodes to more than 2 MiB (2,097,152 bytes) and to more bytes than the manifest it replaces.
 The writer measures the next manifest with its new pack, its new entry's `ObjectRef` and the 50 bytes of its checksum.
@@ -245,12 +246,17 @@ A ref policy change has the same limit and the same order as a merge.
 
 A renewal after a restore has no exemption, because the writer can't tell that a manifest was restored.
 
+A check report has the same limit at the same point, because a reporter can send a refused report again without a limit too.
+
+- In every commit attempt of a `ReportCheck` entry, the writer MUST refuse the report before it uploads any node or the entry when the next manifest encodes to more than 2 MiB and to more bytes than the manifest it replaces.
+  A check that a rule requires has no exemption and no reserved space, because its reporter could otherwise fill the manifest.
+
 `SetDefaultBranch`, `SetVisibility` and `Withdraw` commits have no such limit.
 No limit may stop a withdrawal ([ADR 0087](../adr/0087-review-storage.md#index)), so one can take the manifest over the cap.
 
-A refused push, registration, approval, merge, cancellation or ref policy change reports manifest too large and sends no further compare-and-swap.
+A refused push, registration, approval, merge, cancellation, ref policy change or check report reports manifest too large and sends no further compare-and-swap.
 For all of them except a push, this says only that this commit attempt committed nothing.
-Another attempt to commit the same registration, approval, merge, cancellation or ref policy can still land.
+Another attempt to commit the same registration, approval, merge, cancellation, ref policy or check report can still land.
 
 Waiting doesn't always make room, even if maintenance is healthy.
 Compaction goes by the number of entries and packs, never by the size of the manifest in bytes (Section 8.4).
@@ -644,6 +650,84 @@ The merge and cancellation routes return these receipts ([Spec 13, Storage API](
 Two more routes get and list them, and section 4.7.1 there has their answers, also for a repository without `review`.
 They take only the forge credential, so the forge can use them without a signed-in person ([ADR 0108](../adr/0108-merge-receipt-credentials.md)).
 
+### 3.9. Check reports
+
+A CI system reports what it found for one commit, and a branch that requires the check moves only after a success ([ADR 0098](../adr/0098-required-status-checks.md)).
+A `ReportCheck` entry records the report, and the same compare-and-swap makes it the current result of that commit, check name and reporter in the review index ([Spec 4, Data formats](04-formats.md), sections 3.5.12 and 4.12).
+The entry carries no pack and changes no ref, default branch, visibility or ref policy.
+
+Reports can arrive late.
+If an old run's success could replace the result of a newer run, a merge would pass on a commit that the newer run is still checking.
+Each report therefore names in `after` the `seq` of the result that it replaces, or `0` if there is none.
+A run reads the current `seq`, reports pending with it, and then reports its result with the `seq` that its own pending got.
+Once a newer run has reported pending, the older run's `after` is wrong for good.
+
+A request names the repository ID, the marker, the commit, the name of the check, the state, an ID that the reporter chose, `after`, and optionally a description and a link.
+The writer takes the reporter and the token ID from the credential.
+The routes are not specified yet ([Spec 13, Storage API](13-storage-api.md), section 18).
+
+The writer checks a report in this order, on the manifest that the compare-and-swap replaces.
+
+1. The writer MUST refuse a report whose caller isn't a service account, that names another repository ID than its own, or that has a value that breaks the rules of [Spec 4, Data formats](04-formats.md), section 3.5.12.
+1. The writer MUST refuse a report unless the marker in the request, the one it holds and the one in `review` are the same and `through_seq` equals `seq`, and it MUST check this before it looks for a result.
+   After a restore, a delayed success could otherwise match an old `seq`.
+1. If the current result has the ID of the report, the writer MUST write nothing, MUST answer with that result if every value that the request chose is the same, and MUST refuse the report otherwise.
+   The token isn't compared, so a reporter whose token was renewed after a lost reply still gets its answer, with the ID of the first token.
+1. The writer MUST refuse a report whose `after` isn't the `seq` of the current result, or isn't `0` if there is none.
+1. The writer MUST refuse a report for a commit that the repository doesn't have.
+   An annotated tag, a tree or a blob is no commit.
+   A commit that no ref reaches counts for as long as its pack exists.
+1. The writer MUST refuse a report that would add a result to a commit that already has 100 or more results of checks and reporters that no rule of the `ref_policy` requires, unless a rule requires the check from this reporter.
+   A policy change can leave a commit with more than 100 of them.
+   Replacing a result adds none, so it is always allowed.
+   The writer stops counting at the 100th, so a commit with many old results costs no more than one at the limit.
+1. The writer applies the manifest size cap (Section 3.3).
+
+Every refusal comes before the first upload.
+A result that is damaged or can't be read is an error, because treating it as absent would let a late report in.
+
+The writer keeps no receipt apart from the current result.
+A report that was committed and then replaced by a newer one is refused when it is sent again, like any other late report.
+
+A reporter that got no answer, an unknown outcome or a manifest too large sends the same report again, with the same ID and `after`.
+If the first one never landed, the writer judges the second as a new report, which can commit or be refused for any reason above.
+After any other conflict the reporter stops, because a newer run may have reported.
+Sending an old result with a newer `after` would undo the order.
+
+A pending that was refused for the size leaves an earlier success current, and the commit can still merge.
+A CI system therefore starts its work only after its pending has committed, or fails visibly ([ADR 0119](../adr/0119-check-and-policy-manifest-cap.md#earlier-success)).
+
+#### 3.9.1. Attempts of a report
+
+Git looks for the commit, so an attempt can take as long as one of an approval (Section 3.5.2).
+
+- The writer MUST check in every attempt that the caller may report checks for the repository ([Spec 9, Authentication and authorization](09-auth.md), section 8.3), first before it reads the manifest and again before it calls for the commit, and MUST end the request if a check fails or finds another subject or token than the request started with.
+  This holds for a repeated report too, so a reporter that lost access gets no result.
+- After a lost compare-and-swap, the writer MUST repeat every check of Section 3.9 on the newer manifest before it commits there, or report conflict.
+  The winner can be a newer run, or a policy change that no longer requires the check.
+- It MUST NOT retry a report more than 5 times, and MUST NOT start a retry once 10 seconds have passed since the request's first attempt began.
+- It MUST stop an attempt whose access checks, manifest read, index lookup and Git command aren't done 60 seconds after it began.
+
+The commit of each attempt has its own limits (Section 4), and looks at the current result again before it uploads anything.
+
+#### 3.9.2. Reading check results
+
+A reader gets the current results of one commit, each with its `seq`, from the review index of one manifest that passed the checks of Section 2.1.
+
+- A reader MUST refuse to answer unless the marker it holds equals the one in `review` and `through_seq` equals `seq`.
+  After a restore, the results could be older than what the reporters last sent.
+- A reader MUST return the marker with every answer, also without results.
+  A run needs it for its first report.
+- A reader MUST NOT leave a result out because a node or record is missing, damaged or can't be read, and MUST fail instead.
+
+A commit that the repository doesn't have has no results, and the answer doesn't say that the commit is missing.
+The number of results has no fixed limit.
+Required checks don't count toward the 100 of Section 3.9, and a policy change can require new ones while the results of the old ones stay.
+A reader can therefore read them in parts, so that its memory doesn't grow with their number.
+
+- A reader that reads the results in parts MUST take every part from the same manifest, and MUST NOT present the results as complete before it has read the last part.
+  Parts of two manifests could show a set of results that never existed.
+
 ## 4. Time bounds
 
 A commit separates pack uploads from metadata writes because their transfer sizes differ by orders of magnitude.
@@ -655,10 +739,11 @@ If the preparation takes longer, the writer uploads nothing, even if it finished
 Once any pack uploads finish, the preparation of the index for each retry, the review node uploads, the signed entry upload, the manifest compare-and-swap, and any read-back resolution share one combined deadline of 60 seconds, or the caller's deadline if earlier.
 A push that retries on a newer manifest (Section 6.1) runs every attempt under that same deadline, so a retry never extends it.
 A registration has no pack to upload first, so it prepares its index under that deadline too.
-Each attempt of a registration, an approval, a withdrawal, a merge or a merge cancellation has its own 60 seconds for this, which start once its checks are done (Sections 3.4.2 and 3.5 to 3.7).
+Each attempt of a registration, an approval, a withdrawal, a merge, a merge cancellation or a check report has its own 60 seconds for this, which start once its checks are done (Sections 3.4.2, 3.5 to 3.7 and 3.9.1).
 It uploads a new entry, so the entry is still never older than the commit bound at its read-back.
-An attempt of an approval, a withdrawal, a merge or a merge cancellation has two separate limits before that.
+An attempt of an approval, a withdrawal, a merge, a merge cancellation or a check report has two separate limits before that.
 Its preparation has 60 seconds, and then the lookup of the receipt and the check of the index, which are the first steps of its commit, have another 60 seconds.
+A check report has no receipt, so its commit starts with the lookup of the current result and the count of the optional ones instead.
 Each individual object-store request inside that phase, and each review node GET of the first preparation, MUST carry its own 10-second timeout, which for a GET covers the body too.
 These requests are each review node GET and PUT, the signed entry PUT, each manifest PUT, and each manifest GET during read-back.
 A 10-second per-request timeout stops one stalled network request from consuming the whole 60-second budget and leaves time for read-back to determine whether a compare-and-swap landed.
@@ -676,10 +761,10 @@ Without this bound, a writer that woke up after that could commit a manifest tha
 | --- | --- | --- |
 | Pack data and pack index PUTs | Caller request deadline | Large packs can take longer than metadata timeouts |
 | Preparation of the review index for the first attempt | 60 seconds, or caller's deadline if earlier | Stops a hung Git command or node read before any upload |
-| Preparation of a registration, an approval, a withdrawal, a merge or a merge cancellation, for each attempt | 60 seconds, or caller's deadline if earlier | Stops a hung access check, Git command or node read before any upload |
-| Receipt lookup and index check at the start of the commit of an approval, a withdrawal, a merge or a merge cancellation, for each attempt | 60 seconds, or caller's deadline if earlier | Stops a hung node read before any upload |
-| Preparation of the review index for each retry, review node PUTs, entry PUT, manifest CAS, and read-back combined, across every retry, except for a registration, an approval, a withdrawal, a merge or a merge cancellation | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
-| The same for a registration, an approval, a withdrawal, a merge or a merge cancellation, with the preparation of its review index, for each attempt | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
+| Preparation of a registration, an approval, a withdrawal, a merge, a merge cancellation or a check report, for each attempt | 60 seconds, or caller's deadline if earlier | Stops a hung access check, Git command or node read before any upload |
+| Receipt lookup and index check at the start of the commit of an approval, a withdrawal, a merge or a merge cancellation, or result lookup and count at the start of the commit of a check report, for each attempt | 60 seconds, or caller's deadline if earlier | Stops a hung node read before any upload |
+| Preparation of the review index for each retry, review node PUTs, entry PUT, manifest CAS, and read-back combined, across every retry, except for a registration, an approval, a withdrawal, a merge, a merge cancellation or a check report | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
+| The same for a registration, an approval, a withdrawal, a merge, a merge cancellation or a check report, with the preparation of its review index, for each attempt | 60 seconds, or caller's deadline if earlier | Caps commit resolution and bounds the compaction safety window |
 | Each review node GET or PUT, entry PUT, manifest PUT, or manifest GET, with the body of a GET | 10 seconds | Leaves time inside the 60-second window after a hung request |
 | First upload to each manifest CAS | 1 day | Keeps a stalled writer from naming an object GC may have deleted |
 
@@ -783,7 +868,7 @@ On any outcome other than committed, the writer MUST NOT delete any object it up
 | Committed | CAS returned success, or read-back found this writer's entry key in `Manifest.entries` | Definitely yes | Acknowledge the change and adopt the returned snapshot |
 | Stale | Push precondition check failed before any upload (no updates, mismatched `old_oid`, or duplicate ref) | Definitely no | Reject the change without retrying |
 | Conflict | Read-back showed a changed version with `seq` unchanged or a different entry at `snapshot.seq + 1`, and the writer didn't retry, or its retries ran out or were refused | Definitely no | Tell the client the repository changed and to fetch and push again |
-| Manifest too large | The next manifest of a push, a registration, an approval, a merge, a merge cancellation or a ref policy change was above 2 MiB and larger than the manifest it replaces, before a compare-and-swap (Section 3.3) | Definitely no | Tell the client the push would grow the manifest past 2 MiB. For a ref policy, tell the client to make room and send the same request again. For the others, see Sections 3.4.3 and 3.5 to 3.7 |
+| Manifest too large | The next manifest of a push, a registration, an approval, a merge, a merge cancellation, a ref policy change or a check report was above 2 MiB and larger than the manifest it replaces, before a compare-and-swap (Section 3.3) | Definitely no | Tell the client the push would grow the manifest past 2 MiB. For a ref policy or a check report (Section 3.9), tell the client to make room and send the same request again. For the others, see Sections 3.4.3 and 3.5 to 3.7 |
 | Failed before commit | Any error before the manifest CAS was sent (missing snapshot version, manifest validation, upload error, cancelled request before the CAS, a first CAS rejected locally, or a day passed before the first CAS) | Definitely no | Report failure and let the client retry |
 | Unknown outcome | CAS was sent and read-back hit the commit deadline, an unknown `schema_version`, a refused manifest, 3 unchanged resends, a resend error before sending, a day passed before a resend, or an advanced manifest without `snapshot.seq + 1` | Maybe | Tell the client the change may have succeeded and to fetch to check |
 

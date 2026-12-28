@@ -2,6 +2,7 @@ package reviewindex
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha512"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/KimNorgaard/margit/internal/names"
+	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -70,6 +72,33 @@ func DecodeCheckResult(r Record) (*margitv1.ReviewCheckResult, error) {
 		return nil, fmt.Errorf("%w: check result doesn't match its key", ErrRecord)
 	}
 	return c, nil
+}
+
+// CheckResults returns the first records of the current check results of the commit oid
+// in t, in key order, and whether more follow. There are at most limit, which must be at
+// least 1. after is the key of the record to continue behind, or nil to start at the
+// first.
+//
+// A commit has no fixed number of results, so a caller that needs them all goes on until
+// no more follow, with the same t. It reads nodes as readPage does. ctx bounds the
+// requests.
+//
+// Any error means no result. ErrKey is for an invalid oid, or an after that isn't the key
+// of a result of oid. The others are those of Lookup. The values of the records are
+// unchecked, as in Lookup.
+func CheckResults(ctx context.Context, g objectstore.Getter, t Tree, oid string, after []byte, limit int) (records []Record, more bool, err error) { //nolint:revive // argument-limit: as ForgeOperations.
+	if !validOID(oid) {
+		return nil, false, fmt.Errorf("%w: OID", ErrKey)
+	}
+	prefix := append([]byte{kindCheckResult}, oid...)
+	start := prefix
+	if after != nil {
+		if len(after) != len(prefix)+sha512.Size384 || !bytes.HasPrefix(after, prefix) {
+			return nil, false, fmt.Errorf("%w: not a check result of the commit", ErrKey)
+		}
+		start = after
+	}
+	return readPage(ctx, g, t, prefix, start, limit)
 }
 
 // CheckStoredState refuses a state in the encoded result b that decoding would

@@ -35,7 +35,8 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   In the browser they can do the same.
 - The Forge API refuses to open, refresh, comment, close, edit a description, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
 - Required checks follow ADR [0098].
-  Direct pushes to a branch with required checks are refused, and a merge into it looks up their results, but nothing writes a result or a rule with checks.
+  Direct pushes to a branch with required checks are refused, and a merge into it looks up their results, but no route sets a rule with checks.
+  The code that commits a report and reads results is merged without a route.
   Authorization knows the scope `check`, which only a service account can use, but no route asks for it before C2 is done.
 
 ## How to update
@@ -384,6 +385,13 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - Route: `TestMergePolicy` in `internal/transport/storageapi`.
 - [ ] **C2. Report a check.** The scope `check`, and the Storage API routes that commit a result and read the results of a commit.
     - Needs C4 and R8.
+    - Merged so far: the scope, and the commit and the reads in `internal/wal` and `internal/usecases/decide`.
+      The Storage API routes, their OpenAPI description and the client are missing.
+        - Order and states: `TestReportCheckOrder` and `TestReportCheckCommit` in `internal/wal`.
+        - Limits: `TestReportCheckOptionalLimit`, `TestReportCheckLimitAfterPolicyChange` and `TestReportCheckManifestSize` there.
+        - Marker: `TestReportCheckRefusedBeforeUpload` there.
+        - Bounded reads: `TestCheckReadsBounded` and `TestCheckResultsSnapshot` there.
+        - Races, crashes and lost replies: `TestReportCheckLinearizable`, `TestReportCheckCrash` and `TestReportCheckLostReply` there, and `TestReportCheckLostCAS` and `TestReportCheckUnknownOutcome` in `internal/usecases/decide`.
     - Done when the ADR 0098 tests of the order, states, scope, limits and marker pass, and those of [ADR 0119](adr/0119-check-and-policy-manifest-cap.md) for reports, including an old run's late `success` and a lost reply retried on another pod.
 - [ ] **C5. Set required checks.** PUT of a policy accepts `required_checks`.
     - Needs P3, C4 and R8.

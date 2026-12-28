@@ -15,9 +15,7 @@ import (
 // t, in the byte order of their operation IDs, and whether more follow. There are at most limit, which must be at least 1. after is the operation ID
 // to continue behind, which needs no record, or empty to start at the first.
 //
-// It reads one node at a time, and only the path to the first record and the nodes up
-// to the one that holds the record after the last. The number of nodes therefore depends
-// on limit and not on how many records the index has. ctx bounds the requests.
+// It reads nodes as readPage does. ctx bounds the requests.
 //
 // Any error means no result. ErrKey is for an invalid clientID or after, and a node that
 // can't be read gives the same errors as in Lookup. The values of the records are
@@ -29,15 +27,23 @@ func ForgeOperations(ctx context.Context, g objectstore.Getter, t Tree, clientID
 	if after != "" && !ulid.Valid(after) {
 		return nil, false, fmt.Errorf("%w: operation ID", ErrKey)
 	}
-	if limit < 1 {
-		return nil, false, fmt.Errorf("reviewindex: limit of %d records", limit)
-	}
-
 	// The zero byte keeps out the clients whose ID starts with clientID. No key equals
 	// prefix, so the page starts behind start in both cases.
 	prefix := append([]byte{kindForgeOperation}, clientID+"\x00"...)
-	start := append(bytes.Clone(prefix), after...)
+	return readPage(ctx, g, t, prefix, append(bytes.Clone(prefix), after...), limit)
+}
 
+// readPage returns the first records in t whose key starts with prefix and sorts behind
+// start, in key order, and whether more follow. There are at most limit, which must be at
+// least 1. start is prefix, or a key with that prefix.
+//
+// It reads one node at a time, and only the path to the first record and the nodes up
+// to the one that holds the record after the last. The number of nodes therefore depends
+// on limit and not on how many records the index has. Any error means no result.
+func readPage(ctx context.Context, g objectstore.Getter, t Tree, prefix, start []byte, limit int) (records []Record, more bool, err error) { //nolint:revive // argument-limit: as ForgeOperations.
+	if limit < 1 {
+		return nil, false, fmt.Errorf("reviewindex: limit of %d records", limit)
+	}
 	n, err := readTree(ctx, g, t)
 	if err != nil {
 		return nil, false, err

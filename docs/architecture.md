@@ -1281,7 +1281,8 @@ Nothing can set a rule with required checks yet ([planned design](planned-design
 ### Check result format
 
 A check result records what a service account reported about one commit ([ADR 0098](adr/0098-required-status-checks.md)).
-The record format in the [review index](adr/0089-review-index.md) and the WAL entry that records a report exist with their validation (`internal/reviewindex`, `internal/wal`), and a merge looks up the results that its target branch requires, but nothing accepts a report yet ([planned design](planned-design.md#ref-policy)).
+The record format in the [review index](adr/0089-review-index.md) and the WAL entry that records a report exist with their validation (`internal/reviewindex`, `internal/wal`), and a merge looks up the results that its target branch requires.
+[Check reports](#check-reports) has the code that commits a report, which no route calls yet ([planned design](planned-design.md#ref-policy)).
 
 - The index holds one result for each commit, check name and reporter, so two reporters that use one name can't replace each other's result.
 - The key holds the commit and a digest of the name and the reporter, and the value holds both in full.
@@ -1297,9 +1298,39 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
 - WAL read shows such an entry without the commit and the result, and `verify` replays it as no change.
 - Only a manifest with review state, in schema version 3, 4 or 5, can name an index.
   Pods read a valid manifest of each version and maintain its index.
-  No production code writes a check result or a `ReportCheck` entry.
 
 [Spec 4](spec/04-formats.md#3512-check-result-records) defines the record and [the entry](spec/04-formats.md#412-reportcheck).
+
+### Check reports
+
+`(decide.Decider).ReportCheck` in `internal/usecases/decide` makes a report the current result of its check, and `(decide.Decider).Checks` reads the current results of a commit ([Spec 5](spec/05-wal.md#39-check-reports), [ADR 0098](adr/0098-required-status-checks.md#order-and-replay)).
+No route calls them yet.
+
+- A report needs a service account that the action `Check` allows.
+  Each attempt asks for it before it reads the manifest and again before the commit, as for an approval.
+- `(*wal.Writer).RecordedCheck` looks for the current result first.
+  The same report gets it back without git and without a write, also with a renewed token, and any other report under its ID gives `ErrReportConflict`.
+  So does an `after` that isn't the `seq` of the current result, which keeps an old run's late success out.
+- `push.HasCommit` then asks git in the cache whether the repository has the commit, also one that no ref reaches.
+  It checks the packs first, because git calls a commit in a damaged pack missing.
+- `(*wal.Writer).ReportCheck` makes one attempt on the snapshot it gets, and repeats all checks except the one for the commit.
+  One CAS writes the entry and the record.
+- A commit takes 100 results that the policy in that snapshot doesn't require (`wal.MaxOptionalChecks`), and then new ones give `ErrTooManyChecks`.
+  Required ones neither count nor are refused.
+- A report that would grow the manifest past 2 MiB gives `ErrManifestTooLarge` before any upload, also a required one ([ADR 0119](adr/0119-check-and-policy-manifest-cap.md)).
+- After a lost CAS, `decide` starts again with the newer manifest.
+  After `ErrUnknownOutcome` it stops, and the client can send the same report again.
+    - If the first CAS landed, the report gets its recorded result, or `ErrReportConflict` once another report has replaced it.
+    - If it didn't land, the report is judged as a new one.
+      It can commit, or be refused for any reason above, such as `ErrManifestTooLarge` if another write filled the manifest.
+- `Checks` takes the manifest that the caller's `Read` was checked against, and returns its marker also without results.
+  It fails if the markers differ or the index has a gap.
+- A commit can have any number of results, because each policy change can require new ones and the old ones stay.
+  `Checks` therefore returns `wal.CheckPages`, which reads up to 100 results at a time, all from that one manifest.
+  A caller has every result only once `Next` says that no more follow.
+  A damaged node or record fails its page, which is never skipped.
+- The count of optional results stops at the 100th.
+  A policy requires at most 100 checks, so a report reads at most 200 results, however many the commit has.
 
 ### Automatic version format
 
