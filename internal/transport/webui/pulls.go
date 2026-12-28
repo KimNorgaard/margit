@@ -386,7 +386,7 @@ func (h *handler) review(ctx context.Context, r *http.Request, v *view, pr *Pull
 		if r.Context().Err() == nil {
 			h.log.WarnContext(ctx, "pull request page without a diff", "error", got.Err)
 		}
-		v.Message = "The diff can't be read right now. Reload the page to try again."
+		v.Message = diffUnreadable
 	case v.Pull.Selected != nil && v.Pull.Selected.Parents == 0:
 		v.Message = "This is an initial commit, so it has no parent to compare with."
 	default:

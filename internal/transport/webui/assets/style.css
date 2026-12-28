@@ -85,6 +85,8 @@ h1:not(.unseen)+.links{margin-left:auto}
 .goto{position:static;margin-left:auto}
 .goto+.clone{margin-left:0}
 .goto>div{top:calc(100% - 8px);right:0;left:auto;width:min(560px,calc(100vw - 32px))}
+.compare{margin-bottom:16px}
+.compare>label:where(:not(.md *)){display:flex;align-items:center;gap:8px}
 .goto form{flex-wrap:nowrap}
 .goto button{flex:none;height:32px}
 .goto>div .repos{border:0;padding:8px 0 0}

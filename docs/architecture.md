@@ -2665,7 +2665,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   Its links use the raw bytes of ref names, and it shows a name as a quoted string too when replaced or invisible characters could hide a difference.
   On the page of branches, each has the subject and age of its last commit, unless the commit is past storage's bound, or storage answers with an error or not within 5 seconds.
 - An annotated tag opens the commit it tags, which storage resolves.
-- History, commit and pull request pages and the page of tags have a label on each signed commit or tag ([ADR 0104](adr/0104-ssh-commit-signatures.md#web-ui)).
+- History, commit, compare and pull request pages and the page of tags have a label on each signed commit or tag ([ADR 0104](adr/0104-ssh-commit-signatures.md#web-ui)).
     - "Verified" comes with the signer's handle, because anyone can write any author name in a commit.
       Without a handle, a valid signature by a registered key is only "Signed".
       Every other signature that storage could check is "Unverified".
@@ -2674,7 +2674,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
       Without an answer the page has the labels without handles.
     - If storage doesn't answer with the signatures of the tags within 5 seconds, or answers with an error, the page lists the tags as plain refs.
 - Bidirectional control characters in ref names are replaced on every page that shows them.
-- History and commit pages replace bidirectional control characters as a file page does.
+- History, commit and compare pages replace bidirectional control characters as a file page does.
   They cut long names and subjects, list at most 100 parents and show at most 1 MiB of a message.
   The forge accepts up to 16 MiB of JSON per commit response and reads one extra byte to detect overflow.
   JSON escaping can push a valid storage page over that limit, in which case the visitor must use Git to continue.
@@ -2682,6 +2682,8 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   A commit without a parent has no diff, and the page links to its files.
   If storage can't return the patch, the page shows the commit with a notice.
   The former address of the diff, `/commit/<id>/diff`, redirects to the commit page.
+- The compare page takes two names from its query and looks each up as a branch, then as a tag, because storage takes only full names and commit IDs.
+  It reads the comparison first, and then the patch between the two commits that the comparison names, so a push in between can't mix two states.
 - The forge splits the patch into files and lines, and shows them unified or side by side with line numbers.
   The old and the new side of each hunk are colored as separate texts, so a hunk that starts inside a comment can have wrong colors.
   The view and line wrapping are query parameters, so the page needs no script and the forge stores no preference.

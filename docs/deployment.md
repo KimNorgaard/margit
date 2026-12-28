@@ -2011,6 +2011,7 @@ Releases don't include it, so build it with `just build`.
   A branch or tag page makes two Storage API calls, the first page of a history four, a file page five, and a repository or directory page six.
   The root directory of a repository makes one more if it has a README.
   A commit page makes two, or one for an initial commit.
+  The page that compares two revisions makes four to nine, and storage runs git for up to four of them.
   A search for files makes two, each time the visitor stops typing, and needs storage with the `paths` route.
   A tag page makes one more if storage can't answer with the signatures, and a branch page if it can't answer with the commits.
   An organization page makes one for every 30 repositories.
@@ -2019,7 +2020,7 @@ Releases don't include it, so build it with `just build`.
   The [profile page](#profile-page) makes two and reads the forge database.
   A list of pull requests makes four, the session's included, or six with the [form to open one](#forms-to-open-and-refresh), and reads the forge database.
   The [pull request pages](#pull-request-pages) of one pull request make four to eleven, or up to thirteen with the [forms](#pull-request-forms) on, and read it too.
-  A history, commit or tag page with [signed](#signer-keys) commits or tags reads the forge database too, if the visitor is signed in.
+  A history, commit, compare or tag page with [signed](#signer-keys) commits or tags reads the forge database too, if the visitor is signed in.
   It waits at most a second and works without an answer.
   Storage sees them all coming from the forge.
   Opening the file page of a directory makes one more.

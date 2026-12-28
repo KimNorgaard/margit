@@ -51,6 +51,11 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
   Without JavaScript, Enter opens a page with the results.
   A branch or tag whose name isn't UTF-8 or has bidirectional control characters has no search.
   At most 100 files are listed, those with the text in their name first, and the page says when a repository has too many files to search them all.
+- The pages of branches and tags link to a page that compares two branches, tags or commit IDs.
+  It says how far each is ahead of the other, and shows the commits that the second one adds and their diff from the merge base.
+  Its fields suggest names, and take a short name such as `v1.0`, where a branch goes before a tag, or a full one.
+  The address has both names, so the page can be shared.
+  At most 250 commits are listed, and a diff of over 1 MiB isn't shown.
 - The page of branches shows the subject and age of the last commit on each branch.
   If the commits can't be read, the names are still there.
 - A directory shows the subject and age of the last commit that changed each entry.
@@ -62,7 +67,7 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
   Images from other sites, such as badges, are links, and comments and descriptions show no images.
 - Mermaid diagrams are shown as code.
 - Text that can't be formatted in time is shown as it is, with a notice.
-- History, commit and pull request pages and the list of tags have a label on each signed commit or tag ([ADR 0104](adr/0104-ssh-commit-signatures.md#web-ui)).
+- History, commit, compare and pull request pages and the list of tags have a label on each signed commit or tag ([ADR 0104](adr/0104-ssh-commit-signatures.md#web-ui)).
   It says "Verified" with the signer's handle, "Signed" where the visitor can't see a handle, or "Unverified".
   It opens a popover with the result, the key's fingerprint and type, and a note that the author isn't checked.
 - A menu in the top bar switches between the system's theme, light and dark.
@@ -86,7 +91,7 @@ Next, add review screens alongside the pull request workflow.
 
 ## Diffs
 
-Commit, pull request and Changes pages show diffs the same way.
+Commit, compare, pull request and Changes pages show diffs the same way.
 
 - Each file can be collapsed.
 - A diff of several files has a tree of them on the left, where each directory can be collapsed.
