@@ -20,6 +20,10 @@ var (
 	// request has another review marker than storage's report.
 	ErrOtherMarker = errors.New("pulls: another review marker")
 
+	// ErrReportOutdated means that a merge of the current version was canceled after the
+	// forge counted those merges, so storage's report can be from before the cancellation.
+	ErrReportOutdated = errors.New("pulls: a merge was canceled since storage's report")
+
 	// ErrOtherClient means that another forge client made the recorded request. Storage
 	// repeats its first answer only to that client.
 	ErrOtherClient = errors.New("pulls: another forge client made the request")
@@ -38,6 +42,11 @@ type SourceMove struct {
 
 	// SourceSeq is the sequence of the last move.
 	SourceSeq uint64
+
+	// CanceledMerges is how many merges of Version the forge had recorded as canceled at
+	// some time before it asked for the report. ClaimAutomaticSend returns it. Only
+	// PublishAutomaticVersion uses it, and refuses the report if the number has changed.
+	CanceledMerges int64
 }
 
 // AutomaticRequest is a pending request for an automatic version. Every send repeats
@@ -172,6 +181,23 @@ func (m SourceMove) stored(ctx context.Context, tx *sql.Tx) (req AutomaticReques
 	}
 	return req, state, nil
 }
+
+// canceledMerges counts the canceled merges of v. The caller has locked the pull request,
+// which a cancellation locks too. Canceled operations are never deleted or changed, so the
+// same number later means that no merge of v was canceled in between.
+func (v VersionRef) canceledMerges(ctx context.Context, tx *sql.Tx) (n int64, err error) {
+	err = tx.QueryRowContext(ctx, countCanceledMerges, v.RepositoryID, v.PullRequestID, v.VersionID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("pulls: count canceled merges: %w", err)
+	}
+	return n, nil
+}
+
+// countCanceledMerges has the state as a literal, because a parameter can keep the planner
+// from using a partial index.
+const countCanceledMerges = `
+SELECT count(*) FROM margit_collaboration.merge_operations
+WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3 AND state = 'cancelled'`
 
 // seqText returns seq as decimal text, because database/sql refuses a uint64 with its
 // high bit set.

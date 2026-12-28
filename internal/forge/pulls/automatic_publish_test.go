@@ -143,6 +143,10 @@ func TestPublishAutomaticVersionLaterVersion(t *testing.T) {
 	pr := mustOpenRegistered(t, db)
 	m := sourceMove(pr.ID, pr.Version.ID, 7)
 	req := mustReserveAutomatic(t, db, m)
+
+	// This merge is of the earlier version, so it doesn't count for the current one.
+	mustReserve(t, db, pr)
+	settle(t, db, pr.ID, "open")
 	a := refreshes(t, db, refreshing(pr))
 	current := mustPublish(t, a, answer(a.mustStart(t)))
 	note := comment(current)
@@ -344,6 +348,10 @@ func TestPublishAutomaticVersionMerge(t *testing.T) {
 				t.Fatalf("the merge changed the current version to %s", got)
 			}
 
+			if tt.state == "open" {
+				wantUnpublished(t, db, "report from before the merge", publish, pulls.ErrReportOutdated)
+			}
+
 			fresh := sourceMove(pr.ID, pr.Version.ID, tt.seq)
 			if tt.want != nil {
 				wantUnpublished(t, db, "new report", publishesAutomatic(t, db, fresh, req), tt.want)
@@ -358,13 +366,43 @@ func TestPublishAutomaticVersionMerge(t *testing.T) {
 			if current != req {
 				wantUnpublished(t, db, "earlier request", publishesAutomatic(t, db, fresh, req), pulls.ErrMismatch)
 			}
-			if err := publishesAutomatic(t, db, fresh, current)(); err != nil {
+
+			claimed, canceled, err := pulls.ClaimAutomaticSend(t.Context(), db, fresh)
+			if err != nil || claimed != current {
+				t.Fatalf("claim: got %+v, %v, want %+v", claimed, err, current)
+			}
+			fresh.CanceledMerges = canceled
+			if err := publishesAutomatic(t, db, fresh, claimed)(); err != nil {
 				t.Fatal(err)
 			}
 			wantAutomaticCurrent(t, db, pr, current)
 			wantVersions(t, db, 2)
 		})
 	}
+}
+
+// The publication waits for the lock that the cancellation holds, and then sees that the
+// merge was canceled.
+func TestPublishAutomaticVersionRacesCancellation(t *testing.T) {
+	db, _ := newDatabase(t)
+	pr := mustOpenRegistered(t, db)
+	m := sourceMove(pr.ID, pr.Version.ID, 7)
+	req := mustReserveAutomatic(t, db, m)
+	got := receipt(mustReserveMerge(t, db, merging(pr)), receiptCanceled)
+	lock := holding(t, db, `SELECT FROM margit_collaboration.pull_requests WHERE id = $1 FOR UPDATE`, pr.ID)
+	cancel := func() error { return pulls.SettleMerge(t.Context(), db, got) }
+	publish := publishesAutomatic(t, db, m, req)
+	if cancelErr, err := inOrderAfter(t, db, lock, cancel, publish); cancelErr != nil || !errors.Is(err, pulls.ErrReportOutdated) {
+		t.Errorf("got %v and %v, want only the cancellation and ErrReportOutdated", cancelErr, err)
+	}
+	if got := mustGet(t, db, pr.ID); got != pr {
+		t.Errorf("the pull request changed from %+v to %+v", pr, got)
+	}
+	m.CanceledMerges = 1
+	if err := publishesAutomatic(t, db, m, req)(); err != nil {
+		t.Fatal(err)
+	}
+	wantAutomaticCurrent(t, db, pr, req)
 }
 
 // The last write of the transaction fails, so nothing before it may stay.
@@ -400,7 +438,7 @@ func TestPublishAutomaticVersionLostReply(t *testing.T) {
 	wantRepeated(t, db, "retry", publishesAutomatic(t, db, m, req))
 }
 
-// Besides what reserving needs, a publication needs only the two grants that
+// Besides what reserving needs, a publication needs only the three grants that
 // docs/architecture.md names.
 func TestPublishAutomaticVersionRole(t *testing.T) {
 	db, cfg := newDatabase(t)
@@ -418,6 +456,7 @@ func TestPublishAutomaticVersionRole(t *testing.T) {
 	for _, grant := range []string{
 		"INSERT (automatic_source_seq) ON margit_collaboration.pull_request_versions",
 		"UPDATE (state) ON margit_collaboration.automatic_version_requests",
+		"SELECT (repository_id, pull_request_id, version_id, state) ON margit_collaboration.merge_operations",
 	} {
 		wantUnpublished(t, db, "without "+grant, publish, nil)
 		exec(t, db, "GRANT "+grant+" TO "+role)

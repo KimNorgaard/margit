@@ -257,6 +257,12 @@ The forge then needs a report about that version.
 - If the request is already published, it MUST change nothing, and report success only if the published version has the commits of the answer.
 
 The cancelled merge leaves the current version as it was, so the version alone doesn't show that the source moved.
+A pod can also receive a report and pause while a merge starts and is cancelled, and it sees neither.
+The forge keeps a record of every cancelled merge, so it can count them.
+
+- A forge MUST count the cancelled merges of the current version before it asks for the report that it publishes with, and MUST refuse the publication if the number has changed in the atomic step that publishes, because the report can then be from before a cancellation.
+
+The check needs no time and no order of IDs, because the clocks of two pods can differ.
 If the new report names a later `seq`, the forge records a request for that move and doesn't publish the earlier one.
 
 Of several pods that publish the same answer, one publishes the version and the others find it published.
@@ -300,6 +306,25 @@ One that waits for a merge or for its next send needs no send yet.
 - A forge MUST look up its pending requests in all repositories by its own client ID, because storage gives its first answer again only to the same client.
 - It MUST take the repository of each request from the recorded repository ID, and MUST NOT take it from the recorded name, because the name can lead to another repository by now.
 - It MUST include the pending requests of closed and merged pull requests, because a close or a merge doesn't end them.
+
+A forge that continues a request of an open pull request asks storage twice.
+The first report shows whether the current version already has the move, which ends the request, or whether the request still needs a send.
+The second one shows whether the answer can still be published.
+
+- Before a forge claims a send, it MUST get a new report from storage about the version that is current now, because the source can have moved, or a merge can have been cancelled, since the last one.
+- It MUST NOT claim or send another request in place of the one that it continues, even if the report names the move of the other, because each request has its own wait and its own answer.
+- After storage answers the request, a forge MUST get another report about that version, and MUST NOT publish the answer if the report names another last move than the request, because the source can move, and a merge can start and be cancelled, during the send.
+- It MUST NOT publish the answer if the second report contradicts the first one, because the `seq` of a branch only grows, and a report that goes back can hide a later move.
+- It MUST NOT keep a database transaction open while it waits for storage, because a slow storage could otherwise block a close, a merge or a refresh.
+
+A report contradicts an earlier one about the same version if it names an earlier `seq` for a branch, if it names the same `seq` but differs on whether the branch has moved, or if it names a later `seq` for a branch that it says hasn't moved.
+The forge counts the cancelled merges when it claims the send, so a merge that is cancelled during the send or the second report stops the publication.
+The request then stays pending, and a later send gets the first answer again and new reports.
+
+The first report can name a later move than the request.
+The forge still sends the request then, because only storage knows whether an earlier send registered it.
+Storage refuses it as `superseded`, which ends it, or repeats its first answer, which the forge doesn't publish.
+In the second case the request stays pending until the version for the later move is published or something else above ends it.
 
 Before any of this, a forge has to find the moves.
 It reads from its database which versions to ask storage about, across all repositories.
