@@ -1,6 +1,6 @@
 # 0103. Rendered Markdown and highlighted code
 
-- Status: accepted, images as links and as text inside links, only for images in the repository, and the attributes of `h1` to `h6` superseded by [0111](0111-repository-images.md)
+- Status: accepted, images as links and as text inside links, only for images in the repository, and the attributes of `h1` to `h6` superseded by [0111](0111-repository-images.md), the directories whose README is shown superseded by [0122](0122-directory-readmes.md)
 - Date: 2026-12-26
 - Feature: [Rendered Markdown and code highlighting #1003](https://github.com/KimNorgaard/margit/issues/1003) and [Web UI #53](https://github.com/KimNorgaard/margit/issues/53)
 - Supersedes, only for the text listed below: "Escape repository text, including READMEs" and "Only trusted templates produce markup" in [0074](0074-web-ui-architecture.md#content-safety)

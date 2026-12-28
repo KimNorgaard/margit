@@ -1,6 +1,6 @@
 # 0121. Return to the same page after sign-in
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-28
 - Feature: Web UI, [#53](https://github.com/KimNorgaard/margit/issues/53)
 - Supersedes, only for the target after sign-in: "Redirect to a fixed local page" in [0075](0075-browser-sessions.md#login)
