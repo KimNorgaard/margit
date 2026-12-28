@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/sha512"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -176,26 +177,42 @@ func countReviewRecords(t *testing.T, g objectstore.Getter, repoID string, m *ma
 	if err != nil {
 		t.Fatal(err)
 	}
+	for key := range reviewRecords(t, g, repoID, m) {
+		switch {
+		case reviewindex.IsIntroducerKey([]byte(key)):
+			introducers++
+
+		// The first byte of a key is the kind of its record.
+		case key[0] == pullRequest[0]:
+			pullRequests++
+		}
+	}
+	return introducers, pullRequests
+}
+
+// reviewRecords reads the whole index of repoID and returns its records by key.
+func reviewRecords(t *testing.T, g objectstore.Getter, repoID string, m *margitv1.Manifest) map[string]*margitv1.ReviewRecord {
+	t.Helper()
+	records := map[string]*margitv1.ReviewRecord{}
 	if err := reviewindex.Walk(t.Context(), g, reviewindex.Tree{RepoID: repoID, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}, func(key string) error {
 		var n margitv1.ReviewNode
 		if err := proto.Unmarshal(getObject(t, g, key), &n); err != nil {
 			return err
 		}
 		for _, rec := range n.GetRecords() {
-			switch {
-			case reviewindex.IsIntroducerKey(rec.GetKey()):
-				introducers++
-
-			// The first byte of a key is the kind of its record.
-			case rec.GetKey()[0] == pullRequest[0]:
-				pullRequests++
-			}
+			records[string(rec.GetKey())] = rec
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return introducers, pullRequests
+	return records
+}
+
+// sameReviewRecords reports whether a and b hold the same records, including
+// their values.
+func sameReviewRecords(a, b map[string]*margitv1.ReviewRecord) bool {
+	return maps.EqualFunc(a, b, func(x, y *margitv1.ReviewRecord) bool { return proto.Equal(x, y) })
 }
 
 // The index has several leaves and records of a third kind.
@@ -246,8 +263,30 @@ func TestCountReviewRecords(t *testing.T) {
 	if len(nodes) < 3 {
 		t.Fatalf("%d nodes, want a root and several leaves", len(nodes))
 	}
-	if i, p := countReviewRecords(t, s, markerRepo, &margitv1.Manifest{SchemaVersion: manifest.ReviewSchemaVersion, Review: &margitv1.ReviewState{ThroughSeq: 2, Root: root}}); i != introducers || p != pullRequests {
+	m := &margitv1.Manifest{SchemaVersion: manifest.ReviewSchemaVersion, Review: &margitv1.ReviewState{ThroughSeq: 2, Root: root}}
+	if i, p := countReviewRecords(t, s, markerRepo, m); i != introducers || p != pullRequests {
 		t.Errorf("counted %d introducer records and %d pull requests, want %d and %d", i, p, introducers, pullRequests)
+	}
+
+	want := map[string]*margitv1.ReviewRecord{}
+	for _, rec := range records {
+		want[string(rec.Key)] = &margitv1.ReviewRecord{Key: rec.Key, Seq: rec.Seq, Value: rec.UncheckedValue}
+	}
+	got := reviewRecords(t, s, markerRepo, m)
+	if !sameReviewRecords(got, want) {
+		t.Errorf("read %d records that differ from the %d written", len(got), len(want))
+	}
+
+	// Another source branch changes only the value of a pull request record.
+	changed, err := reviewindex.PullRequestRecord(perfID(0), &margitv1.ReviewPullRequest{
+		OpenerAccountId: perfID(0), OpenerSubject: authn.HumanSubject("https://idp.example.com", "alice"), SourceRef: []byte("refs/heads/other"), TargetRef: []byte("refs/heads/main"), FirstVersionId: perfID(0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want[string(changed.Key)].Value = changed.UncheckedValue
+	if sameReviewRecords(got, want) {
+		t.Error("a changed value in a pull request record isn't found")
 	}
 }
 
@@ -263,11 +302,16 @@ func (r *reviewPerf) warm() {
 // the number of the branch.
 func (r *reviewPerf) pushBranches(oid, format string, n int) {
 	r.t.Helper()
+	mustGit(r.t, r.seed.work, r.branchPush(oid, format, n)...)
+}
+
+// branchPush returns the arguments of git for the push of pushBranches.
+func (r *reviewPerf) branchPush(oid, format string, n int) []string {
 	push := append(make([]string, 0, n+3), "push", "-q", r.url(0, "widgets"))
 	for i := range n {
 		push = append(push, oid+":"+fmt.Sprintf(format, i))
 	}
-	mustGit(r.t, r.seed.work, push...)
+	return push
 }
 
 // answer sends req, fails the test unless the status is 200, and returns how long
