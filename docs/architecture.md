@@ -650,6 +650,15 @@ No route calls it yet, and nothing commits what it allows.
 - No error or log line holds a value of the request except the repository ID.
   If the lookup of the name fails, `admitForge` logs the kind of failure without the text of the error, which holds the name, on every route that takes only the forge credential.
 
+`GetMovedVersions` in `pkg/client/movedversions.go` asks this route, and no build calls it yet.
+
+- It sends only the forge credential, never the client's token or a cookie, with the same rules for the server, redirects and the transport as `GetMergeReceipt`.
+- It sends the request once and refuses a malformed one, or one without 1 to 100 versions, before it sends anything.
+- It returns an answer only if that names the repository ID and the marker of the request and has every value for each version, in the order of the request.
+  A missing or null value is an error, because it would otherwise look like a branch that hasn't moved.
+  So is a sequence below 2, because sequence 1 creates the repository, and so are two different answers for a version that the request repeats.
+- Its errors hold no text from the answer and no value of the request.
+
 `pkg/client` has a method of `Client` for each of the three routes that take a token, and `RegisterPullRequest` and `RegisterVersion` of `Sessions` for the two that take a browser session.
 `internal/forge/pulls` calls them when it has the forge's own credential, which `margit-forge` reads from `-forge-credential-file` ([Forge pull requests](#forge-pull-requests)).
 It calls the two of `Sessions` only from `PostOpen` and `PostRefresh`, which the [web UI](#web-ui)'s forms to open and refresh use.

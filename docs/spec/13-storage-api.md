@@ -525,6 +525,16 @@ The request writes nothing, so a forge that loses the answer asks again.
   The 400 is for a body that can't be decoded ([ADR 0112](../adr/0112-automatic-pull-request-versions.md#storage-routes)), and null decodes to an empty value, which then fails the check of its field.
   A body that is only null is 400, because it isn't an object.
 - An error or a log line about these requests MUST NOT hold the client ID or a value of the request, except the repository ID.
+- A client MUST NOT send an `Authorization` header to this route, not even after a 401 with another challenge.
+  The token would be that of a person who asked for nothing, and the server would refuse the request.
+- A client MUST NOT send the forge credential over plain HTTP or follow a redirect from this route.
+- A client MUST refuse the whole answer unless it names the repository ID and the marker of the request and has exactly the requested versions in their order.
+  The forge could otherwise ask for a new version of the wrong pull request.
+- A client MUST refuse the whole answer if a value of any version is missing, null or of the wrong type, and MUST NOT take it for a branch that hasn't moved.
+- A client MUST refuse the whole answer if a `source_seq` or `target_seq` is less than `2`.
+  `seq` `1` is always the creation of the repository, which moves no branch and doesn't enable review.
+- A client MUST refuse the whole answer if a version that the request repeats has different values in two places.
+  The server answers from one manifest, so one of the two is wrong and the client can't tell which.
 
 | Outcome | Status | Code |
 | --- | --- | --- |

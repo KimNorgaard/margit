@@ -28,13 +28,19 @@ func issueTicket(ctx context.Context, c *Client, cred string) (string, error) {
 	return c.IssueMergeTicket(ctx, "acme", "app", cred, ticketRequest())
 }
 
-// forgeCalls are receiptCalls and the request for a ticket, which has the same rules for
-// credentials, transports and errors.
+// forgeCalls are receiptCalls, the request for a ticket and the one about moved versions,
+// which have the same rules for credentials, transports and errors.
 func forgeCalls() []receiptCall {
 	return append(receiptCalls(), receiptCall{"ticket", func(ctx context.Context, c *Client, cred string) error {
 		_, err := issueTicket(ctx, c, cred)
 		return err
-	}, func(string) string { return `{"ticket":"` + mergeTicket + `"}` }})
+	}, func(string) string { return `{"ticket":"` + mergeTicket + `"}` }}, receiptCall{"moved", func(ctx context.Context, c *Client, cred string) error {
+		_, err := askMoved(ctx, c, cred)
+		return err
+	}, func(string) string {
+		b, _ := json.Marshal(movedAnswer())
+		return string(b)
+	}})
 }
 
 func TestIssueMergeTicket(t *testing.T) {
