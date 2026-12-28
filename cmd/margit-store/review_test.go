@@ -474,8 +474,8 @@ func TestReviewOff(t *testing.T) {
 	}
 }
 
-// No flag turns on the sign-in for a merge yet, so a valid ticket starts none, with the
-// approval page on or off.
+// No flag turns on merges in the browser yet, so a valid ticket starts no sign-in and the
+// page doesn't exist, with the approval page on or off.
 func TestReviewMergeOff(t *testing.T) {
 	for _, forgeURL := range []string{reviewForge, ""} {
 		var f *authSetup
@@ -498,6 +498,9 @@ func TestReviewMergeOff(t *testing.T) {
 		}
 		if r := p.get(p.srv.URL + "/-/review/merge?ticket=" + ticket); r.status != http.StatusNotFound || r.location != "" || len(r.cookies) != 0 {
 			t.Errorf("forge URL %q: %d to %q with %v, want 404", forgeURL, r.status, r.location, r.cookies)
+		}
+		if r := p.get(p.srv.URL + "/-/review/merge/confirm"); r.status != http.StatusNotFound || len(r.cookies) != 0 {
+			t.Errorf("forge URL %q: page %d with %v, want 404", forgeURL, r.status, r.cookies)
 		}
 	}
 }

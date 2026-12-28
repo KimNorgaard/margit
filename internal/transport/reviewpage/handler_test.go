@@ -233,7 +233,7 @@ func refused(t *testing.T, w *httptest.ResponseRecorder, status int, text string
 			t.Errorf("%s: %q, want %q", name, got, want)
 		}
 	}
-	for _, secret := range []string{accountID, subject, "acme", repoID, pullID, "<form", "hello"} {
+	for _, secret := range []string{accountID, subject, "acme", repoID, pullID, versionID, otherID, forgeClient, "<form", "hello"} {
 		if strings.Contains(w.Body.String(), secret) {
 			t.Errorf("the page holds %q\n%s", secret, w.Body)
 		}

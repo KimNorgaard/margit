@@ -58,7 +58,7 @@ func (h *handler) submit(w http.ResponseWriter, r *http.Request) {
 	rc, ok := h.confirmation(r)
 	if !ok {
 		h.skipBody(w, r)
-		h.signInAgain(w)
+		h.signInAgain(w, r)
 		return
 	}
 	p, v := signedInFor(rc)

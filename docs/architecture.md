@@ -879,7 +879,7 @@ The flag enables review nowhere, so the page and its form refuse a repository wi
 `GET /-/review/merge` starts the sign-in for a merge in the browser ([Spec 9](spec/09-auth.md#89-starting-a-sign-in-for-a-merge), [ADR 0092](adr/0092-browser-merge.md#confirmation)).
 
 - `NewHandler` serves it only with `Config.Merge`.
-  `serve` leaves that nil, because no route serves the page that confirms the merge yet.
+  `serve` leaves that nil, because no route commits the merge yet.
 - `MergeConfig.Open` is `token.OpenMergeTicket` and `MergeConfig.Start` is `oidc.StartMerge`, which needs `HandlerConfig.SealMergeLogin`.
   The code that sets them has to pass the pod's token keys and clock.
 - The handler checks the method itself, because a `GET` pattern of `ServeMux` also matches HEAD.
@@ -916,7 +916,6 @@ The same callback completes the sign-in for a merge ([Spec 9](spec/09-auth.md#74
   `Merger.MergePage` does that, because the digest needs the registration.
 
 `Merger.MergePage` in `internal/usecases/decide/mergepage.go` collects what the page for a merge will show and decides whether it may have a form ([Spec 9](spec/09-auth.md#810-data-of-the-merge-page)).
-No route calls it yet.
 
 - `BrowserMerge` holds the principal and the ticket of the opened confirmation, and `Covers`, which is `forgeclient.Clients.Covers`.
 - It checks the forge client, `BrowserAccess.Check` and the deadline, in that order, before it reads the manifest that it answers from and again after Git and the index have answered.
@@ -931,11 +930,20 @@ No route calls it yet.
 - It writes nothing and doesn't check the manifest size cap.
 
 `reviewpage.WriteMerge` renders that data as the page of [Spec 9](spec/09-auth.md#811-the-merge-page), with the template, the escapes and the headers of `Write`.
-No route calls it yet.
 
 - `action` holds the words and the form's path, which are all that differ between the two pages apart from three fields of the form.
 - It takes the opened `MergeConfirmation` too, and gives an error if the IDs, the forge client, the digest or the person differ from the data.
 - Before it renders a form, `decide.CheckBinding` compares the digest with the values on the page once more.
+
+`GET /-/review/merge/confirm` serves that page, and `Config.Merge` turns it on together with the sign-in ([Spec 9](spec/09-auth.md#812-route-of-the-merge-page)).
+
+- `confirmMerge` opens the cookie with `MergeConfig.OpenConfirmation`, which is `token.OpenMergeConfirmation`, and calls `MergePage` and `WriteMerge`.
+- `Config.Access` and `Config.Decider` serve both pages, so the merge page takes the same read slots.
+  `MergeConfig.Merger` adds admission, the ref policy and the count of approvals, and `MergeConfig.Covers` the forge clients.
+  The code that sets them has to use the parts that the Storage API's merge route uses.
+- It checks the method itself, as the route that starts the sign-in does.
+  The form's POST gets 405 until a route commits the merge.
+- `refuse` answers for both pages, and the route decides which action the message names.
 
 `internal/usecases/decide` also merges a version and cancels a merge ([Spec 5](spec/05-wal.md#371-who-may-merge)).
 The Storage API has a route for each, `merge` and `cancelMerge` in `internal/transport/storageapi/merge.go`.

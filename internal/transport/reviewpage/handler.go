@@ -19,8 +19,16 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// confirmationCookie is the cookie that the callback in internal/authn/oidc sets.
-const confirmationCookie = "__Host-margit-review"
+// The cookies that the callback in internal/authn/oidc sets, one for each kind of
+// confirmation.
+const (
+	confirmationCookie      = "__Host-margit-review"
+	mergeConfirmationCookie = "__Host-margit-review-merge"
+)
+
+// mergeConfirmRoute is the pattern of the page for a merge. It has no method, because a
+// pattern with GET would also match HEAD.
+const mergeConfirmRoute = "/-/review/merge/confirm"
 
 // The names of the IDs in the link and in the form.
 const (
@@ -35,6 +43,10 @@ var readWait = 30 * time.Second
 // errTicket is what the log says about every refused merge ticket. The error of
 // MergeConfig.Open can quote the ticket.
 var errTicket = errors.New("reviewpage: invalid or expired merge ticket")
+
+// errMergeConfirmation is what the log says about every refused merge confirmation, for
+// the reason of errTicket.
+var errMergeConfirmation = errors.New("reviewpage: invalid or expired merge confirmation")
 
 // errBusy means that no read slot came free in time.
 var errBusy = errors.New("reviewpage: no free read slot")
@@ -65,13 +77,14 @@ type Config struct {
 	ForgeURL string
 	Log      *slog.Logger
 
-	// Merge turns on GET /-/review/merge. While it is nil, the route doesn't exist.
+	// Merge turns on GET /-/review/merge and GET /-/review/merge/confirm. While it is
+	// nil, neither route exists.
 	Merge *MergeConfig
 }
 
-// MergeConfig starts the sign-in for a merge in the browser. Both fields are required.
-// serve doesn't set it, because no page confirms the merge yet. See
-// docs/adr/0092-browser-merge.md.
+// MergeConfig starts the sign-in for a merge in the browser and shows the page after it.
+// Every field is required. serve doesn't set it, because no route commits the merge yet.
+// See docs/adr/0092-browser-merge.md.
 type MergeConfig struct {
 	// Open is token.OpenMergeTicket with the pod's token keys and clock.
 	Open func(ticket string) (*margitv1.MergeTicket, error)
@@ -80,6 +93,16 @@ type MergeConfig struct {
 	// IdP, or returns an error and has written nothing. The error is logged, so it must
 	// not hold a value of the ticket.
 	Start func(w http.ResponseWriter, r *http.Request, mt *margitv1.MergeTicket) error
+
+	// OpenConfirmation is token.OpenMergeConfirmation with the pod's token keys and clock.
+	OpenConfirmation func(cookie string) (*margitv1.MergeConfirmation, error)
+
+	// Covers is forgeclient.Clients.Covers.
+	Covers func(clientID, repoID string) bool
+
+	// Merger decides whether the page has a form. The handler replaces its Decider with
+	// that of Config.
+	Merger decide.Merger
 }
 
 type handler struct {
@@ -107,6 +130,7 @@ func NewHandler(c Config) http.Handler {
 	if c.Merge != nil {
 		// A pattern with GET would also match HEAD, so merge checks the method itself.
 		mux.HandleFunc("/-/review/merge", h.merge)
+		mux.HandleFunc(mergeConfirmRoute, h.confirmMerge)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hd := w.Header()
@@ -216,7 +240,7 @@ func parseTicket(query string) (string, bool) {
 func (h *handler) confirm(w http.ResponseWriter, r *http.Request) {
 	rc, ok := h.confirmation(r)
 	if !ok {
-		h.signInAgain(w)
+		h.signInAgain(w, r)
 		return
 	}
 	p, v := signedInFor(rc)
@@ -232,16 +256,57 @@ func (h *handler) confirm(w http.ResponseWriter, r *http.Request) {
 // confirmation opens the one confirmation cookie of r. It returns false if r has none
 // that verifies, more than one, or a query.
 func (h *handler) confirmation(r *http.Request) (*margitv1.ReviewConfirmation, bool) {
-	cookies := r.CookiesNamed(confirmationCookie)
-	if r.URL.RawQuery != "" || r.URL.ForceQuery || len(cookies) != 1 {
+	value, ok := onlyCookie(r, confirmationCookie)
+	if !ok {
 		return nil, false
 	}
-	rc, err := h.Open(cookies[0].Value)
+	rc, err := h.Open(value)
 	if err != nil {
 		h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
 		return nil, false
 	}
 	return rc, true
+}
+
+// onlyCookie returns the value of r's one cookie name. It returns false if r has none,
+// more than one, or a query.
+func onlyCookie(r *http.Request, name string) (string, bool) {
+	cookies := r.CookiesNamed(name)
+	if r.URL.RawQuery != "" || r.URL.ForceQuery || len(cookies) != 1 {
+		return "", false
+	}
+	return cookies[0].Value, true
+}
+
+// confirmMerge shows the merge that the merge confirmation cookie names, and nothing in
+// the request can select another one. It commits nothing.
+func (h *handler) confirmMerge(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		h.mergePage(w, http.StatusMethodNotAllowed, "This request can't show the merge, and it merged nothing. Open the link to the merge again.")
+		return
+	}
+	value, ok := onlyCookie(r, mergeConfirmationCookie)
+	if !ok {
+		h.signInAgain(w, r)
+		return
+	}
+	mc, err := h.Merge.OpenConfirmation(value)
+	if err != nil {
+		h.refusals.Unauthenticated(r.Context(), r.Pattern, errMergeConfirmation)
+		h.signInAgain(w, r)
+		return
+	}
+	p := authn.Principal{Subject: mc.GetSubject(), TokenID: mc.GetTokenId(), Scopes: []string{mc.GetScope()}}
+	m := h.Merge.Merger
+	m.Decider = h.Decider
+	data, err := m.MergePage(r.Context(), h.Access, decide.BrowserMerge{Principal: p, Ticket: mc.GetMergeTicket(), Covers: h.Merge.Covers})
+	if err == nil {
+		err = WriteMerge(w, h.ForgeURL, mc, data)
+	}
+	if err != nil {
+		h.refuse(w, r, p, mc.GetMergeTicket().GetRepoId(), err)
+	}
 }
 
 // signedInFor returns the person and the version of rc.
@@ -257,11 +322,14 @@ func signedInFor(rc *margitv1.ReviewConfirmation) (authn.Principal, decide.Brows
 // of the callback and of the Storage API's approval route. No answer names the person or
 // holds text from err.
 func (h *handler) refuse(w http.ResponseWriter, r *http.Request, p authn.Principal, repoID string, err error) {
-	ctx := r.Context()
+	ctx, answer := r.Context(), h.page
+	if r.Pattern == mergeConfirmRoute {
+		answer = h.mergePage
+	}
 	switch {
 	case errors.Is(err, decide.ErrNoAccess):
 		h.refusals.Denied(ctx, r.Pattern, "", p)
-		h.page(w, http.StatusNotFound, "There is no such repository, or you have no access to it.")
+		answer(w, http.StatusNotFound, "There is no such repository, or you have no access to it.")
 
 	// It wraps authn.ErrUnauthenticated, so it comes first.
 	case errors.Is(err, decide.ErrAccountRefused):
@@ -272,23 +340,23 @@ func (h *handler) refuse(w http.ResponseWriter, r *http.Request, p authn.Princip
 		h.accountRefused(w, r)
 	case errors.Is(err, authn.ErrUnauthenticated):
 		h.refusals.Unauthenticated(ctx, r.Pattern, err)
-		h.signInAgain(w)
+		h.signInAgain(w, r)
 	case errors.Is(err, register.ErrNotRegistered):
-		h.page(w, http.StatusNotFound, "This version of the pull request isn't registered for review.")
+		answer(w, http.StatusNotFound, "This version of the pull request isn't registered for review.")
 	case errors.Is(err, wal.ErrReviewUnavailable):
 		h.Log.WarnContext(ctx, "review page: review unavailable", "route", r.Pattern, "repo", repoID, "error", err)
-		h.page(w, http.StatusConflict, "Review isn't available in this repository.")
+		answer(w, http.StatusConflict, "Review isn't available in this repository.")
 	case errors.Is(err, errBusy):
 		h.Log.WarnContext(ctx, "review page: refused, no free read slot", "route", r.Pattern, "repo", repoID)
 		w.Header().Set("Connection", "close")
 		w.Header().Set("Retry-After", "10")
-		h.page(w, http.StatusTooManyRequests, "The server is busy. Reload this page in a moment.")
+		answer(w, http.StatusTooManyRequests, "The server is busy. Reload this page in a moment.")
 	case errors.Is(err, context.DeadlineExceeded), ctx.Err() != nil:
 		h.Log.WarnContext(ctx, "review page: timed out or interrupted", "route", r.Pattern, "repo", repoID, "error", err)
-		h.page(w, http.StatusServiceUnavailable, "The request took too long. Reload this page.")
+		answer(w, http.StatusServiceUnavailable, "The request took too long. Reload this page.")
 	default:
 		h.Log.ErrorContext(ctx, "review page failed", "route", r.Pattern, "repo", repoID, "error", err)
-		h.page(w, http.StatusInternalServerError, "The server couldn't complete the request. Try again later.")
+		answer(w, http.StatusInternalServerError, "The server couldn't complete the request. Try again later.")
 	}
 }
 
@@ -296,14 +364,21 @@ func (h *handler) refuse(w http.ResponseWriter, r *http.Request, p authn.Princip
 // copy of the account directory can lack the new account for up to 10 seconds, so the
 // page, but not the form, suggests a reload.
 func (h *handler) accountRefused(w http.ResponseWriter, r *http.Request) {
-	msg := "Your account can't approve with this sign-in."
+	answer, msg := h.page, "Your account can't approve with this sign-in."
+	if r.Pattern == mergeConfirmRoute {
+		answer, msg = h.mergePage, "Your account can't merge with this sign-in."
+	}
 	if r.Method != http.MethodPost {
 		msg += " If you signed in for the first time just now, wait 10 seconds and reload this page."
 	}
-	h.page(w, http.StatusForbidden, msg)
+	answer(w, http.StatusForbidden, msg)
 }
 
-func (h *handler) signInAgain(w http.ResponseWriter) {
+func (h *handler) signInAgain(w http.ResponseWriter, r *http.Request) {
+	if r.Pattern == mergeConfirmRoute {
+		h.mergePage(w, http.StatusBadRequest, "There is no valid sign-in for a merge. Start the merge on the pull request again.")
+		return
+	}
 	h.page(w, http.StatusBadRequest, "There is no valid sign-in for an approval. Open the link on the pull request again.")
 }
 
