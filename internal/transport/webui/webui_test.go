@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/transport/webui"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
@@ -73,6 +74,11 @@ type storage struct {
 	paths    map[string][]string
 	cutPaths bool
 
+	// listsAll adds the list of all repositories, which waits for slow and says
+	// incomplete.
+	listsAll, incomplete bool
+	slow                 time.Duration
+
 	// link, when set, is the Link header of every history and list of refs.
 	link string
 
@@ -97,6 +103,9 @@ func (s *storage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /-/api/v1/orgs/{org}/repos", s.list)
+	if s.listsAll {
+		mux.HandleFunc("GET /-/api/v1/repos", s.listAll)
+	}
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}", func(w http.ResponseWriter, r *http.Request) {
 		if repo := s.public(w, r); repo != nil {
 			s.write(w, repo)
@@ -342,6 +351,21 @@ func (s *storage) list(w http.ResponseWriter, r *http.Request) {
 	l := storageapiv1.RepositoryList{Repositories: []storageapiv1.Repository{}}
 	for _, repo := range s.repos {
 		if repo.Org == r.PathValue("org") && (s.signedIn || repo.Visibility == storageapiv1.Public) {
+			l.Repositories = append(l.Repositories, repo)
+		}
+	}
+	s.write(w, l)
+}
+
+func (s *storage) listAll(w http.ResponseWriter, r *http.Request) {
+	select {
+	case <-time.After(s.slow):
+	case <-r.Context().Done():
+		return
+	}
+	l := storageapiv1.HostRepositoryList{Repositories: []storageapiv1.Repository{}, Incomplete: s.incomplete}
+	for _, repo := range s.repos {
+		if s.signedIn || repo.Visibility == storageapiv1.Public {
 			l.Repositories = append(l.Repositories, repo)
 		}
 	}

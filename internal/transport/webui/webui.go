@@ -134,6 +134,9 @@ type handler struct {
 	log   *slog.Logger
 	pages chan struct{}
 
+	// homes holds one slot for each front page that maxHomes allows.
+	homes chan struct{}
+
 	// images holds one slot for each image that maxImages allows.
 	images chan struct{}
 
@@ -227,8 +230,12 @@ type view struct {
 	// file or diff page has no text.
 	Message string
 
-	// Query is the organization name the home page's form shows.
-	Query string
+	// Query is the organization name the home page's form shows, and Home the rest of
+	// that page. Listed is the list on that page and on an organization's, and Search the
+	// text that filters it.
+	Query  string
+	Home   *homePage
+	Listed *repoList
 
 	Repos []storageapiv1.Repository
 
@@ -435,7 +442,7 @@ type entry struct {
 func New(c *client.Client, auth *Auth, format Formatter, cloneOrigin string, log *slog.Logger) http.Handler {
 	h := &handler{
 		client: c, auth: auth, formatter: format, cloneOrigin: cloneOrigin, log: log,
-		pages: make(chan struct{}, 16), images: make(chan struct{}, maxImages), registrations: make(chan struct{}, maxRegistrations),
+		pages: make(chan struct{}, 16), homes: make(chan struct{}, maxHomes), images: make(chan struct{}, maxImages), registrations: make(chan struct{}, maxRegistrations),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", h.home)
@@ -562,22 +569,6 @@ func (h *handler) page(fn func(*handler, context.Context, *http.Request) (*view,
 	}
 }
 
-// home shows the form for an organization name, and sends a submitted name to
-// its page.
-func (h *handler) home(w http.ResponseWriter, r *http.Request) {
-	v := &view{Template: "home", Title: "Browse repositories", Query: strings.TrimSpace(r.URL.Query().Get("org"))}
-	switch {
-	case v.Query == "":
-		h.render(w, r, http.StatusOK, v)
-	case !orgName.MatchString(v.Query) || v.Query == reservedOrg:
-		v.Message = "Use 1 to 39 lowercase letters, digits and hyphens. The name can't start or end with a hyphen. The name api is reserved."
-		h.render(w, r, http.StatusBadRequest, v)
-	default:
-		w.Header().Set("Location", "/"+v.Query)
-		w.WriteHeader(http.StatusSeeOther)
-	}
-}
-
 func (h *handler) repos(ctx context.Context, r *http.Request) (*view, error) {
 	org := r.PathValue("org")
 	// Each additional page can require another scan of the organization.
@@ -585,7 +576,9 @@ func (h *handler) repos(ctx context.Context, r *http.Request) (*view, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &view{Template: "org", Title: org, Org: org, Repos: repos, Truncated: more}, nil
+	search := r.URL.Query().Get("q")
+	list := newRepoList(repos, search, func(r storageapiv1.Repository) string { return r.Name })
+	return &view{Template: "org", Title: org, Org: org, Repos: repos, Listed: list, Search: search, Truncated: more}, nil
 }
 
 // open reads the repository of a directory, file, history or ref page. It

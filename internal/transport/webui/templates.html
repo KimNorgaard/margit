@@ -65,20 +65,32 @@
 {{end}}
 
 {{define "home"}}{{template "head" .}}
-<div class="bar"><h1>Browse repositories</h1></div>
-<form class="home" action="/" method="get">
+<div class="bar"><h1>Repositories</h1></div>
+{{with .Home}}{{if .ByName}}{{if .Note}}<p class="notice">{{.Note}}</p>
+{{end}}<form class="home" action="/" method="get">
   <label for="org">Organization</label>
-  <input id="org" name="org" value="{{.Query}}" maxlength="39" required autocapitalize="none" autocomplete="off" spellcheck="false"{{if .Message}} aria-invalid="true" aria-describedby="org-error"{{end}}>
+  <input id="org" name="org" value="{{$.Query}}" maxlength="39" required autocapitalize="none" autocomplete="off" spellcheck="false"{{if $.Message}} aria-invalid="true" aria-describedby="org-error"{{end}}>
   <button type="submit">Show repositories</button>
 </form>
-{{if .Message}}<p class="error" id="org-error" role="alert">{{.Message}}</p>{{end}}
-{{template "foot" .}}{{end}}
+{{if $.Message}}<p class="error" id="org-error" role="alert">{{$.Message}}</p>
+{{end}}{{end}}{{end}}{{with .Listed}}{{if .Groups}}{{template "repo-list" $}}{{else if not $.Home.ByName}}<p>{{if $.CSRF}}There are no repositories that you can read.{{else}}There are no public repositories.{{if $.SignIn}} Sign in to see the ones that you can read.{{end}}{{end}}</p>
+{{end}}{{end}}{{template "foot" .}}{{end}}
+
+{{define "repo-list"}}<div class="overview"><form action="/{{.Org}}" method="get">
+  <input type="search" name="q" value="{{.Search}}" aria-label="Filter repositories" placeholder="Filter repositories" autocapitalize="none" autocomplete="off" spellcheck="false">
+  <button type="submit">Filter</button>
+</form>
+<p class="muted" role="status"{{if not .Listed.NoMatch}} hidden{{end}}>{{if .Listed.NoMatch}}No name in this list matches.{{end}}</p>
+{{range $g := .Listed.Groups}}<section{{if .Hidden}} hidden{{end}}>{{if not $.Org}}<h2><a href="/{{.Org}}">{{.Org}}</a></h2>{{end}}
+<ul class="repos">
+{{range .Repos}}  <li data-name="{{.Match}}"{{if .Hidden}} hidden{{end}}><a href="/{{$g.Org}}/{{.Name}}">{{.Name}}{{if .Private}} <span class="tag">Private</span>{{end}}</a></li>
+{{end}}</ul></section>
+{{end}}</div>
+{{end}}
 
 {{define "org"}}{{template "head" .}}
 <div class="bar"><h1>{{.Org}}</h1><span class="muted">{{if .CSRF}}Repositories you can read{{else}}Public repositories{{end}}</span></div>
-{{if .Repos}}<ul class="repos">
-{{range .Repos}}  <li><a href="/{{.Org}}/{{.Name}}">{{.Name}}{{if ne .Visibility "public"}} <span class="tag">Private</span>{{end}}</a></li>
-{{end}}</ul>
+{{if .Repos}}{{template "repo-list" .}}
 {{if .Truncated}}<p class="notice">Only the first {{len .Repos}} {{if not .CSRF}}public {{end}}repositories are listed. Open other repositories directly at /{{.Org}}/repository-name.</p>{{end}}
 {{else}}<p>{{if .CSRF}}No repositories that you can read.{{else}}No public repositories.{{end}} Check the name, because an organization that doesn't exist looks the same.</p>
 {{end}}{{template "foot" .}}{{end}}

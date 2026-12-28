@@ -1,4 +1,4 @@
-// Closes the menus, filters the branches and tags, finds files while the visitor types,
+// Closes the menus, filters the repositories, branches and tags, finds files while the visitor types,
 // copies the clone URL, commit IDs, files and links to them, marks the lines in the
 // address, and changes the theme without a new page, which would lose a comment that isn't
 // sent. The server rendered every name and link, and the script only hides or shows them,
@@ -15,8 +15,23 @@ for (const menu of document.querySelectorAll(".menu")) {
   document.addEventListener("click", (e) => { if (!menu.contains(e.target)) menu.open = false; });
   if (!input) theme(menu);
   else if (menu.matches(".goto")) find(menu, input);
-  else if (input.type === "search") filter(menu, input);
+  else if (input.type === "search") {
+    input.placeholder = "Find a branch or tag";
+    input.setAttribute("aria-label", "Find a branch or tag");
+    filter(menu, input, menu.querySelector("[role=status]").textContent);
+  }
   else copy(menu, input);
+}
+
+// In a list of repositories, Enter opens the first one that is left.
+for (const list of document.querySelectorAll(".overview")) {
+  const form = list.querySelector("form");
+  form.querySelector("button").hidden = true;
+  filter(list, form.querySelector("input"), "");
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    list.querySelector("li:not([hidden]) a")?.click();
+  });
 }
 
 if (navigator.clipboard) for (const button of document.querySelectorAll("[data-copy]")) {
@@ -158,18 +173,17 @@ function find(menu, input) {
   });
 }
 
-function filter(menu, input) {
-  const status = menu.querySelector("[role=status]");
-  const more = status.textContent;
-  input.placeholder = "Find a branch or tag";
-  input.setAttribute("aria-label", "Find a branch or tag");
+// Hides the names in list that don't contain the text of input. more is what the status
+// says about a list that isn't complete.
+function filter(list, input, more) {
+  const status = list.querySelector("[role=status]");
   input.addEventListener("input", () => {
     const text = input.value.toLowerCase();
     let shown = 0;
-    for (const group of menu.querySelectorAll("section")) {
+    for (const group of list.querySelectorAll("section")) {
       let any = false;
       for (const row of group.querySelectorAll("li")) {
-        row.hidden = !row.querySelector("bdi").textContent.toLowerCase().includes(text);
+        row.hidden = !(row.dataset.name ?? row.querySelector("bdi").textContent).toLowerCase().includes(text);
         any ||= !row.hidden;
         shown += !row.hidden;
       }

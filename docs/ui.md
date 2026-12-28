@@ -10,7 +10,15 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 - The header has a Sign in link, or a Sign out button for a signed-in user.
   Without the sign-in flags it has neither.
 - With [profiles](deployment.md#profiles) on, the header also links a signed-in user to a page with their own handle.
-- After sign-in the user lands on the home page.
+- After sign-in the user lands on the front page.
+- The front page lists the repositories that the visitor may read, grouped by organization ([ADR 0118](adr/0118-repository-list.md)).
+  Visitors who aren't signed in see the public ones.
+  A label marks the private ones, and the name of an organization links to its own page.
+- The front page and the page of an organization have a field that filters the list by any part of the name, on the front page with the organization in front, as in `acme/app`.
+  Typing hides the other repositories, and Enter opens the first one that is left.
+  Without JavaScript, Enter loads the page again with the filter.
+- If the list on the front page is incomplete or can't be read, a form asks for the name of an organization, and a message says why.
+  With a storage server that is too old to have the list, there is only the form.
 - With the pull request API on, every page of a repository except an error page has two tabs, Files and Pull requests.
   Files keeps the branch, tag or commit of the page, and opens the default branch from a pull request page.
   Without that API there are no tabs, because Files would be the only one.
