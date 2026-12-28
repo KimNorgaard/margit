@@ -30,6 +30,10 @@ const (
 	// WriteSelf changes what belongs to the caller's own account, on the zero
 	// Resource. See docs/adr/0104-ssh-commit-signatures.md.
 	WriteSelf
+	// Check reports the result of a status check for a commit of a repository.
+	// Only a service account can have it. See
+	// docs/adr/0098-required-status-checks.md.
+	Check
 )
 
 // Resource is a repository. An empty Repo makes it an organization, and the

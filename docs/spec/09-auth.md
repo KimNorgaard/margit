@@ -154,6 +154,7 @@ Human access tokens from the two flows in sections 7.3 and 7.4 live for 8 hours 
 A browser session (Section 7.6) lasts 8 hours from the time in its ULID, without refresh.
 Each session token carries the same ID and subject and expires at the earlier of session expiry and five minutes from issuance, the latter rounded down to a whole second.
 When it creates the session, the issuer maps each repository scope to `:read` on the same target, including wildcards, sorts and deduplicates the result and omits groups and `host:admin`.
+An issuer MUST refuse to create a session from a scope with the action `check`, because only a service account reports checks.
 A session created with write also records which of those targets had `write` or `admin` ([Spec 4, Data formats](04-formats.md), section 5.8), but its tokens stay read-only and don't carry that list.
 Before issuing a session token a pod MUST verify the record and secret digest, check token and subject revocations and read the logout marker by an uncached GET.
 The digest is SHA-256 of the 32 random bytes held in the session cookie.
@@ -464,6 +465,7 @@ Three settings have defaults.
 The group-to-scope map is a JSON object mapping non-empty group names to arrays of scope strings, read once at startup so changes require a pod restart.
 Empty arrays and an empty object `{}` are valid.
 Startup MUST refuse duplicate keys, `null` values or array elements, non-string array elements, trailing data after the JSON object, and any scope string that fails the syntax in Section 8.2.
+It MUST also refuse a scope with the action `check`, because a group holds people and only a service account reports checks.
 
 At startup, a pod with OIDC enabled runs discovery against the configured issuer unless its account pin disagrees with the OIDC settings (Section 7.8).
 The issuer, `authorization_endpoint`, `token_endpoint`, and `jwks_uri` MUST all use `https` with a non-empty host.
@@ -1176,7 +1178,7 @@ Parsing compares the whole string with `host:admin` first, then splits at the fi
 
 - `<org>` MUST match `^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$` and MUST NOT be the reserved name `api` ([Spec 6, Names and repository creation](06-names.md)).
 - `<repo>` MUST be `*` or match `^[a-z0-9][a-z0-9._-]{0,99}$` without ending in `.git`.
-- `<action>` MUST be `read`, `write` or `admin`.
+- `<action>` MUST be `read`, `write`, `admin` or `check`.
 
 There is no organization wildcard (`*/*`).
 Every repository grant is bounded to a single organization.
@@ -1192,11 +1194,16 @@ When matching a `<org>/<repo>:<action>` scope against a repository or organizati
 1. The scope's `<repo>` is `*`, or the target is a repository and the scope's `<repo>` equals its `repo` verbatim.
 1. The scope's `<action>` grants the requested action, as the table shows.
 
-| Scope action | `Read` | `Write` | `Admin` |
-| --- | --- | --- | --- |
-| `read` | Yes | No | No |
-| `write` | Yes | Yes | No |
-| `admin` | Yes | Yes | Yes |
+| Scope action | `Read` | `Write` | `Admin` | `Check` |
+| --- | --- | --- | --- | --- |
+| `read` | Yes | No | No | No |
+| `write` | Yes | Yes | No | No |
+| `admin` | Yes | Yes | Yes | No |
+| `check` | No | No | No | Yes |
+
+`check` stands apart from the other three.
+`write` and `admin` don't include it, because the author of a change could otherwise report its checks.
+It includes nothing itself, so a service account that has to read a private repository also needs a `read` scope.
 
 A token scoped to one repository therefore can't create repositories, because only `<org>/*:admin` grants `Admin` on an organization.
 
@@ -1206,10 +1213,12 @@ Scopes attached to the anonymous principal are ignored.
 
 ### 8.3. Built-in authorizer
 
-Authorization defines six actions, `Read`, `Write`, `Admin`, `HostAdmin`, `ReadSelf` and `WriteSelf`.
+Authorization defines seven actions, `Read`, `Write`, `Admin`, `Check`, `HostAdmin`, `ReadSelf` and `WriteSelf`.
 On Git over HTTP endpoints ([Spec 8, Git over HTTP](08-git-http.md)), `git-upload-pack` ref advertisement and POST map to `Read`, and `git-receive-pack` ref advertisement and POST map to `Write`.
 The active accounts route of the Storage API checks `Write` too, and needs a client secret of the forge besides the caller's token ([Spec 13, Storage API](13-storage-api.md), section 4.2).
 `Admin` covers changes to a repository's settings, repository creation and the withdrawal of another person's approval ([Spec 13, Storage API](13-storage-api.md), section 4.6).
+`Check` covers reporting the result of a status check for a commit, and no route asks for it yet.
+An authorizer MUST NOT allow `Check` to any principal whose subject isn't `serviceaccount:<name>` with a valid name, whatever its scopes, because a person could otherwise report a success for their own change.
 `HostAdmin` covers actions on the host as a whole, such as creating an organization.
 `ReadSelf` covers a caller reading its own identity ([Spec 13, Storage API](13-storage-api.md), section 4.1).
 No scope grants `ReadSelf`, because the built-in authorizer allows it for every named principal.
@@ -1225,7 +1234,7 @@ The built-in authorizer evaluates rules in the exact order below.
 1. If the action and target don't fit together, deny.
    `HostAdmin`, `ReadSelf` and `WriteSelf` fit only the host target.
    `Admin` fits an organization or a repository.
-   `Read` and `Write` fit only a repository.
+   `Read`, `Write` and `Check` fit only a repository.
    Any other action fits nothing.
 1. If the target organization or repository name fails name validation, deny.
 1. If the action is `Read` and the repository is public, allow for any caller including anonymous.
@@ -1233,6 +1242,7 @@ The built-in authorizer evaluates rules in the exact order below.
 1. If the action is `ReadSelf`, allow.
 1. If the action is `WriteSelf`, allow when the principal is a human who carries a valid repository scope with `write` or `admin`, and deny otherwise.
 1. If the action is `HostAdmin`, allow when the principal carries the scope `host:admin`, and deny otherwise.
+1. If the action is `Check` and the principal isn't a service account, deny.
 1. If any scope on the principal matches the target and action, allow.
 1. Otherwise deny.
 
@@ -2069,7 +2079,7 @@ The items below are left for later specifications.
   Groups are carried on principals and passed to admission, while the built-in authorizer grants nothing from groups.
 - Additional admission steps and reporting the result of a check are not specified yet.
   Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
-  A service account will report check results under a scope of its own.
+  A service account will report check results under the scope action `check` (Section 8.2).
 
 ## Appendix A. ReviewConfirmation
 

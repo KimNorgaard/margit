@@ -886,7 +886,7 @@ Two reporters that use one name therefore have separate results.
 A branch with required checks refuses direct pushes, and a merge into it needs a `success` from the named reporter for the exact source commit (`internal/admission/policy/refs.go`, `internal/usecases/decide/merge.go`).
 The key of a stored result includes the reporter (`internal/reviewindex/check.go`), and a WAL entry must name its actor as the reporter (`internal/wal/check.go`).
 Nothing writes a result or such an entry yet.
-Repository scopes grant only `read`, `write` and `admin` (`internal/authz/builtin/builtin.go:86-95`), so no scope sets a reporter apart from a developer yet.
+Only the scope `check` of a service account allows a report, and `write` and `admin` don't include it (`internal/authz/builtin/builtin.go`).
 
 ### Signature trust
 
