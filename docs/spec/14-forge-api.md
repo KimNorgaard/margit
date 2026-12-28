@@ -213,7 +213,8 @@ Several pods can see the same move, and a pod can stop before it learns what sto
 So the forge first records the whole request in its database, and every pod sends that one.
 
 Storage reports the move as the `seq` of the last update of the source branch.
-That number only grows, so a report stays true for as long as its version is the current one.
+That number only grows, so a report that the source moved stays true for as long as its version is the current one.
+The source can move again after the report, and only a new report shows the later `seq`.
 A move of only the target branch leads to no request.
 
 - A forge MUST check, in the same atomic step that records a request, that the pull request is open, that the version in storage's report is the current one, that it was registered with the marker in the report and that the repository's name is known, because a close, a merge or a refresh could otherwise come in between.
@@ -241,8 +242,29 @@ If a claim takes longer than the wait to commit, or a send takes longer than the
 If storage has registered the version, it answers the same request with that registration again.
 It doesn't repeat a refusal, so the same request can get another answer later, for example after compaction made room for it.
 
-How a forge polls storage, sends a request and publishes the answer is not specified yet.
-No forge records a request or claims a send yet either, because nothing starts one.
+Storage answers a registered request with the two tips and their merge base.
+The forge then publishes the version, which makes it the current one of the pull request.
+The current version can be another one than the request names, if a person's version that storage registered before the move was published in the meantime.
+The forge then needs a report about that version.
+
+- Before a forge publishes a version, it MUST have storage's answer to the recorded request and a report from storage that the source branch of the current version last moved at the `seq` in the request, because a version that was registered after that move must not be replaced.
+- It MUST check, in the same atomic step that publishes the version, that the request is pending and equals the one that was sent, that the report has its marker and was made to its client, and that the pull request is still open at the version in the report, which was registered with that marker, because all of this can change while storage answers.
+- It MUST take the source tip, the target tip and the merge base from storage's answer and the refs from the previous version in the request, and MUST NOT name an author, because no person asked for the version.
+- It MUST store the version, make it the current one and mark the request as published in that one step, because a pod can stop at any point.
+- It MUST NOT change an earlier version or its comments, or move them to the new version.
+- It MUST leave the request pending while a merge is pending, because the merge can still be cancelled.
+- After a pending merge has refused a publication and was cancelled, it MUST get a new report from storage before it publishes, and MUST NOT use one from before the cancellation, even if the current version is the same, because the source can have moved while the merge was pending.
+- If the request is already published, it MUST change nothing, and report success only if the published version has the commits of the answer.
+
+The cancelled merge leaves the current version as it was, so the version alone doesn't show that the source moved.
+If the new report names a later `seq`, the forge records a request for that move and doesn't publish the earlier one.
+
+Of several pods that publish the same answer, one publishes the version and the others find it published.
+So does a pod that repeats a publication after it lost the reply of its database.
+Approvals stay in storage, each with the version that it was given to.
+
+How a forge polls storage, sends a request and ends one that it can't publish is not specified yet.
+No forge records a request, claims a send or publishes an automatic version yet either, because nothing starts one.
 
 ## 6. Pull requests
 
