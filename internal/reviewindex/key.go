@@ -35,8 +35,8 @@ const (
 	kindForgeOperation   = 8
 	kindCheckResult      = 9
 
-	// CheckKey refuses these two, because no manifest version that this code
-	// reads can have them in its index.
+	// CheckKey refuses these two, because only the index of a version 5 manifest
+	// can have them. See DecodeRootFor.
 	kindAutomaticVersion = 10
 	kindSourceMove       = 11
 )
@@ -118,13 +118,22 @@ func ForgeOperationKey(clientID, operationID string) ([]byte, error) {
 
 // CheckKey returns ErrKey unless one of the functions above can return key. It
 // can't tell whether the digest in a ref or check result key is that of valid
-// values.
+// values. It also refuses the keys of automatic versions and source moves, which
+// only some indexes can have.
 func CheckKey(key []byte) error {
+	return checkIndexKey(key, kindCheckResult)
+}
+
+// checkIndexKey is CheckKey for an index whose highest record kind is lastKind.
+func checkIndexKey(key []byte, lastKind byte) error {
 	if len(key) == 0 {
 		return fmt.Errorf("%w: empty", ErrKey)
 	}
 	if len(key) > maxKeySize {
 		return fmt.Errorf("%w: %d bytes, over the limit of %d", ErrKey, len(key), maxKeySize)
+	}
+	if key[0] > lastKind {
+		return fmt.Errorf("%w: unknown kind %d", ErrKey, key[0])
 	}
 	rest := key[1:]
 	var ok bool
@@ -136,9 +145,9 @@ func CheckKey(key []byte) error {
 		}
 	case kindRef:
 		ok = len(rest) == sha512.Size384
-	case kindPullRequest:
+	case kindPullRequest, kindSourceMove:
 		ok = validULIDs(rest, 1)
-	case kindVersion, kindAccountOperation:
+	case kindVersion, kindAccountOperation, kindAutomaticVersion:
 		ok = validULIDs(rest, 2)
 	case kindApproval, kindWithdrawal:
 		ok = validULIDs(rest, 3)

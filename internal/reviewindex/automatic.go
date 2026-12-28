@@ -16,8 +16,9 @@ import (
 // only the form of the values, not that the previous version, the move or the
 // commits exist.
 //
-// Nodes and Update refuse the record, because no manifest version that this code
-// reads can have it. See docs/adr/0112-automatic-pull-request-versions.md.
+// Only a node that DecodeRootFor returns for a version 5 manifest, or one below
+// it, can hold the record. Pack and Update refuse it, because nothing writes it
+// yet. See docs/adr/0112-automatic-pull-request-versions.md.
 func AutomaticVersionRecord(pullRequestID, versionID string, seq uint64, v *margitv1.ReviewAutomaticVersion) (Record, error) {
 	key, err := ulidKey(kindAutomaticVersion, pullRequestID, versionID)
 	if err != nil {
@@ -46,7 +47,7 @@ func DecodeAutomaticVersion(r Record) (*margitv1.ReviewAutomaticVersion, error) 
 // SourceMoveRecord returns the record of the last source move of a pull request
 // that has an automatic version, registered in the commit seq. It gives ErrKey
 // for an invalid ID and ErrRecord for an invalid m, or one that doesn't agree
-// with seq. Nodes and Update refuse it, as they do an automatic version.
+// with seq. The nodes that can hold an automatic version can hold it too.
 func SourceMoveRecord(pullRequestID string, seq uint64, m *margitv1.ReviewSourceMove) (Record, error) {
 	key, err := ulidKey(kindSourceMove, pullRequestID)
 	if err != nil {

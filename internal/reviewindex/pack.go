@@ -20,7 +20,7 @@ type PackedNode struct {
 // NewRoot returns an empty leaf as the root of a new index of repoID. For the
 // root above a split one, the caller sets Level and Children.
 func NewRoot(repoID string) *Node {
-	return &Node{repoID: repoID}
+	return &Node{repoID: repoID, lastKind: kindCheckResult}
 }
 
 // Pack encodes n after the caller has changed its Records or Children, which
@@ -68,7 +68,7 @@ func (n *Node) Pack() ([]PackedNode, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: part %d can't be encoded", ErrNode, i)
 		}
-		d, err := decode(b, n.repoID, end)
+		d, err := decode(b, n.repoID, end, kindCheckResult)
 		if err != nil {
 			return nil, fmt.Errorf("part %d: %w", i, err)
 		}

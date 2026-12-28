@@ -1210,16 +1210,19 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
 ### Automatic version format
 
 An automatic version is one that the forge registers by itself after a source branch moved ([ADR 0112](adr/0112-automatic-pull-request-versions.md)).
-Only the formats of its two review index records and of its WAL entry exist, with their validation (`internal/reviewindex`, `internal/wal`).
+Only the formats of its two review index records and of its WAL entry exist, with their validation and the decoding of index nodes that hold the records (`internal/reviewindex`, `internal/wal`).
 Nothing registers such a version, and no manifest version for it exists.
 
 - One record holds the forge client, the previous version, the `seq` of the source move, both tips and the merge base.
   The other holds the last source move of a pull request that has an automatic version.
 - A source move is always from an earlier commit than its version, and never from `seq` 1, which is the creation of the repository.
-- Index nodes refuse both records, on reading and on writing, because every manifest version that a pod reads can also be read by a release that doesn't know them.
+- Only the index of a version 5 manifest can hold them, because releases that don't know them accept every lower version.
+  `DecodeRootFor` takes the version of the manifest that names the root, and the nodes below that root follow it.
+- `DecodeRoot`, and with it every lookup, walk and update, refuses both records.
+  Nothing calls `DecodeRootFor` yet, because no pod reads a version 5 manifest.
 - A `RegisterAutomaticVersion` entry holds both IDs and the value of the first record.
   Its actor is the forge client, and it names no token or account.
-- Writers sign no such entry and readers refuse every one, even a valid one, for the same reason.
+- Writers sign no such entry and readers refuse every one, even a valid one, because every manifest version that a pod reads can also be read by a release that doesn't know the entry.
 - WAL read and `verify` already have the code for such an entry, for the release that accepts it.
   WAL read would show it with the actor `forge` and no body, and `verify` would replay it as no change.
 
