@@ -1,6 +1,6 @@
 # 0117. Page updates from the web UI's own script
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-28
 - Feature: Web UI, [#53](https://github.com/KimNorgaard/margit/issues/53), and go to file, [#1215](https://github.com/KimNorgaard/margit/issues/1215)
 - Supersedes, in [0074](0074-web-ui-architecture.md):
