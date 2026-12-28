@@ -93,7 +93,7 @@
 {{template "bidi" .}}{{end}}
 
 {{define "latest"}}<div class="latest">
-{{- with .Latest}}<bdi>{{.Author.Name}}</bdi> <a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a> <span class="muted"><code>{{.ShortOID}}</code><i> · </i><span title="{{.Author.Date}}">{{or $.LatestAge .Author.Date}}</span></span>{{end}} {{template "history-link" .}}</div>
+{{- with .Latest}}<bdi>{{.Author.Name}}</bdi> <a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a> <span class="muted"><code>{{.ShortOID}}</code><i> · </i>{{template "when" .Author}}</span>{{end}} {{template "history-link" .}}</div>
 {{end}}
 
 {{define "menu"}}<details class="menu">
@@ -154,7 +154,7 @@
 {{end}}{{template "latest" .}}<table class="files" aria-label="Files on {{.Ref}}">
 <thead><tr><th scope="col">Name</th>{{if .HasLast}}<th scope="col" class="last">Last commit</th><th scope="col" class="age">Changed</th>{{end}}<th scope="col">Size</th></tr></thead>
 <tbody>
-{{range $entry := .Entries}}<tr><td><svg {{if eq .Kind "Directory"}}role="img" aria-label="Directory"{{else}}aria-hidden="true"{{end}} viewBox="0 0 16 16">{{if eq .Kind "Directory"}}<path d="M1 3h5l2 2h7v9H1Z"/>{{else}}<path d="M3 1h6l4 4v10H3ZM9 1v4h4"/>{{end}}</svg>{{if .URL}}<a href="{{.URL}}"><bdi>{{.Name}}</bdi></a>{{else}}<bdi>{{.Name}}</bdi>{{end}}{{if not (eq .Kind "Directory" "File")}} <span class="tag">{{.Kind}}</span>{{end}}</td>{{if $.HasLast}}<td class="last">{{with .Last}}<a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a>{{end}}</td><td class="age">{{with .Last}}<span title="{{.Author.Date}}">{{or $entry.Age .Author.Date}}</span>{{end}}</td>{{end}}<td>{{.Size}}</td></tr>
+{{range .Entries}}<tr><td><svg {{if eq .Kind "Directory"}}role="img" aria-label="Directory"{{else}}aria-hidden="true"{{end}} viewBox="0 0 16 16">{{if eq .Kind "Directory"}}<path d="M1 3h5l2 2h7v9H1Z"/>{{else}}<path d="M3 1h6l4 4v10H3ZM9 1v4h4"/>{{end}}</svg>{{if .URL}}<a href="{{.URL}}"><bdi>{{.Name}}</bdi></a>{{else}}<bdi>{{.Name}}</bdi>{{end}}{{if not (eq .Kind "Directory" "File")}} <span class="tag">{{.Kind}}</span>{{end}}</td>{{if $.HasLast}}<td class="last">{{with .Last}}<a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a>{{end}}</td><td class="age">{{with .Last}}{{template "when" .Author}}{{end}}</td>{{end}}<td>{{.Size}}</td></tr>
 {{end}}</tbody>
 </table>
 {{else}}{{template "latest" .}}<p>This directory is empty.</p>
@@ -181,7 +181,7 @@
 {{template "path" .}}
 {{if .Unborn}}<p>The default branch has no commits yet.</p>
 {{else if .Commits}}<ol class="commits" aria-label="Commits, newest first">
-{{range .Commits}}  <li><a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a>{{template "signature" .Signature}} <span class="muted"><bdi>{{.Author.Name}}</bdi> · <span title="{{.Author.Date}}">{{or .Age .Author.Date}}</span></span>
+{{range .Commits}}  <li><a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a>{{template "signature" .Signature}} <span class="muted"><bdi>{{.Author.Name}}</bdi> · {{template "when" .Author}}</span>
   <span class="actions"><a href="{{.URL}}"><code>{{.ShortOID}}</code></a> <button type="button" class="copy" data-copy="{{.OID}}" aria-label="Copy commit ID" title="Copy commit ID" hidden>{{template "icon" "Copy"}}</button> <a href="{{.Files}}" aria-label="Browse files at this commit" title="Browse files at this commit">{{template "icon" "Files"}}</a></span></li>
 {{end}}</ol>
 <p class="unseen" role="status" id="copy-status"></p>
@@ -189,19 +189,24 @@
 {{end}}{{if or .First .Next}}<nav class="bar" aria-label="History pages">{{if .First}}<a href="{{.First}}">Newest</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Older</a>{{end}}</nav>
 {{end}}{{template "foot" .}}{{end}}
 
+{{define "when"}}<span title="{{.Date}}">{{or .Age .Date}}</span>{{end}}
+
 {{define "commit"}}{{template "head" .}}
 <div class="bar"><h1><bdi>{{.Commit.Subject}}</bdi></h1><span class="links"><a href="{{.Files}}">Browse files</a> {{template "history-link" .}}</span></div>
 {{template "bidi" .}}{{if .Truncated}}<p class="notice">This message is too large to show in full. Only the first 1 MiB is shown.</p>
 {{end}}{{if .Text}}<pre class="message"><code>{{.Text}}</code></pre>
 {{end}}<dl>
-  <dt>Author</dt><dd><bdi>{{.Commit.Author.Name}}</bdi> · {{.Commit.Author.Date}}</dd>
-  <dt>Committer</dt><dd><bdi>{{.Commit.Committer.Name}}</bdi> · {{.Commit.Committer.Date}}</dd>
+  <dt>Author</dt><dd><bdi>{{.Commit.Author.Name}}</bdi> · {{template "when" .Commit.Author}}</dd>
+{{- if or (ne .Commit.Author.Name .Commit.Committer.Name) (ne .Commit.Author.Date .Commit.Committer.Date)}}
+  <dt>Committer</dt><dd><bdi>{{.Commit.Committer.Name}}</bdi> · {{template "when" .Commit.Committer}}</dd>
+{{- end}}
 {{- with .Commit.Signature}}
   <dt>Signature</dt><dd>{{if .Label}}{{template "signature" .}}{{else}}{{.Text}}{{end}}</dd>
 {{- end}}
-  <dt>Commit</dt><dd><code>{{.Commit.OID}}</code></dd>
-  <dt>Parents</dt><dd>{{range .Commit.Parents}}<a href="{{.URL}}"><code>{{.Name}}</code></a> {{else}}None{{end}}{{if .Commit.MoreParents}}and {{.Commit.MoreParents}} more{{end}}</dd>
+  <dt>Commit</dt><dd><code>{{.Commit.OID}}</code> <button type="button" class="copy" data-copy="{{.Commit.OID}}" aria-label="Copy commit ID" title="Copy commit ID" hidden>{{template "icon" "Copy"}}</button></dd>
+  <dt>Parent{{if ne (len .Commit.Parents) 1}}s{{end}}</dt><dd>{{range .Commit.Parents}}<a href="{{.URL}}"><code>{{.Name}}</code></a> {{else}}None{{end}}{{if .Commit.MoreParents}}and {{.Commit.MoreParents}} more{{end}}</dd>
 </dl>
+<p class="unseen" role="status" id="copy-status"></p>
 {{if gt (len .Commit.Parents) 1}}<p class="notice"><strong>Merge commit.</strong> The diff compares it with its first parent only.</p>
 {{else if not .Commit.Parents}}<p>This is an initial commit, so it has no parent to compare with. <a href="{{.Files}}">Browse its files</a> instead.</p>
 {{end}}{{template "patch" .}}{{template "foot" .}}{{end}}
