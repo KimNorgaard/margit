@@ -2887,7 +2887,7 @@ A merge moves a protected branch, and only storage checks its rules.
 The forge can't tell which rules a storage pod enforces and doesn't check any of this at startup, so don't set the flag before all of these hold:
 
 - Every storage pod runs a build that enforces [required checks](adr/0098-required-status-checks.md) on every merge, and no older pod is left or can come back, such as from an old ReplicaSet.
-  Item R8 of the [checklist](review-workflow.md) tracks the first release that does, and it isn't published yet.
+  The first release that does is `v0.1.0-rc.2`.
 - The forge [registers pull requests](#register-pull-requests-in-storage), and its [forge client](#forge-clients) on storage lists every repository where people will merge.
 - [`-recover-merges`](#recover-merges) is on in every forge pod, and the second query there returns no rows.
   The first one lists the grants to merge.
@@ -2966,13 +2966,13 @@ Check every repository in the bucket, because one is enough to rule the rollback
 | A rule with required checks or a check report, now or at any time in the past | M, the first that enforces them | [ADR 0098](adr/0098-required-status-checks.md#consequences) |
 | An automatic version | The first that reads manifest version 5 | [ADR 0112](adr/0112-automatic-pull-request-versions.md#consequences) |
 
-Items R1 and R8 of the [checklist](review-workflow.md) track releases N and M, and neither is published yet.
-No release can enable review, set a policy or register an automatic version yet either.
+Releases N and M are both `v0.1.0-rc.2`, which is also the first release that reads manifest version 5.
+No release can enable review, set a policy or register an automatic version yet.
 
 If the table allows the rollback, do these before you roll storage back:
 
 1. If the older build is from before release M, [turn merging off](#merge-through-the-api) and wait until [no merge is pending](#take-back-the-grants-to-merge), because a storage pod can still receive one until then.
-   This also applies when a row of the table allows the rollback, such as from M to N in a repository with review enabled that has never had a rule with required checks or a check report.
+   This also applies when the table allows the rollback.
    Keep merging off until every storage pod enforces required checks again.
 1. If the older build doesn't register automatic versions, remove every `automatic_versions` list from the file of [`-forge-clients-file`](#forge-clients), because such a build refuses to start with one ([ADR 0114](adr/0114-version-five-review-hash.md#consequences)).
 

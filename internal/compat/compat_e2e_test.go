@@ -34,6 +34,9 @@ import (
 
 const storePkg = "github.com/KimNorgaard/margit/cmd/margit-store"
 
+// publicURL is the -public-url of every pod.
+const publicURL = "https://git.example.com"
+
 // TestAdjacentReleases runs a pod of the previous release and one of the
 // current code on one bucket, once with each of them doing the maintenance.
 func TestAdjacentReleases(t *testing.T) {
@@ -409,7 +412,7 @@ func (e *env) serve(bin string, args ...string) *pod {
 	args = append([]string{
 		"serve", "-listen=127.0.0.1:0", "-admin-listen=127.0.0.1:0", "-cache-dir=" + cache,
 		"-token-key-dir=" + tokenKeyDir, "-token-issue-key-id=" + tokenKeyID(e.T), "-trusted-key-ids=" + e.trusted,
-		"-webhooks=" + e.webhooks, "-public-url=https://git.example.com",
+		"-webhooks=" + e.webhooks, "-public-url=" + publicURL,
 	}, args...)
 	p.cmd = exec.Command(bin, e.storeArgs(args...)...) //nolint:noctx // stop ends it.
 	p.cmd.Stderr = stderr

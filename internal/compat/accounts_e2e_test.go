@@ -25,6 +25,8 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 
 	"github.com/KimNorgaard/margit/internal/accounts"
+	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authn/token"
 )
 
 // TestGoldenAccounts lets the current code write what the previous release
@@ -43,7 +45,7 @@ func TestGoldenAccounts(t *testing.T) {
 
 // external is an HTTPS server that is both the identity provider and the
 // recovery bucket of the account directory. The golden files leave that bucket
-// out, so it only has to satisfy account init.
+// out.
 type external struct {
 	*httptest.Server
 	signer jose.Signer
@@ -168,9 +170,9 @@ func (e *env) account(bin string, x *external, command string, args ...string) s
 }
 
 // writeAccounts signs a person in to p and out again as the forge does, and
-// creates the account directory with bin. It returns the directory's pin as the
-// comment of the golden files.
-func (e *env) writeAccounts(bin string, p *pod, x *external) string {
+// creates the account directory with bin. It returns a file with the directory's
+// pin, and the pin as the comment of the golden files.
+func (e *env) writeAccounts(bin string, p *pod, x *external) (pinFile, comment string) {
 	e.Helper()
 	now, nonce := time.Now(), random32()
 	idToken, err := jwt.Signed(x.signer).Claims(jwt.Claims{
@@ -213,7 +215,37 @@ func (e *env) writeAccounts(bin string, p *pod, x *external) string {
 	if err != nil {
 		e.Fatal(err)
 	}
-	return string(b)
+	return e.tempFile("pin", out+"\n"), string(b)
+}
+
+// addAlice binds alice to a new account in the directory that pinFile pins. It
+// returns the account's ID and a token of hers that may write to two/app.
+func (e *env) addAlice(bin string, x *external, pinFile string) (accountID, tok string) {
+	e.Helper()
+	out := e.account(bin, x, "add", "-pin-file="+pinFile, "-subject-file="+e.tempFile("subject", `"alice"`),
+		"-account-provisioning=restricted", "-confirm-common-namespace", "-confirm-verified-subject")
+	if _, err := fmt.Sscanf(out, "account_id=%s\n", &accountID); err != nil {
+		e.Fatalf("account add printed no account ID: %v\n%s", err, out)
+	}
+	keys, err := token.LoadKeys(tokenKeyDir)
+	if err != nil {
+		e.Fatal(err)
+	}
+	claims := token.Claims{Subject: authn.HumanSubject(x.URL, "alice"), Scopes: []string{"two/app:write"}}
+	if tok, _, err = token.Issue(keys[tokenKeyID(e.T)], claims, time.Now(), time.Hour); err != nil {
+		e.Fatal(err)
+	}
+	return accountID, tok
+}
+
+// tempFile writes content to a new file and returns its path.
+func (e *env) tempFile(name, content string) string {
+	e.Helper()
+	path := filepath.Join(e.TempDir(), name)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		e.Fatal(err)
+	}
+	return path
 }
 
 // random32 returns 32 random bytes in unpadded URL-safe base64.
