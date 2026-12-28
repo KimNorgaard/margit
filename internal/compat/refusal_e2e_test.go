@@ -3,40 +3,68 @@
 package compat
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authn/forgeclient"
+	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal/waltest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
+	"github.com/KimNorgaard/margit/pkg/api/reviewdigest"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
-// beforeVersion3 is a release that reads only manifests of versions 1 and 2. It
-// stays the same when previousRelease moves to one that reads versions 3 and 4.
+// beforeVersion3 is a release that reads only manifests of versions 1 and 2, so it
+// also comes before the first that enforces required checks. It stays the same when
+// previousRelease moves to one that reads versions 3 and 4.
 const beforeVersion3 = "v0.1.0-rc.1"
+
+const reviewMarker = "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"
+
+// The only check that the protected branch requires.
+const (
+	checkName     = "ci/build"
+	checkReporter = "serviceaccount:ci"
+)
 
 // TestOlderReleaseRefuses checks that a pod of a release before manifest
 // versions 3 and 4 neither serves nor changes a repository that has one, while
-// the current code reads it. See docs/adr/0087-review-storage.md and
-// docs/adr/0093-ref-policy.md.
+// the current code reads it. With required checks, that includes a push to and a
+// merge into the protected branch. See docs/adr/0087-review-storage.md,
+// docs/adr/0093-ref-policy.md and docs/adr/0098-required-status-checks.md.
 func TestOlderReleaseRefuses(t *testing.T) {
 	older := install(t, beforeVersion3)
 	current := buildCurrent(t)
 	setStoreEnv(t)
+
+	// It changes the environment, which a parallel subtest can't do.
+	x := newExternal(t)
 	for name, tc := range map[string]struct {
-		review, policy bool
-		version        uint32
+		review, policy, checks bool
+		version                uint32
 	}{
-		"version 3":             {review: true, version: 3},
-		"version 4":             {policy: true, version: 4},
-		"version 4 with review": {review: true, policy: true, version: 4},
+		"version 3":                      {review: true, version: 3},
+		"version 4":                      {policy: true, version: 4},
+		"version 4 with review":          {review: true, policy: true, version: 4},
+		"version 4 with required checks": {review: true, checks: true, version: 4},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -51,6 +79,13 @@ func TestOlderReleaseRefuses(t *testing.T) {
 			}
 			var r storageapiv1.Repository
 			e.call(pod, "GET", "/repos/two/app", nil, &r)
+			var (
+				m        move
+				accounts []string
+			)
+			if tc.checks {
+				m = e.propose(pod, r.Id)
+			}
 			pod.stop(t)
 
 			// No command of the current code writes these versions yet.
@@ -60,12 +95,16 @@ func TestOlderReleaseRefuses(t *testing.T) {
 			}
 			var snap manifest.Snapshot
 			if tc.review {
-				snap = waltest.EnableReview(t, e.store, signer, r.Id, "initial-01ARYZ6S41TSV4RRFFQ69G5FAV")
+				snap = waltest.EnableReview(t, e.store, signer, r.Id, reviewMarker)
 			}
 			if tc.policy {
 				snap = waltest.SetRefPolicy(t, e.store, signer, r.Id, &margitv1.RefPolicy{
 					Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{{Ref: []byte("refs/heads/main"), RequiredApprovals: 1}},
 				})
+			}
+			if tc.checks {
+				m.requireCheck(t, e.store, signer)
+				snap, accounts = e.register(current, x, &m)
 			}
 			if got := snap.Manifest.GetSchemaVersion(); got != tc.version {
 				t.Fatalf("the manifest has version %d, want %d", got, tc.version)
@@ -74,16 +113,23 @@ func TestOlderReleaseRefuses(t *testing.T) {
 
 			pod = e.serve(older)
 			refusal := fmt.Sprintf("unsupported schema version: %d", tc.version)
-			for _, args := range [][]string{
+			commands := [][]string{
 				{"ls-remote", e.url(pod, "two")},
 				{"push", e.url(pod, "two"), "HEAD:refs/heads/new"},
-			} {
+			}
+			if tc.checks {
+				commands = append(commands, []string{"push", e.url(pod, "two"), m.source + ":refs/heads/main"})
+			}
+			for _, args := range commands {
 				if out, err := git(t, e.work, args...); err == nil || !strings.Contains(out, "error: 500") {
 					t.Errorf("git %s on %s: %v, want status 500\n%s", args[0], beforeVersion3, err, out)
 				}
 			}
-			if n := pod.logged(t, `"msg":"smart http request failed"`, refusal); n != 2 {
-				t.Errorf("%s refused %d requests for the version, want 2", beforeVersion3, n)
+			if n := pod.logged(t, `"msg":"smart http request failed"`, refusal); n != len(commands) {
+				t.Errorf("%s refused %d requests for the version, want %d", beforeVersion3, n, len(commands))
+			}
+			if tc.checks {
+				e.olderRefusesMove(pod, m, refusal)
 			}
 
 			// Its maintenance reads the manifest too.
@@ -96,10 +142,13 @@ func TestOlderReleaseRefuses(t *testing.T) {
 			e.push(pod, "one")
 			pod.stop(t)
 			if after := e.repoObjects(r.Id); !maps.Equal(before, after) {
-				t.Errorf("%s changed the repository's objects", beforeVersion3)
+				t.Errorf("%s changed the repository, a name, an organization or the audit log", beforeVersion3)
 			}
 
-			pod = e.serve(current)
+			pod = e.serve(current, accounts...)
+			if tc.checks {
+				e.currentRefusesPush(pod, m)
+			}
 			e.clone(pod, "two")
 			var rep storageapiv1.VerifyReport
 			e.call(pod, "POST", "/repos/two/app/verify", nil, &rep)
@@ -111,21 +160,268 @@ func TestOlderReleaseRefuses(t *testing.T) {
 			if rep.ReplayStoppedAt != nil {
 				t.Errorf("verify's replay stopped at entry %d, want a whole replay", *rep.ReplayStoppedAt)
 			}
+			if tc.checks {
+				e.currentMerges(pod, m, snap.Manifest.GetSeq())
+			}
 		})
 	}
 }
 
-// repoObjects returns the SHA-256 of every object of a repository by key.
+// move is a fast-forward of main in two/app to the tip of the branch proposal.
+type move struct {
+	repoID, source, target string
+
+	// merge is the body of the request to merge it. token is the access token of the
+	// person who merges, and forge the credential of the forge client.
+	merge        storageapiv1.MergeBinding
+	token, forge string
+}
+
+// propose pushes a new commit on main to the branch proposal of two/app, and creates
+// one/twin for unprotectedMoves.
+func (e *env) propose(p *pod, repoID string) move {
+	e.Helper()
+	m := move{repoID: repoID, target: mustGit(e.T, e.work, "rev-parse", "refs/pushed/two")}
+	mustGit(e.T, e.work, "commit", "-q", "--allow-empty", "-m", "proposal")
+	m.source = mustGit(e.T, e.work, "rev-parse", "HEAD")
+	mustGit(e.T, e.work, "push", "-q", e.url(p, "two"), m.source+":refs/heads/proposal")
+	e.call(p, "POST", "/orgs/one/repos", map[string]any{"name": "twin"}, nil)
+	return m
+}
+
+// register gives alice an account and registers m as her pull request through a pod
+// of bin, the current code. It fills in the rest of m, so that storage has no reason
+// to refuse the merge. It returns the manifest after that, and the flags with which a
+// pod accepts the merge.
+func (e *env) register(bin string, x *external, m *move) (snap manifest.Snapshot, flags []string) {
+	e.Helper()
+	dir := e.TempDir()
+	file := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			e.Fatal(err)
+		}
+		return path
+	}
+
+	// output trims the last newline, which is part of the pin.
+	pin := file("pin", e.account(bin, x, "init", "-confirm-fresh-install", "-confirm-common-namespace", "-confirm-complete-client-set")+"\n")
+	out := e.account(bin, x, "add", "-pin-file="+pin, "-subject-file="+file("subject", `"alice"`),
+		"-account-provisioning=restricted", "-confirm-common-namespace", "-confirm-verified-subject")
+	var accountID string
+	if _, err := fmt.Sscanf(out, "account_id=%s\n", &accountID); err != nil {
+		e.Fatalf("account add printed no account ID: %v\n%s", err, out)
+	}
+
+	keys, err := token.LoadKeys(tokenKeyDir)
+	if err != nil {
+		e.Fatal(err)
+	}
+	subject := authn.HumanSubject(x.URL, "alice")
+	if m.token, _, err = token.Issue(keys[tokenKeyID(e.T)], token.Claims{Subject: subject, Scopes: []string{"two/app:write"}}, time.Now(), time.Hour); err != nil {
+		e.Fatal(err)
+	}
+
+	// The digest covers the 32 bytes and not their base64 form.
+	secret := random32()
+	raw, err := base64.RawURLEncoding.DecodeString(secret)
+	if err != nil {
+		e.Fatal(err)
+	}
+	m.forge = "forge:" + secret
+	flags = append(x.serveArgs(), x.archiveArgs()...)
+	flags = append(flags, "-account-pin-file="+pin,
+		"-review-markers-file="+file("markers.json", fmt.Sprintf(`{%q: %q}`, m.repoID, reviewMarker)),
+		"-forge-clients-file="+file("clients.json", fmt.Sprintf(`{"clients": [{"id": "forge", "secret_sha384": ["%x"], "repositories": [%q]}]}`, sha512.Sum384(raw), m.repoID)))
+
+	b := &margitv1.MergeBinding{
+		OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA7", Marker: reviewMarker, ForgeClientId: "forge", RepoId: m.repoID,
+		PullRequestId: "01ARYZ6S41TSV4RRFFQ69G5FA8", VersionId: "01ARYZ6S41TSV4RRFFQ69G5FA9",
+		SourceRef: []byte("refs/heads/proposal"), TargetRef: []byte("refs/heads/main"),
+		SourceOid: m.source, TargetOid: m.target, MergeBase: m.target,
+		ActorAccountId: accountID, ActorSubject: subject,
+	}
+	m.merge = storageapiv1.MergeBinding{
+		OperationId: b.GetOperationId(), RequestDigest: hex.EncodeToString(reviewdigest.Merge(b)), Marker: b.GetMarker(), ForgeClientId: b.GetForgeClientId(),
+		RepositoryId: b.GetRepoId(), PullRequestId: b.GetPullRequestId(), VersionId: b.GetVersionId(),
+		SourceRefRaw: b.GetSourceRef(), TargetRefRaw: b.GetTargetRef(), SourceOid: b.GetSourceOid(), TargetOid: b.GetTargetOid(), MergeBase: b.GetMergeBase(),
+		ActorAccountId: b.GetActorAccountId(), ActorSubject: b.GetActorSubject(),
+	}
+
+	p := e.serve(bin, flags...)
+	if status, body := e.review(p, *m, "pull-requests", storageapiv1.RegisterPullRequestRequest{
+		RepositoryId: m.merge.RepositoryId, Marker: m.merge.Marker, PullRequestId: m.merge.PullRequestId, VersionId: m.merge.VersionId,
+		SourceRefRaw: m.merge.SourceRefRaw, TargetRefRaw: m.merge.TargetRefRaw,
+		SourceOid: m.merge.SourceOid, TargetOid: m.merge.TargetOid, MergeBase: m.merge.MergeBase,
+	}); status != http.StatusOK {
+		e.Fatalf("register the pull request = %d %q, want 200", status, body)
+	}
+	p.stop(e.T)
+	if snap, err = manifest.Read(e.Context(), e.store, m.repoID); err != nil {
+		e.Fatal(err)
+	}
+	return snap, flags
+}
+
+// requireCheck protects main with one required check and no approvals, and reports
+// its success for the source commit, so no missing result can be why a pod refuses.
+func (m move) requireCheck(t *testing.T, s waltest.Store, signer *signing.Signer) {
+	t.Helper()
+	tokenID := ulid.New(time.Now())
+	waltest.SetRefPolicy(t, s, signer, m.repoID, &margitv1.RefPolicy{
+		Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{{
+			Ref: []byte("refs/heads/main"), RequiredChecks: []*margitv1.RequiredCheck{{Context: checkName, Reporter: checkReporter}},
+		}},
+	})
+	waltest.ReportCheck(t, s, signer, m.repoID, &margitv1.Entry{
+		Actor: checkReporter, ActorTokenId: tokenID,
+		Body: &margitv1.Entry_ReportCheck{ReportCheck: &margitv1.ReportCheck{Commit: m.source, Result: &margitv1.ReviewCheckResult{
+			Context: checkName, State: margitv1.CheckState_CHECK_STATE_SUCCESS, Id: "01ARYZ6S41TSV4RRFFQ69G5FA6",
+			ReporterSubject: checkReporter, TokenId: tokenID,
+		}}},
+	})
+}
+
+// olderRefusesMove sends the push and the merge that git and a forge would send, and
+// expects p, of the release beforeVersion3, to refuse both.
+func (e *env) olderRefusesMove(p *pod, m move, refusal string) {
+	e.Helper()
+
+	// The git client stops at the refused advertisement and never names the branch.
+	if status, _ := e.pushMain(p, "two/app", m); status != http.StatusInternalServerError {
+		e.Errorf("a push to main on %s = %d, want 500", beforeVersion3, status)
+	}
+	if n := p.logged(e.T, `"msg":"smart http request failed"`, `"path":"/two/app.git/git-receive-pack"`, refusal); n != 1 {
+		e.Errorf("%s refused %d pushes to main for the version, want 1", beforeVersion3, n)
+	}
+	e.unprotectedMoves(p, m)
+
+	// It has no merge route. currentMerges shows that the request is valid.
+	if status, _ := e.review(p, m, "merges", m.merge); status != http.StatusNotFound {
+		e.Errorf("a merge into main on %s = %d, want 404", beforeVersion3, status)
+	}
+}
+
+// currentRefusesPush sends the same pushes to p, of the current code, whose ref policy
+// refuses them.
+func (e *env) currentRefusesPush(p *pod, m move) {
+	e.Helper()
+	out, err := git(e.T, e.work, "push", e.url(p, "two"), m.source+":refs/heads/main")
+	if err == nil || !strings.Contains(out, "moves only through a merge") {
+		e.Errorf("git push to main on the current code: %v, want a refusal by the ref policy\n%s", err, out)
+	}
+
+	// Git refuses a bad pack before it runs the hook that checks the policy.
+	if status, body := e.pushMain(p, "two/app", m); status != http.StatusOK || !strings.Contains(body, "ng refs/heads/main pre-receive hook declined") {
+		e.Errorf("a push to main on the current code = %d %q, want 200 and main refused by the hook", status, body)
+	}
+	e.unprotectedMoves(p, m)
+}
+
+// unprotectedMoves sends the push of pushMain to one/twin, which gets the same two
+// branches but has no ref policy, and expects main to move. A refusal of that push in
+// two/app therefore isn't one of a malformed request.
+func (e *env) unprotectedMoves(p *pod, m move) {
+	e.Helper()
+	url := strings.Replace(e.url(p, "one"), "/one/app.git", "/one/twin.git", 1)
+	mustGit(e.T, e.work, "push", "-q", "--force", url, m.target+":refs/heads/main", m.source+":refs/heads/proposal")
+	if status, body := e.pushMain(p, "one/twin", m); status != http.StatusOK || !strings.Contains(body, "ok refs/heads/main") {
+		e.Errorf("a push to the unprotected main on %s = %d %q, want 200 and a moved main", p.bin, status, body)
+	}
+	if got, want := mustGit(e.T, e.work, "ls-remote", url, "refs/heads/main"), m.source+"\trefs/heads/main"; got != want {
+		e.Errorf("%s serves the unprotected main as %q, want %q", p.bin, got, want)
+	}
+}
+
+// currentMerges sends the merge that the older release refused to p, of the current
+// code, and expects it to commit on top of seq and to move main.
+func (e *env) currentMerges(p *pod, m move, seq uint64) {
+	e.Helper()
+	status, body := e.review(p, m, "merges", m.merge)
+	if status != http.StatusOK {
+		e.Fatalf("a merge into main on the current code = %d %q, want 200", status, body)
+	}
+	var got storageapiv1.MergeReceipt
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		e.Fatal(err)
+	}
+	snap, err := manifest.Read(e.Context(), e.store, m.repoID)
+	if err != nil {
+		e.Fatal(err)
+	}
+	entries := snap.Manifest.GetEntries()
+	if len(entries) == 0 || snap.Manifest.GetSeq() != seq+1 {
+		e.Fatalf("the manifest after the merge has seq %d and %d entries, want seq %d and its entry", snap.Manifest.GetSeq(), len(entries), seq+1)
+	}
+	want := storageapiv1.MergeReceipt{Binding: m.merge, Outcome: storageapiv1.Committed, Seq: seq + 1, EntryKey: entries[len(entries)-1].GetKey()}
+	if !reflect.DeepEqual(got, want) {
+		e.Errorf("the receipt of the merge is %+v, want %+v", got, want)
+	}
+
+	// clone compares main with the last push.
+	mustGit(e.T, e.work, "update-ref", "refs/pushed/two", m.source)
+	e.clone(p, "two")
+}
+
+// pushMain sends the request in which git names the branch and its commits to repo.
+func (e *env) pushMain(p *pod, repo string, m move) (status int, body string) {
+	e.Helper()
+
+	// The repository already has the source commit, so the pack holds no objects.
+	const emptyPack = "PACK\x00\x00\x00\x02\x00\x00\x00\x00" +
+		"\x02\x9d\x08\x82\x3b\xd8\xa8\xea\xb5\x10\xad\x6a\xc7\x5c\x82\x3c\xfd\x3e\xd3\x1e"
+	command := m.target + " " + m.source + " refs/heads/main\x00report-status"
+	return e.post(p, "/"+repo+".git/git-receive-pack", http.Header{
+		"Authorization": {"Bearer " + e.admin}, "Content-Type": {"application/x-git-receive-pack-request"},
+	}, fmt.Appendf(nil, "%04x%s0000%s", len(command)+4, command, emptyPack))
+}
+
+// review sends body to a review route of two/app as a forge does for alice.
+func (e *env) review(p *pod, m move, route string, body any) (status int, answer string) {
+	e.Helper()
+	b, err := json.Marshal(body)
+	if err != nil {
+		e.Fatal(err)
+	}
+	return e.post(p, "/-/api/v1/repos/two/app/review/"+route, http.Header{
+		"Authorization": {"Bearer " + m.token}, forgeclient.Header: {m.forge}, "Content-Type": {"application/json"},
+	}, b)
+}
+
+// post sends body to p and returns the answer whatever its status is.
+func (e *env) post(p *pod, path string, header http.Header, body []byte) (status int, answer string) {
+	e.Helper()
+	req, err := http.NewRequestWithContext(e.Context(), http.MethodPost, "http://"+p.addr+path, bytes.NewReader(body))
+	if err != nil {
+		e.Fatal(err)
+	}
+	req.Header = header
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		e.Fatalf("POST %s on %s: %v", path, p.bin, err)
+	}
+	return resp.StatusCode, string(b)
+}
+
+// repoObjects returns the SHA-256 by key of every object of a repository, and of
+// every name, organization and audit event, which a pod that only serves requests
+// never writes.
 func (e *env) repoObjects(id string) map[string][sha256.Size]byte {
 	e.Helper()
 	objects := map[string][sha256.Size]byte{}
-
-	// The store refuses a listing that doesn't say whether it is complete.
-	for entry, err := range e.store.List(e.Context(), "repos/"+id+"/", "") {
-		if err != nil {
-			e.Fatal(err)
+	for _, prefix := range []string{"repos/" + id + "/", "names/", "orgs/", "audit/"} {
+		// The store refuses a listing that doesn't say whether it is complete.
+		for entry, err := range e.store.List(e.Context(), prefix, "") {
+			if err != nil {
+				e.Fatal(err)
+			}
+			objects[entry.Key] = e.digest(entry.Key)
 		}
-		objects[entry.Key] = e.digest(entry.Key)
 	}
 	if _, ok := objects[manifest.Key(id)]; !ok {
 		e.Fatalf("listed %d objects of %s without the manifest", len(objects), id)

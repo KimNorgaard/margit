@@ -114,6 +114,7 @@ The tag message becomes the release notes.
   A release candidate or a patch release of an older minor version doesn't change it, and it is never empty.
 
 `TestOlderReleaseRefuses` in `internal/compat` runs a release that doesn't know manifest versions 3 and 4, and expects it to refuse both.
+It also expects that release to refuse a push to and a merge into a branch with required checks ([ADR 0098](adr/0098-required-status-checks.md#consequences)).
 That release is the constant `beforeVersion3`, which stays the same when `previousRelease` changes, also when `previousRelease` is `""`.
 
 `TestPreviousReviewReader` in `internal/wal` checks that a build that knows only manifest versions up to 4 refuses a version 5 manifest stored as version 3 or 4 because of its review hash ([ADR 0114](adr/0114-version-five-review-hash.md#releases-that-dont-know-version-5)).
