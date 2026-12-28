@@ -9,7 +9,10 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/KimNorgaard/margit/badge)](https://scorecard.dev/viewer/?uri=github.com/KimNorgaard/margit)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17946/badge)](https://www.bestpractices.dev/projects/17946)
 
-margit is a self-hosted Git server for teams that need highly available repository storage and an audit trail for branch and tag updates.
+margit is an open source Git server for organizations where security, compliance and data sovereignty come first.
+Run it in your own data center, your own cloud or a network with no internet access.
+Your code stays on storage you control, every push goes into a signed audit log, and the service stays up when a server fails.
+
 Stateless pods serve Git over HTTP from S3 or GCS.
 Each repository's [signed log](docs/spec/11-audit-log.md) records the authenticated identity behind each push.
 Pipelines that share a token appear under the same identity.
