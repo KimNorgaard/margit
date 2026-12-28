@@ -1774,7 +1774,7 @@ A cancellation changes no ref, default branch or visibility, so its `state_sha38
   A reader that took an invalid merge for an ordinary push would hide that the log no longer says which merge moved the branch.
 - A writer MUST NOT sign an entry whose `actor` starts with `forge:` unless its body is `CancelMerge`.
 - A reader MUST reject such an entry as corrupt, also when it doesn't recognize the body type.
-  WAL read hides the client ID only in a cancellation ([Spec 13, Storage API](13-storage-api.md), section 9), so it would show the ID in any other entry.
+  WAL read hides the client ID only in a cancellation and an automatic version ([Spec 13, Storage API](13-storage-api.md), section 9), so it would show the ID in any other entry.
 
 These rules look at one entry.
 They don't show that the version is registered or approved, that the marker is the repository's, that the digest is that of the request, that `merge_base` is what git computes, which request a `request_id` belongs to, or that the merge wasn't cancelled before.
@@ -1840,7 +1840,7 @@ The last three rules are those of a cancellation (Section 4.11), for the same re
 
 No reader accepts this entry yet, valid or not.
 It commits records that no index can hold before manifest version `5` (Section 3.5.15), so such an entry in the log of an earlier version is damage.
-A reader that skipped the entry would hide a version ID that is in use, and WAL read would show the client ID in its `actor`.
+A reader that skipped the entry would hide a version ID that is in use.
 
 - A writer MUST NOT sign an entry with a `RegisterAutomaticVersion`, even a valid one.
 - A reader MUST reject an entry as corrupt if its stored bytes hold a `register_automatic_version` field, whatever its value or wire type, and even if a later body replaces it.

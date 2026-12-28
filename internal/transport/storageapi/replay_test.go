@@ -29,6 +29,9 @@ func TestReplayUndo(t *testing.T) {
 	enable := func(seq uint64) *margitv1.Entry {
 		return &margitv1.Entry{Seq: seq, Body: &margitv1.Entry_EnableReview{EnableReview: &margitv1.EnableReview{}}}
 	}
+	automatic := func(seq uint64) *margitv1.Entry {
+		return &margitv1.Entry{Seq: seq, Body: &margitv1.Entry_RegisterAutomaticVersion{}}
+	}
 	register := &margitv1.Entry{Seq: 6, Body: &margitv1.Entry_RegisterPullRequest{}}
 	version := &margitv1.Entry{Seq: 5, Body: &margitv1.Entry_RegisterVersion{}}
 	withdraw := &margitv1.Entry{Seq: 8, Body: &margitv1.Entry_Withdraw{}}
@@ -74,6 +77,17 @@ func TestReplayUndo(t *testing.T) {
 		"check report, no hash": {entries: []*margitv1.Entry{
 			check, register, version, enable(4), push(3, "refs/heads/main", "", b), vis(2, priv, pub), create("refs/heads/main"),
 		}},
+		"automatic version, no hash": {entries: []*margitv1.Entry{
+			automatic(6), version, enable(4), push(3, "refs/heads/main", "", b), vis(2, priv, pub), create("refs/heads/main"),
+		}},
+		// An unknown type would stop here, because the entry below has no hash.
+		"automatic version, hash": {entries: []*margitv1.Entry{
+			hashed(automatic(4), start), push(3, "refs/heads/main", "", b), vis(2, priv, pub), create("refs/heads/main"),
+		}},
+		"automatic version signs another state": {entries: []*margitv1.Entry{hashed(automatic(4), &margitv1.Manifest{})}, problem: "the state differs"},
+		"automatic version, other policy below": {entries: append(
+			signs("policy", automatic(4)), push(3, "refs/heads/main", "", b),
+		), problem: "the ref policy differs"},
 		"enable review signs another state": {entries: []*margitv1.Entry{hashed(enable(4), &margitv1.Manifest{})}, problem: "the state differs"},
 		"ref elsewhere":                     {entries: []*margitv1.Entry{push(3, "refs/heads/main", "", a)}, problem: `"refs/heads/main" is at ` + b},
 		"merge elsewhere":                   {entries: []*margitv1.Entry{{Seq: 3, Body: &margitv1.Entry_Push{Push: &margitv1.Push{Updates: []*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), OldOid: b, NewOid: a}}, Merge: &margitv1.MergeBinding{}}}}}, problem: `"refs/heads/main" is at ` + b},
@@ -153,8 +167,9 @@ func TestReplayCreationSeq(t *testing.T) {
 		"ref policy at 1": {start: empty, entries: []*margitv1.Entry{{Seq: 1, Body: &margitv1.Entry_SetRefPolicy{
 			SetRefPolicy: &margitv1.SetRefPolicy{New: &margitv1.RefPolicy{Revision: "01JF000000000000000000000P"}},
 		}}}, problem: notCreation},
-		"check report at 1": {start: empty, entries: []*margitv1.Entry{{Seq: 1, Body: &margitv1.Entry_ReportCheck{}}}, problem: notCreation},
-		"creation at 2":     {start: empty, entries: []*margitv1.Entry{create(2)}, problem: notFirst + " 2"},
+		"check report at 1":      {start: empty, entries: []*margitv1.Entry{{Seq: 1, Body: &margitv1.Entry_ReportCheck{}}}, problem: notCreation},
+		"automatic version at 1": {start: empty, entries: []*margitv1.Entry{{Seq: 1, Body: &margitv1.Entry_RegisterAutomaticVersion{}}}, problem: notCreation},
+		"creation at 2":          {start: empty, entries: []*margitv1.Entry{create(2)}, problem: notFirst + " 2"},
 		// An unknown type at 1 may come from a newer pod.
 		"unknown at 1": {start: empty, entries: []*margitv1.Entry{{Seq: 1}}, stoppedAt: 1},
 		// The replay stops at entry 2, so it says nothing about entry 1.

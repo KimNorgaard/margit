@@ -347,8 +347,9 @@ func checkBody(e *margitv1.Entry) error {
 }
 
 // checkForgeActor returns an error if e has a forge client as its actor and a
-// body that can't have one. WAL read hides the client ID only in a cancellation,
-// so any other entry would show it. checkStored refuses every automatic version.
+// body that can't have one. WAL read hides the client ID only in a cancellation
+// and an automatic version, so any other entry would show it. checkStored refuses
+// every automatic version.
 func checkForgeActor(e *margitv1.Entry) error {
 	switch e.GetBody().(type) {
 	case *margitv1.Entry_CancelMerge, *margitv1.Entry_RegisterAutomaticVersion:
