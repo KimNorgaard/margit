@@ -1,8 +1,12 @@
 package reviewindex_test
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -262,7 +266,7 @@ func TestNodesRefuseAutomaticRecords(t *testing.T) {
 		if _, err := n.Pack(); !errors.Is(err, reviewindex.ErrNode) {
 			t.Errorf("%s: Pack = %v, want ErrNode", name, err)
 		}
-		if _, _, err := reviewindex.Update(t.Context(), fake.New(time.Now), idA, nil, 6, []reviewindex.Record{r}); !errors.Is(err, reviewindex.ErrKey) {
+		if _, _, err := reviewindex.Update(t.Context(), fake.New(time.Now), tree(nil, 6), []reviewindex.Record{r}); !errors.Is(err, reviewindex.ErrKey) {
 			t.Errorf("%s: Update = %v, want ErrKey", name, err)
 		}
 	}
@@ -447,4 +451,230 @@ func FuzzDecodeAutomatic(f *testing.F) {
 			t.Fatalf("second decoding = %v, %v, want %v", again, err, m)
 		}
 	})
+}
+
+// indexRecords returns every record of tr in order, and the first keys of the
+// branches below its root.
+func indexRecords(t *testing.T, s *fake.Store, tr reviewindex.Tree) (records []reviewindex.Record, branches [][]byte, level uint64) {
+	t.Helper()
+	get := func(ref *margitv1.ObjectRef) []byte {
+		t.Helper()
+		o, err := s.Get(t.Context(), ref.GetKey(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = o.Body.Close() }()
+		b, err := io.ReadAll(o.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	var collect func(n *reviewindex.Node)
+	collect = func(n *reviewindex.Node) {
+		records = append(records, n.Records...)
+		for i, c := range n.Children {
+			child, err := n.DecodeChild(i, get(c.GetNode()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if child.Level > 0 {
+				branches = append(branches, c.GetFirstKey())
+			}
+			collect(child)
+		}
+	}
+	root, err := reviewindex.DecodeRootFor(get(tr.Review.GetRoot()), idA, tr.ManifestVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collect(root)
+	return records, branches, root.Level
+}
+
+func sameRecord(a, b reviewindex.Record) bool {
+	return bytes.Equal(a.Key, b.Key) && a.Seq == b.Seq && bytes.Equal(a.UncheckedValue, b.UncheckedValue)
+}
+
+// putAutomaticTree stores a tree of level 1 and returns its root and records. The
+// first leaf has a ref and automatic versions, and every other leaf has only
+// automatic versions and source moves.
+func putAutomaticTree(t *testing.T, s *fake.Store) (*margitv1.ObjectRef, []reviewindex.Record) {
+	t.Helper()
+	const leaves = 85
+	large := strings.Repeat("x", 3900)
+	records := make([]reviewindex.Record, 0, 4*leaves+2)
+	top := branch(1)
+	for i := range leaves {
+		l := leaf()
+		if i == 0 {
+			l.Records = append(l.Records, refRecord(refKey1))
+		}
+		for j := range 4 {
+			l.Records = append(l.Records, record(fmt.Appendf(nil, "\x0a%s%026d", idC, 4*i+j), 7, large))
+		}
+		if i == leaves-1 {
+			l.Records = append(l.Records, record(sourceMoveRecord(nil).Key, 6, "move"))
+		}
+		for _, r := range l.GetRecords() {
+			records = append(records, reviewindex.Record{Key: r.GetKey(), Seq: r.GetSeq(), UncheckedValue: r.GetValue()})
+		}
+		top.Children = append(top.Children, &margitv1.ReviewChild{FirstKey: l.GetRecords()[0].GetKey(), Node: putNode(t, s, l)})
+	}
+	return putNode(t, s, top), records
+}
+
+// An ordinary change in a version 5 index keeps every automatic version and source
+// move as it was, also when it splits a leaf that has both old and new kinds, a
+// branch above such leaves, and the root.
+func TestUpdateKeepsAutomaticRecords(t *testing.T) {
+	s := fake.New(nil)
+	root, want := putAutomaticTree(t, s)
+	tr := tree(root, 7)
+	tr.ManifestVersion = 5
+
+	large := bytes.Repeat([]byte("y"), 3900)
+	many := make([]reviewindex.Record, 120)
+	for i := range many {
+		many[i] = reviewindex.Record{Key: made(reviewindex.PullRequestKey(fmt.Sprintf("%026d", i))).key, UncheckedValue: large}
+	}
+	for _, step := range []struct {
+		name    string
+		records []reviewindex.Record
+		level   uint64
+	}{
+		{"replace beside the new kinds", []reviewindex.Record{{Key: refKey1, Seq: 8}}, 1},
+		{"split the leaf and its branch", many, 2},
+		{"change the deeper tree", []reviewindex.Record{{Key: refKey1, Seq: 10}, {Key: refKey2, Seq: 10}}, 2},
+	} {
+		next, nodes, err := reviewindex.Update(t.Context(), s, tr, step.records)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		upload(t, s, nodes)
+		tr.Review = &margitv1.ReviewState{Root: next, ThroughSeq: tr.Review.GetThroughSeq() + 1}
+		if _, _, err := walkTree(t, s, tr); err != nil {
+			t.Errorf("%s: Walk = %v", step.name, err)
+		}
+
+		for _, r := range step.records {
+			want = slices.DeleteFunc(want, func(old reviewindex.Record) bool { return bytes.Equal(old.Key, r.Key) })
+			want = append(want, r)
+		}
+		slices.SortFunc(want, func(a, b reviewindex.Record) int { return bytes.Compare(a.Key, b.Key) })
+		got, branches, level := indexRecords(t, s, tr)
+		if !slices.EqualFunc(got, want, sameRecord) {
+			t.Errorf("%s: the index has %d records, want the %d of before and the change", step.name, len(got), len(want))
+		}
+		if level != step.level {
+			t.Errorf("%s: root of level %d, want %d", step.name, level, step.level)
+		}
+		if step.level == 2 && !slices.ContainsFunc(branches, func(key []byte) bool { return key[0] == 0x0a }) {
+			t.Errorf("%s: no branch below the root starts with an automatic version", step.name)
+		}
+	}
+}
+
+// Source moves sort last, so the changes of TestUpdateKeepsAutomaticRecords never
+// reach their leaf. Here they share one with the changed records, which is first
+// rewritten whole and then split between two source moves.
+func TestUpdateRepacksSourceMoves(t *testing.T) {
+	s := fake.New(nil)
+	ver := record(automaticVersionRecord(nil).Key, 7, "version")
+	l := leaf(refRecord(refKey1), ver)
+	want := []reviewindex.Record{{Key: refKey1, Seq: 8}, {Key: ver.GetKey(), Seq: 7, UncheckedValue: ver.GetValue()}}
+	for i := range 4 {
+		r := record(fmt.Appendf(nil, "\x0b%026d", i), uint64(4+i), strings.Repeat(string(rune('a'+i)), 3900))
+		l.Records = append(l.Records, r)
+		want = append(want, reviewindex.Record{Key: r.GetKey(), Seq: r.GetSeq(), UncheckedValue: r.GetValue()})
+	}
+	tr := tree(putNode(t, s, l), 7)
+	tr.ManifestVersion = 5
+
+	update := func(records ...reviewindex.Record) []reviewindex.NewNode {
+		t.Helper()
+		root, nodes, err := reviewindex.Update(t.Context(), s, tr, records)
+		if err != nil {
+			t.Fatal(err)
+		}
+		upload(t, s, nodes)
+		tr.Review = &margitv1.ReviewState{Root: root, ThroughSeq: tr.Review.GetThroughSeq() + 1}
+		return nodes
+	}
+
+	nodes := update(reviewindex.Record{Key: refKey1, Seq: 8})
+	if got, _, level := indexRecords(t, s, tr); len(nodes) != 1 || level != 0 || !slices.EqualFunc(got, want, sameRecord) {
+		t.Errorf("rewrite: %d new nodes, level %d and %d records, want one leaf with the %d of before and the change", len(nodes), level, len(got), len(want))
+	}
+
+	added := make([]reviewindex.Record, 2)
+	for i := range added {
+		added[i] = reviewindex.Record{Key: made(reviewindex.PullRequestKey(fmt.Sprintf("%026d", i))).key, UncheckedValue: bytes.Repeat([]byte("y"), 3900)}
+	}
+	nodes = update(added...)
+	want = slices.Insert(want, 1, added...)
+	if got, _, level := indexRecords(t, s, tr); len(nodes) != 3 || level != 1 || !slices.EqualFunc(got, want, sameRecord) {
+		t.Errorf("split: %d new nodes, level %d and %d records, want two leaves and a root with the %d of before and the change", len(nodes), level, len(got), len(want))
+	}
+
+	// The second leaf starts with the second source move, so the first leaf has the
+	// other one beside the new records.
+	root, err := reviewindex.DecodeRootFor(nodes[len(nodes)-1].Bytes, idA, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(root.Children) != 2 || !bytes.Equal(root.Children[1].GetFirstKey(), l.GetRecords()[3].GetKey()) {
+		t.Errorf("split: children %v, want the second to start with the second source move", root.Children)
+	}
+}
+
+// Update keeps the new kinds only in version 5, and adds or replaces them in none.
+func TestUpdateRefusesAutomaticRecords(t *testing.T) {
+	s := fake.New(nil)
+	ver, move := record(automaticVersionRecord(nil).Key, 7, "x"), record(sourceMoveRecord(nil).Key, 7, "x")
+	rootLeaf := putNode(t, s, leaf(refRecord(refKey1), ver, move))
+	inLeaf := branch(1, refKey1)
+	inLeaf.Children[0].Node = rootLeaf
+	inFirstKey := branch(1, refKey1, ver.GetKey())
+	inFirstKey.Children[0].Node = putNode(t, s, leaf(refRecord(refKey1)))
+	inFirstKey.Children[1].Node = putNode(t, s, leaf(ver, move))
+	ref := reviewindex.Record{Key: refKey1, Seq: 8}
+
+	for name, root := range map[string]*margitv1.ObjectRef{
+		"root leaf": rootLeaf, "leaf below": putNode(t, s, inLeaf), "first key": putNode(t, s, inFirstKey),
+	} {
+		for _, version := range []uint32{0, 1, 2, 3, 4, 5, 6} {
+			tr := tree(root, 7)
+			tr.ManifestVersion = version
+			got, nodes, err := reviewindex.Update(t.Context(), s, tr, []reviewindex.Record{ref})
+			if version == 5 {
+				if err != nil || got == nil {
+					t.Errorf("%s in version 5: %v", name, err)
+				}
+			} else if got != nil || nodes != nil || !errors.Is(err, reviewindex.ErrNode) {
+				t.Errorf("%s in version %d: got %v, %d nodes, %v, want ErrNode", name, version, got, len(nodes), err)
+			}
+
+			// The key and value of the old record, a new key and a mixed batch.
+			for _, records := range [][]reviewindex.Record{
+				{{Key: ver.GetKey(), Seq: 8, UncheckedValue: ver.GetValue()}},
+				{{Key: move.GetKey(), Seq: 8, UncheckedValue: move.GetValue()}},
+				{{Key: []byte("\x0a" + idA + idB), Seq: 8, UncheckedValue: []byte("x")}},
+				{ref, {Key: move.GetKey(), Seq: 8, UncheckedValue: []byte("y")}},
+			} {
+				l := &keyLog{Getter: s}
+				got, nodes, err := reviewindex.Update(t.Context(), l, tr, records)
+				if got != nil || nodes != nil || !errors.Is(err, reviewindex.ErrKey) || len(l.keys) != 0 {
+					t.Errorf("%s in version %d: new record of kind %d gives %v, %d nodes, %v after %d requests, want ErrKey after none", name, version, records[len(records)-1].Key[0], got, len(nodes), err, len(l.keys))
+				}
+			}
+		}
+	}
+
+	// The records that stay follow the sequence rule too.
+	tr := tree(rootLeaf, 6)
+	tr.ManifestVersion = 5
+	if _, _, err := reviewindex.Update(t.Context(), s, tr, []reviewindex.Record{{Key: refKey1, Seq: 7}}); !errors.Is(err, reviewindex.ErrNode) {
+		t.Errorf("seq past the end: %v, want ErrNode", err)
+	}
 }

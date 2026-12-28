@@ -573,7 +573,7 @@ func indexedSnapshot(t *testing.T) (*slowStore, *Writer, manifest.Snapshot) {
 		live[i] = &margitv1.Ref{Name: refName(i), Oid: oldOID}
 	}
 	slices.SortFunc(live, func(a, b *margitv1.Ref) int { return bytes.Compare(a.GetName(), b.GetName()) })
-	root, nodes, err := reviewindex.Update(t.Context(), s, reviewRepo, empty, 1, refRecords(t, 2, refs...))
+	root, nodes, err := reviewindex.Update(t.Context(), s, reviewindex.Tree{RepoID: reviewRepo, ManifestVersion: manifest.ReviewSchemaVersion, Review: &margitv1.ReviewState{Root: empty, ThroughSeq: 1}}, refRecords(t, 2, refs...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -756,7 +756,7 @@ func commitNodes(t *testing.T, s *slowStore, w *Writer, snap manifest.Snapshot, 
 		t.Fatal(err)
 	}
 	r := snap.Manifest.GetReview()
-	root, nodes, err := reviewindex.Update(t.Context(), s, reviewRepo, r.GetRoot(), r.GetThroughSeq(), records)
+	root, nodes, err := reviewindex.Update(t.Context(), s, reviewTree(reviewRepo, snap.Manifest), records)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1797,6 +1797,40 @@ func TestPrepareReviewManifestVersion(t *testing.T) {
 	})
 }
 
+// A push on a version 5 manifest keeps the records of an automatic version, and one on
+// an older manifest refuses the index that has them.
+func TestPrepareReviewKeepsAutomatic(t *testing.T) {
+	automatic := automaticRecord(t)
+	for version, want := range map[uint32]error{3: reviewindex.ErrNode, 4: reviewindex.ErrNode, 5: nil} {
+		s := fake.New(time.Now)
+		w := NewWriter(s, NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), signingtest.Signer(), time.Now).WithReviewMarkers(podMarkers(podMarker))
+		cur := putLeaf(t, s, version, automatic)
+		next := proto.CloneOf(cur)
+		next.Seq++
+		e := pushEntry(moveRef(1))
+		e.Seq, e.RepoId, e.ActorAccountId = next.GetSeq(), reviewRepo, alice
+		nodes, err := w.prepareReview(t.Context(), cur, next, e, &reviewBatch{})
+		if want != nil {
+			if nodes != nil || !errors.Is(err, want) || !proto.Equal(next.GetReview(), cur.GetReview()) {
+				t.Errorf("version %d: got %d nodes, %v, want only the error %v", version, len(nodes), err, want)
+			}
+			continue
+		}
+		if err != nil || len(nodes) != 1 {
+			t.Errorf("version %d: got %d nodes, %v, want 1", version, len(nodes), err)
+			continue
+		}
+		n, err := reviewindex.DecodeRootFor(nodes[0].Bytes, reviewRepo, version)
+		if err != nil || len(n.Records) != 2 {
+			t.Errorf("version %d: new root = %+v, %v, want the ref and the old record", version, n, err)
+			continue
+		}
+		if got := n.Records[1]; !bytes.Equal(got.Key, automatic.Key) || got.Seq != automatic.Seq || !bytes.Equal(got.UncheckedValue, automatic.UncheckedValue) {
+			t.Errorf("version %d: kept %+v, want %+v", version, got, automatic)
+		}
+	}
+}
+
 // countedGets counts the Gets of each key.
 type countedGets struct {
 	objectstore.Getter
@@ -1928,7 +1962,7 @@ func TestReviewReadsStillChecked(t *testing.T) {
 				}
 				leaf, key := n.Children[0].GetNode().GetKey(), bytes.Clone(n.Children[0].GetFirstKey())
 				update := func(root *margitv1.ObjectRef, throughSeq uint64) error {
-					_, _, err := reviewindex.Update(t.Context(), reads, reviewRepo, root, throughSeq, []reviewindex.Record{{Key: key, Seq: throughSeq + 1}})
+					_, _, err := reviewindex.Update(t.Context(), reads, reviewindex.Tree{RepoID: reviewRepo, ManifestVersion: snap.Manifest.GetSchemaVersion(), Review: &margitv1.ReviewState{Root: root, ThroughSeq: throughSeq}}, []reviewindex.Record{{Key: key, Seq: throughSeq + 1}})
 					return err
 				}
 				if err := update(root, 2); err != nil {

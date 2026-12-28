@@ -17,8 +17,8 @@ import (
 // commits exist.
 //
 // Only a node that DecodeRootFor returns for a version 5 manifest, or one below
-// it, can hold the record. Pack and Update refuse it, because nothing writes it
-// yet. See docs/adr/0112-automatic-pull-request-versions.md.
+// it, can hold the record. Pack refuses it, and so does Update as a new record,
+// because nothing writes it yet. See docs/adr/0112-automatic-pull-request-versions.md.
 func AutomaticVersionRecord(pullRequestID, versionID string, seq uint64, v *margitv1.ReviewAutomaticVersion) (Record, error) {
 	key, err := ulidKey(kindAutomaticVersion, pullRequestID, versionID)
 	if err != nil {

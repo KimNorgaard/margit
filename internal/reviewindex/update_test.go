@@ -102,7 +102,7 @@ func TestUpdateSharedPaths(t *testing.T) {
 		root := putTree(t, s)[0]
 		l := &keyLog{Getter: s}
 		records := newRefs(tt.keys...)
-		newRoot, nodes, err := reviewindex.Update(t.Context(), l, idA, root, treeThrough, records)
+		newRoot, nodes, err := reviewindex.Update(t.Context(), l, tree(root, treeThrough), records)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -154,7 +154,7 @@ func TestUpdateKeepsFirstIntroducer(t *testing.T) {
 		{Key: alice, Seq: 5},
 	}
 	l := &keyLog{Getter: s}
-	root, nodes, err := reviewindex.Update(t.Context(), l, idA, old, 4, records)
+	root, nodes, err := reviewindex.Update(t.Context(), l, tree(old, 4), records)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestUpdateKeepsFirstIntroducer(t *testing.T) {
 		"without seq":  {[]reviewindex.Record{{Key: alice}}, reviewindex.ErrNode},
 		"with a value": {[]reviewindex.Record{{Key: alice, Seq: 5, UncheckedValue: []byte("x")}}, reviewindex.ErrNode},
 	} {
-		if _, _, err := reviewindex.Update(t.Context(), s, idA, old, 4, tt.records); !errors.Is(err, tt.want) {
+		if _, _, err := reviewindex.Update(t.Context(), s, tree(old, 4), tt.records); !errors.Is(err, tt.want) {
 			t.Errorf("%s: got %v, want %v", name, err, tt.want)
 		}
 	}
@@ -224,7 +224,7 @@ func TestUpdateRegistered(t *testing.T) {
 	}
 	update := func(root *margitv1.ObjectRef, through uint64, records ...reviewindex.Record) *margitv1.ObjectRef {
 		t.Helper()
-		root, nodes, err := reviewindex.Update(t.Context(), s, idA, root, through, records)
+		root, nodes, err := reviewindex.Update(t.Context(), s, tree(root, through), records)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -247,7 +247,7 @@ func TestUpdateRegistered(t *testing.T) {
 			{r},
 			{{Key: numberedKey(2), Seq: newSeq + 1}, register(idA, newSeq+1, version()), r},
 		} {
-			got, nodes, err := reviewindex.Update(t.Context(), s, idA, root, newSeq, records)
+			got, nodes, err := reviewindex.Update(t.Context(), s, tree(root, newSeq), records)
 			if got != nil || nodes != nil || !errors.Is(err, reviewindex.ErrRegistered) {
 				t.Errorf("%s in a batch of %d: got %v, %d nodes, %v, want ErrRegistered", name, len(records), got, len(nodes), err)
 			}
@@ -275,7 +275,7 @@ func TestUpdateRegistered(t *testing.T) {
 func TestUpdateNothing(t *testing.T) {
 	l := &keyLog{Getter: fake.New(nil)}
 	root := &margitv1.ObjectRef{Key: nodePrefix + idB}
-	got, nodes, err := reviewindex.Update(t.Context(), l, idA, root, 1, nil)
+	got, nodes, err := reviewindex.Update(t.Context(), l, tree(root, 1), nil)
 	if got != root || nodes != nil || err != nil || len(l.keys) != 0 {
 		t.Errorf("got %v, %d nodes, %v after %d requests", got, len(nodes), err, len(l.keys))
 	}
@@ -290,7 +290,7 @@ func TestUpdateGrowsRoot(t *testing.T) {
 	for i := range records {
 		records[i].Seq = 2
 	}
-	root, nodes, err := reviewindex.Update(t.Context(), s, idA, empty, 1, records)
+	root, nodes, err := reviewindex.Update(t.Context(), s, tree(empty, 1), records)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,7 @@ func TestUpdateLevelLimit(t *testing.T) {
 		s := fake.New(nil)
 		root, key := putFullPath(t, s, level)
 		update := func(size int) (*margitv1.ObjectRef, []reviewindex.NewNode, error) {
-			return reviewindex.Update(t.Context(), s, idA, root, 1, []reviewindex.Record{{Key: key, Seq: 2, UncheckedValue: make([]byte, size)}})
+			return reviewindex.Update(t.Context(), s, tree(root, 1), []reviewindex.Record{{Key: key, Seq: 2, UncheckedValue: make([]byte, size)}})
 		}
 
 		// The full leaf still takes a small record.
@@ -417,7 +417,9 @@ func TestUpdateInvalidInput(t *testing.T) {
 		"value not expected": {idA, good, 1, []reviewindex.Record{{Key: refKey2, Seq: 2, UncheckedValue: []byte("x")}}, reviewindex.ErrNode, 1},
 	} {
 		l := &keyLog{Getter: s}
-		root, nodes, err := reviewindex.Update(t.Context(), l, tt.repo, tt.root, tt.through, tt.records)
+		tr := tree(tt.root, tt.through)
+		tr.RepoID = tt.repo
+		root, nodes, err := reviewindex.Update(t.Context(), l, tr, tt.records)
 		if root != nil || nodes != nil || !errors.Is(err, tt.want) {
 			t.Errorf("%s: got %v, %d nodes, %v, want %v", name, root, len(nodes), err, tt.want)
 		}
@@ -443,7 +445,7 @@ func TestUpdateDamagedNode(t *testing.T) {
 			s := fake.New(nil)
 			path := putTree(t, s)
 			s.Add(fake.Rule{Op: fake.OpGet, Key: path[depth].GetKey(), Fault: tt.fault})
-			root, nodes, err := reviewindex.Update(t.Context(), s, idA, path[0], treeThrough, newRefs(3, 7, treeThrough))
+			root, nodes, err := reviewindex.Update(t.Context(), s, tree(path[0], treeThrough), newRefs(3, 7, treeThrough))
 			if root != nil || nodes != nil || !errors.Is(err, tt.want) {
 				t.Errorf("%s at depth %d: got %v, %d nodes, %v, want %v", name, depth, root, len(nodes), err, tt.want)
 			}
@@ -463,7 +465,7 @@ func TestUpdateDamagedNode(t *testing.T) {
 		"other first key":       over(leaf(refRecord(refKey2))),
 		"wrong level":           over(branch(1, refKey1)),
 	} {
-		root, nodes, err := reviewindex.Update(t.Context(), s, idA, ref, 1, []reviewindex.Record{{Key: refKey1, Seq: 2}})
+		root, nodes, err := reviewindex.Update(t.Context(), s, tree(ref, 1), []reviewindex.Record{{Key: refKey1, Seq: 2}})
 		if root != nil || nodes != nil || !errors.Is(err, reviewindex.ErrNode) {
 			t.Errorf("%s: got %v, %d nodes, %v, want ErrNode", name, root, len(nodes), err)
 		}
@@ -520,7 +522,7 @@ func startUpdate(ctx context.Context, t *testing.T) (*gate, <-chan error) {
 	g := &gate{Getter: s}
 	done := make(chan error, 1)
 	go func() {
-		newRoot, nodes, err := reviewindex.Update(ctx, g, idA, root, treeThrough, newRefs(keys...))
+		newRoot, nodes, err := reviewindex.Update(ctx, g, tree(root, treeThrough), newRefs(keys...))
 		if err != nil && (newRoot != nil || nodes != nil) {
 			t.Errorf("got %v and %d nodes with error %v", newRoot, len(nodes), err)
 		}

@@ -1186,10 +1186,18 @@ The first automatic version raises a manifest to version `5` for good, so that m
 
 The rule of Section 3.5.8 for a key of another kind applies here too.
 
+Most commits have nothing to do with automatic versions, but their records can share a leaf or a branch with these.
+Such a commit builds new copies of the nodes on its paths (Section 3.5.6), and the copies hold the old records too.
+If a copy lost an automatic version, its ID would look unused again.
+
+- A writer that changes the index of a version `5` manifest MUST keep every automatic version and source move record that it holds, with the same `key`, `seq` and `value`.
+  This also holds when a leaf, a branch or the root is split.
+- A writer MUST refuse a change that adds or replaces an automatic version or source move record, whatever the version of the manifest.
+  The commit that writes these records is not specified yet.
+
 A valid record shows only that its fields are well formed.
 It doesn't show that the previous version is registered, that the branch moved at `source_seq` or that the commits exist.
 Section 4.13 defines the entry that registers an automatic version.
-The commit that writes these records is not specified yet.
 
 A version ID alone doesn't say who registered the version, and the two kinds have different keys.
 A reader that looked only for a version record would report an automatic version as unregistered.

@@ -1233,9 +1233,12 @@ Nothing registers such a version, and no manifest version for it exists.
 - `ForgeOperations` and `RecordedCommits` take the tree with its version as well.
   `internal/wal` gets it from the manifest that a page of receipts or a push reads, so both can read an index with either record in version 5 and still refuse one in versions 3 and 4.
 - Registrations still look only for versions that a person registered.
-- `Update` doesn't know the version, and refuses both records.
-  A push, a registration or a decision therefore still fails at the update of a node that has one.
-- No pod reads a version 5 manifest yet, so none of these readers accepts such an index outside the tests.
+  In version 5 one could therefore register the ID of an automatic version again, so this has to change before a pod reads that version.
+- `Update` takes the tree with its version too, and `internal/wal` passes the one of the manifest that the commit replaces.
+  In version 5 it keeps both records in the nodes it builds, also when a node splits or the tree gets a new root.
+  In versions 3 and 4 it refuses a node that has one, and in every version it refuses to add or replace one.
+  The exported `Pack` refuses both records in every node.
+- No pod reads a version 5 manifest yet, so none of these readers and writers accepts such an index outside the tests.
 - A `RegisterAutomaticVersion` entry holds both IDs and the value of the first record.
   Its actor is the forge client, and it names no token or account.
 - Writers sign no such entry and readers refuse every one, even a valid one, because every manifest version that a pod reads can also be read by a release that doesn't know the entry.

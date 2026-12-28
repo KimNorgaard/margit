@@ -89,7 +89,7 @@ func (x *indexed) commit(n int) []string {
 		}
 		records[i] = reviewindex.Record{Key: key, Seq: seq}
 	}
-	root, nodes, err := reviewindex.Update(x.t.Context(), x.s, x.id, old.GetRoot(), old.GetThroughSeq(), records)
+	root, nodes, err := reviewindex.Update(x.t.Context(), x.s, reviewindex.Tree{RepoID: x.id, ManifestVersion: manifest.ReviewSchemaVersion, Review: old}, records)
 	if err != nil {
 		x.t.Fatal(err)
 	}

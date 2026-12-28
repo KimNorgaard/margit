@@ -497,7 +497,7 @@ func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest
 	}
 
 	// Without records, Update returns the same root and sends no request.
-	root, nodes, err := reviewindex.Update(ctx, reads, e.GetRepoId(), r.GetRoot(), r.GetThroughSeq(), append(records, unknown...))
+	root, nodes, err := reviewindex.Update(ctx, reads, reviewTree(e.GetRepoId(), cur), append(records, unknown...))
 	if err != nil {
 		reads.drop()
 		return nil, err
