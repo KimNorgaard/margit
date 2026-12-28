@@ -482,6 +482,19 @@ func (c *Client) GetTree(ctx context.Context, org, repo, ref, path string) (*sto
 	return call[storageapiv1.Tree](ctx, c, http.MethodGet, p, nil)
 }
 
+// ListPaths reads the paths of all files at ref, which is as in GetTree.
+func (c *Client) ListPaths(ctx context.Context, org, repo, ref string) (*storageapiv1.PathList, error) {
+	p, err := browsePath(org, repo, "/paths", ref, "")
+	if err != nil {
+		return nil, err
+	}
+	var list storageapiv1.PathList
+	if _, err := c.getLimited(ctx, p, commitsLimit, &list); err != nil {
+		return nil, err
+	}
+	return &list, nil
+}
+
 // GetLastCommits reads the last commit that changed each entry of the
 // directory at path. ref and path are as in GetTree.
 func (c *Client) GetLastCommits(ctx context.Context, org, repo, ref, path string) (*storageapiv1.LastCommits, error) {

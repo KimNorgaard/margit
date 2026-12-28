@@ -95,6 +95,7 @@ func TestGolden(t *testing.T) {
 	check("get_ref", http.StatusOK, e.do("GET", "/-/api/v1/repos/acme/app/refs/heads/main", "reader", ""))
 	check("get_root_tree", http.StatusOK, e.do("GET", "/-/api/v1/repos/acme/app/tree?ref=refs/heads/main", "reader", ""))
 	check("get_tree", http.StatusOK, e.do("GET", "/-/api/v1/repos/acme/app/tree/docs?ref=refs/heads/main", "reader", ""))
+	check("list_paths", http.StatusOK, e.do("GET", "/-/api/v1/repos/acme/app/paths?ref=refs/heads/main", "reader", ""))
 	check("get_root_last_commits", http.StatusOK, e.do("GET", "/-/api/v1/repos/acme/app/last-commits?ref=refs/heads/main", "reader", ""))
 	check("get_last_commits", http.StatusOK, e.do("GET", "/-/api/v1/repos/acme/app/last-commits/docs?ref=refs/heads/dev", "reader", ""))
 	check("list_commits", http.StatusOK, e.do("GET", "/-/api/v1/repos/acme/app/commits", "reader", ""))

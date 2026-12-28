@@ -720,6 +720,15 @@ type Organization struct {
 	Name string `json:"name"`
 }
 
+// PathList The paths of the files at a revision, in git's order. Submodules aren't in it.
+type PathList struct {
+	// PathsRaw Each path from the root as raw bytes, with a slash between names.
+	PathsRaw [][]byte `json:"paths_raw"`
+
+	// Truncated Set when the revision has more files than the response holds.
+	Truncated bool `json:"truncated"`
+}
+
 // Problem One object that failed a check.
 type Problem struct {
 	Key     string `json:"key"`
@@ -1378,6 +1387,12 @@ type GetRootLastCommitsParams struct {
 
 // GetLastCommitsParams defines parameters for GetLastCommits.
 type GetLastCommitsParams struct {
+	// Ref A full ref name or a 40-character lowercase hex object ID. Absent or empty means the default branch.
+	Ref *Revision `form:"ref,omitempty" json:"ref,omitempty"`
+}
+
+// ListPathsParams defines parameters for ListPaths.
+type ListPathsParams struct {
 	// Ref A full ref name or a 40-character lowercase hex object ID. Absent or empty means the default branch.
 	Ref *Revision `form:"ref,omitempty" json:"ref,omitempty"`
 }

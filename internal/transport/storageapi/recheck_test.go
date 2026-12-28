@@ -57,6 +57,7 @@ func TestTurnedPrivate(t *testing.T) {
 		token string
 		want  int
 	}{
+		{"paths", builtin.New(), "paths", "", http.StatusUnauthorized},
 		{"tree", builtin.New(), "tree", "", http.StatusUnauthorized},
 		{"blob", builtin.New(), "blob/README.md", "", http.StatusUnauthorized},
 		{"commits", builtin.New(), "commits", "", http.StatusUnauthorized},

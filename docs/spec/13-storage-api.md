@@ -1015,6 +1015,7 @@ A name that isn't a ref of the current manifest is 404.
 | `GET /-/api/v1/repos/{org}/{repo}/tree/{path}` | `Read` on the repository | 200 and a `Tree` |
 | `GET /-/api/v1/repos/{org}/{repo}/last-commits` | `Read` on the repository | 200 and a `LastCommits` |
 | `GET /-/api/v1/repos/{org}/{repo}/last-commits/{path}` | `Read` on the repository | 200 and a `LastCommits` |
+| `GET /-/api/v1/repos/{org}/{repo}/paths` | `Read` on the repository | 200 and a `PathList` |
 | `GET /-/api/v1/repos/{org}/{repo}/blob/{path}` | `Read` on the repository | 200 and the file's bytes |
 | `GET /-/api/v1/repos/{org}/{repo}/commits` | `Read` on the repository | 200 and a `CommitList` |
 | `GET /-/api/v1/repos/{org}/{repo}/commits/{oid}` | `Read` on the repository | 200 and a `Commit` |
@@ -1091,6 +1092,25 @@ The order of `entries` isn't specified.
 A response holds at most 10,000 entries, read from at most 8 MiB of git's output, and at most 8 MiB of commits.
 Past any of these, `truncated` is true and the remaining entries are missing.
 A path that names anything but a tree is 404.
+
+#### 8.3.2. Paths of all files
+
+A person who knows part of a file's name wants to open it without going through the directories.
+A tree has only one level, so a client would need a request for each directory to find it.
+
+`GET /-/api/v1/repos/{org}/{repo}/paths` lists the paths of all files at the revision `ref` (section 8.1).
+`PathList` has `paths_raw` and `truncated`.
+Each entry of `paths_raw` is the path of a file or a symbolic link from the root, as base64 of its raw bytes.
+There is no second form with replaced bytes, as `name` is in a `TreeEntry`, because it would double a large response.
+Submodules aren't listed, because the repository doesn't have their content.
+
+Paths are in the order git stores them.
+A response holds at most 100,000 paths and at most 8 MiB of them, counted before base64.
+`truncated` is true when the revision has more files, and the paths after the last one are missing.
+A list can't be continued from there.
+The list is made for each request, without an index.
+
+A server older than this route answers 404.
 
 ### 8.4. Files
 

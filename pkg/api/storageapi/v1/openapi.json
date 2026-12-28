@@ -2183,6 +2183,59 @@
         ]
       }
     },
+    "/-/api/v1/repos/{org}/{repo}/paths": {
+      "get": {
+        "operationId": "listPaths",
+        "summary": "List the paths of all files at a revision.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "$ref": "#/components/parameters/revision"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The paths.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PathList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/-/api/v1/repos/{org}/{repo}/tree": {
       "get": {
         "operationId": "getRootTree",
@@ -4484,6 +4537,28 @@
         "required": [
           "branches",
           "commits"
+        ]
+      },
+      "PathList": {
+        "type": "object",
+        "description": "The paths of the files at a revision, in git's order. Submodules aren't in it.",
+        "properties": {
+          "paths_raw": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "byte"
+            },
+            "description": "Each path from the root as raw bytes, with a slash between names."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Set when the revision has more files than the response holds."
+          }
+        },
+        "required": [
+          "paths_raw",
+          "truncated"
         ]
       },
       "RefList": {
