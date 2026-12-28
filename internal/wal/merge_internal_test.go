@@ -865,44 +865,53 @@ func TestMergeRacesCancelAfterCap(t *testing.T) {
 // A merge finds a version of either kind in the index of the manifest that it replaces,
 // by the version of that manifest.
 func TestCheckMergeableKinds(t *testing.T) {
-	r := registration()
-	b := readyMerge(nil)
-	var records []reviewindex.Record
-	add := func(rec reviewindex.Record, err error) {
+	b := readyMerge(func(b *margitv1.MergeBinding) { b.VersionId = laterVersionID })
+	must := func(rec reviewindex.Record, err error) reviewindex.Record {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
-		records = append(records, rec)
+		return rec
 	}
-	for _, name := range [][]byte{refName(1), refName(2)} {
-		key, err := reviewindex.RefKey(name)
-		add(reviewindex.Record{Key: key, Seq: 6}, err)
+
+	// A person registers the first version at 5, a push moves the source at 6, and the
+	// later version follows at 7.
+	refs := make([]reviewindex.Record, 0, 2)
+	for i, seq := range []uint64{6, 4} {
+		key, err := reviewindex.RefKey(refName(i + 1))
+		refs = append(refs, must(reviewindex.Record{Key: key, Seq: seq}, err))
 	}
-	slices.SortFunc(records, func(a, b reviewindex.Record) int { return bytes.Compare(a.Key, b.Key) })
-	add(reviewindex.PullRequestRecord(pullRequestID, r.GetPullRequest()))
-	person := registeredVersion()
-	person.SourceOid = newOID
-	add(reviewindex.VersionRecord(pullRequestID, firstVersionID, 7, person))
-	add(reviewindex.AutomaticVersionRecord(pullRequestID, firstVersionID, 7, &margitv1.ReviewAutomaticVersion{
-		ForgeClientId: forgeClient, PreviousVersionId: laterVersionID, SourceSeq: 6, SourceOid: newOID, TargetOid: oldOID, MergeBase: oldOID,
-	}))
-	common, versions := records[:3:3], records[3:]
+	slices.SortFunc(refs, func(a, b reviewindex.Record) int { return bytes.Compare(a.Key, b.Key) })
+	r := registration()
+	r.FirstVersion.SourceOid = strings.Repeat("3", 40)
+	opened := must(reviewindex.PullRequestRecord(pullRequestID, r.GetPullRequest()))
+	first := must(reviewindex.VersionRecord(pullRequestID, firstVersionID, 5, r.GetFirstVersion()))
+	v := registeredVersion()
+	v.SourceOid = newOID
+	person := must(reviewindex.VersionRecord(pullRequestID, laterVersionID, 7, v))
+	automatic := automaticRecord(t)
+	move := must(reviewindex.SourceMoveRecord(pullRequestID, 7, &margitv1.ReviewSourceMove{SourceSeq: 6}))
+
+	// The pull request names the later version as its first.
+	r.PullRequest.FirstVersionId = laterVersionID
+	openedLater := must(reviewindex.PullRequestRecord(pullRequestID, r.GetPullRequest()))
 
 	for name, tc := range map[string]struct {
 		version uint32
 		records []reviewindex.Record
 		want    error
 	}{
-		"version 4, person":    {4, versions[:1], nil},
-		"version 5, person":    {5, versions[:1], nil},
-		"version 5, automatic": {5, versions[1:], nil},
-		"version 5, both":      {5, versions, reviewindex.ErrRecord},
-		"version 5, neither":   {5, nil, reviewindex.ErrMergeRefused},
-		"version 4, automatic": {4, versions[1:], reviewindex.ErrNode},
+		"version 4, person":          {4, []reviewindex.Record{opened, first, person}, nil},
+		"version 5, person":          {5, []reviewindex.Record{opened, first, person}, nil},
+		"version 5, person first":    {5, []reviewindex.Record{openedLater, person}, nil},
+		"version 5, automatic":       {5, []reviewindex.Record{opened, first, automatic, move}, nil},
+		"version 5, automatic first": {5, []reviewindex.Record{openedLater, first, automatic, move}, reviewindex.ErrRecord},
+		"version 5, both":            {5, []reviewindex.Record{opened, first, person, automatic, move}, reviewindex.ErrRecord},
+		"version 5, neither":         {5, []reviewindex.Record{opened, first}, reviewindex.ErrMergeRefused},
+		"version 4, automatic":       {4, []reviewindex.Record{opened, first, automatic, move}, reviewindex.ErrNode},
 	} {
 		s := fake.New(nil)
-		m := putLeaf(t, s, tc.version, slices.Concat(common, tc.records)...)
+		m := putLeaf(t, s, tc.version, slices.Concat(refs, tc.records)...)
 		m.Refs = []*margitv1.Ref{{Name: refName(1), Oid: newOID}, {Name: refName(2), Oid: oldOID}}
 		reads := &ReviewReads{reviewReads{g: s, maxOverflow: maxRegisterOverflow}}
 		if err := CheckMergeable(t.Context(), reads, reviewRepo, m, b); !errors.Is(err, tc.want) {

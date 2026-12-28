@@ -41,9 +41,9 @@ const (
 //
 // A rule that doesn't hold gives ErrApprovalRefused. Any other error means that
 // nothing was decided, and is ErrKey for an invalid ID or OID in commits,
-// ErrRecord for an invalid record or a version that has a record of both kinds, or
-// as in RecordedCommits. It reads as CountIntroducers does, so g must allow
-// concurrent calls.
+// ErrRecord for an invalid record, a version that has a record of both kinds or an
+// automatic version that is the first of its pull request, or as in RecordedCommits.
+// It reads as CountIntroducers does, so g must allow concurrent calls.
 func CheckEligible(ctx context.Context, g objectstore.Getter, t Tree, reviewerID string, a *margitv1.Approve, commits []string) error { //nolint:revive // argument-limit: the arguments of CountIntroducers with the approval for the limit
 	withdrawalKey, err := WithdrawalKey(a.GetPullRequestId(), a.GetVersionId(), reviewerID)
 	if err != nil {
@@ -219,7 +219,8 @@ func (f *versionFacts) add(n *Node, prefixes [][]byte) error {
 func (f *versionFacts) checkVersion(keys versionKeys, c comparison) error {
 	pr, foundPR := f.records[string(keys.pullRequest)]
 	version, foundVersion := f.records[string(keys.version)]
-	if automatic, found := f.records[string(keys.automaticVersion)]; found {
+	automatic, foundAutomatic := f.records[string(keys.automaticVersion)]
+	if foundAutomatic {
 		if foundVersion {
 			return errTwoKinds
 		}
@@ -231,6 +232,12 @@ func (f *versionFacts) checkVersion(keys versionKeys, c comparison) error {
 	p, err := DecodePullRequest(pr)
 	if err != nil {
 		return err
+	}
+
+	// A person registers the first version, in one commit with the pull request, so this
+	// index is damaged and a refusal would hide that.
+	if foundAutomatic && p.GetFirstVersionId() == c.versionID {
+		return fmt.Errorf("%w: first version is an automatic one", ErrRecord)
 	}
 	registered, err := decodeVersionOIDs(version)
 	if err != nil {
