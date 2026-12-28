@@ -393,7 +393,7 @@ A client compares `automatic` with the value it expects, like every other value.
 An automatic version where the client expects a person's is well formed, so it is a registration with other values and not a malformed answer.
 
 A client reads a missing `automatic` as false, so the answer of a server from before automatic versions means what it always did.
-No server returns an automatic version yet, because no reader accepts a version `5` manifest.
+No server returns an automatic version yet, because no release registers one.
 
 #### 4.5.1. Registering
 

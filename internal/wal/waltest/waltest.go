@@ -60,17 +60,36 @@ func EnableReview(tb testing.TB, s Store, signer wal.Signer, repoID, marker stri
 
 // SetRefPolicy commits a SetRefPolicy entry with p on the stored manifest of
 // repoID, as docs/adr/0093-ref-policy.md describes it: a signed policy and schema
-// version 4. p needs a revision that the stored policy doesn't have. A complete
-// review index stays complete, whatever the marker. It never retries.
+// version 4, or 5 if the manifest already has that. p needs a revision that the
+// stored policy doesn't have. A complete review index stays complete, whatever the
+// marker. It never retries.
 func SetRefPolicy(tb testing.TB, s Store, signer wal.Signer, repoID string, p *margitv1.RefPolicy) manifest.Snapshot {
 	tb.Helper()
 	snap, next := read(tb, s, repoID)
-	next.SchemaVersion, next.RefPolicy = manifest.RefPolicySchemaVersion, proto.CloneOf(p)
+	next.SchemaVersion, next.RefPolicy = max(next.GetSchemaVersion(), manifest.RefPolicySchemaVersion), proto.CloneOf(p)
 	if r := next.GetReview(); r != nil && r.GetThroughSeq() == snap.Manifest.GetSeq() {
 		r.ThroughSeq = next.GetSeq()
 	}
 	return commit(tb, s, signer, repoID, snap, next, &margitv1.Entry{
 		Body: &margitv1.Entry_SetRefPolicy{SetRefPolicy: &margitv1.SetRefPolicy{Old: snap.Manifest.GetRefPolicy(), New: next.GetRefPolicy()}},
+	})
+}
+
+// RaiseVersion commits an entry that changes nothing on the stored manifest of repoID
+// and raises it to schema version 5, as the first automatic version does
+// (docs/adr/0112-automatic-pull-request-versions.md). The review index must be
+// complete. wal.Encode signs no automatic version, so the index gets none. It never
+// retries.
+func RaiseVersion(tb testing.TB, s Store, signer wal.Signer, repoID string) manifest.Snapshot {
+	tb.Helper()
+	snap, next := read(tb, s, repoID)
+	r := next.GetReview()
+	if r == nil || r.GetThroughSeq() != snap.Manifest.GetSeq() {
+		tb.Fatalf("review state %v at seq %d, want a complete index", r, snap.Manifest.GetSeq())
+	}
+	next.SchemaVersion, r.ThroughSeq = manifest.AutomaticSchemaVersion, next.GetSeq()
+	return commit(tb, s, signer, repoID, snap, next, &margitv1.Entry{
+		Body: &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{Old: next.GetVisibility(), New: next.GetVisibility()}},
 	})
 }
 
@@ -121,8 +140,7 @@ func AddReviewRecord(tb testing.TB, s Store, signer wal.Signer, repoID string, r
 
 // ReviewManifest stores one leaf with records, which must be in key order, and
 // returns a manifest of repoID at seq whose complete index is that leaf. It doesn't
-// store the manifest. With version 5 the leaf can hold automatic versions, although
-// no guard accepts such a manifest yet.
+// store the manifest. With version 5 the leaf can hold automatic versions.
 func ReviewManifest(tb testing.TB, s Store, repoID, marker string, version uint32, seq uint64, records ...reviewindex.Record) *margitv1.Manifest { //nolint:revive // argument-limit: every value differs between tests.
 	tb.Helper()
 	n := &margitv1.ReviewNode{SchemaVersion: 1, RepoId: repoID}

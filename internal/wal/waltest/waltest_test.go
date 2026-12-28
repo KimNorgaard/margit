@@ -225,3 +225,29 @@ func TestReviewManifest(t *testing.T) {
 		}
 	}
 }
+
+// The raised manifest is one that a guard accepts, and a later ref policy keeps its version.
+func TestRaiseVersion(t *testing.T) {
+	const repoID = "01JF0000000000000000000000"
+	s := fake.New(time.Now)
+	guard := wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now)))
+	if _, err := wal.NewWriter(s, guard, signingtest.Signer(), time.Now).Create(t.Context(), wal.Actor{}, repoID, "acme", "app", []byte("refs/heads/main")); err != nil {
+		t.Fatal(err)
+	}
+	waltest.EnableReview(t, s, signingtest.Signer(), repoID, "initial-01ARYZ6S41TSV4RRFFQ69G5FAV")
+	policy := &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV"}
+	for i, commit := range []func() manifest.Snapshot{
+		func() manifest.Snapshot { return waltest.RaiseVersion(t, s, signingtest.Signer(), repoID) },
+		func() manifest.Snapshot { return waltest.SetRefPolicy(t, s, signingtest.Signer(), repoID, policy) },
+	} {
+		want := commit().Manifest
+		got, err := guard.Read(t.Context(), repoID)
+		if err != nil {
+			t.Fatalf("commit %d: %v", i, err)
+		}
+		m := got.Manifest
+		if !proto.Equal(m, want) || m.GetSchemaVersion() != manifest.AutomaticSchemaVersion || m.GetReview().GetThroughSeq() != m.GetSeq() {
+			t.Errorf("commit %d: manifest = %v, want %v in version 5 with a complete index", i, m, want)
+		}
+	}
+}

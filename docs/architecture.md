@@ -285,10 +285,11 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
 - WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
   The manifest, checkpoints, endorsements, the signing key set, the token revocations, organizations, name claims, leases, cursors and the admission contract carry schema versions.
   The manifest also carries a SHA-384 of its own bytes, and every reader refuses one that doesn't match ([ADR 0060](adr/0060-corrupt-metadata.md)).
-  Encoding and decoding refuse a manifest of schema version 1 or 2 that has review state, which needs version 3 or 4 ([ADR 0087](adr/0087-review-storage.md)).
+  Encoding and decoding refuse a manifest of schema version 1 or 2 that has review state, which needs version 3, 4 or 5 ([ADR 0087](adr/0087-review-storage.md)).
   They also refuse a version 3 manifest whose review state is missing or invalid, and a rewrite of a version 3 manifest stays version 3.
-  They refuse a ref policy in schema versions 1 to 3, because it needs version 4 ([ADR 0093](adr/0093-ref-policy.md)).
+  They refuse a ref policy in schema versions 1 to 3, because it needs version 4 or 5 ([ADR 0093](adr/0093-ref-policy.md)).
   They also refuse a version 4 manifest whose ref policy is missing or invalid, and a rewrite of a version 4 manifest stays version 4 and keeps the policy.
+  A version 5 manifest needs valid review state and can have a ref policy, and a rewrite stays version 5 and keeps both ([ADR 0114](adr/0114-version-five-review-hash.md)).
   A pod that reads a manifest or name claim schema version it doesn't know refuses to serve that repository.
   Organization and repository IDs are ULIDs, and decoders refuse any other value, because the IDs become part of object keys ([ADR 0013](adr/0013-orgs-and-repositories.md)).
   A pod that reads a key set schema version it doesn't know refuses to start.
@@ -1218,8 +1219,8 @@ Pushes and the code that merges enforce a policy, but nothing can set one yet ([
 - Every WAL entry signs the hash of the policy in the manifest it commits, and pods and `verify` compare them, also when there is no policy.
 - A `SetRefPolicy` entry records the old and the new policy, and `verify` replays these entries.
   Readers refuse an entry with an invalid policy, or one that doesn't sign the policy it sets.
-- A manifest with a policy has schema version 4, with or without review state.
-  Every pod reads that version and enforces its policy on pushes.
+- A manifest with a policy has schema version 4, with or without review state, or version 5, which always has review state.
+  Every pod reads both versions and enforces its policy on pushes.
 
 `admission.RefChecker` is the interface of the check, and `policy.RefChecker` implements it.
 
@@ -1254,8 +1255,8 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
 - A `ReportCheck` entry holds the commit and the same value.
   Readers refuse one whose reporter or token isn't the entry's actor and token, or that names a human account.
 - WAL read shows such an entry without the commit and the result, and `verify` replays it as no change.
-- Only a manifest with review state, in schema version 3 or 4, can name an index.
-  Pods read a valid manifest of either version and maintain its index.
+- Only a manifest with review state, in schema version 3, 4 or 5, can name an index.
+  Pods read a valid manifest of each version and maintain its index.
   No production code writes a check result or a `ReportCheck` entry.
 
 [Spec 4](spec/04-formats.md#3512-check-result-records) defines the record and [the entry](spec/04-formats.md#412-reportcheck).
@@ -1263,8 +1264,8 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
 ### Automatic version format
 
 An automatic version is one that the forge registers by itself after a source branch moved ([ADR 0112](adr/0112-automatic-pull-request-versions.md)).
-Only the formats of its two review index records and of its WAL entry exist, with their validation and the decoding of index nodes that hold the records (`internal/reviewindex`, `internal/wal`).
-Nothing registers such a version, and no pod accepts the manifest version for it.
+The formats of its two review index records, of its WAL entry and of manifest version 5 exist, with their validation and the decoding of index nodes that hold the records (`internal/reviewindex`, `internal/wal`, `internal/manifest`).
+Nothing registers such a version or raises a manifest to version 5.
 
 - One record holds the forge client, the previous version, the `seq` of the source move, both tips and the merge base.
   The other holds the last source move of a pull request that has an automatic version.
@@ -1303,7 +1304,8 @@ Nothing registers such a version, and no pod accepts the manifest version for it
 - `wal.ReviewHash` gives a version 5 manifest a hash with a prefix of its own ([ADR 0114](adr/0114-version-five-review-hash.md)).
   A version 5 manifest that a bucket writer stores as version 3 or 4 then doesn't match its head entry, and the guard refuses it.
   `CheckReviewHash` accepts a manifest without review state only in versions 1, 2 and 4.
-- No pod reads a version 5 manifest yet, so none of these readers and writers accepts such an index outside the tests.
+- Pods read a version 5 manifest, commit to it and compact it, so that a later release can write one while pods of this one still run.
+  Every commit clones the manifest it replaces, so it keeps the version and signs the hash of that version, also when it retries on a manifest that was raised in the meantime.
 - A `RegisterAutomaticVersion` entry holds both IDs and the value of the first record.
   Its actor is the forge client, and it names no token or account.
 - `wal.Decode` accepts a valid entry, and `wal.Encode` signs none, because the first release that reads the entry must not write it.
@@ -1312,7 +1314,7 @@ Nothing registers such a version, and no pod accepts the manifest version for it
   `wal.CheckAutomaticVersion` finds it, and every reader that finds entries through a manifest calls it.
   The guard refuses the manifest if it is the head entry, WAL read answers 500, the event bridge sends nothing past it and starts no webhook on it, and `key revoke` stops.
   `verify` reports it anywhere in the log and replays it as no change, but doesn't read the review index if it is the head entry.
-- WAL read has the code to show the entry with the actor `forge` and no body, for the release that reads version 5.
+- WAL read shows the entry with the actor `forge` and no body in the log of a version 5 manifest.
 
 [Spec 4](spec/04-formats.md#3515-automatic-version-and-source-move-records) defines the records and [the entry](spec/04-formats.md#413-registerautomaticversion).
 

@@ -360,8 +360,7 @@ func TestVerifyReviewNode(t *testing.T) {
 }
 
 // TestVerifyReviewManifestVersion checks an index that has the source move of a
-// pull request. Only version 5 allows it, and no stored manifest can have that
-// version yet. If the head entry signs a hash with the other prefix, or the
+// pull request. Only version 5 allows it, and no writer stores one yet. If the head entry signs a hash with the other prefix, or the
 // manifest's version has no hash, verify reports that entry and reads no node.
 func TestVerifyReviewManifestVersion(t *testing.T) {
 	v := newReviewVerify(t, 8, false)
@@ -440,16 +439,20 @@ func TestVerifyWithoutReview(t *testing.T) {
 	}
 }
 
-// TestVerifyStoredReview verifies stored manifests of versions 3 and 4 through the
-// API, before and after the root is damaged.
+// TestVerifyStoredReview verifies stored manifests of versions 3 to 5 through the
+// API, before and after the root is damaged. It then stores each one with review
+// state under a version whose review hash has the other prefix.
 func TestVerifyStoredReview(t *testing.T) {
 	for name, tc := range map[string]struct {
-		review, policy bool
-		seq            uint64
+		review, policy  bool
+		version, copied uint32 // The stored version, and that of the copy.
+		seq             uint64
 	}{
-		"review":                {review: true, seq: 8},
-		"ref policy":            {policy: true, seq: 9},
-		"review and ref policy": {review: true, policy: true, seq: 9},
+		"review":                      {review: true, version: 3, copied: 5, seq: 8},
+		"ref policy":                  {policy: true, version: 4, seq: 9},
+		"review and ref policy":       {review: true, policy: true, version: 4, copied: 5, seq: 9},
+		"version 5":                   {review: true, version: 5, copied: 3, seq: 9},
+		"version 5 with a ref policy": {review: true, policy: true, version: 5, copied: 4, seq: 10},
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := newReviewVerify(t, 8, false)
@@ -461,6 +464,12 @@ func TestVerifyStoredReview(t *testing.T) {
 			if tc.policy {
 				v.m = waltest.SetRefPolicy(t, v.s, signingtest.Signer(), v.id, mainPolicy("01JF000000000000000000000P", 1)).Manifest
 			}
+			if tc.version == manifest.AutomaticSchemaVersion {
+				v.m = waltest.RaiseVersion(t, v.s, signingtest.Signer(), v.id).Manifest
+			}
+			if got := v.m.GetSchemaVersion(); got != tc.version {
+				t.Fatalf("stored version %d, want %d", got, tc.version)
+			}
 			if rep := v.report(t); rep.Seq != tc.seq || rep.Entries != tc.seq || rep.Packs != 2 || len(rep.Problems) != 0 {
 				t.Errorf("report %v, want %d entries, 2 packs and no problem", rep, tc.seq)
 			}
@@ -471,6 +480,16 @@ func TestVerifyStoredReview(t *testing.T) {
 			v.overwrite(t, root, []byte("junk"))
 			if got := problems(v.report(t)); !slices.Equal(got, []string{root}) {
 				t.Errorf("problems with %q, want only the root %s", got, root)
+			}
+
+			// A walk starts at the root, so without a problem for the damaged root
+			// verify read no node.
+			v.m.SchemaVersion = tc.copied
+			v.putManifest(t, v.m)
+			head := v.m.GetEntries()[len(v.m.GetEntries())-1].GetKey()
+			want := []storageapiv1.Problem{{Key: head, Message: "the entry signs other review state"}}
+			if rep := v.report(t); rep.Entries != tc.seq || !slices.Equal(rep.Problems, want) {
+				t.Errorf("stored as version %d: report %v, want %d entries and problems %v", tc.copied, rep, tc.seq, want)
 			}
 		})
 	}

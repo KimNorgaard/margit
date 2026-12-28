@@ -224,8 +224,8 @@ func TestReviewNodesUnreferenced(t *testing.T) {
 
 // commitAutomatic commits a version 5 manifest whose tree is the current one with
 // a leaf for the source move of a pull request at its end, in place of any earlier
-// such leaf. It returns the new leaf. No writer makes such a tree yet, and the
-// manifest package refuses the version, so only the tests' Read can return it.
+// such leaf. It returns the new leaf. No writer makes such a tree yet. The manifest has
+// no signed entry, so only the tests' Read can return it.
 func (x *indexed) commitAutomatic() string {
 	x.t.Helper()
 	seq := x.m.GetSeq() + 1

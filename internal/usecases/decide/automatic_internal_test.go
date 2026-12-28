@@ -21,7 +21,7 @@ import (
 
 // Both browser pages take the commits of a version of either kind, and the rules for
 // approvals and merges accept what they build. Anything but one intact record gives
-// neither. No guard accepts a version 5 manifest yet, so the test calls the steps that
+// neither. No writer registers an automatic version yet, so the test calls the steps that
 // build the approval and the binding.
 func TestBrowserVersionKinds(t *testing.T) {
 	const (

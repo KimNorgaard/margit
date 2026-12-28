@@ -29,11 +29,6 @@ const (
 	reviewV5Prefix = "margit.v1.ReviewV5\x00"
 )
 
-// automaticSchemaVersion is the schema version of a manifest whose index can hold
-// automatic versions. It always has review state. The manifest package doesn't
-// know it yet, so no pod reads or commits such a manifest.
-const automaticSchemaVersion = 5
-
 // maxReviewUploads is how many review nodes one commit attempt uploads at a
 // time. See docs/adr/0089-review-index.md.
 const maxReviewUploads = 32
@@ -409,7 +404,7 @@ func reviewHashPrefix(version uint32) (string, error) {
 	switch version {
 	case manifest.ReviewSchemaVersion, manifest.RefPolicySchemaVersion:
 		return reviewPrefix, nil
-	case automaticSchemaVersion:
+	case manifest.AutomaticSchemaVersion:
 		return reviewV5Prefix, nil
 	default:
 		return "", fmt.Errorf("no review hash in manifest version %d", version)

@@ -343,24 +343,31 @@ func TestGuardRefusesDowngrade(t *testing.T) {
 	}
 }
 
-// A version 5 manifest stored as version 3 or 4 has the same refs, review state and
-// ref policy, so only the review hash of its head entry shows the change. The entry
-// is an ordinary push, which every release can decode.
+// A version 5 manifest stored as version 3 or 4, or the reverse, has the same refs,
+// review state and ref policy, so only the review hash of its head entry shows the
+// change. The entry is an ordinary push, which every release can decode.
 func TestGuardRefusesVersion5StoredLower(t *testing.T) {
 	for _, tc := range []struct {
 		version, signed uint32
-		refused         bool
+		policy, refused bool
 	}{
-		{manifest.ReviewSchemaVersion, manifest.ReviewSchemaVersion, false},
-		{manifest.ReviewSchemaVersion, 5, true},
-		{manifest.RefPolicySchemaVersion, manifest.RefPolicySchemaVersion, false},
-		{manifest.RefPolicySchemaVersion, 5, true},
+		{manifest.ReviewSchemaVersion, manifest.ReviewSchemaVersion, false, false},
+		{manifest.ReviewSchemaVersion, manifest.AutomaticSchemaVersion, false, true},
+		{manifest.RefPolicySchemaVersion, manifest.RefPolicySchemaVersion, true, false},
+		{manifest.RefPolicySchemaVersion, manifest.AutomaticSchemaVersion, true, true},
+		{manifest.AutomaticSchemaVersion, manifest.AutomaticSchemaVersion, false, false},
+		{manifest.AutomaticSchemaVersion, manifest.ReviewSchemaVersion, false, true},
+		{manifest.AutomaticSchemaVersion, manifest.AutomaticSchemaVersion, true, false},
+		{manifest.AutomaticSchemaVersion, manifest.RefPolicySchemaVersion, true, true},
 	} {
-		t.Run(fmt.Sprintf("version %d signed as %d", tc.version, tc.signed), func(t *testing.T) {
+		t.Run(fmt.Sprintf("version %d signed as %d, policy %t", tc.version, tc.signed, tc.policy), func(t *testing.T) {
 			s, _ := seeded(t)
 			snap := waltest.EnableReview(t, s, signingtest.Signer(), repo, "initial-01ARYZ6S41TSV4RRFFQ69G5FAV")
-			if tc.version == manifest.RefPolicySchemaVersion {
+			if tc.policy {
 				snap = waltest.SetRefPolicy(t, s, signingtest.Signer(), repo, threeRules())
+			}
+			if tc.version == manifest.AutomaticSchemaVersion {
+				snap = waltest.RaiseVersion(t, s, signingtest.Signer(), repo)
 			}
 			m := proto.CloneOf(snap.Manifest)
 			if m.GetSchemaVersion() != tc.version {

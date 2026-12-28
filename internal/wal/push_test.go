@@ -67,7 +67,7 @@ func setup(t *testing.T, s writerStore) manifest.Snapshot {
 func put(t *testing.T, s objectstore.Putter, m *margitv1.Manifest, cond objectstore.Condition) {
 	t.Helper()
 	encode := manifest.Encode
-	if m.GetSchemaVersion() > manifest.RefPolicySchemaVersion {
+	if m.GetSchemaVersion() > manifest.AutomaticSchemaVersion {
 		encode = func(_ string, m *margitv1.Manifest) ([]byte, error) { return proto.Marshal(m) }
 	}
 	b, err := encode(repo, m)
@@ -439,6 +439,7 @@ func TestPushReadBackSnapshot(t *testing.T) {
 		"version 2, ref restored":   {manifest.SchemaVersion, oidA},
 		"version 3":                 {manifest.ReviewSchemaVersion, oidC},
 		"version 4, review enabled": {manifest.RefPolicySchemaVersion, oidC},
+		"version 5":                 {manifest.AutomaticSchemaVersion, oidC},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := fake.New(nil)
@@ -448,6 +449,9 @@ func TestPushReadBackSnapshot(t *testing.T) {
 			}
 			if tt.version == manifest.RefPolicySchemaVersion {
 				snap = waltest.SetRefPolicy(t, s, signingtest.Signer(), repo, threeRules())
+			}
+			if tt.version == manifest.AutomaticSchemaVersion {
+				snap = waltest.RaiseVersion(t, s, signingtest.Signer(), repo)
 			}
 			push := func(s writerStore, account string, snap manifest.Snapshot, old, next string) (manifest.Snapshot, error) {
 				w := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).WithReviewMarkers(map[string]string{repo: marker})
@@ -694,7 +698,7 @@ func TestPushReadBackErrors(t *testing.T) {
 		s := fake.New(nil)
 		snap := setup(t, s)
 		m := proto.CloneOf(snap.Manifest)
-		m.SchemaVersion = manifest.RefPolicySchemaVersion + 1
+		m.SchemaVersion = manifest.AutomaticSchemaVersion + 1
 		put(t, s, m, objectstore.IfMatch(snap.Version))
 
 		start := time.Now()

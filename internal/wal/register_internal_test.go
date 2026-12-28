@@ -14,6 +14,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -279,7 +280,7 @@ func TestRegisterLookupsBounded(t *testing.T) {
 }
 
 // putLeaf stores a leaf with records as the whole index of a manifest at seq 7. It
-// can hold automatic versions, which no writer stores yet.
+// can hold automatic versions, which no writer registers yet.
 func putLeaf(t *testing.T, s *fake.Store, version uint32, records ...reviewindex.Record) *margitv1.Manifest {
 	t.Helper()
 	n := &margitv1.ReviewNode{SchemaVersion: 1, RepoId: reviewRepo}
@@ -290,7 +291,7 @@ func putLeaf(t *testing.T, s *fake.Store, version uint32, records ...reviewindex
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := "repos/" + reviewRepo + "/review/" + laterID
+	key := "repos/" + reviewRepo + "/review/" + ulid.New(time.Now())
 	if _, err := s.Put(t.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
 		t.Fatal(err)
 	}
