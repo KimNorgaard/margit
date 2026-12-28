@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
 	"html"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +24,8 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
+	"github.com/KimNorgaard/margit/internal/transport/webui"
+	"github.com/KimNorgaard/margit/pkg/client"
 )
 
 // csrfKey is the key that authArgs writes for -csrf-key-file.
@@ -484,6 +489,145 @@ func TestServePullPages(t *testing.T) {
 	revoked.Store(true)
 	wantRefused("without access", session, http.StatusNotFound)
 	wantCleanLog(t, stop())
+}
+
+// The whole page of an outdated pull request, with a source that has diverged. The
+// recorded version and its comments don't depend on what the branches do meanwhile, or on
+// a slow comparison, but always on the last access check.
+func TestPullPageWhileStorageAnswers(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+	db, file := newTestDatabase(t)
+	if out, err := runDatabase(t, "bootstrap", "-database-dsn-file="+file); err != nil {
+		t.Fatal(out)
+	}
+	actor := pulls.Actor{AccountID: testAccount, Subject: "oidc-0123456789abcdef0123456789abcdef:sentinel"}
+	pr, err := pulls.Open(t.Context(), db, pulls.OpenRequest{
+		RepositoryID: otherAccount, Opener: actor, IdempotencyKey: "open", Title: "Add search",
+		SourceRef: "refs/heads/topic", TargetRef: "refs/heads/main",
+		SourceOID: strings.Repeat("1", 40), TargetOID: strings.Repeat("2", 40), MergeBaseOID: strings.Repeat("3", 40),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pulls.AddComment(t.Context(), db, pulls.CommentRequest{
+		Version: pulls.VersionRef{RepositoryID: otherAccount, PullRequestID: pr.ID, VersionID: pr.Version.ID},
+		Author:  actor, IdempotencyKey: "comment", Body: "Why is this a list?",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	setState := func(state string) {
+		if _, err := db.ExecContext(t.Context(), `UPDATE margit_collaboration.pull_requests SET state = $1`, state); err != nil {
+			t.Errorf("set the state %s: %v", state, err)
+		}
+	}
+
+	const (
+		diff     = " search</td>"
+		rebase   = "Rebase the source branch onto the target branch and push it."
+		failed   = "The branches can&#39;t be compared right now"
+		noDiff   = "The diff can&#39;t be read right now."
+		recorded = "Why is this a list?"
+	)
+	path := openPath + "/" + pr.ID
+	stall := func(r *http.Request) { <-r.Context().Done() }
+	for name, tt := range map[string]struct {
+		state string        // open if empty
+		left  time.Duration // of the page's time, or all of it if 0
+
+		refs, diff func(r *http.Request, revoke func()) // run before the answer
+		compares   int32                                // of the branches
+
+		status     int
+		want, miss []string
+		form       bool
+	}{
+		"merge canceled": {
+			state: "merging", refs: func(*http.Request, func()) { setState("open") }, compares: 1,
+			status: http.StatusOK, want: []string{recorded, diff, rebase}, miss: []string{failed}, form: true,
+		},
+
+		// The recorded diff can need 20 seconds, and the access checks around it 10.
+		"no time to compare": {
+			left: 29 * time.Second, compares: 0,
+			status: http.StatusOK, want: []string{recorded, diff, failed}, miss: []string{noDiff},
+		},
+		"diff stalls": {
+			left: 6 * time.Second, diff: func(r *http.Request, _ func()) { stall(r) },
+			status: http.StatusOK, want: []string{recorded, noDiff, failed}, miss: []string{diff},
+		},
+		"access ends while the diff stalls": {
+			left: 6 * time.Second, diff: func(r *http.Request, revoke func()) { revoke(); stall(r) },
+			status: http.StatusNotFound, miss: []string{recorded, diff, "Add search", "1111111"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setState(cmp.Or(tt.state, "open"))
+			p := newIdP(t)
+			storage := &sessionRegisterStorage{t: t, next: commentStorage(t, p).Config.Handler, tip: strings.Repeat("4", 40)}
+			var revoked atomic.Bool
+			var compares atomic.Int32
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var hook func(*http.Request, func())
+				switch route, _ := strings.CutPrefix(r.URL.Path, "/-/api/v1/repos/acme/app"); {
+				case route == "/refs":
+					hook = tt.refs
+				case route == "/compare" && strings.HasPrefix(r.URL.Query().Get("head"), "refs/"):
+					compares.Add(1)
+				case route == "/compare":
+					hook = tt.diff
+				case route == "" && revoked.Load():
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				if hook != nil {
+					hook(r, func() { revoked.Store(true) })
+				}
+				storage.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+
+			c := config(authArgs(t, p.URL))
+			secrets, err := c.readSecrets()
+			if err != nil {
+				t.Fatal(err)
+			}
+			auth, err := newAuth(t.Context(), c, secrets, srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			showPulls(auth, db, "")
+			allowForms(auth, db, keyText(4), "forge:"+keyText(5))
+			ui := webui.New(client.New(srv.URL, nil, nil), auth, nil, "", slog.New(slog.DiscardHandler))
+
+			// serve has no flag for a page's time, so the request brings a shorter one.
+			forge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == path && tt.left != 0 {
+					ctx, cancel := context.WithTimeout(r.Context(), tt.left)
+					defer cancel()
+					r = r.WithContext(ctx)
+				}
+				ui.ServeHTTP(w, r)
+			}))
+			defer forge.Close()
+
+			session := wantSignIn(t, p, forge.URL, "login-1", "kn@netic.dk")
+			status, body := getPage(t, forge.URL, path, session)
+			if status != tt.status || compares.Load() != tt.compares || (formIn(body, path+"/versions") != nil) != tt.form {
+				t.Errorf("status %d with %d comparisons of the branches, want %d with %d and a refresh form %v:\n%s",
+					status, compares.Load(), tt.status, tt.compares, tt.form, body)
+			}
+			for _, s := range tt.want {
+				if !strings.Contains(body, s) {
+					t.Errorf("no %q in:\n%s", s, body)
+				}
+			}
+			for _, s := range tt.miss {
+				if strings.Contains(body, s) {
+					t.Errorf("%q in:\n%s", s, body)
+				}
+			}
+		})
+	}
 }
 
 // Nothing listens on the DSN's port, so the pages are 503 with the reviewer

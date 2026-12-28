@@ -196,6 +196,9 @@ func showPulls(auth *webui.Auth, db *sql.DB, storagePublicURL string) {
 			Registered:   got.PullRequest.Registered,
 			SourceOID:    v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID,
 			Outdated:            got.Outdated,
+			Movement:            (*webui.Movement)(got.Movement),
+			CompareErr:          got.CompareErr,
+			Refreshable:         got.Refreshable,
 			Description:         got.PullRequest.Description,
 			DescriptionRevision: got.PullRequest.DescriptionRevision,
 			DescriptionEditedAt: got.PullRequest.DescriptionEditedAt.Time,
@@ -290,6 +293,8 @@ func formError(err error) error {
 		{pulls.ErrOtherLogin, webui.ErrOtherLogin},
 		{pulls.ErrUnregistrable, webui.ErrUnregistrable},
 		{pulls.ErrUnchanged, webui.ErrUnchanged},
+		{pulls.ErrRebaseNeeded, webui.ErrRebaseNeeded},
+		{pulls.ErrIntegrated, webui.ErrIntegrated},
 		{pulls.ErrMerging, webui.ErrMerging},
 		{pulls.ErrMerged, webui.ErrMerged},
 	} {

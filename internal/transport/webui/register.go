@@ -49,6 +49,14 @@ var (
 	// ErrUnchanged means that the branches still point at the commits of the version
 	// that the form refreshes, with status 422. Only the API adds a version then.
 	ErrUnchanged = errors.New("webui: the branches of the pull request haven't moved")
+
+	// ErrRebaseNeeded means that the branches have diverged and the source branch still
+	// points at the commit of the version that the form refreshes, with status 422.
+	ErrRebaseNeeded = errors.New("webui: the source branch needs a rebase")
+
+	// ErrIntegrated means that the target branch contains the source branch, with
+	// status 422. It doesn't mean that the pull request was merged.
+	ErrIntegrated = errors.New("webui: the target branch contains the source branch")
 )
 
 // OpenPost is a submitted form to open a pull request. Its strings but those of the
@@ -355,6 +363,10 @@ func refreshFailure(r *http.Request, status int, err error) *view {
 		return page("Merge pending", "A merge of the pull request is pending, so the new version isn't there yet. Wait until the merge has ended. If it was canceled, send this form again. It adds the version only once. A merged pull request can't be refreshed.")
 	case errors.Is(err, ErrUnchanged):
 		return page("Nothing to refresh", "Both branches point at the commits of the version that this form refreshes."+nothing+" A new version would have the same commits and take the comments off the page. The API can still add one: POST /-/forge/v1/repos"+requestPullURL(r)+"/versions with an access token.")
+	case errors.Is(err, ErrRebaseNeeded):
+		return page("Rebase needed", "The branches have diverged, and the source branch still points at the commit of the version that this form refreshes."+nothing+" Rebase the source branch onto the target branch and push it. Then open the pull request and refresh it from there.")
+	case errors.Is(err, ErrIntegrated):
+		return page("Nothing to refresh", "The target branch already contains the source branch."+nothing+" The pull request stays open, because this doesn't show that it was merged.")
 	case errors.Is(err, ErrUnregistrable):
 		return page("Can't refresh it here", "Storage can't register a new version of this pull request, and the browser adds none without that. Either the pull request was opened without registration, or review is off in the repository."+nothing+" The API can refresh it, but that version can't get independent review: POST /-/forge/v1/repos"+requestPullURL(r)+"/versions with an access token.")
 	}

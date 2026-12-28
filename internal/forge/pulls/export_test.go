@@ -13,6 +13,8 @@ var (
 const (
 	SelectPending = selectPending
 	AccessReserve = accessReserve
+	PageReserve   = pageReserve
+	ReviewReserve = reviewReserve
 )
 
 // SetEvery shortens the wait between rounds and the first backoff.

@@ -269,8 +269,10 @@ type RefreshPost struct {
 
 // PostRefresh is the API's route to refresh a pull request, for the web UI, in the
 // way that PostOpen is the one to open it. It returns ErrUnregistrable also for a
-// pull request that was opened without registration, and ErrUnchanged if a request
-// with a new key would record the commits of the current version again.
+// pull request that was opened without registration. A request with a new key also gets
+// ErrUnchanged if it would record the commits of the current version again,
+// ErrRebaseNeeded if the branches have diverged and only the target has moved, and
+// ErrIntegrated if the target contains the source.
 //
 // A refusal wraps ErrMerging if a merge of the pull request is pending. If the merge
 // is canceled, sending p again with the same key can succeed. Status 409 without

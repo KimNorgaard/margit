@@ -3,20 +3,21 @@ package pulls
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
-// The values of movement.FastForward.
+// The values of Movement.FastForward.
 const (
 	forwardPossible     = "possible"      // the source is ahead of the target
 	forwardRebaseNeeded = "rebase_needed" // the branches have diverged
 	forwardIntegrated   = "integrated"    // the target contains the source
 )
 
-// The values of movement.Reason.
+// The values of Movement.Reason.
 const (
 	reasonBranchGone    = "branch_gone"          // the page of branches shows it
 	reasonNotComparable = "not_comparable"       // storage found no branch or no merge base
@@ -46,9 +47,10 @@ func (t tip) moved(recorded string) *bool {
 	return new(true)
 }
 
-// movement says what the branches of a version have done since it was recorded.
-// All of it but Reason comes from one snapshot.
-type movement struct {
+// Movement says what the branches of a version have done since it was recorded.
+// All of it but Reason comes from one snapshot. FastForward and Reason have the values
+// of Spec 14 section 6.2.
+type Movement struct {
 	Outdated                 bool
 	SourceMoved, TargetMoved *bool // nil if unknown
 
@@ -60,8 +62,8 @@ type movement struct {
 	Reason *string
 }
 
-func newMovement(v Version, source, target tip) movement {
-	m := movement{SourceMoved: source.moved(v.SourceOID), TargetMoved: target.moved(v.TargetOID)}
+func newMovement(v Version, source, target tip) Movement {
+	m := Movement{SourceMoved: source.moved(v.SourceOID), TargetMoved: target.moved(v.TargetOID)}
 	m.Outdated = m.SourceMoved != nil || m.TargetMoved != nil
 	return m
 }
@@ -78,13 +80,36 @@ func fastForward(source, target, mergeBase string) *string {
 	return new(forwardRebaseNeeded)
 }
 
+// checkRefresh returns nil if the web UI may refresh a version whose branches have
+// done m, and otherwise a refusal that says why not
+// (docs/adr/0112-automatic-pull-request-versions.md#forge). The page and the
+// submitted form both use it.
+//
+// A source that moved away and back looks unmoved, so a diverged one is refused then.
+func (m Movement) checkRefresh() error {
+	refuse := func(reason error, message string) error {
+		return fmt.Errorf("%w: %w", reason, &refusal{http.StatusUnprocessableEntity, message})
+	}
+	switch {
+	case m.FastForward == nil:
+		return errors.New("pulls: the branches weren't compared")
+	case !m.Outdated:
+		return refuse(ErrUnchanged, "the branches of this pull request haven't moved")
+	case *m.FastForward == forwardIntegrated:
+		return refuse(ErrIntegrated, "the target branch contains the source branch")
+	case *m.FastForward == forwardRebaseNeeded && m.SourceMoved == nil:
+		return refuse(ErrRebaseNeeded, "the source branch needs a rebase")
+	}
+	return nil
+}
+
 // movement returns what the branches of v have done. compareErr says why
 // FastForward is nil if the comparison failed after the page of branches had shown
-// that v is outdated.
-func (c call) movement(ctx context.Context, v Version) (m movement, compareErr, err error) {
+// that v is outdated. That comparison is bounded by limit and reserve, as in withReserve.
+func (c call) movement(ctx context.Context, v Version, limit, reserve time.Duration) (m Movement, compareErr, err error) {
 	source, target, err := c.tips(ctx, v)
 	if err != nil {
-		return movement{}, nil, err
+		return Movement{}, nil, err
 	}
 	m = newMovement(v, source, target)
 	switch {
@@ -101,13 +126,8 @@ func (c call) movement(ctx context.Context, v Version) (m movement, compareErr, 
 	}
 
 	// The page has an answer without the comparison, so a slow one must not use up
-	// the time of the request. The deadline can already have passed, and then the
-	// client sends nothing.
-	limit := time.Now().Add(reviewTimeout)
-	if end, ok := ctx.Deadline(); ok && end.Add(-accessReserve).Before(limit) {
-		limit = end.Add(-accessReserve)
-	}
-	ctx, cancel := context.WithDeadline(ctx, limit)
+	// the time of the request.
+	ctx, cancel := withReserve(ctx, limit, reserve)
 	defer cancel()
 	compared, compareErr := c.compareMovement(ctx, v)
 	if compareErr != nil {
@@ -123,23 +143,41 @@ func (c call) movement(ctx context.Context, v Version) (m movement, compareErr, 
 	return compared, nil, nil
 }
 
+// withReserve returns ctx with a deadline after limit, or at reserve before the deadline
+// of ctx if that is earlier. It can already have passed, and then the client sends
+// nothing.
+func withReserve(ctx context.Context, limit, reserve time.Duration) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(limit)
+	if end, ok := ctx.Deadline(); ok && end.Add(-reserve).Before(deadline) {
+		deadline = end.Add(-reserve)
+	}
+	return context.WithDeadline(ctx, deadline)
+}
+
 // compareMovement is movement from a comparison of the branches alone.
-func (c call) compareMovement(ctx context.Context, v Version) (movement, error) {
+func (c call) compareMovement(ctx context.Context, v Version) (Movement, error) {
 	cmp, err := c.client.Compare(ctx, c.org, c.repo, v.TargetRef, v.SourceRef)
 	switch {
 	// The recorded commits have a merge base and a comparison that fits, so in the
 	// first two cases a branch is gone or points elsewhere. The answer doesn't say
 	// which.
 	case status(err) == http.StatusNotFound:
-		return movement{Outdated: true, Reason: new(reasonNotComparable)}, nil
+		return Movement{Outdated: true, Reason: new(reasonNotComparable)}, nil
 	case errors.Is(err, client.ErrTooLarge):
-		return movement{Outdated: true, Reason: new(reasonTooLarge)}, nil
+		return Movement{Outdated: true, Reason: new(reasonTooLarge)}, nil
 	case err != nil:
-		return movement{}, storageError("comparison", err)
-	case !validOID(cmp.HeadOid), !validOID(cmp.BaseOid), !validOID(cmp.MergeBase):
-		return movement{}, errors.New("pulls: storage sent a malformed comparison")
+		return Movement{}, storageError("comparison", err)
 	}
-	m := newMovement(v, tip{true, cmp.HeadOid}, tip{true, cmp.BaseOid})
-	m.FastForward = fastForward(cmp.HeadOid, cmp.BaseOid, cmp.MergeBase)
+	return comparedMovement(v, cmp.HeadOid, cmp.BaseOid, cmp.MergeBase)
+}
+
+// comparedMovement returns what the branches of v have done from the two tips and the
+// merge base of one comparison.
+func comparedMovement(v Version, source, target, mergeBase string) (Movement, error) {
+	if !validOID(source) || !validOID(target) || !validOID(mergeBase) {
+		return Movement{}, errors.New("pulls: storage sent a malformed comparison")
+	}
+	m := newMovement(v, tip{true, source}, tip{true, target})
+	m.FastForward = fastForward(source, target, mergeBase)
 	return m, nil
 }

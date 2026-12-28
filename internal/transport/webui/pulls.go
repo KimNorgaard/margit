@@ -63,6 +63,14 @@ type PullDetails struct {
 	// Outdated means that a branch has left the recorded commits.
 	Outdated bool
 
+	// Movement is set for an open pull request. For another one it can be nil, and
+	// then only Outdated is known. CompareErr says why the branches couldn't be
+	// compared, and is only logged. Refreshable means that Auth.RefreshPull would
+	// accept the branches as they are in Movement.
+	Movement    *Movement
+	CompareErr  error
+	Refreshable bool
+
 	// Description can be empty. DescriptionEditedAt is zero before the first edit.
 	Description         string
 	DescriptionRevision int64
@@ -79,6 +87,17 @@ type PullDetails struct {
 // refuses any other merge.
 func (p *PullDetails) fastForwards() bool {
 	return p.MergeBaseOID == p.TargetOID && p.SourceOID != p.TargetOID
+}
+
+// Movement says what the branches of the current version have done since it was
+// recorded. The values of FastForward and Reason are those of fast_forward and
+// fast_forward_reason in Spec 14 section 6.2.
+type Movement struct {
+	Outdated                 bool
+	SourceMoved, TargetMoved *bool // nil if unknown
+
+	FastForward *string // nil if unknown, for the reason in Reason
+	Reason      *string
 }
 
 // PullComment is a comment. It doesn't say who wrote it, as in the API.
@@ -103,6 +122,9 @@ type pullDetails struct {
 	pullRow
 	SourceCommit, TargetCommit, MergeBase crumb
 	Outdated                              bool
+
+	// Notices say what the branches have done and what the visitor can do about it.
+	Notices []string
 
 	// Description is empty if there is none, and Edited before the first edit.
 	// EditForm is nil unless the visitor opened the pull request and can write.
@@ -211,6 +233,9 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 	if err != nil {
 		return nil, pullError(err)
 	}
+	if pr.CompareErr != nil {
+		h.log.WarnContext(ctx, "pull request page without a comparison of the branches", "error", pr.CompareErr)
+	}
 	repo := &storageapiv1.Repository{Org: org, Name: name}
 	v := &view{Template: "pull", Org: org, Repo: name}
 	v.page(viewURL(r, cursorParam, ""), cursor, next)
@@ -221,6 +246,7 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 		TargetCommit: commit(pr.TargetOID),
 		MergeBase:    commit(pr.MergeBaseOID),
 		Outdated:     pr.Outdated,
+		Notices:      movementNotices(pr),
 		Description:  v.plain(pr.Description),
 	}
 	if h.auth.ListVersions != nil {
@@ -249,6 +275,57 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 	}
 	v.Title = v.Pull.Title + " · " + org + "/" + name
 	return v, nil
+}
+
+// movementNotices returns what the page of pr says about its branches. Only the page of
+// an open pull request says what to do.
+func movementNotices(pr *PullDetails) []string {
+	var notices []string
+	m := pr.Movement
+	if m == nil {
+		m = &Movement{}
+	}
+	if pr.Outdated {
+		moved := "A branch has moved or is gone"
+		switch {
+		case m.SourceMoved != nil && m.TargetMoved != nil:
+			moved = "Both branches have moved or are gone"
+		case m.SourceMoved != nil:
+			moved = "The source branch has moved or is gone"
+		case m.TargetMoved != nil:
+			moved = "The target branch has moved or is gone"
+		}
+		notices = append(notices, moved+" since this version was recorded. The commits below are the recorded ones.")
+	}
+	if pr.State != stateOpen || pr.Movement == nil {
+		return notices
+	}
+
+	forward, reason := "", ""
+	if m.FastForward != nil {
+		forward = *m.FastForward
+	}
+	if m.Reason != nil {
+		reason = *m.Reason
+	}
+	const rebase = "The branches have diverged, so the target branch can't fast-forward to the source branch. Rebase the source branch onto the target branch and push it."
+	switch {
+	case forward == "possible":
+		return notices
+	case forward == "rebase_needed" && pr.Refreshable:
+		return append(notices, rebase+" The new commits can be reviewed before that, but the rebase needs another version.")
+	case forward == "rebase_needed":
+		return append(notices, rebase+" The pull request can be refreshed after that.")
+	case forward == "integrated":
+		return append(notices, "The target branch already contains the source branch, so there is nothing to refresh. The pull request stays open, because this doesn't show that it was merged.")
+	case reason == "branch_gone":
+		return append(notices, "A branch is gone, so the pull request can't be refreshed. Push the branch again, and then reload this page.")
+	case reason == "not_comparable":
+		return append(notices, "A branch is gone or the branches have no common history, so the pull request can't be refreshed.")
+	case reason == "comparison_too_large":
+		return append(notices, "The comparison of the branches is too large, so the pull request can't be refreshed.")
+	}
+	return append(notices, "The branches can't be compared right now, so the pull request can't be refreshed from this page. Reload the page to try again.")
 }
 
 // comments adds comments to v, without forms to reply.

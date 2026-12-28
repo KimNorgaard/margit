@@ -628,7 +628,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestContinueMerge`, `TestContinueMergeSite`, `TestContinueMergeMalformed`, `TestContinueMergeRefused` and `TestContinueMergeOff` in `internal/transport/webui`, and `TestMergeTicket`, `TestMergeTicketOtherLink`, `TestMergeTicketEnded`, `TestMergeTicketAPIMerge`, `TestMergeTicketAccess`, `TestMergeTicketNotIssued` and `TestMergeTicketWaitsPastDeadline` in `internal/forge/pulls` cover it.
       `margit-forge` sets no `Auth.MergeTicket`, so no build serves the route.
     - Built so far: the form and the "Confirm merge" link on the page of the pull request, in `internal/transport/webui`, with the continuation from `MergeLink` in `internal/forge/pulls` ([Spec 14](spec/14-forge-api.md#6242-continuing-to-storage)).
-      `TestMergeForm`, `TestConfirmMergeLink`, `TestConfirmMergeLinkLosesAccess`, `TestConfirmMergeLinkCheckFails`, `TestMergeControlsOff` and `TestMergeVersionPage` in `internal/transport/webui`, and `TestMergeLink`, `TestMergeLinkAPIMerge` and `TestMergeTicketAccess` in `internal/forge/pulls` cover them.
+      `TestMergeForm`, `TestMergeOrRefresh`, `TestConfirmMergeLink`, `TestConfirmMergeLinkLosesAccess`, `TestConfirmMergeLinkCheckFails`, `TestMergeControlsOff` and `TestMergeVersionPage` in `internal/transport/webui`, and `TestMergeLink`, `TestMergeLinkAPIMerge` and `TestMergeTicketAccess` in `internal/forge/pulls` cover them.
       `margit-forge` sets no `Auth.MergeLink`, so no build shows either.
       The forge's `-browser-merge` isn't built yet.
       The trial of the handoff in Chrome, Firefox and Safari and the restore test of ADR 0113 are left too.

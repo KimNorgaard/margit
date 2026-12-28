@@ -1497,7 +1497,10 @@ To open a pull request, the handler makes these calls to storage with the caller
   If that comparison gives no answer, the rest comes from the page, `fast_forward` is null and `fast_forward_reason` says why.
   A comparison that failed also puts a warning in the log.
   That comparison ends at least 10 seconds before the request does, so that the last access check has time to run.
-  The web UI's page doesn't show these fields yet and doesn't make that comparison.
+  The web UI's page of an open pull request uses the same code, with at most 10 seconds for that comparison.
+  It ends at least 30 seconds before the page's time does, which leaves 20 for the recorded diff and 10 for the access checks around it.
+  For any other pull request the page reads only whether the version is outdated, because nobody can refresh it.
+  If the pull request is open once its comments are read, because a merge was cancelled meanwhile, `pulls.ReadPull` reads the branches and the comments again.
 - Listing pull requests makes the first two calls and one database query.
   A page is a range of the primary key, newest first, and its cursor is the last pull request ID.
   It compares no branches, so it holds only the recorded state and doesn't say whether a version is outdated.
@@ -1800,8 +1803,9 @@ With the credential, the routes differ in these ways:
   If the forge has no credential, storage names no marker or the pull request was opened without registration, the answer is `ErrUnregistrable` with status 422, and nothing is stored.
   A key that already has a result still returns it.
   A key whose registration isn't published gets the answers above, also without the credential.
-- `PostRefresh` returns `ErrUnchanged` with status 422, and stores nothing, if the comparison has both tips of the current version.
-  It checks the comparison that the registration would record, so it makes no other call for it, and looks the key up again before it refuses.
+- `PostRefresh` refuses with status 422, and stores nothing, if the comparison has both tips of the current version (`ErrUnchanged`), if the branches have diverged and the source hasn't moved (`ErrRebaseNeeded`), or if the target contains the source (`ErrIntegrated`).
+  `Movement.checkRefresh` holds this rule, and `ReadPull` uses it too, so the page offers a refresh only where the form would be accepted.
+  `PostRefresh` checks the comparison that the registration would record, so it makes no other call for it, and looks the key up again before it refuses.
   The API still adds such a version.
 - A refusal with status 409 also wraps `ErrNotPending` if the form needs a new key, and `ErrOtherLogin` if the first login can still finish with the same key.
   For a refresh it wraps `ErrMerging` while a merge is pending, because the same key can succeed if the merge is cancelled.
@@ -2146,6 +2150,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   This keeps a patch of very short lines from growing many times larger as HTML.
 - With the [pull request API](#forge-pull-requests) on, a signed-in visitor can list a repository's pull requests and open one.
   A page shows the title, the state, the description, both branches, the recorded commits, whether the version is outdated, and the comments on the current version.
+  While the pull request is open, it also says which branch has moved, and whether the source needs a rebase or is already in the target ([Spec 14](spec/14-forge-api.md#621-the-refresh-form)).
   The pages show nobody's name, and change nothing unless the pull request forms are on.
 - With `-storage-public-url` set, the page of an open pull request links its current version to storage's approval page, if that version is registered and not outdated ([ADR 0091](adr/0091-browser-approval.md), [Spec 14](spec/14-forge-api.md#622-the-approval-link)).
   The flag sets only the target of the link.
@@ -2165,7 +2170,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   After a reply, the form asks for the parent's ID again.
   The page names the version from the handle and the API path that lists its comments, because the parent leaves the pull request page after a refresh.
   A page for a request from another site has no form.
-- The list of pull requests has a [form to open one](spec/14-forge-api.md#620-the-form-to-open-a-pull-request), and the page of an outdated open one has a [form to refresh it](spec/14-forge-api.md#621-the-refresh-form), if `Auth.OpenPull` and `Auth.RefreshPull` are set.
+- The list of pull requests has a [form to open one](spec/14-forge-api.md#620-the-form-to-open-a-pull-request), and the page of an open one has a [form to refresh it](spec/14-forge-api.md#621-the-refresh-form) when its branches allow that, if `Auth.OpenPull` and `Auth.RefreshPull` are set.
   `margit-forge` sets them only with both `-browser-pull-requests` and `-forge-credential-file`, and otherwise neither the forms nor their routes exist.
   They never fall back to a pull request without registration.
   `margit-forge` also translates the refusals that the pages have to explain into errors of the web UI, because the two packages don't import each other.
@@ -2219,6 +2224,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - The page of a pull request links to the reviewers page only for a writer, and shows no handle.
 - The page of a pull request lists the commits of its current version and shows the diff of all of them, or of one that the visitor selects, as a commit page does.
   `pulls.ReadReview` reads the comparison and one patch within 20 seconds, and then asks for the repository again.
+  Both end at least 5 seconds before the page's time does, so that a slow diff leaves time for that check.
   If the changes can't be read, the page shows the pull request and its comments with a notice in place of the diff.
   A selected commit must be in the comparison's list, which has at most 250, and otherwise the visitor gets a 404 page that links to the pull request.
 - The page of a pull request links to the list of its versions, and each version has a page with its commits, its diff and the comments on it ([Spec 14](spec/14-forge-api.md#682-the-version-pages)).

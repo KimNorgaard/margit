@@ -3,8 +3,10 @@ package pulls_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -186,17 +188,142 @@ func TestHandlerMovementOmitted(t *testing.T) {
 	}
 }
 
-// The web UI's page shows only whether the version is outdated, so it makes no
-// comparison for the rest.
-func TestReadPullComparesNothing(t *testing.T) {
+// readPull reads the page of a pull request as bob, who can't write.
+func (a *api) readPull(ctx context.Context, db *sql.DB, id string) (pulls.PullView, error) {
+	return pulls.ReadPull(ctx, db, a.client.WithToken("mgt_bob"), pulls.PageRequest{Org: "acme", Repo: "app", ID: id})
+}
+
+// Nobody can refresh a pull request that isn't open, so its page makes no comparison to
+// tell whether a refresh makes sense.
+func TestReadPullNotOpen(t *testing.T) {
 	db, _ := newDatabase(t)
 	a := newAPI(t, db)
 	_, id, _ := a.open(pullsPath, "key-1")
 	a.branches["refs/heads/topic"] = strings.Repeat("4", 40)
-	clear(a.calls)
-	v, err := pulls.ReadPull(t.Context(), db, a.client.WithToken("mgt_bob"), pulls.PageRequest{Org: "acme", Repo: "app", ID: id})
-	if err != nil || !v.Outdated || a.calls["compare"] != 0 {
-		t.Errorf("got outdated %v, %v and %d comparisons, want true and none", v.Outdated, err, a.calls["compare"])
+	for _, state := range []string{"merging", "merged", "closed"} {
+		setState(t, db, state)
+		clear(a.calls)
+		v, err := a.readPull(t.Context(), db, id)
+		if err != nil || v.PullRequest.State != state || !v.Outdated || v.Movement != nil || v.Refreshable || a.calls["compare"] != 0 {
+			t.Errorf("%s: got %+v, %v and %d comparisons, want an outdated version and none", state, v, err, a.calls["compare"])
+		}
+	}
+}
+
+// The page keeps everything but the comparison if that has no answer in time, and shows
+// nothing if access ends meanwhile.
+func TestReadPullMovementFails(t *testing.T) {
+	db, _ := newDatabase(t)
+	setup := newAPI(t, db)
+	_, id, _ := setup.open(pullsPath, "key-1")
+	stall := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	for name, answer := range map[string]http.HandlerFunc{"stalls": stall, "fails": refuse(http.StatusInternalServerError, "")} {
+		a := newAPI(t, db)
+		a.branches["refs/heads/topic"] = strings.Repeat("4", 40)
+		a.answers["compare"] = answer
+		ctx, cancel := context.WithTimeout(t.Context(), pulls.PageReserve+time.Second)
+		v, err := a.readPull(ctx, db, id)
+		cancel()
+		if a.calls["compare"] != 1 || err != nil || v.CompareErr == nil || !v.Outdated || v.Refreshable || v.Movement == nil || v.Movement.SourceMoved == nil ||
+			v.Movement.FastForward != nil || v.Movement.Reason == nil || *v.Movement.Reason != "comparison_failed" {
+			t.Errorf("%s: got %+v, %v, want a moved source and a failed comparison", name, v, err)
+		}
+	}
+	for name, tt := range lostAccess {
+		t.Run(name, func(t *testing.T) {
+			a := newAPI(t, db)
+			a.branches["refs/heads/topic"] = strings.Repeat("4", 40)
+			a.afterCompare = func() { tt.change(a) }
+			v, err := a.readPull(t.Context(), db, id)
+			wantNothingShown(t, v.PullRequest.ID != "" || v.Movement != nil, err, tt.status)
+		})
+	}
+}
+
+// setState writes the state of every pull request, as another request would.
+func setState(t *testing.T, db *sql.DB, state string) {
+	t.Helper()
+	if _, err := db.ExecContext(t.Context(), `UPDATE margit_collaboration.pull_requests SET state = $1`, state); err != nil {
+		t.Errorf("set the state %s: %v", state, err)
+	}
+}
+
+// A merge can be canceled after the page found it pending. The page then shows an open
+// pull request, so it has to say what the branches have done.
+func TestReadPullMergeCanceled(t *testing.T) {
+	db, _ := newDatabase(t)
+	setup := newAPI(t, db)
+	_, id, diff := setup.open(pullsPath, "key-1")
+	_, version := commentsOf(diff)
+	setup.want(setup.comment("mgt_alice", "comment-1", id, version, "Why?"), http.StatusCreated)
+
+	// The second list of branches is the one for the open pull request.
+	for name, second := range map[string]func(*api){
+		"open": func(*api) {},
+
+		// The movement was read, so another merge needs no third look.
+		"merging again": func(*api) { setState(t, db, "merging") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			setState(t, db, "merging")
+			a := newAPI(t, db)
+			a.branches["refs/heads/topic"] = strings.Repeat("4", 40)
+			a.afterRefs = func() {
+				setState(t, db, "open")
+				a.afterRefs = func() { second(a) }
+			}
+			v, err := a.readPull(t.Context(), db, id)
+			if err != nil || !v.Outdated || !v.Refreshable || v.Movement == nil || v.Movement.FastForward == nil ||
+				*v.Movement.FastForward != "rebase_needed" || len(v.Comments) != 1 {
+				t.Errorf("got %+v, %v, want a refreshable version that needs a rebase, and its comment", v, err)
+			}
+			if a.calls["refs"] != 2 || a.calls["compare"] != 1 {
+				t.Errorf("storage calls %v, want 2 refs and 1 compare", a.calls)
+			}
+		})
+	}
+
+	// The second pass has the checks of the first.
+	for name, tt := range lostAccess {
+		t.Run(name, func(t *testing.T) {
+			setState(t, db, "merging")
+			a := newAPI(t, db)
+			a.branches["refs/heads/topic"] = strings.Repeat("4", 40)
+			a.afterRefs = func() { setState(t, db, "open") }
+			a.afterCompare = func() { tt.change(a) }
+			v, err := a.readPull(t.Context(), db, id)
+			wantNothingShown(t, v.PullRequest.ID != "" || v.Movement != nil, err, tt.status)
+		})
+	}
+	t.Run("refreshed", func(t *testing.T) {
+		setState(t, db, "merging")
+		a := newAPI(t, db)
+		a.branches["refs/heads/topic"] = strings.Repeat("4", 40)
+		a.afterRefs = func() { setState(t, db, "open") }
+		a.afterCompare = func() {
+			w := httptest.NewRecorder()
+			setup.handler.ServeHTTP(w, setup.refresh("mgt_alice", "refresh-1", id, version))
+			if w.Code != http.StatusCreated {
+				t.Errorf("refresh: status %d, want 201: %s", w.Code, w.Body)
+			}
+		}
+		v, err := a.readPull(t.Context(), db, id)
+		wantNothingShown(t, v.PullRequest.ID != "" || v.Movement != nil, err, http.StatusConflict)
+	})
+}
+
+// The comparison of the branches never uses the time that the recorded diff can need.
+func TestReadPullLeavesTimeForDiff(t *testing.T) {
+	db, _ := newDatabase(t)
+	setup := newAPI(t, db)
+	_, id, _ := setup.open(pullsPath, "key-1")
+	a := newAPI(t, db)
+	a.branches["refs/heads/topic"] = strings.Repeat("4", 40)
+	ctx, cancel := context.WithTimeout(t.Context(), pulls.PageReserve-time.Second)
+	defer cancel()
+	v, err := a.readPull(ctx, db, id)
+	if err != nil || v.CompareErr == nil || !v.Outdated || a.calls["compare"] != 0 {
+		t.Errorf("got %+v, %v and %d comparisons, want an outdated version and none", v, err, a.calls["compare"])
 	}
 }
 

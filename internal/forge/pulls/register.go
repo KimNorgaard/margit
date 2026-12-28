@@ -22,6 +22,16 @@ var ErrUnregistrable = errors.New("pulls: storage can't register the version")
 // with the same commits.
 var ErrUnchanged = errors.New("pulls: the branches haven't moved")
 
+// ErrRebaseNeeded means that the branches have diverged and the source still points at
+// the commit of the version to refresh. A new version couldn't be merged either. Only a
+// request with a browser session gets it, and the API adds the version.
+var ErrRebaseNeeded = errors.New("pulls: the source branch needs a rebase")
+
+// ErrIntegrated means that the target contains the source, so a new version would have
+// no changes. It doesn't mean that the pull request was merged. Only a request with a
+// browser session gets it, and the API adds the version.
+var ErrIntegrated = errors.New("pulls: the target branch contains the source branch")
+
 // checkMarker returns an error if marker, from a comparison, is empty and d acts for
 // a browser session, which never opens or refreshes without registration
 // (docs/adr/0090-browser-review-actions.md#rollout).
@@ -32,13 +42,18 @@ func (d Dispatcher) checkMarker(marker string) error {
 	return fmt.Errorf("%w: %w", ErrUnregistrable, &refusal{http.StatusUnprocessableEntity, "storage can't register this pull request"})
 }
 
-// checkMoved returns an error if d acts for a browser session and the comparison in
-// now has both tips of v. The merge base follows from them.
+// checkMoved returns an error if d acts for a browser session and the web UI may not
+// refresh v with the comparison in now. The page made the same check, but a branch can
+// have moved since.
 func (d Dispatcher) checkMoved(v Version, now OpenRequest) error {
-	if d.Sessions == nil || now.SourceOID != v.SourceOID || now.TargetOID != v.TargetOID {
+	if d.Sessions == nil {
 		return nil
 	}
-	return fmt.Errorf("%w: %w", ErrUnchanged, &refusal{http.StatusUnprocessableEntity, "the branches of this pull request haven't moved"})
+	m, err := comparedMovement(v, now.SourceOID, now.TargetOID, now.MergeBaseOID)
+	if err != nil {
+		return err
+	}
+	return m.checkRefresh()
 }
 
 // register answers a request whose idempotency key has started a registration. run

@@ -131,7 +131,8 @@ func registeringForge(t *testing.T, p *registerPod, db *sql.DB, csrfKey [32]byte
 		return &webui.PullDetails{
 			PullRequest:  webui.PullRequest{ID: pr.ID, Title: pr.Title, State: pr.State, CreatedAt: pr.CreatedAt, SourceRef: v.SourceRef, TargetRef: v.TargetRef},
 			RepositoryID: pr.RepositoryID, VersionID: v.ID, Registered: pr.Registered,
-			SourceOID: v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID, Outdated: got.Outdated,
+			SourceOID: v.SourceOID, TargetOID: v.TargetOID, MergeBaseOID: v.MergeBaseOID,
+			Outdated: got.Outdated, Movement: (*webui.Movement)(got.Movement), CompareErr: got.CompareErr, Refreshable: got.Refreshable,
 		}, got.Next, nil
 	}
 
@@ -181,12 +182,17 @@ func wantForm(t *testing.T, name string, w *httptest.ResponseRecorder, status in
 func (p *registerPod) moveDev(from, to string) {
 	p.t.Helper()
 	review := wal.Review{Introduced: func(_ context.Context, m *margitv1.Manifest, _ []*margitv1.RefUpdate) ([]wal.IntroducedCommit, error) {
-		// main is the parent of the commit p.dev, so only a ref at p.dev reaches p.dev.
-		atDev := func(r *margitv1.Ref) bool { return r.GetOid() == p.dev }
-		if to != p.dev || slices.ContainsFunc(m.GetRefs(), atDev) {
-			return nil, nil
+		// Each commit is the parent of the one after it.
+		history := []string{p.main, p.dev, p.next}
+		reached := -1
+		for _, r := range m.GetRefs() {
+			reached = max(reached, slices.Index(history, r.GetOid()))
 		}
-		return []wal.IntroducedCommit{{OID: to, Held: true}}, nil
+		var introduced []wal.IntroducedCommit
+		for i := reached + 1; i <= slices.Index(history, to); i++ {
+			introduced = append(introduced, wal.IntroducedCommit{OID: history[i], Held: true})
+		}
+		return introduced, nil
 	}}
 	update := &margitv1.RefUpdate{Ref: []byte("refs/heads/dev"), OldOid: from, NewOid: to}
 	if _, err := p.writer().PushReview(p.t.Context(), wal.Actor{}, p.repo, p.read(), []*margitv1.RefUpdate{update}, nil, nil, review); err != nil {
@@ -293,10 +299,10 @@ WHERE state = 'pending'`).Scan(&pending); err != nil {
 
 	pull := submit(list, list, url.Values{
 		"title": {"Add search"}, "description": {""}, "source_ref": {"refs/heads/dev"}, "target_ref": {"refs/heads/main"},
-	}, p.dev, p.main)
+	}, p.dev, p.next)
 
-	// The moved branch makes the pull request outdated, so its page has a refresh form.
-	if again := submit(pull, pull+"/versions", nil, p.main, p.dev); again != pull {
+	// The source branch has moved ahead, so the page has a refresh form.
+	if again := submit(pull, pull+"/versions", nil, p.next, p.dev); again != pull {
 		t.Errorf("refresh leads to %s, want %s", again, pull)
 	}
 }
@@ -353,12 +359,12 @@ func TestBrowserRefreshRetryAfterOther(t *testing.T) {
 	}
 	opened := current("open", "dave", h.dev)
 
-	h.moveDev(h.dev, h.main)
+	h.moveDev(h.dev, h.next)
 	form = wantForm(t, "dave's page", browse(t, first, pull, nil, dave), http.StatusOK, pull+"/versions")
 	lost := post("dave's refresh", first, pull+"/versions", form, dave)
-	daves := current("dave's refresh", "dave", h.main)
+	daves := current("dave's refresh", "dave", h.next)
 
-	h.moveDev(h.main, h.dev)
+	h.moveDev(h.next, h.dev)
 	alice := as("alice")
 	other := wantForm(t, "alice's page", browse(t, first, pull, nil, alice), http.StatusOK, pull+"/versions")
 	if form.Get("version_id") != opened.Version.ID || other.Get("version_id") != daves.Version.ID {
