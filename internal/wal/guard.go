@@ -130,6 +130,9 @@ func (g *Guard) check(ctx context.Context, repoID string, m *margitv1.Manifest) 
 		return err
 	}
 
+	if err := CheckAutomaticVersion(m, e); err != nil {
+		return fmt.Errorf("%w: entry %s %w", errForged, ref.GetKey(), err)
+	}
 	if err := CheckReviewHash(repoID, m, e); err != nil {
 		return fmt.Errorf("%w: entry %s %w", errForged, ref.GetKey(), err)
 	}

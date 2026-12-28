@@ -236,6 +236,9 @@ func (p *Plan) findRepo(ctx context.Context, st *pinned, v pairOnly, repoID stri
 		if err != nil {
 			return fmt.Errorf("revokekey: %w", err)
 		}
+		if err := wal.CheckAutomaticVersion(snap.Manifest, entry); err != nil {
+			return fmt.Errorf("revokekey: entry %s %w", ref.GetKey(), err)
+		}
 		newest := entry.GetSeq() == snap.Manifest.GetSeq()
 		p.add(Message{Scope: repoID, Key: ref.GetKey(), Newest: newest}, lm, wal.Message(se.GetEntry()), se.GetSignatures())
 	}

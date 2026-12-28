@@ -2,6 +2,7 @@ package wal
 
 import (
 	"errors"
+	"fmt"
 
 	"google.golang.org/protobuf/encoding/protowire"
 
@@ -33,18 +34,46 @@ func checkRegisterAutomaticVersion(e *margitv1.Entry, r *margitv1.RegisterAutoma
 	return nil
 }
 
-// refuseStoredAutomatic returns an error if the encoded entry b holds a
-// RegisterAutomaticVersion, even a valid one, one of another wire type or one
-// that a later body replaces.
-//
-// No manifest version that this code reads can have such an entry. Before a
-// reader accepts one, WAL read has to hide its actor and body, verify has to
-// replay it, and every version lookup has to find its record.
-func refuseStoredAutomatic(b []byte) error {
-	return eachField(b, func(num protowire.Number, _ protowire.Type, _ []byte) error {
-		if num == registerAutomaticField {
-			return errors.New("automatic versions aren't supported")
+// errAutomaticUnsigned means that no writer registers an automatic version yet. The
+// first release that reads the entry never signs one, so that every pod can read it
+// before any pod writes it.
+var errAutomaticUnsigned = errors.New("automatic versions aren't supported")
+
+// entryBodies are the fields of Entry that can hold its body.
+var entryBodies = (&margitv1.Entry{}).ProtoReflect().Descriptor().Oneofs().ByName("body").Fields()
+
+// checkStoredAutomatic returns an error if the encoded entry b holds a
+// RegisterAutomaticVersion of another wire type, or one next to another body or a
+// second one. A decoder keeps only one body, so the entry could pass for another one
+// and hide a version ID that is in use.
+func checkStoredAutomatic(b []byte) error {
+	automatic, bodies := false, 0
+	err := eachField(b, func(num protowire.Number, typ protowire.Type, _ []byte) error {
+		if entryBodies.ByNumber(num) != nil {
+			bodies++
+		}
+		if num != registerAutomaticField {
+			return nil
+		}
+		automatic = true
+		if typ != protowire.BytesType {
+			return errors.New("wrong wire type")
 		}
 		return nil
 	})
+	if err == nil && automatic && bodies > 1 {
+		err = errors.New("the entry has more than one body")
+	}
+	return err
+}
+
+// CheckAutomaticVersion returns an error if e, an entry in the log of m, registers an
+// automatic version and m has a schema version whose index can't hold one. The first
+// automatic version raises the manifest for good, so such a log is damaged. The error
+// completes a sentence that starts with the entry.
+func CheckAutomaticVersion(m *margitv1.Manifest, e *margitv1.Entry) error {
+	if v := m.GetSchemaVersion(); e.GetRegisterAutomaticVersion() != nil && v < automaticSchemaVersion {
+		return fmt.Errorf("registers an automatic version, and manifest version %d can't have one", v)
+	}
+	return nil
 }

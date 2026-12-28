@@ -55,13 +55,16 @@ const (
 )
 
 // Encode encodes e, signs it with s and wraps both in a SignedEntry. It signs no
-// entry that Decode refuses.
+// entry that Decode refuses, and no automatic version, which Decode accepts.
 func Encode(e *margitv1.Entry, s Signer) ([]byte, error) {
 	if err := checkBody(e); err != nil {
 		return nil, fmt.Errorf("wal: encode entry: %w", err)
 	}
 	if err := protorange.Range(e.ProtoReflect(), checkUnknown); err != nil {
 		return nil, fmt.Errorf("wal: encode entry: %w", err)
+	}
+	if e.GetRegisterAutomaticVersion() != nil {
+		return nil, fmt.Errorf("wal: encode entry: %w", errAutomaticUnsigned)
 	}
 	eb, err := proto.Marshal(e)
 	if err != nil {
@@ -173,7 +176,10 @@ func checkStored(b []byte) error {
 	if err := checkStoredReport(b); err != nil {
 		return fmt.Errorf("report check: %w", err)
 	}
-	return refuseStoredAutomatic(b)
+	if err := checkStoredAutomatic(b); err != nil {
+		return fmt.Errorf("register automatic version: %w", err)
+	}
+	return nil
 }
 
 // Field numbers of the two places in an Entry that hold a merge binding.
@@ -348,15 +354,14 @@ func checkBody(e *margitv1.Entry) error {
 
 // checkForgeActor returns an error if e has a forge client as its actor and a
 // body that can't have one. WAL read hides the client ID only in a cancellation
-// and an automatic version, so any other entry would show it. checkStored refuses
-// every automatic version.
+// and an automatic version, so any other entry would show it.
 func checkForgeActor(e *margitv1.Entry) error {
 	switch e.GetBody().(type) {
 	case *margitv1.Entry_CancelMerge, *margitv1.Entry_RegisterAutomaticVersion:
 		return nil
 	}
 	if strings.HasPrefix(e.GetActor(), forgePrefix) {
-		return errors.New("the actor is a forge client, and the entry is no merge cancellation")
+		return errors.New("the actor is a forge client, and the entry is neither a merge cancellation nor an automatic version")
 	}
 	return nil
 }

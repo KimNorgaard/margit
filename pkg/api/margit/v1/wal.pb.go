@@ -1357,9 +1357,8 @@ func (x *ReportCheck) GetResult() *ReviewCheckResult {
 // RegisterAutomaticVersion registers a version of a pull request that a forge
 // client asked for after the source branch moved. The entry's actor is
 // forge:<client-id>, with the client in version. It has a request ID, but no
-// token ID or account ID, because no person made the request. Nothing writes it
-// yet, and readers refuse every entry that holds one. See
-// docs/adr/0112-automatic-pull-request-versions.md.
+// token ID or account ID, because no person made the request. Readers accept it,
+// and nothing writes it yet. See docs/adr/0112-automatic-pull-request-versions.md.
 type RegisterAutomaticVersion struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The IDs of the pull request and the new version, both ULIDs.

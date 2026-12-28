@@ -11,7 +11,8 @@ import (
 )
 
 // The log shows that a forge registered a version, but not which forge or which
-// version. wal.Read still refuses the entry, so no route can return it.
+// version. No manifest version that a pod reads can have the entry, so no route
+// returns it yet.
 func TestAutomaticVersionWALEntry(t *testing.T) {
 	const requestID = "01ARYZ6S41TSV4RRFFQ69G5FB2"
 	v := &margitv1.ReviewAutomaticVersion{

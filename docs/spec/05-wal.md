@@ -40,7 +40,7 @@ Compaction later folds older entries out (Section 8).
 Storing descriptors rather than entry bodies keeps `repos/<id>/manifest` small as the log grows.
 
 Each WAL object contains a `SignedEntry` protobuf message whose `entry` field holds the encoded bytes of an `Entry` message.
-`Entry` records `seq`, `time` (taken from the writing pod's clock), `repo_id`, who caused the change (`actor`, `actor_token_id`, `request_id`, and `actor_account_id`), and a typed `oneof` `body` (`Push`, `CreateRepository`, `SetDefaultBranch`, `SetVisibility`, `EnableReview`, `RegisterPullRequest`, `RegisterVersion`, `Approve`, `Withdraw`, `CancelMerge`, `SetRefPolicy`, `ReportCheck`, or `RegisterAutomaticVersion`, which every reader still rejects).
+`Entry` records `seq`, `time` (taken from the writing pod's clock), `repo_id`, who caused the change (`actor`, `actor_token_id`, `request_id`, and `actor_account_id`), and a typed `oneof` `body` (`Push`, `CreateRepository`, `SetDefaultBranch`, `SetVisibility`, `EnableReview`, `RegisterPullRequest`, `RegisterVersion`, `Approve`, `Withdraw`, `CancelMerge`, `SetRefPolicy`, `ReportCheck`, or `RegisterAutomaticVersion`, which no writer signs yet).
 New change types add new `oneof` cases, so an older consumer decodes an unknown case with no body and skips it ([Spec 4, Data formats](04-formats.md)).
 
 Because every `SignedEntry` carries hybrid `ML-DSA-87` and `ECDSA-P384-SHA384` signatures from the writing pod ([Spec 7, Signatures](07-signatures.md)), the log also serves as the repository's signed audit trail.
@@ -81,6 +81,7 @@ A pod checks a manifest in these steps:
    Storing a version `5` manifest as version `3` or `4` gives one too, because the hash depends on the version.
 1. It refuses the manifest if its `ref_policy`, or its absence, doesn't match the entry's `ref_policy_sha384` in the same way, also when the entry has no `state_sha384`.
    A version `4` manifest needs an entry that signs the hash of its `ref_policy`, and any other manifest needs one with an empty `ref_policy_sha384`.
+1. It refuses the manifest if the entry registers an automatic version and the manifest's `schema_version` is below `5` ([Spec 4, Data formats](04-formats.md), section 4.13).
 1. It accepts the manifest, raises the high-water `seq` to the manifest's `seq` when that is higher, and records the manifest's version.
 
 A failed GET is not a refusal, and the reader may try again.
@@ -100,6 +101,7 @@ Compaction writes no entry, so a manifest it rewrites from a forged state fails 
 - Unless the manifest's version equals the accepted version, a pod MUST refuse a manifest when the entry at its `seq` can't be read with the three checks above, or when that entry's non-empty `state_sha384` differs from the hash of the manifest's state.
 - Unless the manifest's version equals the accepted version, a pod MUST refuse a manifest whose `review`, or its absence, doesn't match the `review_sha384` of the entry at its `seq`, also when that entry has no `state_sha384`.
 - Unless the manifest's version equals the accepted version, a pod MUST refuse a manifest whose `ref_policy`, or its absence, doesn't match the `ref_policy_sha384` of the entry at its `seq`, also when that entry has no `state_sha384`.
+- Unless the manifest's version equals the accepted version, a pod MUST refuse a manifest with a `schema_version` below `5` if the entry at its `seq` holds a `RegisterAutomaticVersion`.
 - A pod MUST raise the high-water `seq` when it accepts a manifest or wins a compare-and-swap, and MUST NOT lower it while it runs.
 - A pod MUST check every manifest whose refs, default branch, or visibility it serves, authorizes on, or commits on top of.
 - A pod MUST note the high-water `seq` after a request arrives and before it serves the request from a cached copy, and MUST NOT serve a copy whose `seq` is below the noted value.

@@ -1054,7 +1054,10 @@ func FuzzDecode(f *testing.F) {
 			return
 		}
 		if e.GetRegisterAutomaticVersion() != nil {
-			t.Fatalf("accepted %v", e)
+			if out, err := wal.Encode(e, signingtest.Signer()); out != nil || err == nil {
+				t.Fatalf("signed %v", e)
+			}
+			return
 		}
 		if set := e.GetSetRefPolicy(); set != nil {
 			if hash, err := wal.RefPolicyHash(set.GetNew()); err != nil || !bytes.Equal(hash, e.GetRefPolicySha384()) {

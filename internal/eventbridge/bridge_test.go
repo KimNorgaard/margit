@@ -32,6 +32,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
+	"github.com/KimNorgaard/margit/internal/wal/waltest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -1070,6 +1071,133 @@ func TestSkipsOtherEntries(t *testing.T) {
 	e.sweep(b)
 	if got := r.got(); len(got) != 1 || got[0].id != EventID(e.repoID, seq, []byte("refs/heads/main")) {
 		t.Fatalf("events = %+v, want only the push", got)
+	}
+}
+
+// swapAutomatic replaces the entry at seq, which the manifest must hold, with a signed
+// registration of an automatic version from at. It returns a function that puts the
+// old manifest back.
+func (e *env) swapAutomatic(seq uint64, at time.Time) (restore func()) {
+	e.t.Helper()
+	put := func(key string, b []byte, cond objectstore.Condition) {
+		e.t.Helper()
+		if _, err := e.s.Put(e.t.Context(), key, bytes.NewReader(b), int64(len(b)), cond); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	putManifest := func(m *margitv1.Manifest) {
+		e.t.Helper()
+		snap, err := manifest.Read(e.t.Context(), e.s, e.repoID)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		b, err := manifest.Encode(e.repoID, m)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		put(manifest.Key(e.repoID), b, objectstore.IfMatch(snap.Version))
+	}
+
+	// wal.Encode signs no automatic version.
+	raw, err := proto.Marshal(&margitv1.Entry{
+		Seq: seq, RepoId: e.repoID, Time: timestamppb.New(at), Actor: "forge:client-7", RequestId: ulid.New(at),
+		Body: &margitv1.Entry_RegisterAutomaticVersion{RegisterAutomaticVersion: &margitv1.RegisterAutomaticVersion{
+			PullRequestId: ulid.New(at), VersionId: ulid.New(at),
+			Version: &margitv1.ReviewAutomaticVersion{
+				ForgeClientId: "client-7", PreviousVersionId: ulid.New(at), SourceSeq: seq - 1, SourceOid: oidA, TargetOid: oidB, MergeBase: oidB,
+			},
+		}},
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	sigs, err := signingtest.Signer().Sign(wal.Message(raw))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	b, err := proto.Marshal(&margitv1.SignedEntry{Entry: raw, Signatures: sigs})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	prefix := fmt.Sprintf("repos/%s/wal/%020d-", e.repoID, seq)
+	h := sha512.Sum384(b)
+	ref := &margitv1.ObjectRef{Key: prefix + ulid.New(at), Size: uint64(len(b)), Sha384: h[:]}
+	put(ref.GetKey(), b, objectstore.CreateOnly())
+	if _, _, err := wal.Read(e.t.Context(), e.s, signingtest.Verifier(e.t, e.ks), e.repoID, ref); err != nil {
+		e.t.Fatalf("the entry must be valid on its own: %v", err)
+	}
+
+	snap, err := manifest.Read(e.t.Context(), e.s, e.repoID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	next := proto.CloneOf(snap.Manifest)
+	i := slices.IndexFunc(next.GetEntries(), func(r *margitv1.ObjectRef) bool { return strings.HasPrefix(r.GetKey(), prefix) })
+	next.Entries[i] = ref
+	putManifest(next)
+	return func() {
+		e.t.Helper()
+		putManifest(snap.Manifest)
+	}
+}
+
+// TestAutomaticVersionNotSkipped checks that neither a delivery nor the search for a
+// start gets past an automatic version in the log of a version 4 manifest, which
+// can't have one. Once the right entry is back, its events are sent.
+func TestAutomaticVersionNotSkipped(t *testing.T) {
+	for name, tc := range map[string]struct {
+		added  bool // The webhook has no cursor value yet.
+		folded bool // A checkpoint holds the entry.
+	}{
+		"delivery":                  {},
+		"delivery, in a checkpoint": {folded: true},
+		"start":                     {added: true},
+		"start, in a checkpoint":    {added: true, folded: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			policy := &margitv1.RefPolicy{Revision: ulid.New(e.clock.now()), Rules: []*margitv1.RefPolicyRule{{Ref: []byte("refs/heads/main"), RequiredApprovals: 1}}}
+			if m := waltest.SetRefPolicy(t, e.s, signingtest.Signer(), e.repoID, policy).Manifest; m.GetSchemaVersion() != manifest.RefPolicySchemaVersion {
+				t.Fatalf("manifest version %d, want 4", m.GetSchemaVersion())
+			}
+			r := newReceiver(t, "s")
+			b := e.bridge(r.webhook("flux", "acme/app"))
+			at := e.clock.now()
+			if tc.added {
+				// Old enough to be the start.
+				at = at.Add(-2 * startAge)
+			} else {
+				e.sweep(b)
+			}
+			lost := e.push(create("refs/heads/a", oidA))
+			last := e.push(create("refs/heads/b", oidB))
+			restore := e.swapAutomatic(lost, at)
+			if tc.folded {
+				e.fold(int(lost))
+			}
+
+			e.sweep(b)
+			if n := r.callCount(); n != 0 {
+				t.Errorf("sent %d events, want none past the damaged entry", n)
+			}
+			if tc.added {
+				if _, _, err := readCursor(t.Context(), e.s, e.repoID); !errors.Is(err, objectstore.ErrNotFound) {
+					t.Errorf("cursor read = %v, want no cursor", err)
+				}
+			} else if d := e.delivered()["flux"]; d != lost-1 {
+				t.Errorf("cursor at %d, want %d, below the damaged entry", d, lost-1)
+			}
+
+			restore()
+			e.clock.add(minBackoff)
+			e.sweep(b)
+			if got := r.got(); len(got) != 2 || got[0].push.Ref != "refs/heads/a" || got[1].push.Ref != "refs/heads/b" {
+				t.Errorf("events = %+v, want both pushes", got)
+			}
+			if d := e.delivered()["flux"]; d != last {
+				t.Errorf("cursor at %d, want %d", d, last)
+			}
+		})
 	}
 }
 

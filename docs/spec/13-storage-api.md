@@ -1400,10 +1400,13 @@ That entry is a registration, and its signed `actor` holds the client ID, so the
 - A server MUST NOT return any field of a `RegisterAutomaticVersion` in a `WALEntry`.
 - A server MUST return `forge` as the `actor` of a `RegisterAutomaticVersion`, to every caller including a host admin.
 
-No reader accepts such an entry yet ([Spec 4, Data formats](04-formats.md), section 4.13).
-Until one does, such an entry is damage, and WAL read fails with 500 if it has to read it.
-That is a request for the entry itself or for a page that would hold it, and other requests still succeed.
-If it is the newest entry, every WAL read fails, because the server checks that entry before it accepts the manifest ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
+No writer signs such an entry yet, and in the log of a manifest below version `5` it is damage ([Spec 4, Data formats](04-formats.md), section 4.13).
+An answer that showed it would present a damaged log as an ordinary one.
+
+- A server MUST fail a WAL read with 500 if it reads a `RegisterAutomaticVersion` and the manifest's `schema_version` is below `5`.
+
+This affects a request for the entry itself or for a page that would hold it, and other requests still succeed.
+If it is the newest entry, every WAL read fails, because the server checks that entry before it accepts the manifest ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1).
 
 A check result counts only while the review markers match and the review index is complete ([ADR 0098](../adr/0098-required-status-checks.md#reporter-and-report)).
 WAL read checks neither, so a result in the log could look current after a restore.
@@ -1538,6 +1541,8 @@ The server sets no time bound on it, and the client sets its own timeout.
    A server MUST report a problem keyed by the entry at the manifest's `seq` when the manifest's `review`, or its absence, doesn't match that entry's `review_sha384` ([Spec 4, Data formats](04-formats.md), section 4.2).
    A server MUST report a problem keyed by the entry at the manifest's `seq` when the manifest's `ref_policy`, or its absence, doesn't match that entry's `ref_policy_sha384` ([Spec 4, Data formats](04-formats.md), section 4.2).
    The replay below goes on after either problem.
+   A server MUST report every `RegisterAutomaticVersion` entry it reads as a problem keyed by that entry when the manifest's `schema_version` is below `5` ([Spec 4, Data formats](04-formats.md), section 4.13).
+   The replay goes on after this problem too.
    Verify doesn't compare `review_sha384` in older entries, and it can't tell when the entry at the manifest's `seq` was replaced by a signed one with the same state and no `review_sha384`.
    The replay below compares `ref_policy_sha384` in every entry it reaches.
    It still can't tell when the entry that set the current policy, at the manifest's `seq`, was replaced by a signed one with the same state and no `ref_policy_sha384`, if the manifest lost its `ref_policy` too and had none before.
@@ -1545,6 +1550,7 @@ The server sets no time bound on it, and the client sets its own timeout.
    A push reads only the nodes on the paths to its own records, so damage elsewhere in the index can go unnoticed until a lookup needs it.
    A server MUST read every node of the review index when the manifest's `review` matches the entry at its `seq`, and MUST report a node that is missing or breaks a rule as a problem keyed by that node ([Spec 4, Data formats](04-formats.md), section 3.5.5).
    A server MUST NOT read a node when they don't match or that entry fails a check, because nothing else shows that the `root` is the one a pod committed.
+   A `RegisterAutomaticVersion` under a manifest below version `5` fails such a check, even if its `review_sha384` matches.
    If several entries have that `seq`, only the last one counts, as it does for a pod that reads the manifest.
    A pod finds that entry by its key, so a key counts only if it has `seq` with exactly 20 digits.
    The check ends at the first bad node, because the nodes below it can't be found, so one report names at most one node.
@@ -1561,7 +1567,6 @@ The server sets no time bound on it, and the client sets its own timeout.
    A push requires each ref at its `new_oid` and sets it to `old_oid`, where an empty OID means the ref is absent.
    `SetDefaultBranch` and `SetVisibility` require the field at `new` and set it to `old`.
    `EnableReview`, `RegisterPullRequest`, `RegisterVersion`, `Approve`, `Withdraw`, `CancelMerge`, `ReportCheck` and `RegisterAutomaticVersion` change neither these three nor the policy, so there is nothing to undo.
-   Until a reader accepts a `RegisterAutomaticVersion`, verify reports one as a problem and the replay stops there.
    `SetRefPolicy` requires the policy to be `new`, which its own `ref_policy_sha384` covers, and sets it to `old`.
    Every entry requires the policy to match its `ref_policy_sha384`, where an empty one means no policy.
    The replay takes the policy to start from out of the first entry, because the walk has compared that entry with the manifest.
