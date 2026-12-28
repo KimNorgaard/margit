@@ -432,7 +432,7 @@ INSERT INTO margit_collaboration.pull_requests
 SELECT repository_id, pull_request_id, author_account_id, author_subject, $13::text, $14::text, id FROM version`
 
 // The last column tells whether an automatic version belongs to a pull request that
-// was opened with a published registration. It finds the opening as
+// was opened with exactly one published registration. It finds the opening as
 // selectOpeningMarker does, because created_at can be that of a later version too.
 const (
 	selectPull = selectBefore + `p.description` + selectAfter
@@ -450,8 +450,8 @@ SELECT p.repository_id, p.id, p.opener_account_id, p.opener_subject, p.title, p.
 	coalesce((
 		SELECT r.state FROM margit_collaboration.pull_request_registrations r
 		WHERE r.repository_id = v.repository_id AND r.pull_request_id = v.pull_request_id AND r.version_id = v.id), ''),
-	v.automatic_source_seq IS NOT NULL AND EXISTS (
-		SELECT FROM margit_collaboration.pull_request_registrations r
+	v.automatic_source_seq IS NOT NULL AND (
+		SELECT count(*) = 1 FROM margit_collaboration.pull_request_registrations r
 		WHERE r.repository_id = p.repository_id AND r.pull_request_id = p.id
 			AND r.expected_version_id IS NULL AND r.state = 'published')
 FROM margit_collaboration.pull_requests p

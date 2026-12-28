@@ -14,6 +14,7 @@ const (
 	SelectPending           = selectPending
 	SelectPendingAutomatic  = selectPendingAutomatic
 	SelectCoveringAutomatic = selectCoveringAutomatic
+	SelectOpenVersions      = selectOpenVersions
 	AccessReserve           = accessReserve
 	PageReserve             = pageReserve
 	ReviewReserve           = reviewReserve

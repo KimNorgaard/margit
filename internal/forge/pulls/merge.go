@@ -276,9 +276,12 @@ const selectPublication = `
 SELECT marker, coalesce(expected_version_id, '') FROM margit_collaboration.pull_request_registrations
 WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3 AND state = 'published'`
 
+// selectOpeningMarker returns no row if several published registrations claim to have
+// opened the pull request, because nothing tells which of them did.
 const selectOpeningMarker = `
-SELECT marker FROM margit_collaboration.pull_request_registrations
-WHERE repository_id = $1 AND pull_request_id = $2 AND expected_version_id IS NULL AND state = 'published'`
+SELECT min(marker) FROM margit_collaboration.pull_request_registrations
+WHERE repository_id = $1 AND pull_request_id = $2 AND expected_version_id IS NULL AND state = 'published'
+HAVING count(*) = 1`
 
 // reserveMerge changes the pull request and inserts the operation and its key. If
 // only the key is taken, the caller rolls back. The deadline counts from the

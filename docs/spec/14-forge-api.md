@@ -301,8 +301,18 @@ One that waits for a merge or for its next send needs no send yet.
 - It MUST take the repository of each request from the recorded repository ID, and MUST NOT take it from the recorded name, because the name can lead to another repository by now.
 - It MUST include the pending requests of closed and merged pull requests, because a close or a merge doesn't end them.
 
+Before any of this, a forge has to find the moves.
+It reads from its database which versions to ask storage about, across all repositories.
+
+- A forge that looks for moves MUST ask storage only about the current version of an open pull request, and only if that version was published with its registration, because storage has no record of another one and a request can't be recorded while a merge is pending.
+- It MUST name the repository ID that it recorded for the pull request and the marker that the version was registered with, which for an automatic version is that of the registration that opened the pull request, because the name alone can lead to another repository.
+
+A pull request without a recorded repository name has no path to ask at, so it waits for a person's next refresh.
+The forge can also leave out a pull request whose records contradict each other, for example if two published registrations claim to have opened it, because it could record no request for it.
+What the database says can change before storage answers, so the forge checks it again when it records a request.
+
 How a forge polls storage and sends a request is not specified yet.
-No forge records, claims, publishes, looks up or ends a request yet either, because nothing starts one.
+No forge looks for moves, or records, claims, publishes, looks up or ends a request yet either, because nothing starts one.
 
 ## 6. Pull requests
 
@@ -508,7 +518,7 @@ Registering a pull request later would rest on the forge's word alone, so one th
 A registered pull request gets a version without registration when storage says that review has ended in the repository, or when the forge has no credential anymore.
 The field is false for that version, and can be true again for a later one that is registered.
 It is true for an automatic version, which a forge registers by itself without a person ([Spec 13, Storage API](13-storage-api.md), section 4.5), because the forge publishes one only with its registration.
-Storage registers one only for a pull request that was opened with registration, so the field is false if the forge has no published registration of the opening.
+Storage registers one only for a pull request that was opened with registration, so the field is false if the forge has no published registration of the opening, or more than one.
 The response doesn't say that a version is automatic.
 margit doesn't make automatic versions yet.
 

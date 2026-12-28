@@ -1383,11 +1383,11 @@ It also lets the author of an automatic version be null.
 Publishing a registration writes `org` and `repo`.
 `pulls.ReserveAutomaticVersion` reads them and writes `automatic_version_requests`, and `pulls.ClaimAutomaticSend` updates that table.
 `pulls.PublishAutomaticVersion` updates it too, and writes `automatic_source_seq`, which reading a version uses.
-`pulls.EndAutomaticRequest` updates only the state of a request, and `pulls.PendingAutomaticRequests` only reads.
-Nothing that a build runs calls any of the five yet.
+`pulls.EndAutomaticRequest` updates only the state of a request, and `pulls.PendingAutomaticRequests` and `pulls.OpenVersions` only read.
+Nothing that a build runs calls any of the six yet.
 Version 14 adds the partial index `automatic_version_requests_pending_idx` on `forge_client_id`, `repository_id`, `pull_request_id` and `version_id` of the pending requests, for `pulls.PendingAutomaticRequests`.
 It also adds the partial index `pull_requests_open_idx` on `repository_id` and `id` of the open pull requests that have a repository name, so that a page of them doesn't have to read the closed and merged ones.
-No query is written for that index yet.
+`pulls.OpenVersions` reads its pages in the order of that index.
 The partial index `pull_request_registrations_opening_idx` on `repository_id` and `pull_request_id` holds only the published registrations without an `expected_version_id`.
 Through it, a query finds the opening of a pull request and its marker without reading the registrations of all refreshes.
 It isn't unique, so the table still accepts two published openings of one pull request.
@@ -1537,6 +1537,7 @@ No query is written for that index yet either.
   `pulls.PublishAutomaticVersion` needs `UPDATE` of `state` there and `INSERT` on `automatic_source_seq` of `pull_request_versions`, besides those to reserve.
   `pulls.EndAutomaticRequest` needs only `SELECT` and `UPDATE` of `state` on that table, besides the grants to register.
   `pulls.PendingAutomaticRequests` needs only `SELECT` on that table, besides the grants to read pull requests.
+  `pulls.OpenVersions` needs nothing on that table, only `SELECT` of `org` and `repo` on `pull_requests` and of `marker` on `pull_request_registrations`, besides the grants to read pull requests.
   A build that calls them must document those grants for the forge that has automatic versions turned on, and for no other role.
 - Registering needs more privileges, which come with the flag for the forge's credential.
   They include `INSERT` and `UPDATE` of `org` and `repo`, but not `SELECT`, because nothing that a build runs reads the name yet.
@@ -1701,6 +1702,7 @@ To open a pull request, the handler makes these calls to storage with the caller
   An automatic version is in the table only once storage has registered it, and storage does that only for such a pull request.
   If the registration of the opening is missing or not `published`, the field is false, and [no merge is reserved](#forge-pull-requests) either.
   The registration of the opening is the one with a null `expected_version_id`, for this field and for the merge.
+  If several `published` ones have it, nothing tells which of them opened the pull request, so the field is false and no merge is reserved.
   `created_at` can't identify it, because a later version can have the same time.
   The same statement reads the version and its registration, so the answer belongs to that version.
   It never changes for a version, so a retry returns the first answer.
@@ -1906,6 +1908,27 @@ Refreshing adds a version, with these rules:
   It also includes those that wait for a pending merge or for the next send, so the caller can skip them without a call to storage.
 - It takes no row locks and claims no request, so two pods can get the same one, and the functions above check everything again.
   Like every transaction here, it shares the migrator's advisory lock, so a migration waits for it.
+
+`pulls.OpenVersions` lists the versions that a forge can ask storage about to find moves of their source branches, with these rules:
+
+- It returns a page of at most the given number of versions, of every repository, in descending order of repository ID and then pull request ID.
+  These two IDs are also the cursor, which works like that of `pulls.PendingAutomaticRequests` and names no version.
+- It returns the current version of each open pull request that has the repository's name, if that version was published with its registration.
+  These are the versions for which `pulls.ReserveAutomaticVersion` can record a move.
+  A pull request with a pending merge is left out until the merge is cancelled.
+- The marker is that of the version's own registration or, for an automatic version, of the registration that opened the pull request.
+- Each item has the repository ID, the pull request ID, the version ID, the repository's name and the marker, and no ref, commit or person.
+  The caller has to check that the name still leads to the repository ID.
+  Two pull requests of one repository can hold different names.
+- It leaves out a pull request whose records contradict each other, so that one such pull request doesn't stop the poll of the others.
+  Examples are an automatic version that also has a registration by a person, and one whose pull request has several published registrations of its opening.
+- One statement reads the page.
+  For each pull request that it reads, it looks up the version and a person's registration by their whole keys, and the opening in the partial index `pull_request_registrations_opening_idx`.
+  The length of a pull request's history of refreshes and automatic versions therefore doesn't matter.
+- The pages have the order of the partial index `pull_requests_open_idx`, so PostgreSQL can read one without a sort.
+  That index holds only the open pull requests that have a name, so a page doesn't have to read the closed and merged ones.
+  The planner can still choose another plan, such as a scan of the table when it is small.
+- It locks nothing, and `pulls.ReserveAutomaticVersion` checks everything again.
 
 No code that a build runs calls any of these functions, and none polls storage or sends a request yet.
 

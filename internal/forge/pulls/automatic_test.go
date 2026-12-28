@@ -188,8 +188,8 @@ func TestMergePreflightAutomatic(t *testing.T) {
 }
 
 // A version that the database holds as both kinds is never shown, and one without a
-// registered opening is shown as not eligible and never merged. Both stop before
-// storage is asked.
+// registered opening, or with two, is shown as not eligible and never merged. All stop
+// before storage is asked.
 func TestInconsistentAutomaticVersion(t *testing.T) {
 	db, _ := newDatabase(t)
 	x := newPreflight(t, db)
@@ -216,4 +216,23 @@ FROM margit_collaboration.pull_request_registrations WHERE version_id = $2`, aut
 	exec(t, db, `UPDATE margit_collaboration.pull_request_registrations SET state = 'pending' WHERE version_id = $1`, first)
 	x.a.wantShown("unregistered opening", x.id, false)
 	x.refuses("unregistered opening", x.request("merge-1"), http.StatusServiceUnavailable, contradict, 0)
+	exec(t, db, `UPDATE margit_collaboration.pull_request_registrations SET state = 'published' WHERE version_id = $1`, first)
+	x.a.wantShown("one opening", x.id, true)
+
+	addOpening(t, db, first)
+	x.a.wantShown("two openings", x.id, false)
+	x.refuses("two openings", x.request("merge-1"), http.StatusServiceUnavailable, contradict, 0)
+}
+
+// addOpening adds a second published registration, with another marker, that claims to
+// have opened the pull request of the version first.
+func addOpening(t *testing.T, db *sql.DB, first string) {
+	t.Helper()
+	exec(t, db, `
+INSERT INTO margit_collaboration.pull_request_registrations
+	(repository_id, pull_request_id, version_id, author_account_id, author_subject,
+	 source_ref, target_ref, source_oid, target_oid, merge_base_oid, marker, state)
+SELECT repository_id, pull_request_id, '01JV0000000000000000000099', author_account_id, author_subject,
+	source_ref, target_ref, source_oid, target_oid, merge_base_oid, 'initial-01JM0000000000000000000099', 'published'
+FROM margit_collaboration.pull_request_registrations WHERE version_id = $1`, first)
 }
