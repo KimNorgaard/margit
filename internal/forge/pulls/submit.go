@@ -12,9 +12,7 @@ import (
 
 var errMergeCanceled = &refusal{http.StatusConflict, "the merge was canceled, so a new merge needs a new Idempotency-Key"}
 
-// mergePull is the merge route of the API. NewHandler doesn't serve it yet. Only
-// MergeRecovery ends a merge whose receipt this request doesn't get, so a build that
-// serves it must require -recover-merges.
+// mergePull is the merge route of the API.
 //
 // Only the request that made the reservation sends the merge, and it sends it once. A
 // retry never does, even if the first request stopped before its send, because nothing

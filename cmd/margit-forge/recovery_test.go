@@ -55,6 +55,39 @@ func TestRecoverMergesFlag(t *testing.T) {
 	}
 }
 
+// Merging never turns recovery on by itself.
+func TestAPIMergesFlag(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+
+	// As in TestRecoverMergesFlag, a forge that accepts the flags fails too.
+	args := authArgs(t, "https://127.0.0.1:1")
+	args["storage-url"] = "https://git.example.com"
+	args["database-dsn-file"] = writeFile(t, "postgres://forge@127.0.0.1:1/forge?sslmode=disable")
+	registering := append(flags(args), "-reviewer-secret-file="+writeFile(t, keyText(4)),
+		"-forge-credential-file="+writeFile(t, "forge:"+keyText(5)))
+	for name, tt := range map[string]struct {
+		args []string
+		want string // of a usage error
+	}{
+		"alone":                                 {flags(args), "-api-merges needs -recover-merges\n"},
+		"without recovery":                      {registering, "-api-merges needs -recover-merges\n"},
+		"recovery off":                          {append(slices.Clone(registering), "-recover-merges=false"), "-api-merges needs -recover-merges\n"},
+		"with recovery, without the credential": {append(flags(args), "-recover-merges"), "-recover-merges needs -forge-credential-file\n"},
+		"with recovery":                         {append(slices.Clone(registering), "-recover-merges"), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out strings.Builder
+			err := run(t.Context(), append([]string{"serve", "-api-merges"}, tt.args...), io.Discard, &out)
+			if err == nil || errors.Is(err, errUsage) != (tt.want != "") {
+				t.Fatalf("got %v, want a usage error %v", err, tt.want != "")
+			}
+			if !strings.HasPrefix(out.String(), tt.want) {
+				t.Errorf("got %q, want %q", out.String(), tt.want)
+			}
+		})
+	}
+}
+
 // listenDatabase passes each connection to handle, and returns a DSN file for it.
 func listenDatabase(t *testing.T, handle func(net.Conn)) (file string) {
 	t.Helper()
@@ -134,27 +167,40 @@ func TestServeRecoveryLifecycle(t *testing.T) {
 	}
 }
 
-// No flag turns the merge route on, not even recovery with the forge credential. The
-// close route shows that the API is on.
-func TestServeNoMergeRoute(t *testing.T) {
+// Only -api-merges turns the merge route on, and no other flag does, not even recovery
+// with the forge credential. The close route shows that the API is on.
+func TestServeMergeRoute(t *testing.T) {
 	t.Setenv("PGSERVICE", "")
-	base, _ := startForge(t, append(flags(authArgs(t, newIdP(t).URL)),
-		"-storage-url=https://git.example.com", "-database-dsn-file="+listenDatabase(t, refuseSignIn),
-		"-reviewer-secret-file="+writeFile(t, keyText(4)), "-forge-credential-file="+writeFile(t, "forge:"+keyText(5)),
-		"-browser-pull-requests", "-recover-merges"))
-	for action, want := range map[string]int{"close": http.StatusUnauthorized, "merge": http.StatusNotFound} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+pulls.PathPrefix+"repos/acme/app/pulls/"+testAccount+"/"+action, http.NoBody)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != want {
-			t.Errorf("%s: status %d, want %d", action, resp.StatusCode, want)
-		}
+	idp := newIdP(t).URL
+	for name, tt := range map[string]struct {
+		extra []string
+		merge int // the status without a token
+	}{
+		"default":    {nil, http.StatusNotFound},
+		"off":        {[]string{"-api-merges=false"}, http.StatusNotFound},
+		"api merges": {[]string{"-api-merges"}, http.StatusUnauthorized},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, _ := startForge(t, slices.Concat(flags(authArgs(t, idp)), []string{
+				"-storage-url=https://git.example.com", "-database-dsn-file=" + listenDatabase(t, refuseSignIn),
+				"-reviewer-secret-file=" + writeFile(t, keyText(4)), "-forge-credential-file=" + writeFile(t, "forge:"+keyText(5)),
+				"-browser-pull-requests", "-recover-merges",
+			}, tt.extra))
+			for action, want := range map[string]int{"close": http.StatusUnauthorized, "merge": tt.merge} {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+pulls.PathPrefix+"repos/acme/app/pulls/"+testAccount+"/"+action, http.NoBody)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = resp.Body.Close()
+				if resp.StatusCode != want {
+					t.Errorf("%s: status %d, want %d", action, resp.StatusCode, want)
+				}
+			}
+		})
 	}
 }
 
@@ -326,7 +372,7 @@ WHERE attrelid = 'margit_collaboration.merge_operations'::regclass AND attnum > 
 		wantNoExcess("after the blocks for " + missing)
 	}
 
-	// The administrator reserves the merge, because no route does it yet.
+	// The administrator reserves the merge, because the role has no grant for it.
 	actor := pulls.Actor{AccountID: testAccount, Subject: "oidc-0123456789abcdef0123456789abcdef:sentinel"}
 	pr, err := pulls.Open(t.Context(), db, pulls.OpenRequest{
 		RepositoryID: otherAccount, Opener: actor, IdempotencyKey: "open", Title: "Add search",
@@ -420,5 +466,117 @@ JOIN margit_collaboration.pull_requests p ON p.repository_id = m.repository_id A
 				t.Errorf("%q in the log:\n%s", s, log)
 			}
 		}
+	}
+}
+
+// lostMergeStorage commits the first merge and loses its reply. Everything else but the
+// receipt of that merge goes to rest.
+type lostMergeStorage struct {
+	t    *testing.T
+	rest http.Handler
+
+	mu    sync.Mutex
+	sends []map[string]any // the bindings
+}
+
+func (s *lostMergeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	const merges = "/-/api/v1/repos/acme/app/review/merges"
+	if r.URL.Path != merges && !strings.HasPrefix(r.URL.Path, merges+"/") {
+		s.rest.ServeHTTP(w, r)
+		return
+	}
+
+	// Only the send is the person's. Recovery has no token.
+	token := ""
+	if r.Method == http.MethodPost {
+		token = "Bearer " + registerToken
+	}
+	if r.Header.Get("Authorization") != token || r.Header.Get("Margit-Forge-Client") != "forge:"+keyText(5) {
+		s.t.Errorf("%s %s: wrong credentials", r.Method, r.URL.Path)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.Method == http.MethodPost {
+		var binding map[string]any
+		if err := json.UnmarshalRead(r.Body, &binding); err != nil {
+			s.t.Error(err)
+		}
+		s.sends = append(s.sends, binding)
+		panic(http.ErrAbortHandler)
+	}
+	if len(s.sends) == 0 {
+		// Recovery can find the reservation before the merge is here.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.MarshalWrite(w, map[string]string{"message": "sentinel", "request_id": otherAccount, "code": client.CodeReceiptNotFound})
+		return
+	}
+	writeJSON(w, map[string]any{
+		"binding": s.sends[0], "outcome": "committed", "seq": 7,
+		"entry_key": "repos/" + reviewerRepo + "/wal/00000000000000000007-01JW0000000000000000000001",
+	})
+}
+
+// With both flags on, serve settles a merge by itself after storage committed it and the
+// reply was lost. Nothing in the test calls recovery or repeats the request before that.
+func TestServeAPIMergeLostReply(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+	db, file := newTestDatabase(t)
+	if out, err := runDatabase(t, "bootstrap", "-database-dsn-file="+file); err != nil {
+		t.Fatal(out)
+	}
+	storage := &lostMergeStorage{t: t, rest: &registerStorage{t: t, registered: map[any]map[string]any{}}}
+	srv := httptest.NewTLSServer(storage)
+	defer srv.Close()
+	base, stop := startForge(t, append(flags(authArgs(t, newIdP(t).URL)), "-storage-url="+srv.URL, "-database-dsn-file="+file,
+		"-reviewer-secret-file="+writeFile(t, keyText(4)), "-forge-credential-file="+writeFile(t, "forge:"+keyText(5)),
+		"-recover-merges", "-api-merges"))
+
+	post := func(path, key, body string, want int) (got struct {
+		ID      string `json:"id"`
+		State   string `json:"state"`
+		Version struct {
+			ID string `json:"id"`
+		} `json:"version"`
+	},
+	) {
+		t.Helper()
+		status, text := sendAPI(t, base, apiRequest{
+			method: http.MethodPost, path: path, tok: registerToken, body: body,
+			header: map[string]string{"Idempotency-Key": key, "Margit-Write-Intent": pulls.WriteIntent(csrfKey, testAccount, reviewerRepo)},
+		})
+		if status != want {
+			t.Fatalf("%s: status %d, want %d: %s", path, status, want, text)
+		}
+		if err := json.Unmarshal([]byte(text), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	pr := post("/pulls", "open", `{"title":"Add search","source_ref":"refs/heads/topic","target_ref":"refs/heads/main"}`, http.StatusCreated)
+	path, body := "/pulls/"+pr.ID+"/merge", `{"version_id":"`+pr.Version.ID+`"}`
+	post(path, "merge", body, http.StatusServiceUnavailable)
+
+	const settled = "committed merged"
+	states := func() string {
+		return strings.Join(queryStrings(t, db, `
+SELECT m.state || ' ' || p.state FROM margit_collaboration.merge_operations m
+JOIN margit_collaboration.pull_requests p ON p.repository_id = m.repository_id AND p.id = m.pull_request_id`), ", ")
+	}
+	for deadline := time.Now().Add(30 * time.Second); states() != settled; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the rows are %q, want %q", states(), settled)
+		}
+	}
+
+	if got := post(path, "merge", body, http.StatusOK); got.ID != pr.ID || got.State != "merged" {
+		t.Errorf("retry: got %+v, want %s merged", got, pr.ID)
+	}
+	wantNoSecrets(t, stop())
+	storage.mu.Lock()
+	defer storage.mu.Unlock()
+	if len(storage.sends) != 1 {
+		t.Errorf("%d merges sent, want 1", len(storage.sends))
 	}
 }

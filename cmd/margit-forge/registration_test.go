@@ -350,7 +350,7 @@ func (s *registerStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}})
 	case r.URL.Path == root+"/compare":
 		cmp := map[string]any{
-			"base_oid": oid("2"), "head_oid": oid("1"), "merge_base": oid("3"), "ahead_by": 1, "behind_by": 1,
+			"base_oid": oid("2"), "head_oid": oid("1"), "merge_base": oid("2"), "ahead_by": 1, "behind_by": 0,
 			"commits": []any{map[string]any{"oid": oid("1")}}, "files": []any{}, "truncated": false,
 		}
 		if r.URL.Query().Has("review") {

@@ -122,7 +122,7 @@ func TestMergeIntent(t *testing.T) {
 	s.want("refused", 0, 0)
 }
 
-// No production handler has the route yet.
+// A handler has the route only if its caller asks for it.
 func TestMergeNotServed(t *testing.T) {
 	a := newAPI(t, nil)
 	a.want(a.merge("mgt_alice", "merge-1", repo, repo), http.StatusNotFound)

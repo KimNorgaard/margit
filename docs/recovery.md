@@ -1019,11 +1019,12 @@ A failover to a standby that lacks commits counts as a restore of the database.
 Follow them even if the API is off now.
 Otherwise a delayed request from when it was on can take effect once you turn it on again with the same CSRF key.
 
-A request to open, refresh, comment, close, edit a description, or assign or remove a reviewer from before the restore can still arrive after it, and so can one in which a person lists themselves as a reviewer or withdraws.
+A request to open, refresh, comment, close, merge, edit a description, or assign or remove a reviewer from before the restore can still arrive after it, and so can one in which a person lists themselves as a reviewer or withdraws.
 The forge refuses such a request only if its CSRF key was replaced, because the intent value or the consent value in the request depends on that key.
 The forge can't detect a restore or an old CSRF key, so don't skip a step.
 
-1. Remove `-reviewer-secret-file`, `-forge-credential-file`, `-recover-merges`, `-browser-pull-requests` and `-profile-assign-handles`, where set, from every forge pod, and wait until the old pods have stopped.
+1. Remove `-reviewer-secret-file`, `-forge-credential-file`, `-recover-merges`, `-api-merges`, `-browser-pull-requests`, `-storage-public-url` and `-profile-assign-handles`, where set, from every forge pod, and wait until the old pods have stopped.
+   Remove them in one rollout, because the forge refuses to start if it has one of the others, except `-profile-assign-handles`, but not `-reviewer-secret-file`.
    Sign-in and the repository browser keep working, but a sign-in creates no profile.
    With assignment on, a sign-in could give a handle that the restored database or the promoted server lacks to another account, for good ([ADR 0082](adr/0082-forge-profiles.md)).
 1. Stop every storage pod and every other writer to the bucket, such as `margit-store` commands, and wait until all have exited.
@@ -1064,6 +1065,8 @@ The forge can't detect a restore or an old CSRF key, so don't skip a step.
    Every build that serves the [reviewer routes](deployment.md#reviewers) checks both values.
 1. Set `-reviewer-secret-file`, `-forge-credential-file` and `-browser-pull-requests` again, if you want the API, [registration](deployment.md#register-pull-requests-in-storage) and the forms on.
    Also set `-recover-merges` again if it was set before, or if the database has a pending merge and the role has the [grants to recover merges](deployment.md#recover-merges).
+   Set `-api-merges` again only together with `-recover-merges`, and only if everything that [it needs](deployment.md#merge-through-the-api) still holds.
+   Set `-storage-public-url` again if you want the [approval links](deployment.md#approval-links) on, but only together with `-reviewer-secret-file`.
    Set `-profile-assign-handles` again only when [no handle is missing](#restore-missing-handles) and, after a restore of the bucket, the [storage accounts are reconciled](#reconcile-with-storage).
 
 A delayed API request then gets 409 with `intent value is stale`, or with `consent value is stale` if it lists or withdraws a reviewer, and a delayed form gets 403.
@@ -1174,7 +1177,7 @@ If the history has a gap, or you can't tell whether it has one, keep assignment 
 
 Storage refuses a merge and its cancellation if either would grow the repository's manifest past 2 MiB ([ADR 0107](adr/0107-merge-manifest-cap.md)).
 The pull request then stays `merging`, and nobody can close, refresh or merge it until storage has room for one receipt.
-No release can enable review, and no route of the forge reserves a merge yet, so this can't happen in production yet.
+No release can enable review, so this can't happen in production yet.
 
 With [`-recover-merges`](deployment.md#recover-merges), each forge pod logs a JSON line like this one for every refused try:
 

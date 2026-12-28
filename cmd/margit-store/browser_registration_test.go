@@ -563,7 +563,7 @@ WHERE repository_id = $6 AND pull_request_id = $7 AND id = $8`,
 	}
 
 	// A diff needs neither credential of the forge.
-	api := pulls.NewHandler(db, client.New(h.srv.URL, nil, h.srv.Client()), "", "", [32]byte{2}, slog.New(slog.DiscardHandler))
+	api := pulls.NewHandler(db, client.New(h.srv.URL, nil, h.srv.Client()), "", "", [32]byte{2}, false, slog.New(slog.DiscardHandler))
 
 	// diff gets a diff of the version from the Forge API as alice, and checks that a
 	// success names the values of v and that an error names none. It returns the header as

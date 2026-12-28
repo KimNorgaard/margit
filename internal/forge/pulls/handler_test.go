@@ -275,10 +275,13 @@ func newAPI(t *testing.T, db *sql.DB) *api {
 	return a
 }
 
-// useKey replaces the pod with one that has another database or CSRF key.
-func (a *api) useKey(db *sql.DB, key [32]byte) {
+// useKey replaces the pod with one that has another database or CSRF key, and no
+// merge route.
+func (a *api) useKey(db *sql.DB, key [32]byte) { a.usePod(db, key, false) }
+
+func (a *api) usePod(db *sql.DB, key [32]byte, merges bool) {
 	a.key = key
-	a.handler = pulls.NewHandler(db, a.client, secret, a.forge, key, slog.New(slog.NewJSONHandler(&a.log, nil)))
+	a.handler = pulls.NewHandler(db, a.client, secret, a.forge, key, merges, slog.New(slog.NewJSONHandler(&a.log, nil)))
 }
 
 // setIntent gives r the current intent value of tok's account for the repository

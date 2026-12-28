@@ -81,7 +81,10 @@ type handler struct {
 // forgeCredential is the forge's own, as for client.GetRegistration. With it, a new
 // pull request and the versions of a registered one are registered in storage before
 // they are published, wherever storage names a review marker. With "" none is.
-func NewHandler(db *sql.DB, storage *client.Client, credential, forgeCredential string, csrfKey [32]byte, log *slog.Logger) http.Handler { //nolint:revive // argument-limit: both credentials of the forge and its key.
+//
+// merges adds the merge route, which needs forgeCredential. Only MergeRecovery ends a
+// merge whose receipt a request doesn't get, so the caller must run it too.
+func NewHandler(db *sql.DB, storage *client.Client, credential, forgeCredential string, csrfKey [32]byte, merges bool, log *slog.Logger) http.Handler { //nolint:revive // argument-limit: both credentials of the forge and its key.
 	h := &handler{
 		db: db, storage: storage, credential: credential, forgeCredential: forgeCredential, csrfKey: csrfKey, log: log,
 		mux: http.NewServeMux(), slots: make(chan struct{}, maxRequests),
@@ -98,6 +101,9 @@ func NewHandler(db *sql.DB, storage *client.Client, credential, forgeCredential 
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/diff/file", h.route(h.getFilePatch))
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/comments", h.route(h.addComment))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/comments", h.route(h.listComments))
+	if merges {
+		h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/merge", h.route(h.mergePull))
+	}
 	return h
 }
 

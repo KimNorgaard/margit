@@ -5,7 +5,7 @@
 
 ## Abstract
 
-This document specifies the Forge API, the HTTP interface through which clients open, list, read, refresh, describe and close pull requests, list their versions, read their diffs, comment on them, list and find reviewers, and assign, read and remove the reviewers of a pull request, on a margit forge.
+This document specifies the Forge API, the HTTP interface through which clients open, list, read, refresh, describe, close and merge pull requests, list their versions, read their diffs, comment on them, list and find reviewers, and assign, read and remove the reviewers of a pull request, on a margit forge.
 It defines who may call it, how the forge asks storage about that person, what a retry returns, and what a response may reveal.
 A pull request counts for independent review only if the forge registered it in storage, which the operator turns on.
 
@@ -549,7 +549,7 @@ In the API, the refusal of each says whether the pull request is closed or merge
 Only an open pull request can have the approval link (section 6.22).
 Comments and edits of the description work in every state.
 A merge moves the target branch, so a merged pull request is normally `outdated` (section 6.2), and that says nothing about whether the merge worked.
-margit doesn't serve the route that starts a merge yet (section 6.23), so today every pull request is `open` or `closed`.
+Only the optional route of section 6.23 starts a merge, so on a forge that never had it every pull request is `open` or `closed`.
 
 The web UI shows the state on the list and on the page of a pull request as Open, Merging, Merged or Closed.
 The page marks an outdated version in every state, also after a merge, but only an open pull request can be refreshed.
@@ -738,7 +738,6 @@ The response is the pull request as in section 6.3, with `state` set to `closed`
 A pull request that is already closed is 409 for every request but a retry of the one that closed it.
 So is one that is merged or has a pending merge, because a merge and a close can't both take effect.
 If the merge is cancelled, the pull request is open again, and the same request with the same key can succeed.
-margit doesn't serve the route that starts a merge yet (section 6.23).
 The 409 has a different `message` for a used key, a closed pull request, a pending merge, a merged pull request and an old version.
 
 The server records who closed the pull request, as an account ID and the subject of the login.
@@ -1495,8 +1494,9 @@ Storage makes every decision itself, and can refuse a version that the forge lin
 
 A merge moves the target branch to the source commit of the current version.
 The forge asks for it, and storage decides whether it happens ([Spec 13, Storage API](13-storage-api.md), section 4.7).
-margit doesn't serve this route yet and answers it like an unknown path.
-A merge whose answer is lost needs every forge pod to look for its receipt, and margit does that only if the operator turns it on.
+The route is optional, and margit serves it only if the operator turns it on.
+A forge without it answers the path like an unknown one.
+Storage alone applies the rules of the target branch, so the operator turns the route on only once every storage pod enforces all of them, required checks included ([ADR 0098](../adr/0098-required-status-checks.md)).
 
 `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/merge` needs an account and write access.
 The body has one required field, `version_id`, the ID of the version that the client takes for the current one, with the rules of section 6.7.
@@ -1533,6 +1533,7 @@ A refusal by storage is a 503 because it proves only that the refused request co
 If a proxy delivered the merge twice, the other delivery can still commit ([ADR 0107](../adr/0107-merge-manifest-cap.md#refusal-and-retries)).
 A 401, 403 or 429 from storage on the merge itself is a 503 too, because it can follow the commit.
 
+- A server MUST NOT serve this route unless it also looks for the receipts of pending merges in the background, because nothing else ends a merge whose answer is lost, and the pull request would stay reserved.
 - A server MUST ask storage for the registration again before it reserves a merge, with the marker that it recorded, and MUST NOT reserve anything unless every value matches the recorded one, because after a restore storage would refuse both the merge and its cancellation.
   A retry whose key has a reservation skips this.
 - For an automatic version, a server MUST expect a registration with `automatic` set to true and no author, and with the opener and the first version that it recorded for the pull request, because a registration by a person under the same ID is another version.

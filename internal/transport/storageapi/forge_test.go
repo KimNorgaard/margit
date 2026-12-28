@@ -35,7 +35,6 @@ import (
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
-	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
@@ -123,6 +122,11 @@ type forgePod struct {
 	// registration.
 	lookups []string
 
+	// merges has the status and the error code of each answer to a merge, and afterMerge
+	// is after for a merge.
+	merges     []string
+	afterMerge func() error
+
 	// before runs once, ahead of the next request to register, and after runs once
 	// storage has answered it. afterLookup is after for a request for a registration.
 	// An error loses the request or the answer.
@@ -143,6 +147,7 @@ func once(f *func() error) error {
 func (p *forgePod) RoundTrip(r *http.Request) (*http.Response, error) {
 	path, registration := strings.CutPrefix(r.URL.Path, registerPath)
 	send := registration && r.Method == http.MethodPost
+	merge := r.Method == http.MethodPost && r.URL.Path == mergesPath
 	r = r.Clone(r.Context())
 	r.URL.Scheme, r.URL.Host, r.Host = "http", p.storage, ""
 	if send {
@@ -158,11 +163,11 @@ func (p *forgePod) RoundTrip(r *http.Request) (*http.Response, error) {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	res, err := http.DefaultTransport.RoundTrip(r)
-	if err != nil || !registration {
+	if err != nil || !registration && !merge {
 		return res, err
 	}
 	answered := &p.after
-	if send {
+	if send || merge {
 		body, err := io.ReadAll(res.Body)
 		_ = res.Body.Close()
 		if err != nil {
@@ -175,7 +180,13 @@ func (p *forgePod) RoundTrip(r *http.Request) (*http.Response, error) {
 		if err := json.Unmarshal(body, &refusal); err != nil {
 			return nil, err
 		}
-		p.answers = append(p.answers, strings.TrimSpace(fmt.Sprintf("%d %s", res.StatusCode, refusal.Code)))
+		answer := strings.TrimSpace(fmt.Sprintf("%d %s", res.StatusCode, refusal.Code))
+		if merge {
+			p.merges = append(p.merges, answer)
+			answered = &p.afterMerge
+		} else {
+			p.answers = append(p.answers, answer)
+		}
 	} else {
 		version := strings.Replace(strings.TrimPrefix(path, "/"), "/versions/", "/", 1)
 		p.lookups = append(p.lookups, fmt.Sprintf("%s %d", version, res.StatusCode))
@@ -203,7 +214,7 @@ func (f *forgeEnv) pod(change func(*storageapi.Config)) *forgePod {
 
 	// The client sends credentials only to an https URL.
 	p.client = client.New("https://git.example", nil, &http.Client{Transport: p})
-	p.handler = pulls.NewHandler(f.db, p.client, secret(4), forgeCredential, forgeKey, slog.New(slog.DiscardHandler))
+	p.handler = pulls.NewHandler(f.db, p.client, secret(4), forgeCredential, forgeKey, true, slog.New(slog.DiscardHandler))
 	return p
 }
 
@@ -225,7 +236,7 @@ func (f *forgeEnv) stalePod(pause func()) *forgePod {
 	})
 }
 
-// forgeWrite is a request to open or to refresh, by carol.
+// forgeWrite is a request to open, to refresh or to merge, by carol.
 type forgeWrite struct{ path, body, intent string }
 
 func (w forgeWrite) send(ctx context.Context, p *forgePod, key string) *httptest.ResponseRecorder {
@@ -753,103 +764,221 @@ func TestForgeRegistrationRefusedBeforeHeld(t *testing.T) {
 	}
 }
 
-// carol opens a pull request with bob's commit, into a branch that needs one approval.
-// Storage refuses the merge that the forge reserved for carol, and recovery cancels it
-// after its deadline. Once alice has approved, the next merge commits. The forge loses
-// that receipt, and recovery on another pod gets it with only the row and the forge
-// credential.
-//
-// NewHandler doesn't serve the merge route, so this takes the steps after its preflight
-// with the functions that the route calls.
-func TestForgeMerge(t *testing.T) {
+// forgeMerge is a registered pull request that carol opened with bob's commit, into a
+// branch that needs one approval, and carol's request to merge it.
+type forgeMerge struct {
+	*mergeEnv
+	f     *forgeEnv
+	pull  published
+	merge forgeWrite
+}
+
+func newForgeMerge(t *testing.T) *forgeMerge {
+	t.Helper()
 	db := newForgeDatabase(t)
-	m := newMergeEnv(t)
-	m.setPolicy(&margitv1.RefPolicyRule{RequiredApprovals: 1})
-	f := &forgeEnv{registrationEnv: m.registrationEnv, db: db}
-	enforcing := func(c *storageapi.Config) { c.Admit, c.Refs = policy.New(builtin.New()), policy.RefChecker{} }
-	p := f.pod(enforcing)
-
-	w := forgeWrite{
+	x := &forgeMerge{mergeEnv: newMergeEnv(t)}
+	x.setPolicy(&margitv1.RefPolicyRule{RequiredApprovals: 1})
+	x.f = &forgeEnv{registrationEnv: x.registrationEnv, db: db}
+	open := forgeWrite{
 		forgePulls, `{"title":"Add search","source_ref":"refs/heads/proposal","target_ref":"` + releaseRef + `"}`,
-		pulls.WriteIntent(forgeKey, carolID, f.repoID),
+		pulls.WriteIntent(forgeKey, carolID, x.repoID),
 	}
-	pr := w.want(t, p, "open", http.StatusCreated)
-	state := func(name, want string) {
-		t.Helper()
-		if got, err := pulls.Get(t.Context(), db, f.repoID, pr.ID); err != nil || got.State != want || !got.Registered {
-			t.Fatalf("%s: got %+v, %v, want the registered pull request %s", name, got, err, want)
-		}
+	x.pull = open.want(t, x.pod(), "open", http.StatusCreated)
+	x.merge = forgeWrite{forgePulls + "/" + x.pull.ID + "/merge", `{"version_id":"` + x.pull.Version.ID + `"}`, open.intent}
+	return x
+}
+
+// pod is a pod of the forge with one of storage that enforces the policy.
+func (x *forgeMerge) pod() *forgePod {
+	x.t.Helper()
+	return x.f.pod(func(c *storageapi.Config) { c.Admit, c.Refs = policy.New(builtin.New()), policy.RefChecker{} })
+}
+
+func (x *forgeMerge) approve() {
+	x.t.Helper()
+	path := registerPath + "/" + x.pull.ID + "/versions/" + x.pull.Version.ID + "/approvals"
+	if r := sendJSON(x.f.registering(nil), path, "alice", x.approval(1, 0)); r.status != http.StatusOK {
+		x.t.Fatalf("approve: status %d: %s", r.status, r.body)
 	}
-	m.unchanged("merge route", func() {
-		w.path, w.body = forgePulls+"/"+pr.ID+"/merge", `{"version_id":"`+pr.Version.ID+`"}`
-		w.want(t, p, "merge-1", http.StatusNotFound)
+}
+
+func (x *forgeMerge) send(p *forgePod, key string) *httptest.ResponseRecorder {
+	return x.merge.send(x.t.Context(), p, key)
+}
+
+func wantRefusal(t *testing.T, name string, rec *httptest.ResponseRecorder, status int, message string) {
+	t.Helper()
+	if rec.Code != status || !strings.Contains(rec.Body.String(), message) {
+		t.Errorf("%s: got %d %s, want %d with %q", name, rec.Code, rec.Body, status, message)
+	}
+}
+
+// merged sends the merge to p and checks that the answer is the merged pull request.
+func (x *forgeMerge) merged(name string, p *forgePod, key string) {
+	x.t.Helper()
+	rec := x.send(p, key)
+	var got struct {
+		published
+		State string `json:"state"`
+	}
+	if rec.Code != http.StatusOK {
+		x.t.Fatalf("%s: status %d, want 200: %s", name, rec.Code, rec.Body)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.State != "merged" || got.name() != x.pull.name() {
+		x.t.Errorf("%s: got %s, %v, want %s merged", name, rec.Body, err, x.pull.name())
+	}
+}
+
+// state checks the state of the pull request in the forge.
+func (x *forgeMerge) state(name, want string) {
+	x.t.Helper()
+	if got, err := pulls.Get(x.t.Context(), x.f.db, x.repoID, x.pull.ID); err != nil || got.State != want || !got.Registered {
+		x.t.Fatalf("%s: got %+v, %v, want the registered pull request %s", name, got, err, want)
+	}
+}
+
+// operation returns what the forge recorded for the key of a merge.
+func (x *forgeMerge) operation(key string) (pulls.MergeOperation, error) {
+	return pulls.ReplayMerge(x.t.Context(), x.f.db, pulls.MergeRequest{
+		Version: pulls.VersionRef{RepositoryID: x.repoID, PullRequestID: x.pull.ID, VersionID: x.pull.Version.ID},
+		Actor:   pulls.Actor{AccountID: carolID}, IdempotencyKey: key,
 	})
-	state("merge route", "open")
+}
 
-	reserve := func(key string) pulls.MergeOperation {
-		t.Helper()
-		op, err := pulls.ReserveMerge(t.Context(), db, pulls.MergeRequest{
-			Version: pulls.VersionRef{RepositoryID: f.repoID, PullRequestID: pr.ID, VersionID: pr.Version.ID},
-			Actor:   pulls.Actor{AccountID: carolID, Subject: carol}, IdempotencyKey: key, Org: "acme", Repo: "app", ForgeClientID: "forge",
-		})
-		if err != nil || op.State != "pending" {
-			t.Fatalf("reserve %s: got %+v, %v", key, op, err)
-		}
-		return op
+func (x *forgeMerge) pending(key string) pulls.MergeOperation {
+	x.t.Helper()
+	op, err := x.operation(key)
+	if err != nil || op.State != "pending" {
+		x.t.Fatalf("%s: got %+v, %v, want a pending merge", key, op, err)
 	}
-	submit := func(op pulls.MergeOperation) (*storageapiv1.MergeReceipt, error) {
-		return p.client.WithToken(carolToken).SubmitMerge(t.Context(), "acme", "app", forgeCredential, op.Binding)
-	}
-	recoverOn := func(p *forgePod, op pulls.MergeOperation) error {
-		return pulls.RecoverMerge(t.Context(), db, p.client, forgeCredential, op)
-	}
+	return op
+}
 
-	refused := reserve("merge-1")
-	m.unchanged("without an approval", func() {
-		_, err := submit(refused)
-		checkClientRefusal(t, "without an approval", err, client.CodeMergeRefused)
-		if e, ok := errors.AsType[*client.Error](recoverOn(p, refused)); !ok || e.Code != client.CodeReceiptNotFound {
+func (x *forgeMerge) recoverOn(p *forgePod, op pulls.MergeOperation) error {
+	return pulls.RecoverMerge(x.t.Context(), x.f.db, p.client, forgeCredential, op)
+}
+
+// committed checks that the last entry is the merge of key by carol, and that it moved
+// the target.
+func (x *forgeMerge) committed(key string) {
+	x.t.Helper()
+	if got := x.release(); got != x.source {
+		x.t.Errorf("the target is at %s after the merge, want %s", got, x.source)
+	}
+	op, err := x.operation(key)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	entry := lastEntry(x.t, x.s, x.repoID)
+	if entry.GetPush().GetMerge().GetOperationId() != op.Binding.OperationId || entry.GetActor() != carol || entry.GetActorAccountId() != carolID {
+		x.t.Errorf("entry %v, want the merge %s by carol", entry, op.Binding.OperationId)
+	}
+}
+
+// wantMerges checks storage's answers to the merges that p has sent.
+func wantMerges(t *testing.T, name string, p *forgePod, want ...string) {
+	t.Helper()
+	if !slices.Equal(p.merges, want) {
+		t.Errorf("%s: storage answered the merges %q, want %q", name, p.merges, want)
+	}
+}
+
+// Neither a stale intent value nor a registration that storage doesn't confirm, as after
+// a restore, reserves a merge or uses the key.
+func TestForgeMergeNotReserved(t *testing.T) {
+	x := newForgeMerge(t)
+	x.approve()
+	p := x.pod()
+	restored := x.f.pod(func(c *storageapi.Config) {
+		c.WAL = c.WAL.WithReviewMarkers(map[string]string{x.repoID: restoredMarker})
+	})
+	stale := x.merge
+	stale.intent = pulls.WriteIntent([32]byte{2}, carolID, x.repoID)
+	x.unchanged("refused", func() {
+		wantRefusal(t, "stale intent value", stale.send(t.Context(), p, "merge-1"), http.StatusConflict, "intent value is stale")
+		wantRefusal(t, "after a restore", x.send(restored, "merge-1"), http.StatusConflict, "doesn't confirm the registration")
+	})
+	if op, err := x.operation("merge-1"); !errors.Is(err, pulls.ErrNotFound) {
+		t.Errorf("got %+v, %v, want an unused key", op, err)
+	}
+	x.state("refused", "open")
+	wantMerges(t, "stale intent value", p)
+	wantMerges(t, "after a restore", restored)
+
+	x.merged("same key", p, "merge-1")
+	wantMerges(t, "same key", p, "200")
+	x.committed("merge-1")
+}
+
+// Storage refuses carol's merge without an approval, and recovery cancels it after its
+// deadline. No retry sends it again, not even once alice has approved. A merge with a new
+// key then commits, and a retry on another pod gets the same answer.
+func TestForgeMerge(t *testing.T) {
+	x := newForgeMerge(t)
+	p := x.pod()
+	const pending, canceled = "the merge is pending", "the merge was canceled"
+	x.unchanged("without an approval", func() {
+		wantRefusal(t, "without an approval", x.send(p, "merge-1"), http.StatusServiceUnavailable, pending)
+		wantRefusal(t, "retry", x.send(p, "merge-1"), http.StatusServiceUnavailable, pending)
+		if e, ok := errors.AsType[*client.Error](x.recoverOn(p, x.pending("merge-1"))); !ok || e.Code != client.CodeReceiptNotFound {
 			t.Errorf("recovery before the deadline: got %v, want no receipt", e)
 		}
+		wantRefusal(t, "another key", x.send(p, "merge-2"), http.StatusConflict, "a merge of the pull request is pending")
 	})
-	state("without an approval", "merging")
-	if _, err := db.ExecContext(t.Context(), `UPDATE margit_collaboration.merge_operations SET deadline = now() - interval '1 second'`); err != nil {
+	wantMerges(t, "without an approval", p, "409 "+client.CodeMergeRefused)
+	x.state("without an approval", "merging")
+
+	if _, err := x.f.db.ExecContext(t.Context(), `UPDATE margit_collaboration.merge_operations SET deadline = now() - interval '1 second'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := recoverOn(p, refused); err != nil {
+	if err := x.recoverOn(p, x.pending("merge-1")); err != nil {
 		t.Fatalf("recovery after the deadline: %v", err)
 	}
-	state("after the cancellation", "open")
+	x.state("after the cancellation", "open")
 
-	approval := m.approval(1, 0)
-	if r := sendJSON(f.registering(nil), registerPath+"/"+pr.ID+"/versions/"+pr.Version.ID+"/approvals", "alice", approval); r.status != http.StatusOK {
-		t.Fatalf("approve: status %d: %s", r.status, r.body)
-	}
-	m.unchanged("canceled merge after the approval", func() {
-		if got, err := submit(refused); err != nil || got.Outcome != outcomeCanceled {
-			t.Errorf("canceled merge after the approval: got %+v, %v, want its cancellation", got, err)
-		}
+	x.approve()
+	x.unchanged("canceled merge after the approval", func() {
+		wantRefusal(t, "canceled merge after the approval", x.send(p, "merge-1"), http.StatusConflict, canceled)
 	})
-	if got := m.release(); got != m.target {
-		t.Errorf("the target is at %s before the merge, want %s", got, m.target)
+	if got := x.release(); got != x.target {
+		t.Errorf("the target is at %s before the merge, want %s", got, x.target)
 	}
 
-	op := reserve("merge-2")
-	if got, err := submit(op); err != nil || got.Outcome != storageapiv1.Committed {
-		t.Fatalf("merge: got %+v, %v, want a commit", got, err)
-	}
-	if got := m.release(); got != m.source {
-		t.Errorf("the target is at %s after the merge, want %s", got, m.source)
-	}
-	entry := lastEntry(t, f.s, f.repoID)
-	if entry.GetPush().GetMerge().GetOperationId() != op.Binding.OperationId || entry.GetActor() != carol || entry.GetActorAccountId() != carolID {
-		t.Errorf("entry %v, want the merge %s by carol", entry, op.Binding.OperationId)
-	}
-	state("lost receipt", "merging")
-	m.unchanged("recovery", func() {
-		if err := recoverOn(f.pod(enforcing), op); err != nil {
-			t.Errorf("recovery of the lost receipt: %v", err)
-		}
+	x.merged("new key", p, "merge-2")
+	wantMerges(t, "new key", p, "409 "+client.CodeMergeRefused, "200")
+	x.committed("merge-2")
+	x.state("new key", "merged")
+	other := x.pod()
+	x.unchanged("retries", func() {
+		x.merged("retry on another pod", other, "merge-2")
+		wantRefusal(t, "canceled merge after the commit", x.send(other, "merge-1"), http.StatusConflict, canceled)
 	})
-	state("recovery", "merged")
+	wantMerges(t, "retries", other)
+}
+
+// Storage commits the merge and the forge loses its reply. No retry sends it again, on
+// the same pod or on another. Recovery on another pod gets the receipt with only the row
+// and the forge credential, and the same request then succeeds.
+func TestForgeMergeLostReply(t *testing.T) {
+	x := newForgeMerge(t)
+	x.approve()
+	first, second := x.pod(), x.pod()
+	first.afterMerge = lost
+	const pending = "the merge is pending"
+	wantRefusal(t, "lost reply", x.send(first, "merge-1"), http.StatusServiceUnavailable, pending)
+	x.committed("merge-1")
+	x.state("lost reply", "merging")
+
+	x.unchanged("recovery", func() {
+		wantRefusal(t, "retry", x.send(first, "merge-1"), http.StatusServiceUnavailable, pending)
+		wantRefusal(t, "retry on another pod", x.send(second, "merge-1"), http.StatusServiceUnavailable, pending)
+		if err := x.recoverOn(second, x.pending("merge-1")); err != nil {
+			t.Fatalf("recovery of the lost receipt: %v", err)
+		}
+		x.state("recovery", "merged")
+		x.merged("retry after the recovery", first, "merge-1")
+		x.merged("retry after the recovery on another pod", second, "merge-1")
+	})
+	wantMerges(t, "first pod", first, "200")
+	wantMerges(t, "second pod", second)
 }

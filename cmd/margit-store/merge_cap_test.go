@@ -290,7 +290,7 @@ func TestMergeRecoveryAtManifestCap(t *testing.T) {
 			p := newMergePod(t)
 			pr := p.openRegistered(db)
 
-			// No route reserves a merge yet.
+			// This only reserves, because the test sends the merge itself.
 			op, err := pulls.ReserveMerge(t.Context(), db, pulls.MergeRequest{
 				Version:        pulls.VersionRef{RepositoryID: p.repo, PullRequestID: pr.ID, VersionID: pr.Version.ID},
 				Actor:          pulls.Actor{AccountID: p.alice.account, Subject: authn.HumanSubject(p.idp.URL, "alice")},

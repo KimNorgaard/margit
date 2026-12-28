@@ -1850,8 +1850,8 @@ Only a forge that [registers](#register-pull-requests-in-storage) writes them, b
 Existing pull requests stay unregistered.
 Version 12 adds the `merge_operations` table, the column `merge_operation_id` to `idempotency_keys`, and the states `merging` and `merged` for pull requests.
 The column is null on every existing key, and existing pull requests keep their state.
-Nothing writes any of them yet, so no role needs a new grant for them.
-A later build that merges needs the [grants to merge](#grants-to-merge).
+Only a forge that [merges](#merge-through-the-api) or [recovers merges](#recover-merges) writes them, and its role needs the grants described there.
+No other role needs a new grant for them.
 Version 13 adds the `automatic_version_requests` table, the columns `org` and `repo` to `pull_requests`, and the column `automatic_source_seq` to `pull_request_versions`, for versions that the forge will register by itself.
 The columns are null on every existing row, and existing versions keep their author.
 Only a forge that [registers](#register-pull-requests-in-storage) writes `org` and `repo`, and its role needs new grants for them.
@@ -2094,7 +2094,7 @@ Start with the forge.
    Don't continue while a merge is pending.
 1. In one rollout of the forge, remove the sign-in flags together with all of these that are set:
     - `-database-dsn-file` and every `-profile-*` flag
-    - `-reviewer-secret-file`, `-forge-credential-file` and `-recover-merges`
+    - `-reviewer-secret-file`, `-forge-credential-file`, `-recover-merges` and `-api-merges`
     - `-browser-pull-requests` and `-storage-public-url`
 1. If the forge registered pull requests, take back the grants to register as in [Register pull requests in storage](#register-pull-requests-in-storage).
    A request whose registration is still pending can't finish until the flags are back.
@@ -2258,12 +2258,13 @@ A new person could then take somebody else's handle.
 
 ### Pull request API
 
-API clients can open, list, read, refresh and close pull requests, edit their descriptions, read their diffs, add and list comments on a version, and [find and assign reviewers](#reviewers) ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
+API clients can open, list, read, refresh, close and, with a flag of its own, [merge](#merge-through-the-api) pull requests, edit their descriptions, read their diffs, add and list comments on a version, and [find and assign reviewers](#reviewers) ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
 The API is off by default, and turning it on also turns on the web UI's [pull request pages](#pull-request-pages).
 
 A pull request is eligible for independent review only if the forge [registered it in storage](#register-pull-requests-in-storage) when it was opened, which is off by default.
 One that was opened without registration never becomes eligible.
-There is no approval or merge in the forge yet.
+The forge has no route to approve one.
+It merges only with [`-api-merges`](#merge-through-the-api), which is off by default, and storage decides about every merge.
 Any person with an account and write access can close a pull request, and nothing opens it again.
 Only the person who opened it can edit its description.
 The same people can refresh one after a push, which adds a version with the new commits and keeps the earlier ones.
@@ -2283,12 +2284,13 @@ With a lower limit it can refuse diffs between branches with long names.
 | `-reviewer-secret-file` | empty | File with the reviewer secret, which turns on the API and the web UI's pull request pages. Needs `-database-dsn-file`, and so [sign-in](#sign-in) |
 | `-forge-credential-file` | none | File with the forge's own credential, which [registers pull requests in storage](#register-pull-requests-in-storage). Needs `-reviewer-secret-file` |
 | `-recover-merges` | `false` | [Settles pending merges](#recover-merges) in the background. Needs `-forge-credential-file` and grants of its own |
+| `-api-merges` | `false` | Lets people [merge through the API](#merge-through-the-api). Needs `-recover-merges`, grants of its own, and storage pods that all enforce required checks |
 
 The API needs all of these:
 
-- [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open, refresh, describe or close a pull request, comment or use the reviewer routes.
+- [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open, refresh, describe, close or merge a pull request, comment or use the reviewer routes.
 - The same reviewer secret on every storage pod, in the flag of the same name on `margit-store serve`.
-  While storage has no secret or another one, every attempt to open, refresh, describe or close a pull request or to comment is 503, and so is every reviewer route.
+  While storage has no secret or another one, every attempt to open, refresh, describe, close or merge a pull request or to comment is 503, and so is every reviewer route.
 - The [forge database](#forge-database) at schema version 14.
 - These grants besides those for [profiles](#database-role), for a new role and for one from an earlier version.
   Run the block as the owner of the tables, which is the role that ran the migrations:
@@ -2339,7 +2341,8 @@ The API needs all of these:
   Closing needs `UPDATE` on those three columns and sets them together.
   Refreshing needs it on `current_version_id`, and editing a description on the three description columns.
   The grant can't limit it to open pull requests, so whoever has the role's credentials can replace the recorded closer of a closed one with another account and subject, or open it again.
-  They can also set the states `merging` and `merged`, which margit doesn't use yet and which stop closing, refreshing and changing the reviewers.
+  They can also set the states `merging` and `merged`, which stop closing, refreshing, merging and changing the reviewers.
+  Only a forge that [merges](#merge-through-the-api) or [recovers merges](#recover-merges) sets them itself.
   They can also make another version of the same pull request the current one, and replace anyone's description.
   The role can't read the closer columns, and the API never returns them.
   The five columns of `pull_request_registrations` tell whether a person registered a version, and every route that returns a pull request reads them.
@@ -2431,7 +2434,7 @@ The forge refuses to start if it equals the session secret, the login key or the
 It reads the file only at startup.
 To rotate the secret, let storage accept the old and the new one, roll out the forge with the new one, and then remove the old one from storage.
 
-Every request that opens, refreshes, comments on, describes or closes a pull request needs an intent value in the header `Margit-Write-Intent` ([Spec 14](spec/14-forge-api.md#51-the-intent-value), [ADR 0099](adr/0099-forge-writes-after-restore.md)).
+Every request that opens, refreshes, comments on, describes, closes or merges a pull request needs an intent value in the header `Margit-Write-Intent` ([Spec 14](spec/14-forge-api.md#51-the-intent-value), [ADR 0099](adr/0099-forge-writes-after-restore.md)).
 Get it with the same access token before you decide on the change:
 
 ```sh
@@ -2443,7 +2446,7 @@ One value serves every change of one account in one repository, until the forge'
 Assigning and removing a reviewer need it too, but listing oneself needs [another value](#reviewers).
 In the examples below, the file `auth-header` holds the caller's access token as `Authorization: Bearer <token>`.
 
-Generate an idempotency key once for each pull request, each comment, each refresh, each edit and each close, and keep it until the request has succeeded:
+Generate an idempotency key once for each pull request, each comment, each refresh, each edit, each close and each merge, and keep it until the request has succeeded:
 
 ```sh
 uuidgen > idempotency-key
@@ -2636,7 +2639,6 @@ Three 409s don't count, because the registration can still be pending after them
   Retry with the login that sent the first request.
 - `a merge of the pull request is pending`, for a refresh.
   Retry after the merge has ended.
-  Nothing starts a merge yet.
 - `intent value is stale`, which refuses only that send.
   [Spec 14](spec/14-forge-api.md#51-the-intent-value) says how to go on.
 
@@ -2687,9 +2689,9 @@ It must return no rows, and it lists the grants to merge if the role still has t
 #### Grants to merge
 
 A forge that merges records each merge in `merge_operations` before it asks storage for it, and settles it with storage's receipt ([ADR 0092](adr/0092-browser-merge.md#reservation)).
-No build of `serve` reserves a merge yet, so no role needs all of these grants today.
+Only a forge with [`-api-merges`](#merge-through-the-api) reserves merges, so no other role needs all of these grants.
 A role that only [recovers merges](#recover-merges) needs fewer.
-You can give them ahead of a build that merges, but only to the role of a forge that will merge and that already has the [grants to register](#register-pull-requests-in-storage).
+You can give them before you turn that flag on, but only to the role of a forge that will merge and that already has the [grants to register](#register-pull-requests-in-storage).
 Reserving a merge reads the registration of the version and that of the first version, which those grants cover.
 For an automatic version it reads only that of the first version, so it needs no grant on `automatic_version_requests`.
 
@@ -2752,7 +2754,7 @@ If you run the block of the pull request API later for another reason, run the b
 With `-recover-merges`, every forge pod gets the receipts of pending merges from storage in the background and settles them ([ADR 0092](adr/0092-browser-merge.md#recovery)).
 After the deadline of a merge, it cancels the merge if storage has no receipt.
 The flag is off by default, because its queries need grants that the role of an existing forge doesn't have.
-It depends on no flag for merging in the browser, so it can finish earlier merges after merging is turned off.
+It depends on no flag that lets people merge, so it can finish earlier merges after merging is turned off.
 
 The forge refuses to start with `-recover-merges` if `-forge-credential-file` is missing.
 Besides the grants of the [pull request API](#pull-request-api) and those to [register](#register-pull-requests-in-storage), the role needs only this block, which the [grants to merge](#grants-to-merge) already contain:
@@ -2822,8 +2824,108 @@ Turn recovery on in this order, before any forge pod can reserve a merge:
 
 If the log names the code `manifest_too_large`, the merge stays pending until someone [makes room in the manifest](recovery.md#finish-a-merge-at-the-manifest-cap).
 
-Keep the flag on every pod while a merge is pending.
+Keep the flag on every pod while a merge is pending, and as long as any pod has `-api-merges`.
 [Take back the grants to merge](#take-back-the-grants-to-merge) says when to remove it.
+
+#### Merge through the API
+
+With `-api-merges`, people with write access can merge a pull request through the API ([Spec 14](spec/14-forge-api.md#623-merging)).
+The flag is off by default, and no other flag turns it on.
+Without it the route is 404.
+The forge refuses to start with it if `-recover-merges` is missing.
+
+A merge moves a protected branch, and only storage checks its rules.
+The forge can't tell which rules a storage pod enforces and doesn't check any of this at startup, so don't set the flag before all of these hold:
+
+- Every storage pod runs a build that enforces [required checks](adr/0098-required-status-checks.md) on every merge, and no older pod is left or can come back, such as from an old ReplicaSet.
+  Item R8 of the [checklist](review-workflow.md) tracks the first release that does, and it isn't published yet.
+- The forge [registers pull requests](#register-pull-requests-in-storage), and its [forge client](#forge-clients) on storage lists every repository where people will merge.
+- [`-recover-merges`](#recover-merges) is on in every forge pod, and the second query there returns no rows.
+  The first one lists the grants to merge.
+- The role has the [grants to merge](#grants-to-merge), and the query there returns no rows.
+
+A merge also needs review to be enabled in the repository, and no release can enable it yet.
+Until then the route reserves nothing, and answers 422 for a version that isn't registered.
+
+A client sends the ID of the version that the person reviewed, with a new idempotency key and an intent value as for [every other change](#pull-request-api).
+Without either header the request is 400.
+
+```sh
+uuidgen > merge-idempotency-key
+```
+
+```sh
+curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: $(cat merge-idempotency-key)" \
+  -H "Margit-Write-Intent: $(cat write-intent)" \
+  -d "{\"version_id\":\"$version_id\"}" \
+  "https://forge.example.com/-/forge/v1/repos/acme/app/pulls/$pull_id/merge"
+```
+
+- A 503 means that the outcome isn't known yet.
+  Keep the key and send the same request again until it is 200 or 409, which can take over 15 minutes if storage refused the merge.
+- A retry never sends the merge to storage again.
+- A 409 with `intent value is stale` says nothing about the merge, so follow the [retry rules of Spec 14](spec/14-forge-api.md#51-the-intent-value).
+- After a 409 that says the merge was cancelled, only a new key starts another merge.
+  [Spec 14](spec/14-forge-api.md#623-merging) lists the other answers.
+
+Turn it on in this order:
+
+1. Check the list above again.
+1. Upgrade every forge pod to a build that has the flag, because an older one exits on it.
+1. Add `-api-merges` to every forge pod.
+   Until the rollout ends, a merge that reaches a pod without the flag is 404 and changes nothing, but a retry can get that 404 too.
+   Keep the request and its key, and send it again after the rollout.
+
+To turn it off:
+
+1. Remove `-api-merges` from every forge pod, keep `-recover-merges`, and wait until the old pods have stopped.
+   Recovery finishes the merges that are still pending.
+   A client that retries one gets 404 and has to read the state of the pull request instead.
+1. [Keep only the grants to recover merges](#keep-only-the-grants-to-recover-merges), or [take back all the grants to merge](#take-back-the-grants-to-merge).
+
+#### Roll back a forge that merges
+
+A forge build works only with its own schema version, which is 14 for this build.
+The first builds with `-recover-merges` know only version 12.
+On a database at version 14 such a build starts, but every round of recovery fails, so pending merges stay `merging`, and the pull request API is 503.
+Having the flag therefore doesn't show that a build can finish a merge.
+
+1. Run the check of the build that you want to go back to, against the production database:
+
+   ```sh
+   margit-forge database check -database-dsn-file /run/secrets/forge-db
+   ```
+
+   Go on only if it prints `collaboration schema matches this build`.
+   With any other result, don't start that build.
+   A build that knows only an earlier version needs a [backup from before the migration](recovery.md#restore-the-database), which loses everything written since, including the records of merges.
+   Before such a restore, take back all the grants to merge as in the last step, so that no merge is pending, and follow [Restore with the pull request API](recovery.md#restore-with-the-pull-request-api).
+1. If the build lacks `-api-merges`, [turn merging off](#merge-through-the-api) first, because it exits on the flag.
+1. If the build lacks `-recover-merges` too, [take back all the grants to merge](#take-back-the-grants-to-merge), which waits until no merge is pending and removes that flag.
+
+#### Roll back storage after review or merging
+
+Some repositories can never go back to an older storage build.
+An older pod can't read their manifests or can't apply their rules, and turning merging off or waiting for pending merges doesn't change that.
+Check every repository in the bucket, because one is enough to rule the rollback out:
+
+| The repository has | Don't go back to a release before | Decision |
+|---|---|---|
+| Review enabled, also without a policy or required checks | N, the first that reads manifest version 3 | [ADR 0087](adr/0087-review-storage.md#rollout) |
+| A ref policy, also an empty one | N, the first that enforces manifest version 4 | [ADR 0093](adr/0093-ref-policy.md#consequences) |
+| A rule with required checks or a check report, now or at any time in the past | M, the first that enforces them | [ADR 0098](adr/0098-required-status-checks.md#consequences) |
+| An automatic version | The first that reads manifest version 5 | [ADR 0112](adr/0112-automatic-pull-request-versions.md#consequences) |
+
+Items R1 and R8 of the [checklist](review-workflow.md) track releases N and M, and neither is published yet.
+No release can enable review, set a policy or register an automatic version yet either.
+
+If the table allows the rollback, do these before you roll storage back:
+
+1. If the older build is from before release M, [turn merging off](#merge-through-the-api) and wait until [no merge is pending](#take-back-the-grants-to-merge), because a storage pod can still receive one until then.
+   This also applies when a row of the table allows the rollback, such as from M to N in a repository with review enabled that has never had a rule with required checks or a check report.
+   Keep merging off until every storage pod enforces required checks again.
+1. If the older build doesn't register automatic versions, remove every `automatic_versions` list from the file of [`-forge-clients-file`](#forge-clients), because such a build refuses to start with one ([ADR 0114](adr/0114-version-five-review-hash.md#consequences)).
 
 #### Take back the grants to merge
 
@@ -2836,6 +2938,8 @@ Until the last step, keep all of these, because the forge needs them to settle a
 - The [forge client](#forge-clients) on storage, with every repository that has a pending merge.
 - The grants of the pull request API, and the grants to register, which a forge with that flag needs for its other requests.
 
+1. Remove [`-api-merges`](#merge-through-the-api) from every forge pod, and wait until the old pods have stopped.
+   With the flag but without the grants, a merge is 503.
 1. Stop new merges, as the owner of the tables:
 
    ```sql
@@ -2887,7 +2991,8 @@ A retry of an earlier merge request can't read its result without these grants.
 
 Do this to stop merging while every forge pod keeps `-recover-merges`.
 It is safe while a merge is pending, because recovery needs neither of the two grants that it takes back.
-Run this as the owner of the tables:
+First remove [`-api-merges`](#merge-through-the-api) from every forge pod, and wait until the old pods have stopped.
+Then run this as the owner of the tables:
 
 ```sql
 BEGIN;
@@ -3158,7 +3263,7 @@ If the user enters the ID of another comment, the retry is refused and the form 
 After the same answers to a close, the pull request may be closed, and the page has a button that sends the same close again.
 A 409 means that this form closed nothing.
 If the page says that a merge is pending, it keeps the button, which works if the merge is cancelled.
-Nothing starts a merge yet.
+Only the [API](#merge-through-the-api) can start a merge.
 Otherwise the pull request was closed by another request, merged or refreshed after the page was loaded, or the form's key was already used for another request, such as one through the API.
 
 After the same answers to an edit of the description, the text may be stored, and the page links to the pull request, which shows it.
@@ -3307,7 +3412,7 @@ The page of the pull request links to it for writers.
   The page asks for the reviewer's handle again, and sending the same one makes the change at most once, unless a restored database lacks the record of the first attempt.
   Another handle is refused and the form is gone, so the user starts again from the reviewers page.
 - While a merge is pending, both are a 409 that changes nothing, and the page keeps the form, which works if the merge is cancelled.
-  Nothing starts a merge yet.
+  Only the [API](#merge-through-the-api) can start a merge.
 - After a new sign-in or a new CSRF key, a form from before is 403 and changes nothing.
   Its page asks for the handle again, and sending it is a new decision.
   After a restore it can repeat a change that was undone, so the page tells the user to look at who is assigned first.

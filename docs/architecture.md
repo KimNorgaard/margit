@@ -791,7 +791,7 @@ The Storage API has a route for each, `getMerge` and `listMerges` in `internal/t
 - It looks up no registration, writes nothing and trusts the forge that the merge is reserved.
 
 `pkg/client` has a method for each of the two routes for receipts, one for the cancellation, one for the merge itself and one for the ticket.
-In the forge, `pulls.RecoverMerge` calls the get and the cancellation, and the merge route, which no build serves yet, calls `SubmitMerge` ([Forge pull requests](#forge-pull-requests)).
+In the forge, `pulls.RecoverMerge` calls the get and the cancellation, and the merge route calls `SubmitMerge` ([Forge pull requests](#forge-pull-requests)).
 Only `pulls.MergeTicket` calls `IssueMergeTicket`, and no build calls that yet.
 
 - `GetMergeReceipt` takes the whole binding that the caller recorded before it sent the merge, and returns a receipt only if storage holds every value of it.
@@ -1423,7 +1423,7 @@ Version 10 adds `description`, `description_revision` and `description_edited_at
 Version 11 adds `pull_request_registrations`, and `registration_pull_request_id` and `registration_version_id` to `idempotency_keys`, for [registration in storage](adr/0090-browser-review-actions.md#registration-and-retries).
 Version 12 adds `merge_operations`, `merge_operation_id` to `idempotency_keys`, and the states `merging` and `merged` to `pull_requests`, for [merge reservations](adr/0092-browser-merge.md#reservation).
 `pulls.ReserveMerge` and `pulls.SettleMerge` write them.
-No route that a build serves reaches either yet, and `serve -recover-merges` reaches only `SettleMerge`.
+`serve -api-merges` reaches both, and `serve -recover-merges` alone reaches only `SettleMerge`.
 Version 13 adds `automatic_version_requests`, `org` and `repo` to `pull_requests`, and `automatic_source_seq` to `pull_request_versions`, for [automatic versions](adr/0112-automatic-pull-request-versions.md#forge).
 It also lets the author of an automatic version be null.
 Publishing a registration writes `org` and `repo`.
@@ -2103,8 +2103,11 @@ No code that a build runs calls any of these functions, and no function that sen
   A refusal proves only that the refused request committed nothing, and a merge that a proxy delivered twice can still commit ([ADR 0107](adr/0107-merge-manifest-cap.md#refusal-and-retries)).
   The log has the status and the known code of storage's answer, and no ID, value of a binding or text of an error.
 - A committed operation is 200 with the merged pull request, a pending one 503 and a cancelled one 409, for the first request and for every retry.
-- `NewHandler` doesn't register the route, and only tests add it.
-  It can't be served before `serve` requires `-recover-merges` for it and every pod enforces [required checks](adr/0098-required-status-checks.md).
+- `NewHandler` registers the route only if its caller asks for it, and otherwise the path is an unknown one.
+  `margit-forge serve` asks for it only with `-api-merges`, which is off by default and which no other flag implies.
+  `serve` refuses to start with that flag but without `-recover-merges`, because nothing else ends a merge whose reply was lost.
+- The forge can't tell which rules a storage pod enforces.
+  The operator turns the flag on only once every storage pod enforces [required checks](adr/0098-required-status-checks.md) ([deployment.md](deployment.md#merge-through-the-api)).
 
 `pulls.PostMerge` reserves a merge for the web UI ([Spec 14](spec/14-forge-api.md#624-reserving-a-merge-in-the-browser), [ADR 0113](adr/0113-browser-merge-handoff.md)), with these rules:
 
@@ -2181,12 +2184,13 @@ Its caller has to check read access again after it, whatever it returned.
 - The flag is off by default, because an existing forge that registers has no privilege on `merge_operations`.
   It needs `-forge-credential-file`, and `serve` refuses to start without it.
 - It doesn't depend on a flag that lets people merge.
-  Code that turns on a route that reserves merges must require `-recover-merges`, because otherwise nothing ends an abandoned merge.
+  A flag that turns on a route that reserves merges must require `-recover-merges`, as `-api-merges` does, because otherwise nothing ends an abandoned merge.
 - Recovery starts after the listener is open, with the pod's database pool of 10 connections and a storage client that has no token.
 - SIGTERM ends the loop and its running attempts at once, while the server finishes its requests.
   `serve` waits for both before it closes the database, also when serving fails.
 
-No production route calls `ReserveMerge`, `ReplayMerge` or `PostMerge` yet, so there is nothing to recover until a route reserves merges.
+Only the merge route of the API reserves merges, and no build calls `PostMerge` yet.
+Without `-api-merges` recovery therefore finds only merges from when the flag was on.
 
 The routes to open and refresh register in storage only if the handler has the forge's own credential ([Spec 14](spec/14-forge-api.md#52-registering-in-storage)).
 `margit-forge` passes the one in `-forge-credential-file`, and none without that flag.
