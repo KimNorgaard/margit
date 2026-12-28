@@ -119,7 +119,9 @@ func (h *handler) listRefs(ctx context.Context, repo *storageapiv1.Repository, q
 	detailsCtx, cancel := context.WithTimeout(ctx, detailsTimeout)
 	defer cancel()
 	var err error
+	failure := "read commits of branches"
 	if strings.HasPrefix(q.Prefix, "refs/tags/") {
+		failure = "read signatures of tags"
 		var tags *client.TagPage
 		if tags, err = h.client.ListTags(detailsCtx, repo.Org, repo.Name, q); err == nil {
 			list := &refList{RefPage: &client.RefPage{Next: tags.Next}, signed: make(map[string]storageapiv1.SignatureResult, len(tags.Tags))}
@@ -136,7 +138,7 @@ func (h *handler) listRefs(ctx context.Context, repo *storageapiv1.Repository, q
 		}
 	}
 	if statusCode(err) != http.StatusNotFound && ctx.Err() == nil {
-		h.log.WarnContext(ctx, "read refs with their details", "prefix", q.Prefix, "error", err)
+		h.log.WarnContext(ctx, failure, "error", err)
 	}
 	page, err := h.client.ListRefs(ctx, repo.Org, repo.Name, q)
 	return &refList{RefPage: page}, err

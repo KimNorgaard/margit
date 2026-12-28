@@ -38,7 +38,7 @@ func TestBranchesWithoutCommits(t *testing.T) {
 		e := newAuthEnv(t)
 		e.store.public.branchesStatus = status
 		w, body := get(t, e.pod(e.auth), "/acme/app/branches/")
-		if logged := strings.Contains(e.logs.String(), "read refs with their details"); w.Code != http.StatusOK || strings.Contains(body, `class="last"`) || logged != (status != http.StatusNotFound) {
+		if logged := strings.Contains(e.logs.String(), "read commits of branches"); w.Code != http.StatusOK || strings.Contains(body, `class="last"`) || logged != (status != http.StatusNotFound) {
 			t.Errorf("branches answered with %d: page has status %d, logged: %v", status, w.Code, logged)
 		}
 		contains(t, body, "<bdi>feature/x</bdi>")
