@@ -1,6 +1,6 @@
 # 0003. Versioning and compatibility
 
-- Status: accepted, "Until margit is declared stable, every release is a pre-release of `0.0.0`" superseded by [0070](0070-release-candidates-for-v0.1.0.md)
+- Status: accepted, "Until margit is declared stable, every release is a pre-release of `0.0.0`" superseded by [0070](0070-release-candidates-for-v0.1.0.md), the rule in "From v0.1.0" that a new format is written only from release N+1, only for commits to and compaction of a manifest that already has version 5, superseded by [0114](0114-version-five-review-hash.md)
 - Date: 2026-12-10
 - Feature: Versioning and compatibility policy (phase 0)
 

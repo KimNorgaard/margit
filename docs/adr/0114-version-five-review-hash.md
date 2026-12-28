@@ -1,6 +1,6 @@
 # 0114. Review hash of manifest version 5
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-28
 - Feature: [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51) and [Web UI #53](https://github.com/KimNorgaard/margit/issues/53), for [#1122](https://github.com/KimNorgaard/margit/issues/1122)
 - Supersedes, only for a version 5 manifest:
