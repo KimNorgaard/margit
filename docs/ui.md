@@ -25,6 +25,7 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
   If that commit can't be read, only the link is there.
 - A commit page links to the files and the history at that commit.
 - Each commit in a history has its age, with the date in a tooltip, its short ID, which links to its page like the subject does, a button that copies its full ID, and a link to the files at that commit.
+  A commit page shows ages in the same way, has a button that copies the full ID, and names the committer only if the name or the date differs from the author's.
   Without JavaScript, only the copy button is missing.
 - An icon always comes with text or a label for screen readers, and is drawn in the templates in one line style.
 - Directory and file pages and the first page of a history have a menu of branches and tags that opens the same page at another one.

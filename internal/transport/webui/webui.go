@@ -247,9 +247,8 @@ type view struct {
 	Tags, TagCount        string
 
 	// Latest is the last commit that changed the directory or file of the page, or
-	// nil if it can't be read, and LatestAge is how long ago that was.
-	Latest    *commitRow
-	LatestAge string
+	// nil if it can't be read.
+	Latest *commitRow
 
 	// Menu switches to another ref, on the pages of a directory, a file and a
 	// history. It is nil if the refs can't be read.
@@ -392,9 +391,9 @@ type commitRow struct {
 	Author                 person
 	Signature              *signature
 
-	// OID, Age and Files are set only on a history page. Age is how long ago the
-	// author's date was, and Files the root directory at the commit.
-	OID, Age, Files string
+	// OID and Files are set only on a history page. Files is the root directory at the
+	// commit.
+	OID, Files string
 }
 
 // commitDetails is the commit of a commit page. MoreParents counts the parents
@@ -407,8 +406,9 @@ type commitDetails struct {
 	Signature         *signature
 }
 
-// person is a commit's author or committer.
-type person struct{ Name, Date string }
+// person is a commit's author or committer. Age is how long ago Date was, or empty for a
+// date in the future.
+type person struct{ Name, Date, Age string }
 
 // crumb is one step of a path. The last one has no URL.
 type crumb struct{ Name, URL string }
@@ -418,10 +418,9 @@ type entry struct {
 	Name, Kind, URL, Size string
 
 	// raw is the exact name. Last is the last commit that changed the entry,
-	// if it is known, and Age is how long ago that was.
+	// if it is known.
 	raw  string
 	Last *commitRow
-	Age  string
 }
 
 // New returns the browser's handler. c must be anonymous, because every
@@ -883,7 +882,7 @@ func (h *handler) toolbar(ctx context.Context, v *view, repo *storageapiv1.Repos
 		return ""
 	}
 	row := v.commitRow(repo, *latest)
-	v.Latest, v.LatestAge = &row, age(time.Now(), latest.Author.Time)
+	v.Latest = &row
 	return latest.Oid
 }
 
@@ -961,7 +960,6 @@ func (h *handler) lastCommits(ctx context.Context, repo *storageapiv1.Repository
 
 // addLast adds the last commit of each entry to v.
 func (v *view) addLast(repo *storageapiv1.Repository, last *storageapiv1.LastCommits) {
-	now := time.Now()
 	commits := make(map[string]storageapiv1.Commit, len(last.Commits))
 	for _, c := range last.Commits {
 		commits[c.Oid] = c
@@ -973,8 +971,7 @@ func (v *view) addLast(repo *storageapiv1.Repository, last *storageapiv1.LastCom
 	for i := range v.Entries {
 		e := &v.Entries[i]
 		if c, ok := commits[names[e.raw]]; ok {
-			e.Last = &commitRow{Subject: v.subject(c.Message), URL: commitURL(repo, c.Oid), Author: person{Date: date(c.Author.Time, c.Author.TzOffset)}}
-			e.Age = age(now, c.Author.Time)
+			e.Last = &commitRow{Subject: v.subject(c.Message), URL: commitURL(repo, c.Oid), Author: v.person(storageapiv1.Signature{Time: c.Author.Time, TzOffset: c.Author.TzOffset})}
 			v.HasLast = true
 		}
 	}
@@ -1085,10 +1082,9 @@ func (h *handler) history(ctx context.Context, r *http.Request) (*view, error) {
 		v.Next = first + "&" + url.Values{cursorParam: {page.Next}}.Encode()
 	}
 	v.Commits = make([]commitRow, 0, len(page.Commits))
-	now := time.Now()
 	for _, c := range page.Commits {
 		row := v.commitRow(repo, c)
-		row.OID, row.Age, row.Files = c.Oid, age(now, c.Author.Time), pageURL(repo, "tree", c.Oid, "")
+		row.OID, row.Files = c.Oid, pageURL(repo, "tree", c.Oid, "")
 		v.Commits = append(v.Commits, row)
 	}
 	return v, nil
@@ -1330,7 +1326,7 @@ func (v *view) commitRow(repo *storageapiv1.Repository, c storageapiv1.Commit) c
 }
 
 func (v *view) person(s storageapiv1.Signature) person {
-	return person{Name: v.line(s.Name, maxName), Date: date(s.Time, s.TzOffset)}
+	return person{Name: v.line(s.Name, maxName), Date: date(s.Time, s.TzOffset), Age: age(time.Now(), s.Time)}
 }
 
 // line returns at most n characters of s, as plain does.

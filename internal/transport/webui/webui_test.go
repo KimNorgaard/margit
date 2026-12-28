@@ -504,8 +504,9 @@ func TestPages(t *testing.T) {
 		{"/acme/app/commit/" + oid(1), []string{
 			"<title>0000000 · acme/app · margit</title>",
 			"<code>" + oid(1) + "</code>",
-			`<bdi>Ann Author</bdi> · 2023-11-15 00:13 &#43;0200`,
-			`<bdi>Carl Committer</bdi> · 2023-11-14 18:44 -0330`,
+			`<dt>Author</dt><dd><bdi>Ann Author</bdi> · <span title="2023-11-15 00:13 &#43;0200">`, " ago</span></dd>",
+			`<dt>Committer</dt><dd><bdi>Carl Committer</bdi> · <span title="2023-11-14 18:44 -0330">`,
+			`data-copy="` + oid(1) + `" aria-label="Copy commit ID"`, "<dt>Parents</dt>",
 			"<dd>None</dd>",
 			"<h1><bdi>first commit</bdi></h1>", "<code>With a body.</code>",
 			`<a href="/acme/app/tree/?ref=` + oid(1) + `">Browse files</a>`,
@@ -1133,7 +1134,7 @@ func TestCommitDates(t *testing.T) {
 		c.Author = sig
 		s.commits[oid(1)] = c
 		_, body := get(t, start(t, s), "/acme/app/commit/"+oid(1))
-		contains(t, html.UnescapeString(body), " · "+want+"</dd>")
+		contains(t, html.UnescapeString(body), ` · <span title="`+want+`">`)
 	}
 }
 
@@ -1145,6 +1146,20 @@ func TestHistoryFutureDate(t *testing.T) {
 	s.logs["acme/app "+oid(1)+" "] = []storageapiv1.Commit{c}
 	_, body := get(t, start(t, s), "/acme/app/commits/")
 	contains(t, html.UnescapeString(body), `<span title="9999-12-31 23:59 +0000">9999-12-31 23:59 +0000</span>`)
+}
+
+// A commit page names the committer only if the author didn't make the commit, and says
+// Parent for a single one.
+func TestCommitDetails(t *testing.T) {
+	s := newStorage()
+	c := commit(1, "m", oid(2))
+	c.Committer = c.Author
+	s.commits[oid(1)] = c
+	_, body := get(t, start(t, s), "/acme/app/commit/"+oid(1))
+	contains(t, body, "<dt>Parent</dt><dd><a", "<dt>Author</dt>")
+	if strings.Contains(body, "Committer") {
+		t.Errorf("the author twice:\n%s", body)
+	}
 }
 
 // TestCommitCosts bounds the pages of commits with very long fields.
