@@ -484,6 +484,8 @@ func TestServePullPages(t *testing.T) {
 		t.Helper()
 		for _, path := range []string{changes, filePatch, versions, first} {
 			status, body := getPage(t, base, path, cookie)
+			// The sign-in link leads back to the address that the visitor sent.
+			body = strings.ReplaceAll(body, "/-/login?"+url.Values{"to": {path}}.Encode()+`"`, `"`)
 			if status != want || strings.Contains(body, "new.go") || strings.Contains(body, "package search") || strings.Contains(body, "1111111") {
 				t.Errorf("%s, %s: status %d, want %d and no changes:\n%s", who, path, status, want, body)
 			}
