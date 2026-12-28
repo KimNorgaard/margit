@@ -633,6 +633,15 @@ No route calls it yet, and nothing commits what it allows.
 - Its caller passes the client ID from the authenticated credential, and has checked that the client may add automatic versions to the repository.
 - It runs no git and writes nothing.
 
+`(Registrar).eligibleAutomatic` calls it and then checks the tips that it returned, on the same snapshot.
+
+- It shares the git comparison and the count of introducer records with a person's registration, the pod's read slots included.
+  Only a request that gets the current tips from `CheckAutomatic` reaches git.
+- Tips without a merge base and a version over a limit give `ErrRefused`.
+  A failure of git, the cache, a slot or an index read gives another error, which can name a commit, so a route must not return its text.
+- It writes nothing and doesn't check the manifest cap.
+  Its caller sets the deadline and repeats the whole check after a lost CAS.
+
 `getMovedVersions` answers POST `/-/api/v1/repos/{org}/{repo}/review/moved-versions` ([Spec 13](spec/13-storage-api.md#452-moved-versions)).
 
 - `admitForge` checks the forge credential as for a merge ticket.

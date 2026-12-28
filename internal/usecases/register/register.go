@@ -400,14 +400,25 @@ func (r Registrar) check(ctx context.Context, reads *wal.ReviewReads, repoID str
 		return refused("the target branch isn't at the target commit")
 	}
 
+	mergeBase, commits, err := r.compare(ctx, repoID, snap, v.GetSourceOid(), v.GetTargetOid())
+	if err != nil {
+		return err
+	}
+	if mergeBase != v.GetMergeBase() {
+		return refused("the branches have another merge base, or none")
+	}
+	return checkIntroducers(ctx, reads, repoID, snap.Manifest, commits)
+}
+
+// compare returns the merge base of two tips in snap, empty if they have none, and the
+// proposed commits. It refuses more of them than a version may have.
+func (r Registrar) compare(ctx context.Context, repoID string, snap manifest.Snapshot, source, target string) (mergeBase string, commits []string, err error) {
 	// The cache can hold a newer manifest than snap. It still has both commits,
 	// and what git says about them never changes. The CAS on snap then fails.
-	var mergeBase string
-	var commits []string
-	err := r.Cache.Read(ctx, repoID, snap, func(ctx context.Context, gitDir string, cached manifest.Snapshot) error {
+	err = r.Cache.Read(ctx, repoID, snap, func(ctx context.Context, gitDir string, cached manifest.Snapshot) error {
 		compare := func() error {
 			var err error
-			mergeBase, commits, err = push.Proposed(ctx, r.Git, gitDir, cached.Manifest, v.GetSourceOid(), v.GetTargetOid())
+			mergeBase, commits, err = push.Proposed(ctx, r.Git, gitDir, cached.Manifest, source, target)
 			return err
 		}
 		if r.Slot == nil {
@@ -416,17 +427,19 @@ func (r Registrar) check(ctx context.Context, reads *wal.ReviewReads, repoID str
 		return r.Slot(ctx, compare)
 	})
 	if errors.Is(err, push.ErrRefused) {
-		return refused("the version has more than %d proposed commits", wal.MaxIntroduced)
+		return "", nil, refused("the version has more than %d proposed commits", wal.MaxIntroduced)
 	}
 	if err != nil {
 		// If the deadline kills git, err holds only the signal.
-		return fmt.Errorf("register: compare the branches: %w", errors.Join(ctx.Err(), err))
+		return "", nil, fmt.Errorf("register: compare the branches: %w", errors.Join(ctx.Err(), err))
 	}
-	if mergeBase != v.GetMergeBase() {
-		return refused("the branches have another merge base, or none")
-	}
+	return mergeBase, commits, nil
+}
 
-	tree := reviewindex.Tree{RepoID: repoID, ManifestVersion: snap.Manifest.GetSchemaVersion(), Review: snap.Manifest.GetReview()}
+// checkIntroducers refuses commits that have more introducer records in the index of m
+// than a version may have.
+func checkIntroducers(ctx context.Context, reads *wal.ReviewReads, repoID string, m *margitv1.Manifest, commits []string) error {
+	tree := reviewindex.Tree{RepoID: repoID, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}
 	n, err := reviewindex.CountIntroducers(ctx, reads, tree, commits, maxIntroducers)
 	if err != nil {
 		return fmt.Errorf("register: count introducers: %w", err)

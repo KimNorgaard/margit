@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -51,8 +52,8 @@ type AutomaticDecision struct {
 
 // CheckAutomatic decides what m says about req. m is as for Get, and the whole answer
 // comes from it. It writes nothing and runs no git, so a request that isn't registered
-// still needs the merge base and the limits checked, and all of it again for each newer
-// manifest.
+// still needs the checks of eligibleAutomatic, and all of it again for each newer
+// manifest. reads are as for GetWithReads.
 //
 // The first of these that applies is the answer.
 //
@@ -67,14 +68,13 @@ type AutomaticDecision struct {
 // A malformed value gives ErrInvalid and another repository ErrRefused, both before any
 // read. Any other error means that nothing was decided, also if the index contradicts
 // itself or m. No error names a ref, commit, person or client.
-func (r Registrar) CheckAutomatic(ctx context.Context, repoID string, m *margitv1.Manifest, req AutomaticRequest) (AutomaticDecision, error) {
+func (r Registrar) CheckAutomatic(ctx context.Context, reads *wal.ReviewReads, repoID string, m *margitv1.Manifest, req AutomaticRequest) (AutomaticDecision, error) {
 	if err := req.check(); err != nil {
 		return AutomaticDecision{}, err
 	}
 	if err := checkRepository(repoID, req.ID); err != nil {
 		return AutomaticDecision{}, err
 	}
-	reads := r.WAL.ReviewReads()
 	got, err := r.lookUp(ctx, reads, repoID, m, req.ID)
 	if err != nil {
 		return AutomaticDecision{}, err
@@ -135,6 +135,33 @@ func (r Registrar) CheckAutomatic(ctx context.Context, repoID string, m *margitv
 		return AutomaticDecision{}, refused("a branch of the pull request is gone")
 	}
 	return AutomaticDecision{Comparison: tips}, nil
+}
+
+// eligibleAutomatic is CheckAutomatic on the manifest of snap, followed by the merge base
+// of the current tips and the limits of a version. The Comparison is then complete. It
+// writes nothing, and runs git only if CheckAutomatic returns the current tips.
+//
+// It also gives ErrRefused if the tips have no merge base or the version is over a limit.
+// Any other error of these checks means that nothing was decided, and can name a commit,
+// so it is for the log only. Git can walk the whole history of the target branch, so the
+// caller sets a deadline on ctx.
+func (r Registrar) eligibleAutomatic(ctx context.Context, reads *wal.ReviewReads, repoID string, snap manifest.Snapshot, req AutomaticRequest) (AutomaticDecision, error) {
+	d, err := r.CheckAutomatic(ctx, reads, repoID, snap.Manifest, req)
+	if err != nil || d.Registered {
+		return d, err
+	}
+	mergeBase, commits, err := r.compare(ctx, repoID, snap, d.Comparison.SourceOID, d.Comparison.TargetOID)
+	if err != nil {
+		return AutomaticDecision{}, err
+	}
+	if mergeBase == "" {
+		return AutomaticDecision{}, refused("the branches have no merge base")
+	}
+	if err := checkIntroducers(ctx, reads, repoID, snap.Manifest, commits); err != nil {
+		return AutomaticDecision{}, err
+	}
+	d.Comparison.MergeBase = mergeBase
+	return d, nil
 }
 
 // check returns ErrInvalid unless a record can hold the values of q.

@@ -396,8 +396,19 @@ That is before every version, so such a request is superseded.
   Both branches exist when an automatic version is registered, so the `seq` of the source move record can't be greater than that of the ref record of a branch that is gone.
 - A refusal MUST NOT name a ref, a commit ID, an account ID, a subject or a forge client ID, because the forge that asks presents no person's credentials.
 
-The last row registers nothing.
-The merge base, the limits, the manifest cap and the commit of an automatic version are not specified yet, and neither is the route.
+The tips of the last row can still be ones that no version may have.
+The writer therefore makes the same checks with Git and the index as for a person's version, but the forge named no merge base that it could compare.
+
+- It MUST NOT run Git unless the last row applies.
+  A repeated or refused request then never waits for the local copy or for a walk of the history.
+- In the last row, it MUST take the merge base of the two tips from the command in Section 3.4.1, and MUST refuse the request if they have none.
+- It MUST apply the limits of Section 3.4.1 to the proposed commits of those tips, with the introducer records in the index of the same manifest.
+  The local copy can be newer than that manifest, for the reason in Section 3.4.1.
+- It MUST fail the request without a decision if Git can't answer, or if it can't read a node for the count of the introducer records.
+  Such a failure can be temporary, and a refusal would report a merge base or a limit that nobody checked.
+
+A request that passes registers nothing yet.
+The manifest cap and the commit of an automatic version are not specified yet, and neither is the route.
 Only the index of a version `5` manifest can hold an automatic version or a source move record ([Spec 4, Data formats](04-formats.md), section 3.5.15), so with an older manifest the first row never applies and no move has a version.
 
 ### 3.5. Approvals and withdrawals
