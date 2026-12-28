@@ -73,6 +73,9 @@ type env struct {
 	w   *wal.Writer
 	c   *cache.Cache
 	srv *httptest.Server
+
+	// calls passes functions from the store of a running request to the test.
+	calls chan func()
 }
 
 func newEnv(t *testing.T, az authz.Authorizer) *env {
@@ -103,7 +106,7 @@ func newEnvWith(t *testing.T, az authz.Authorizer, change func(*storageapi.Confi
 	srv.Config.ConnContext = writedeadline.ConnContext
 	srv.Start()
 	t.Cleanup(srv.Close)
-	return &env{t: t, s: s, w: w, c: c, srv: srv}
+	return &env{t: t, s: s, w: w, c: c, srv: srv, calls: make(chan func())}
 }
 
 // org creates an organization without the API.
@@ -167,18 +170,49 @@ var noRedirect = &http.Client{CheckRedirect: func(*http.Request, []*http.Request
 	return http.ErrUseLastResponse
 }}
 
+// send sends req, and runs what onTest passes to it until the response is there.
 func (e *env) send(req *http.Request) response {
 	e.t.Helper()
+	var r response
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		r, err = roundTrip(req)
+		done <- err
+	}()
+	for {
+		select {
+		case fn := <-e.calls:
+			fn()
+		case err := <-done:
+			if err != nil {
+				e.t.Fatal(err)
+			}
+			return r
+		}
+	}
+}
+
+func roundTrip(req *http.Request) (response, error) {
 	res, err := noRedirect.Do(req)
 	if err != nil {
-		e.t.Fatal(err)
+		return response{}, err
 	}
 	defer func() { _ = res.Body.Close() }()
 	b, err := io.ReadAll(res.Body)
-	if err != nil {
-		e.t.Fatal(err)
+	return response{res.StatusCode, res.Header, b, res.Close}, err
+}
+
+// onTest runs fn on the goroutine that waits in send for e's response, and returns when
+// fn has ended. A handler's store calls it, because only the goroutine of the test may
+// call t.Fatal.
+func (e *env) onTest(fn func()) {
+	done := make(chan struct{})
+	select {
+	case e.calls <- func() { defer close(done); fn() }:
+		<-done
+	case <-e.t.Context().Done():
 	}
-	return response{res.StatusCode, res.Header, b, res.Close}
 }
 
 // apiTime returns a time from a response, and fails the test for null.
