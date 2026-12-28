@@ -507,7 +507,7 @@ func TestKeepOnlyIntactNodes(t *testing.T) {
 		},
 		"merge version": func(g objectstore.Getter, root *margitv1.ObjectRef) error { return c.checkVersion(g, root) },
 		"recorded commits": func(g objectstore.Getter, root *margitv1.ObjectRef) error {
-			_, err := reviewindex.RecordedCommits(t.Context(), g, idA, root, seq, c.commits)
+			_, err := reviewindex.RecordedCommits(t.Context(), g, tree(root, seq), c.commits)
 			return err
 		},
 		"introducers": func(g objectstore.Getter, root *margitv1.ObjectRef) error {

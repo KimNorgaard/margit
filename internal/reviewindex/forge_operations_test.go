@@ -33,7 +33,7 @@ func checkPages(t *testing.T, g objectstore.Getter, root *margitv1.ObjectRef, cl
 	t.Helper()
 	after := ""
 	for next := 1; ; {
-		got, more, err := reviewindex.ForgeOperations(t.Context(), g, idA, root, 1, client, after, limit)
+		got, more, err := reviewindex.ForgeOperations(t.Context(), g, tree(root, 1), client, after, limit)
 		if err != nil {
 			t.Fatalf("%s behind %q: %v", client, after, err)
 		}
@@ -124,7 +124,7 @@ func TestForgeOperationsReads(t *testing.T) {
 		"client after":  {"z", "", 100, 0, false, 3},
 	} {
 		l := &keyLog{Getter: s}
-		got, more, err := reviewindex.ForgeOperations(t.Context(), l, idA, root, 1, tt.client, tt.after, tt.limit)
+		got, more, err := reviewindex.ForgeOperations(t.Context(), l, tree(root, 1), tt.client, tt.after, tt.limit)
 		if err != nil || len(got) != tt.records || more != tt.more {
 			t.Errorf("%s: %d records, %t, %v, want %d, %t", name, len(got), more, err, tt.records, tt.more)
 		}
@@ -134,7 +134,7 @@ func TestForgeOperationsReads(t *testing.T) {
 	}
 
 	empty := putNode(t, s, leaf())
-	if got, more, err := reviewindex.ForgeOperations(t.Context(), s, idA, empty, 1, "forge-1", "", 1); len(got) != 0 || more || err != nil {
+	if got, more, err := reviewindex.ForgeOperations(t.Context(), s, tree(empty, 1), "forge-1", "", 1); len(got) != 0 || more || err != nil {
 		t.Errorf("empty index: got %v, %t, %v", got, more, err)
 	}
 }
@@ -159,7 +159,9 @@ func TestForgeOperationsRefused(t *testing.T) {
 		"no through_seq":   {idA, good, 0, "forge-1", "", 1, reviewindex.ErrNode},
 	} {
 		g := &getter{Getter: s}
-		got, more, err := reviewindex.ForgeOperations(t.Context(), g, tt.repo, tt.root, tt.through, tt.client, tt.after, tt.limit)
+		tr := tree(tt.root, tt.through)
+		tr.RepoID = tt.repo
+		got, more, err := reviewindex.ForgeOperations(t.Context(), g, tr, tt.client, tt.after, tt.limit)
 		if got != nil || more || err == nil || tt.want != nil && !errors.Is(err, tt.want) {
 			t.Errorf("%s: got %v, %t, %v, want %v", name, got, more, err, tt.want)
 		}
@@ -170,7 +172,7 @@ func TestForgeOperationsRefused(t *testing.T) {
 
 	// A record from after the end of the index.
 	late := putNode(t, s, leaf(record([]byte(forgeKey("forge-1", 1)), 2, "")))
-	if got, _, err := reviewindex.ForgeOperations(t.Context(), s, idA, late, 1, "forge-1", "", 1); got != nil || !errors.Is(err, reviewindex.ErrNode) {
+	if got, _, err := reviewindex.ForgeOperations(t.Context(), s, tree(late, 1), "forge-1", "", 1); got != nil || !errors.Is(err, reviewindex.ErrNode) {
 		t.Errorf("late record: got %v, %v, want ErrNode", got, err)
 	}
 }
@@ -189,11 +191,11 @@ func TestForgeOperationsUnreadableNode(t *testing.T) {
 			s := fake.New(nil)
 			root := putForgeTree(t, s)
 			l := &keyLog{Getter: s}
-			if _, _, err := reviewindex.ForgeOperations(t.Context(), l, idA, root, 1, "forge-1", "", 5); err != nil || len(l.keys) != 5 {
+			if _, _, err := reviewindex.ForgeOperations(t.Context(), l, tree(root, 1), "forge-1", "", 5); err != nil || len(l.keys) != 5 {
 				t.Fatalf("read %d nodes, %v, want 5", len(l.keys), err)
 			}
 			s.Add(fake.Rule{Op: fake.OpGet, Key: l.keys[i], Fault: tt.fault})
-			got, more, err := reviewindex.ForgeOperations(t.Context(), s, idA, root, 1, "forge-1", "", 5)
+			got, more, err := reviewindex.ForgeOperations(t.Context(), s, tree(root, 1), "forge-1", "", 5)
 			if got != nil || more || !errors.Is(err, tt.want) {
 				t.Errorf("%s node %d: got %d records, %t, %v, want %v", name, i, len(got), more, err, tt.want)
 			}
@@ -204,7 +206,66 @@ func TestForgeOperationsUnreadableNode(t *testing.T) {
 	root := putForgeTree(t, s)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if got, _, err := reviewindex.ForgeOperations(ctx, s, idA, root, 1, "forge-1", "", 5); got != nil || !errors.Is(err, context.Canceled) {
+	if got, _, err := reviewindex.ForgeOperations(ctx, s, tree(root, 1), "forge-1", "", 5); got != nil || !errors.Is(err, context.Canceled) {
 		t.Errorf("canceled: got %v, %v", got, err)
+	}
+}
+
+// The manifest's version decides whether a page can come from nodes that also hold
+// automatic versions, and never what the page costs or holds.
+func TestForgeOperationsManifestVersion(t *testing.T) {
+	s := fake.New(nil)
+	receipts := forgeRecords("forge-1", 1, 3)
+	ver, move := record(automaticVersionRecord(nil).Key, 7, "x"), record(sourceMoveRecord(nil).Key, 7, "x")
+	above := func(leaves ...*margitv1.ReviewNode) *margitv1.ObjectRef {
+		n := branch(1)
+		for _, l := range leaves {
+			n.Children = append(n.Children, &margitv1.ReviewChild{FirstKey: l.GetRecords()[0].GetKey(), Node: putNode(t, s, l)})
+		}
+		return putNode(t, s, n)
+	}
+
+	for name, tt := range map[string]struct {
+		root *margitv1.ObjectRef
+
+		// The requests for each page of one receipt, and whether versions 3 and 4
+		// allow the tree.
+		gets  [3]int
+		older bool
+	}{
+		"root leaf":      {putNode(t, s, leaf(append(receipts[:3:3], ver, move)...)), [3]int{1, 1, 1}, false},
+		"first key":      {above(leaf(receipts...), leaf(ver), leaf(move)), [3]int{2, 2, 2}, false},
+		"leaf below":     {above(leaf(receipts[0]), leaf(receipts[1], receipts[2], ver, move)), [3]int{3, 3, 2}, false},
+		"no new records": {above(leaf(receipts[0]), leaf(receipts[1:]...)), [3]int{3, 3, 2}, true},
+	} {
+		for _, version := range []uint32{0, 1, 2, 3, 4, 5, 6} {
+			tr := tree(tt.root, 7)
+			tr.ManifestVersion = version
+			after := ""
+			for i, gets := range tt.gets {
+				l := &keyLog{Getter: s}
+				got, more, err := reviewindex.ForgeOperations(t.Context(), l, tr, "forge-1", after, 1)
+				if version != 5 && (!tt.older || version != 3 && version != 4) {
+					if got != nil || more || !errors.Is(err, reviewindex.ErrNode) {
+						t.Errorf("%s in version %d: got %v, %t, %v, want ErrNode", name, version, got, more, err)
+					}
+					break
+				}
+				if err != nil || len(got) != 1 || string(got[0].Key) != forgeKey("forge-1", i+1) || more != (i < 2) {
+					t.Fatalf("%s in version %d, page %d: got %+v, %t, %v", name, version, i, got, more, err)
+				}
+				if n := checkReads(t, l); n != gets {
+					t.Errorf("%s in version %d, page %d: %d requests, want %d", name, version, i, n, gets)
+				}
+				after = operationID(i + 1)
+			}
+		}
+	}
+
+	// The new records follow the sequence rule too.
+	tr := tree(putNode(t, s, leaf(receipts[0], ver)), 6)
+	tr.ManifestVersion = 5
+	if got, more, err := reviewindex.ForgeOperations(t.Context(), s, tr, "forge-1", "", 1); got != nil || more || !errors.Is(err, reviewindex.ErrNode) {
+		t.Errorf("seq past the end: got %v, %t, %v, want ErrNode", got, more, err)
 	}
 }

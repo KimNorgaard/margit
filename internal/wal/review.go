@@ -489,7 +489,7 @@ func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest
 	}
 	defer reads.release()
 	reads.setLookingUp(true)
-	unknown, err := unknownIntroducers(ctx, reads, r, e, b.introduced)
+	unknown, err := unknownIntroducers(ctx, reads, reviewTree(e.GetRepoId(), cur), e, b.introduced)
 	reads.setLookingUp(false)
 	if err != nil {
 		reads.drop()
@@ -600,10 +600,10 @@ func registrationRecords(e *margitv1.Entry) ([]reviewindex.Record, error) {
 
 // unknownIntroducers returns an Unattributed record, with e's seq, for each
 // introduced commit that the repository held without an introducer in the index
-// of r. The account in e alone would hide that someone else can have introduced
+// t. The account in e alone would hide that someone else can have introduced
 // it before. Without an account in e, reviewRecords already returns these
 // records.
-func unknownIntroducers(ctx context.Context, g objectstore.Getter, r *margitv1.ReviewState, e *margitv1.Entry, introduced []IntroducedCommit) ([]reviewindex.Record, error) {
+func unknownIntroducers(ctx context.Context, g objectstore.Getter, t reviewindex.Tree, e *margitv1.Entry, introduced []IntroducedCommit) ([]reviewindex.Record, error) {
 	if e.GetActorAccountId() == "" {
 		return nil, nil
 	}
@@ -613,7 +613,7 @@ func unknownIntroducers(ctx context.Context, g objectstore.Getter, r *margitv1.R
 			held = append(held, c.OID)
 		}
 	}
-	recorded, err := reviewindex.RecordedCommits(ctx, g, e.GetRepoId(), r.GetRoot(), r.GetThroughSeq(), held)
+	recorded, err := reviewindex.RecordedCommits(ctx, g, t, held)
 	if err != nil {
 		return nil, err
 	}

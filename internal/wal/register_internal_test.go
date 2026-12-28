@@ -299,6 +299,18 @@ func putLeaf(t *testing.T, s *fake.Store, version uint32, records ...reviewindex
 	return &margitv1.Manifest{SchemaVersion: version, Seq: 7, Review: &margitv1.ReviewState{Marker: podMarker, ThroughSeq: 7, Root: root}}
 }
 
+// automaticRecord returns a record that only a version 5 manifest can have in its index.
+func automaticRecord(t *testing.T) reviewindex.Record {
+	t.Helper()
+	rec, err := reviewindex.AutomaticVersionRecord(pullRequestID, laterVersionID, 7, &margitv1.ReviewAutomaticVersion{
+		ForgeClientId: forgeClient, PreviousVersionId: firstVersionID, SourceSeq: 6, SourceOid: newOID, TargetOid: oldOID, MergeBase: oldOID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
 // A version counts as registered whoever registered it, and anything but one intact
 // record of it is refused.
 func TestCheckRegistered(t *testing.T) {
@@ -312,9 +324,7 @@ func TestCheckRegistered(t *testing.T) {
 	}
 	pullRequest := must(reviewindex.PullRequestRecord(pullRequestID, r.GetPullRequest()))
 	person := must(reviewindex.VersionRecord(pullRequestID, laterVersionID, 7, registeredVersion()))
-	automatic := must(reviewindex.AutomaticVersionRecord(pullRequestID, laterVersionID, 7, &margitv1.ReviewAutomaticVersion{
-		ForgeClientId: forgeClient, PreviousVersionId: firstVersionID, SourceSeq: 6, SourceOid: newOID, TargetOid: oldOID, MergeBase: oldOID,
-	}))
+	automatic := automaticRecord(t)
 	garbage := func(rec reviewindex.Record) reviewindex.Record {
 		rec.UncheckedValue = []byte("garbage")
 		return rec

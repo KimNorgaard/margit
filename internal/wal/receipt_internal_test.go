@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -203,6 +204,50 @@ func TestMergeReceiptsDamaged(t *testing.T) {
 					}
 				}
 			})
+		})
+	}
+}
+
+// Get and list read an index by the version of its manifest, so automatic versions
+// beside a receipt hide it only where they can't be.
+func TestMergeReceiptsManifestVersion(t *testing.T) {
+	e := &margitv1.Entry{RepoId: reviewRepo, Seq: 6, Body: &margitv1.Entry_CancelMerge{CancelMerge: &margitv1.CancelMerge{Merge: pendingMerge(nil)}}}
+	receipt, err := decisionRecords(e, "repos/"+reviewRepo+"/wal/00000000000000000006-"+laterID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	automatic := automaticRecord(t)
+
+	for name, tc := range map[string]struct {
+		version uint32
+		records []reviewindex.Record
+		want    error
+	}{
+		"version 3":            {version: 3, records: receipt},
+		"version 4":            {version: 4, records: receipt},
+		"version 5":            {version: 5, records: receipt},
+		"version 5, automatic": {version: 5, records: append(receipt[:1:1], automatic)},
+		"version 3, automatic": {version: 3, records: append(receipt[:1:1], automatic), want: reviewindex.ErrNode},
+		"version 4, automatic": {version: 4, records: append(receipt[:1:1], automatic), want: reviewindex.ErrNode},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(time.Now)
+			m := putLeaf(t, s, tc.version, tc.records...)
+			reads := func() *ReviewReads { return &ReviewReads{reviewReads{g: s, maxOverflow: maxRegisterOverflow}} }
+			got, found, err := reads().MergeReceipt(t.Context(), reviewRepo, m, forgeClient, mergeID)
+			page, more, perr := reads().MergeReceipts(t.Context(), reviewRepo, m, forgeClient, "", 1)
+			if tc.want != nil {
+				if found || !errors.Is(err, tc.want) || page != nil || more || !errors.Is(perr, tc.want) {
+					t.Errorf("get: %t, %v, list: %v, %t, %v, want only the error %v", found, err, page, more, perr, tc.want)
+				}
+				return
+			}
+			if err != nil || !found || got.Seq != 6 {
+				t.Errorf("get: %v, %t, %v, want the receipt", got, found, err)
+			}
+			if perr != nil || more || len(page) != 1 || page[0].Seq != 6 || !proto.Equal(page[0].Operation, got.Operation) {
+				t.Errorf("list: %v, %t, %v, want only the receipt", page, more, perr)
+			}
 		})
 	}
 }

@@ -12,20 +12,20 @@ import (
 )
 
 // RecordedCommits returns those of the commits oids that have an introducer
-// record in the index of repoID, for any account or Unattributed. The result
-// holds only true values. The order of oids doesn't matter, and an OID can occur
-// twice. Without oids, it reads nothing.
+// record in t, for any account or Unattributed. The result holds only true
+// values. The order of oids doesn't matter, and an OID can occur twice. Without
+// oids, it reads nothing.
 //
 // A commit that isn't in the result has no record. That alone doesn't say
 // whether the repository already had the commit.
 //
 // RecordedCommits reads one path for each commit, and a node on several paths
 // once. It sends up to maxRequests at a time, so g must allow concurrent calls.
-// The caller has authenticated root and throughSeq, and ctx bounds the requests.
+// ctx bounds the requests.
 //
 // Any error means no result. ErrKey is for an invalid OID. A node that can't be
 // read gives the same errors as in Lookup, and a canceled ctx can give its cause.
-func RecordedCommits(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64, oids []string) (map[string]bool, error) { //nolint:revive // argument-limit: the arguments of Lookup, with commits for the key
+func RecordedCommits(ctx context.Context, g objectstore.Getter, t Tree, oids []string) (map[string]bool, error) {
 	if len(oids) == 0 {
 		return nil, nil
 	}
@@ -33,7 +33,7 @@ func RecordedCommits(ctx context.Context, g objectstore.Getter, repoID string, r
 	if err != nil {
 		return nil, err
 	}
-	n, err := readRoot(ctx, g, repoID, root, throughSeq)
+	n, err := readTree(ctx, g, t)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +81,7 @@ func RecordedCommits(ctx context.Context, g objectstore.Getter, repoID string, r
 				continue
 			}
 			visitChild := func() {
-				c, err := n.readChild(ctx, g, i, throughSeq)
+				c, err := n.readChild(ctx, g, i, t.Review.GetThroughSeq())
 				if err != nil {
 					cancel(err)
 					return
