@@ -553,6 +553,7 @@ A pod opens these connections:
   With a proxy set, list the AWS link-local addresses and in-cluster receivers in `NO_PROXY`.
 - `git` processes can open no network socket ([Git sandbox](#git-sandbox)).
 - `margit-store token` and `margit-store key revoke` open the object store connections only.
+  `margit-store review enable` also connects to the backup bucket of the account directory.
 - The `margit` CLI connects to margit and, for login and token refresh, to the IdP.
   Both use HTTPS, except that the CLI accepts `http` for a margit host on a loopback address.
 
@@ -1822,6 +1823,7 @@ kubectl exec deploy/margit -- margit-store token issue \
 | `token issue` | `-key-id`, `-name`, `-ttl` up to `8784h`, and `-scope`, repeatable |
 | `token revoke` | `-id <token ID>`, or `-subject <subject>` to revoke every token of the subject issued until now |
 | `key revoke` | See [Signing keys](#signing-keys) |
+| `review enable` | See [Enable review in a repository](#enable-review-in-a-repository) |
 | `signer-keys init`, `sign`, `restore` | See [Signer keys](#signer-keys) and [Restore the signer keys](recovery.md#restore-the-signer-keys) |
 
 Pass the same store flags as the pod's `serve`.
@@ -3576,6 +3578,96 @@ A restore of the bucket needs a `restored-` marker for every repository in it, i
   During a rollout, old and new pods hold different markers.
 - Once review can be enabled, don't remove the `initial-` marker of an enabled repository, and change it only for a restore or to [give up its review index](recovery.md#give-up-a-review-index).
   While the repository's review index is complete, a pod that holds no marker for it, or another `initial-` marker, refuses pushes and changes of its visibility or default branch.
+
+### Enable review in a repository
+
+`margit-store review enable` turns on review storage for one repository ([ADR 0087](adr/0087-review-storage.md)).
+No release has the command yet, so don't run a build of `main` against a production bucket for it.
+No command turns review off again, and storage can't go back to a release before `v0.1.0-rc.2` afterwards ([Roll back storage](#roll-back-storage-after-review-or-merging)).
+
+Check these conditions first, because the command can't.
+
+- The repository was never restored from an older copy, on its own or with the whole bucket.
+  margit can't detect a restore, and a restored repository can count a withdrawn approval.
+  A restore of only the forge database doesn't rule out a repository where review was never enabled, because it [affects only enabled ones](adr/0087-review-storage.md#restore).
+- Every storage pod runs `v0.1.0-rc.2` or later.
+- Every storage pod has [accounts enabled](#enable-accounts) with `-account-pin-file`.
+  The command checks the directory that the pin names, but not the pods' flags.
+- Every storage pod has restarted with a `-review-markers-file` that has an `initial-` marker for the repository.
+  A pod without that marker refuses pushes to the repository as soon as review is enabled.
+- If a forge uses this storage, every step to [turn registration on](#register-pull-requests-in-storage) is done.
+  Every forge pod has `-forge-credential-file`, no pod without it is left, and the forge client on storage lists the repository's ID.
+  A pod without the flag opens pull requests that can never get an independent review.
+- No [recovery](recovery.md#recover-the-account-directory) of the account directory is in progress, because its fence covers this command too.
+- Large imports are done.
+  Afterwards, storage refuses a push that introduces more than 1,000 commits.
+
+1. Add an `initial-` marker for the [repository's ID](recovery.md#find-the-repository-id) to the marker file, and [roll it out](#roll-out-a-marker-file) to every pod.
+1. Run the command in a storage pod with the pod's own flags and files.
+   `-pin-file` takes the file of `-account-pin-file`.
+
+   ```sh
+   margit-store review enable -repo=acme/app \
+     -store=s3 -bucket=live \
+     -review-markers-file=/etc/margit/review-markers.json \
+     -pin-file=/etc/margit/account.pin \
+     -signing-key-dir=/run/secrets/signing -trusted-key-ids="$TRUSTED_IDS" \
+     -oidc-issuer=https://id.example.org -oidc-client-id=storage \
+     -oidc-cli-client-id=cli -oidc-forge-client-id=forge \
+     -archive-bucket=account-backup -archive-region=eu-north-1 \
+     -archive-endpoint=https://backup.example.org \
+     -archive-credentials-file=/run/secrets/archive \
+     -confirm-never-restored
+   ```
+
+   Pass `-revoked-key-ids` too if the pods have it.
+
+1. With status 0, review is enabled, and the command has printed the repository ID and the marker.
+   With any other status, keep the message and follow the steps below.
+
+An error says what this run did.
+It doesn't show that review is disabled, because an earlier run whose outcome was unknown, or another operator's run, can have enabled it.
+Only `review already enabled` and `review is enabled` settle that.
+
+- `review is enabled` means that this run enabled review but couldn't print its result, and you are done.
+  The message has the repository ID, the marker, and the epoch, the generation and the SHA-384 of the account directory that the run confirmed.
+- `review already enabled` means that the repository has review state, and the rest of the message says whether pods with the same marker file can use it.
+  The command doesn't read the index, so only [`margit admin verify`](recovery.md#check-the-bucket) finds a lost or damaged node.
+
+    - After `and the index is complete`, the markers match and you are done.
+    - After `the pod's marker isn't the manifest's`, pods with this file refuse review operations, and also pushes while the index is complete.
+      If the repository was never restored and never had a `restored-` marker, put the marker from the message back in the file, [roll it out](#roll-out-a-marker-file) and run the command again.
+      Otherwise never put it back, and follow [Markers in a restore](#markers-in-a-restore).
+    - After `the index is incomplete`, review stays refused with any marker, and no command repairs that.
+      Pushes work, as after you [give up a review index](recovery.md#give-up-a-review-index).
+
+- `don't run review enable again` means that the account directory didn't load.
+  Stop and investigate both buckets as after a [failed `account add`](#add-an-account-before-its-first-sign-in), and do the same if the command was killed or its message is lost.
+  The failed run may have found an archive record that is gone since, and another run would write it again and hide the loss.
+- `before you run it again` means that the directory was sound and something failed after that.
+  The message names the epoch, the generation and the SHA-384 of the directory that the run confirmed.
+
+    1. With read-only credentials, check that `auth/accounts` in the live bucket still has that SHA-384, and that the backup bucket still holds the record `accounts/<directory-id>/<epoch>/<generation>`, with the generation padded to 20 digits.
+       If the directory has changed, compare it with the [evidence](recovery.md#keep-the-evidence-current) of the change.
+       If the record is gone, or the directory is older or has changed without an explanation, investigate as above.
+    1. Fix the cause that the message names, and run the command again.
+       After `review may be enabled` the outcome is unknown, and the next run enables review or answers `review already enabled`.
+       After `manifest changed by another write` this run didn't enable review and never will.
+       The other write can be any change to the manifest, such as a push, a compaction, a change of the visibility or the default branch, or another enable, and the message doesn't say which.
+       The next run starts from the new manifest, and answers `review already enabled` if that has review state.
+
+- Any other message means that the command stopped before it accessed the account directory.
+  Fix the cause it names and run the command again.
+
+The repository changes with one write, so review is never half enabled.
+A failed run can leave review index nodes, which [GC](#maintenance) deletes after 7 days while the pods hold the `initial-` marker.
+
+The command first checks whether review is already enabled, which needs only the live bucket.
+It then loads the account directory as `account add` and a starting pod do.
+It reads every archive record of the current epoch, which can take a while.
+If the record of the live generation is missing from the archive, the command adds it, even if it then refuses to enable review.
+It never changes the live directory.
+If you suspect that archive records were lost, compare both buckets with [your evidence](recovery.md#keep-the-evidence-current) before you run it, because the export hides the loss.
 
 ### Markers in a restore
 

@@ -242,7 +242,7 @@ A bucket writer can compute it, and the signed state hash covers that case ([Spe
 
 ### 3.5. Review state
 
-A repository with review enabled will record who introduced each commit in an index beside its manifest ([ADR 0087](../adr/0087-review-storage.md)).
+A repository with review enabled records who introduced each commit in an index beside its manifest ([ADR 0087](../adr/0087-review-storage.md)).
 `ReviewState` names that index.
 
 | Field | Name | Type | Description |
@@ -260,7 +260,7 @@ A version `1` or `2` manifest with `review` is therefore corrupt.
 - A writer MUST NOT write a version `1` or `2` manifest with `review`, and MUST NOT drop `review` to write one.
 - A writer that replaces a version `3` manifest MUST write version `3` with `review`.
 
-No operation turns a version `2` manifest into version `3` yet.
+Enabling review turns a version `2` manifest into version `3` (Section 4.7).
 
 An entry signs a hash of the review state (Section 4.2), and only valid review state has one.
 
@@ -1651,8 +1651,23 @@ Refs, default branch and visibility stay as they are, so `state_sha384` equals t
   `seq` `1` is always `CreateRepository` (Section 4.4), so a log that starts with another entry has lost its creation.
 - A reader MUST reject an entry with an `EnableReview` and a `seq` below `2` as corrupt.
 
-No server writes this entry yet.
-The commit that does is not specified yet.
+An operator enables review with a command ([Spec 12, Operations](12-operations.md), section 6.1), and no route of a pod does it.
+The writer builds a new index from the refs in the manifest, uploads its nodes and the entry, and replaces the manifest with one compare-and-swap ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.2).
+Nobody therefore sees review state without the index that belongs to it.
+
+- A writer MUST NOT commit an `EnableReview` unless the marker it holds for the repository is `initial-` followed by a ULID.
+- A writer MUST NOT commit an `EnableReview` on a manifest that has `review`.
+  A new index would drop every introducer and withdrawal that the old one holds.
+- A writer that commits an `EnableReview` MUST set `review` in the same manifest, with the marker of the entry, the `seq` of the entry as `through_seq`, and the root of an index that has a ref record with that `seq` for every ref in the manifest and no other record.
+- A writer that commits an `EnableReview` MUST write version `4` if the manifest it replaces has version `4`, and version `3` otherwise.
+  Version `4` belongs to the ref policy, which stays in force (Section 3.6).
+
+The index has no introducers, because nothing recorded who pushed the commits that the repository already has.
+A later push that introduces such a commit again records `unattributed` for it (Section 3.5.6).
+
+A writer that loses the compare-and-swap doesn't try again by itself.
+Its ref records describe a manifest that is no longer current, so the operator runs the command again.
+The nodes it leaves in the bucket are garbage ([Spec 3, Bucket layout](03-bucket-layout.md), section 7.4).
 
 ### 4.8. RegisterPullRequest and RegisterVersion
 
@@ -1696,7 +1711,7 @@ These rules look at one entry.
 They don't show that the pull request of a `RegisterVersion` was registered, or that the commits exist.
 [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4, describes what a writer checks first and the commit.
 [Spec 13, Storage API](13-storage-api.md) describes registration with an access token (section 4.5.1) or a browser session (section 14.3).
-A server commits one only in a repository with review enabled, and no operation enables it yet (Section 3.5).
+A server commits one only in a repository with review enabled (Section 4.7).
 
 ### 4.9. Approve and Withdraw
 
@@ -1764,7 +1779,7 @@ They don't show that the version is registered with these refs and commits, that
 [Spec 13, Storage API](13-storage-api.md), section 17, defines how the digest is computed.
 Section 4.6 of that spec describes both routes, which require the caller's own access token.
 [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5, specifies the commit.
-A server commits either only in a repository with review enabled, and no operation enables it yet (Section 3.5).
+A server commits either only in a repository with review enabled (Section 4.7).
 
 ### 4.10. SetRefPolicy
 

@@ -920,7 +920,7 @@ A later run can then tell which nodes were already unreferenced at that time ([A
 
 Two runs at once can each write an observation, which is harmless.
 A write with an unknown outcome isn't sent again, because the next run finds the observation or writes a new one.
-No operation enables review yet ([Spec 4, Data formats](04-formats.md), section 3.5), so no repository gets an observation yet.
+Only a repository with review enabled gets observations ([Spec 4, Data formats](04-formats.md), section 4.7).
 
 ### 7.2. Unreferenced review nodes
 

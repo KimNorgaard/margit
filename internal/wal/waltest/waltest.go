@@ -1,5 +1,5 @@
-// Package waltest provides repository states for tests that no command can
-// create yet.
+// Package waltest provides repository states for tests, without the checks of the
+// commands that commit them.
 package waltest
 
 import (

@@ -68,6 +68,10 @@ var ErrReviewState = errors.New("wal: invalid review state")
 // with the marker that a request names.
 var ErrReviewUnavailable = errors.New("wal: review unavailable")
 
+// ErrReviewEnabled means that a repository already has review state, which nothing
+// replaces.
+var ErrReviewEnabled = errors.New("wal: review already enabled")
+
 // errReviewBatch means a commit attempt may not advance the review index with
 // the entry and the batch it got.
 var errReviewBatch = errors.New("wal: review index can't advance")
@@ -124,6 +128,63 @@ func (w *Writer) ReviewMarker(repoID string, m *margitv1.Manifest) (string, erro
 func (w *Writer) reviewEnded(repoID string, m *margitv1.Manifest) bool {
 	restored, ok := strings.CutPrefix(w.reviewMarkers[repoID], restoredPrefix)
 	return ok && ulid.Valid(restored) || m.GetReview().GetThroughSeq() != m.GetSeq()
+}
+
+// EnableReview turns on review storage on top of snap, with the writer's marker for
+// repoID. One CAS commits the entry and an index with a record for each ref in snap,
+// at the new seq. The index has no introducers, so earlier commits stay unattributed.
+//
+// It gives ErrReviewEnabled if snap has review state, and ErrReviewUnavailable if the
+// writer has no initial- marker for repoID. Both come before any upload. It can't
+// tell whether the repository was ever restored, or whether accounts are on, so the
+// caller answers for both. It never retries, and an attempt that doesn't commit can
+// leave nodes, which GC deletes. See docs/adr/0087-review-storage.md and
+// docs/adr/0089-review-index.md.
+func (w *Writer) EnableReview(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot) (manifest.Snapshot, error) {
+	fail := func(err error) (manifest.Snapshot, error) {
+		return manifest.Snapshot{}, fmt.Errorf("wal: enable review in %s: %w", repoID, err)
+	}
+	if err := checkVersion(repoID, snap); err != nil {
+		return manifest.Snapshot{}, err
+	}
+	if r := snap.Manifest.GetReview(); r != nil {
+		return fail(fmt.Errorf("%w with marker %s", ErrReviewEnabled, r.GetMarker()))
+	}
+	marker := w.reviewMarkers[repoID]
+	if err := manifest.CheckMarker(marker); err != nil {
+		return fail(fmt.Errorf("%w: configured %w", ErrReviewUnavailable, err))
+	}
+	next, err := nextManifest(snap.Manifest)
+	if err != nil {
+		return fail(err)
+	}
+
+	records := make([]reviewindex.Record, len(next.GetRefs()))
+	for i, r := range next.GetRefs() {
+		key, err := reviewindex.RefKey(r.GetName())
+		if err != nil {
+			return fail(err)
+		}
+		records[i] = reviewindex.Record{Key: key, Seq: next.GetSeq()}
+	}
+	root, nodes, err := reviewindex.Create(repoID, records)
+	if err != nil {
+		return fail(err)
+	}
+
+	// A ref policy keeps its higher version.
+	next.SchemaVersion = max(next.GetSchemaVersion(), manifest.ReviewSchemaVersion)
+	next.Review = &margitv1.ReviewState{Marker: marker, ThroughSeq: next.GetSeq(), Root: root}
+	if err := manifest.Validate(repoID, next); err != nil {
+		return fail(err)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, CommitTimeout)
+	defer cancel()
+	start := w.now()
+	e := &margitv1.Entry{Body: &margitv1.Entry_EnableReview{EnableReview: &margitv1.EnableReview{Marker: marker}}}
+	got, _, err := w.attempt(ctx, a, repoID, snap, next, start, e, newEntryKey(repoID, next.GetSeq(), start), nodes, nil, false)
+	return got, err
 }
 
 // RegisterPullRequest commits r on top of snap and adds its two records to the

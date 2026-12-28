@@ -197,7 +197,7 @@ The operator therefore gives each repository a marker that is kept outside the b
 [Spec 4, Data formats](04-formats.md), section 3.5.6, says how a writer uses the marker it holds.
 
 The marker file is optional, and having one does not enable review.
-No operation enables review yet.
+An operator does that for one repository at a time (Section 6.1).
 Garbage collection also uses the markers, to decide in which repositories it may delete review nodes ([Spec 3, Bucket layout](03-bucket-layout.md), section 7).
 A pod without the file holds no markers.
 
@@ -225,6 +225,38 @@ A wrong marker could hide a restore, so a pod never guesses what a damaged file 
 - A pod MUST check the marker file before it sends any request to the object store.
 
 A pod does not check that the repositories in the file exist.
+
+### 6.1. Enabling review
+
+Review starts with a command that an operator runs for one repository.
+It reads the same marker file as the pods, takes the repository's marker from it, and commits an `EnableReview` entry whose actor is `operator` ([Spec 4, Data formats](04-formats.md), section 4.7).
+Nothing turns review off again.
+
+Two things decide whether the reviews mean anything, and the bucket shows neither of them.
+A restored repository can lack introducers and withdrawals, and an old manifest looks like any other.
+An approval counts for the account of a person, so a deployment without accounts could never count one.
+
+- The command MUST refuse to run unless the operator confirms that the repository was never restored.
+- The command MUST refuse a repository unless the marker file has an `initial-` marker for it.
+- Before it accesses the account directory, the command MUST refuse a repository whose manifest has `review`.
+  An operator who runs it again after an unknown outcome then learns that review is enabled, even if the archive is down.
+- If the command refuses a repository because its manifest has `review`, it MUST say whether a pod with the same marker file would accept review operations there.
+  A pod refuses them if its marker differs from the one in `review` or if `through_seq` differs from `seq` ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.1), so `review` alone doesn't show that review works.
+- Before it writes to the repository, the command MUST load the account directory that the operator's pin names and check it against its archive, and MUST stop if either fails.
+
+Loading the directory can add a missing record to the archive, as it does when a pod starts ([Spec 3, Bucket layout](03-bucket-layout.md), section 4.5).
+A command that then refuses has written that record and nothing in the repository.
+The command can't see how the pods are configured, so it doesn't show that they have accounts on or hold the same marker.
+
+If the load fails, the command may have found a record that has disappeared since.
+Another load would write that record again and hide the loss, so the operator first checks both buckets against evidence kept outside them.
+If anything fails after the load, the error names the generation that the command confirmed and its digest, so that the operator can check that both are still there.
+That includes a failure to print the result after the commit, and the error then says that review is enabled.
+
+If the command can't tell whether its commit landed, the operator runs it again after that check.
+It then either enables review or refuses, because the repository has review state.
+Any other error describes only the run that returned it.
+Review can still be enabled, by an earlier run or by one at the same time.
 
 ## 7. The forge client file
 

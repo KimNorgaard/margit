@@ -67,7 +67,7 @@ Run the soak with `-timeout 25h` to pass `just perf` its own timeout of 4 hours.
 `just perf '^TestPerfReview$'` measures a repository with a [review index](adr/0089-review-index.md), as [ADR 0087](adr/0087-review-storage.md#consequences) requires.
 [Results](#review-storage-under-load) has five runs of it, two without and three with [#1048](https://github.com/KimNorgaard/margit/pull/1048).
 
-No command can enable review yet, so the test writes that state and the ref policy to the bucket itself.
+The test writes the review state and the ref policy to the bucket itself.
 Every other record comes from a real push or API request to a pod without the injected latency:
 
 - 1,000 pull requests, which all propose the same commit.

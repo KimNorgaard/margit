@@ -692,6 +692,29 @@ func (v *verifyEnv) reportCheck(t *testing.T, e *margitv1.Entry, policy bool) *m
 	return waltest.ReportCheck(t, v.s, signingtest.Signer(), v.id, e).Manifest
 }
 
+// The verify route accepts what the production writer commits, before and after a ref
+// policy.
+func TestVerifyEnabledReview(t *testing.T) {
+	const marker = "initial-01JF000000000000000000000M"
+	for name, policy := range map[string]bool{"version 3": false, "version 4": true} {
+		t.Run(name, func(t *testing.T) {
+			v := newVerifyEnv(t)
+			if policy {
+				waltest.SetRefPolicy(t, v.s, signingtest.Signer(), v.id, mainPolicy("01JF000000000000000000000P", 1))
+			}
+			g := wal.NewGuard(v.s, signingtest.Verifier(t, fake.New(time.Now)))
+			w := wal.NewWriter(v.s, g, signingtest.Signer(), time.Now).WithReviewMarkers(map[string]string{v.id: marker})
+			snap, err := w.EnableReview(t.Context(), wal.Actor{Subject: "operator"}, v.id, read(t, v.env, v.id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep := v.report(t); len(rep.Problems) != 0 || snap.Manifest.GetReview().GetMarker() != marker {
+				t.Errorf("problems %v with review state %v, want none", rep.Problems, snap.Manifest.GetReview())
+			}
+		})
+	}
+}
+
 // A signed report that names another reporter than the entry's actor is damage
 // in its own entry.
 func TestVerifyReportCheckCorrupt(t *testing.T) {
