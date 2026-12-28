@@ -27,7 +27,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   `margit-store review enable` turns review on for one repository, and no release has the command before R5.
   `serve` turns on that GC for repositories in its marker file.
 - Pushes check the ref policy, and production code reads and writes manifests with a policy, also one with required checks.
-  The policy routes (P3) set one without required checks.
+  The policy routes (P3) set one, also with required checks (C5).
   The release that ships them is N+1, and R5 lists what it needs.
 - Storage can load forge clients and verify their credential.
   Only the routes for registrations, moved versions, merges, merge cancellations, merge tickets and merge receipts accept it.
@@ -35,8 +35,10 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   In the browser they can do the same.
 - The Forge API refuses to open, refresh, comment, close, edit a description, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
 - Required checks follow ADR [0098].
-  Direct pushes to a branch with required checks are refused, and a merge into it looks up their results, but no route sets a rule with checks.
+  Direct pushes to a branch with required checks are refused, and a merge into it looks up their results.
+  An admin can set a rule with checks (C5).
   A service account with the scope `check` reports results through the Storage API, and anyone signed in with `Read` lists them, in a repository with review enabled (C2).
+  A branch with required checks therefore moves only in a repository with review enabled.
 
 ## How to update
 
@@ -64,7 +66,7 @@ These items can proceed at the same time.
 |---|---|---|---|
 | Review storage | R2, R3 and R4 | None | Policy, in `internal/manifest` and `internal/wal` |
 | Browser review and merge | B4 | B6 after B4 | None |
-| Ref policy | C2 and C5 | None | Review storage, in `internal/manifest` and `internal/wal` |
+| Ref policy | C2 | None | Review storage, in `internal/manifest` and `internal/wal` |
 | Reviewers | D1 | B9 | None |
 
 B9 can start when the server API of D1 is merged, before D1 is checked.
@@ -345,7 +347,7 @@ All items belong to [#36] and ADR [0093].
       `TestSetRefPolicyRevisions`, `TestSetRefPolicyLostCAS` and `TestSetRefPolicyLostReply` in `internal/wal` cover every row of the revision table.
       `TestRefPolicyRevisions`, `TestRefPolicyLostReply` and `TestRefPolicyCASLost` in `internal/transport/storageapi` cover the same rows through the API.
       `TestRefPolicyRestore` there follows the restore steps with a lost reply and a PUT from before the restore, with a policy, with empty rules and without one, and with a restore to before review was enabled.
-      `TestRefPolicyRefused` there covers the 422 for null values, for rules over the [size limit of ADR 0098](adr/0098-required-status-checks.md#rule) and for required checks, which stay refused until C5.
+      `TestRefPolicyRefused` there covers the 422 for null values and for rules over the [size limit of ADR 0098](adr/0098-required-status-checks.md#rule).
       `FuzzRefPolicyBody` there fuzzes the body of a PUT.
       The manifest cap of [ADR 0119](adr/0119-check-and-policy-manifest-cap.md) stops a policy before any upload.
       `TestSetRefPolicyManifestSize`, `TestSetRefPolicyShrinksManifest`, `TestSetRefPolicyManifestSizeAfterConflict`, `TestSetRefPolicyLostReplyAtManifestSize`, `TestSetRefPolicyUnknownAtManifestSize` and `TestSetRefPolicyRacesMergeAtManifestSize` in `internal/wal` cover it, and `TestRefPolicyManifestTooLarge` and `TestRefPolicyRestoreManifestTooLarge` cover the API and a restore.
@@ -395,10 +397,15 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
           `TestCheckPermissions` and `TestReportCheckReauthorized` there cover the scope, also a `check` token that reads a private repository's marker.
           `TestReportCheckBody`, `TestReportCheckRefused`, `TestReportCheckTooMany`, `TestReportCheckManifestTooLarge`, `TestReportCheckConflict`, `TestReportCheckUnknownOutcome`, `TestReportCheckTakesReadSlot` and `FuzzCheckReportBody` there cover the values, the limits and the outcomes.
           `TestListChecksPages`, `TestListChecksRequest`, `TestListChecksUnavailable` and `FuzzCheckCursor` there cover the list.
+          `TestMergeChecksReported` there merges only after the newest run's `success`, under a rule set through the API.
     - Done when the ADR 0098 tests of the order, states, scope, limits and marker pass, and those of [ADR 0119](adr/0119-check-and-policy-manifest-cap.md) for reports, including an old run's late `success` and a lost reply retried on another pod.
-- [ ] **C5. Set required checks.** PUT of a policy accepts `required_checks`.
-    - Needs P3, C4 and R8.
-    - Done when PUT accepts checks also while review is unavailable, and accepts the GET result of the largest policy.
+- [x] **C5. Set required checks.** PUT of a policy accepts `required_checks`.
+    - Evidence: the pull request that checks this box.
+      `TestRefPolicyChecks` in `internal/transport/storageapi` covers the stored order, a retry in another order and the removal of checks, and `TestRefPolicyRefused` there covers invalid checks and the limits on them.
+      `TestRefPolicyRoundTrip` there sends the GET result of the largest policy back, with 100 distinct checks.
+      `TestRefPolicyReviewEnded` there sets checks before review is enabled and after it has ended.
+      `TestMergeChecksFromAPI` and `TestMergeChecksReviewUnavailable` there refuse merges under rules set through the route, with results written as fixtures.
+      `TestMergeChecksReported` there sets the rule, reports the results and merges through the routes, each on a pod of its own.
 
 ### Forge and browser
 

@@ -1837,7 +1837,21 @@ A revocation reaches every pod within 10 seconds plus one bucket GET.
 Clients that don't use the CLI call the Storage API directly.
 An admin of a repository reads and replaces its [ref policy](spec/13-storage-api.md#63-ref-policy) with `GET` and `PUT` on `/-/api/v1/repos/<org>/<repo>/ref-policy`.
 A rule protects its branch from force pushes and deletion.
-Create a branch before you set a rule that requires approvals, because the rule refuses every push to it, and leave the number at 0 until the repository can use approvals.
+Create a branch before you set a rule that requires approvals or checks, because the rule refuses every push to it, and leave the number at 0 until the repository can use approvals.
+
+**Don't set `required_checks` in a repository without review.**
+The rule refuses every push to its branch, also with 0 approvals, and a merge needs [review enabled](#enable-review-in-a-repository), which no release can do yet.
+Storage accepts the rule without a warning, because an admin must be able to set it again after a restore.
+With review, a merge also needs a `success` for its source commit from every service account that the rule names, [reported](spec/13-storage-api.md#49-check-results) with the scope `check`.
+How much reports slow down pushes to the same repository isn't measured yet.
+
+To unfreeze a branch, an admin of the repository reads the policy, takes `required_checks` out of the rule, and sends the policy back with the revision it had.
+Send the other rules along, because a `PUT` replaces all of them.
+
+- With `required_approvals` at 1 or more, the branch still refuses every push and moves only through an approved merge, which needs review.
+- With `required_approvals` at 0 and no `required_checks`, everyone with write access can fast-forward the branch with a push again.
+  Set it to 0 if review is unavailable, because the branch stays frozen otherwise.
+
 If a `PUT` gives a 409 with the code `manifest_too_large`, [make room in the manifest](recovery.md#make-room-for-a-ref-policy).
 
 These routes need a `host:admin` token:

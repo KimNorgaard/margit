@@ -602,6 +602,106 @@ func TestMergePolicy(t *testing.T) {
 	m.settled("again", doMerge.send(e, body), body, "committed", merged)
 }
 
+// setChecks lets an admin set a policy through the API on e whose rule for the target
+// branch requires the check ci/build from each reporter. It returns the new revision.
+func (m *mergeEnv) setChecks(e *env, revision string, reporters ...string) string {
+	m.t.Helper()
+	pairs := make([]string, 0, 2*len(reporters))
+	for _, r := range reporters {
+		pairs = append(pairs, "ci/build", r)
+	}
+	_, revision = policyOf(m.t, e.do("PUT", policyPath, "alice", policyBody(revision, ruleWithChecks(releaseRef, 0, pairs...))))
+	return revision
+}
+
+// refusedCheck fails the test unless e refuses the merge body because reporter, a service
+// account, has reported no success for its source commit.
+func (m *mergeEnv) refusedCheck(e *env, name string, body fields, reporter string) {
+	m.t.Helper()
+	m.unchanged(name, func() {
+		var got storageapiv1.Error
+		doMerge.send(e, body).decode(m.t, http.StatusConflict, &got)
+		if want := fmt.Sprintf("%q has reported no success", "serviceaccount:"+reporter); got.Code == nil || *got.Code != "merge_refused" || !strings.Contains(got.Message, want) {
+			m.t.Errorf("%s: %+v, want merge_refused with %q", name, got, want)
+		}
+	})
+}
+
+// Checks set through the API hold up a merge until every reporter has reported a
+// success for the source commit, also without required approvals.
+func TestMergeChecksFromAPI(t *testing.T) {
+	m := newMergeEnv(t)
+	e := m.merging(nil)
+	body := m.binding(1)
+	report := func(commit string) {
+		t.Helper()
+		r := checkReport()
+		r.GetReportCheck().Commit = commit
+		waltest.ReportCheck(t, m.s, signingtest.Signer(), m.repoID, r)
+	}
+
+	revision := m.setChecks(e, "", "ci")
+	m.refusedCheck(e, "no result", body, "ci")
+	report(m.target)
+	m.refusedCheck(e, "success for another commit", body, "ci")
+	report(m.source)
+	revision = m.setChecks(e, revision, "ci", "other")
+	m.refusedCheck(e, "second reporter", body, "other")
+	m.setChecks(e, revision, "ci")
+	m.settled("success", doMerge.send(e, body), body, "committed")
+}
+
+// An admin, two CI runs and a merge each use a pod of their own. Only the success of the
+// newer run lets the merge through, and the late one of the older run changes nothing.
+func TestMergeChecksReported(t *testing.T) {
+	m := newMergeEnv(t)
+	admin, older, newer, merger := m.registering(nil), m.checking(nil), m.checking(nil), m.merging(nil)
+	body := m.binding(1)
+	report := func(op int, after uint64, state string) fields {
+		return m.report(op, after, state).with("commit", m.source)
+	}
+
+	m.setChecks(admin, "", "ci")
+	m.refusedCheck(merger, "no result", body, "ci")
+
+	pending := report(2, 0, "pending")
+	first := m.recorded("older run", sendJSON(older, checksPath, "ci", pending), pending)
+	m.refusedCheck(merger, "older run pending", body, "ci")
+
+	pending = report(3, first, "pending")
+	second := m.recorded("newer run", sendJSON(newer, checksPath, "ci", pending), pending)
+	m.unchanged("late success", func() {
+		checkCode(t, "late success", sendJSON(older, checksPath, "ci", report(4, first, "success")), http.StatusConflict, "check_conflict")
+	})
+	m.refusedCheck(merger, "newer run pending", body, "ci")
+
+	success := report(5, second, "success")
+	m.recorded("success", sendJSON(newer, checksPath, "ci", success), success)
+	m.settled("merge", doMerge.send(merger, body), body, "committed")
+	if got := m.release(); got != m.source {
+		t.Errorf("the target branch is at %s, want %s", got, m.source)
+	}
+}
+
+// A pod on which review is unavailable takes a policy with checks, and no pod merges
+// into the branch afterwards, not even with a success from before.
+func TestMergeChecksReviewUnavailable(t *testing.T) {
+	m := newMergeEnv(t)
+	report := checkReport()
+	report.GetReportCheck().Commit = m.source
+	waltest.ReportCheck(t, m.s, signingtest.Signer(), m.repoID, report)
+	restored := m.pod(restoredMarker, func(c *storageapi.Config) {
+		c.Authn, c.AccountStates, c.Admit, c.Refs = registrants, &states{}, policy.New(builtin.New()), policy.RefChecker{}
+	})
+	m.setChecks(restored, "", "ci")
+
+	own := m.binding(1).with("forge_client_id", "forge").signed()
+	m.unchanged("merges", func() {
+		checkCode(t, "restored pod", sendJSON(restored, mergesPath, "carol", own, forgeCredential), http.StatusConflict, "merge_refused")
+		checkCode(t, "pod with the old marker", doMerge.send(m.merging(nil), m.binding(1)), http.StatusConflict, "merge_refused")
+	})
+}
+
 // changing fails or changes the credential at check number at, counted from 1. A
 // cancellation starts each check without a repository, which counts only if it fails.
 type changing struct {

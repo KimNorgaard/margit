@@ -479,6 +479,8 @@ The file `auth-header` holds a token with `acme/widgets:admin` as `Authorization
    Without a reply, or after a 503, send the same file again.
    After a 409 with the code `manifest_too_large`, [make room](#make-room-for-a-ref-policy) and start again from the first step, because an older request can use that room first.
    After any other 409, start again from the first step too.
+   Storage accepts every policy as it returned it, also the largest one and one with `required_checks`.
+   Don't indent the JSON of a large policy, because a body over 64 KiB is refused with 413.
 
 1. Read the policy again.
    The repository is done only if it has the rules you want and another revision than the one you noted.

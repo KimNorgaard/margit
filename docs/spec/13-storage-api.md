@@ -1169,7 +1169,7 @@ Each rule has these fields.
 | --- | --- |
 | `ref_raw`, `ref` | The full branch name, as `name_raw` and `name` of a ref (section 7). A request can leave out `ref`. |
 | `required_approvals` | How many approvals a merge needs, from 0 to 100. |
-| `required_checks` | The checks that a merge needs, each with a `context` and a `reporter`. A response leaves the field out if there are none. |
+| `required_checks` | The checks that a merge needs, each with a `context` and a `reporter`. A response sorts them by `context` and then `reporter`, and a request can have them in any order. A response leaves the field out if there are none. |
 
 A public repository shows its policy to anonymous callers too, because the route needs only `Read`.
 
@@ -1179,11 +1179,15 @@ A public repository shows its policy to anonymous callers too, because the route
   A null `ref` or `required_checks` would otherwise read as one that was left out, and skip the check of its value.
 - A server MUST refuse with 422 a rule whose `ref` isn't the `name` that belongs to its `ref_raw`.
   A client that edits only `ref` would otherwise protect another branch than the one it shows.
-- A server MUST refuse with 422 a rule with one or more `required_checks`.
-  A pod of an older release could still merge without looking the results up, so a later release accepts such rules ([ADR 0098](../adr/0098-required-status-checks.md#consequences)).
+- A server MUST accept rules that require approvals or checks also while review is unavailable in the repository.
+  Otherwise an admin couldn't set a lost rule again after a restore, which ends review for good.
 
 Rules that break a limit of Spec 4, section 3.6, such as the one of 60 KiB, are 422 too.
-The branch need not exist, but a rule that requires approvals then blocks every push that would create it.
+A pair of `context` and `reporter` that a rule names twice is 422 as well.
+The branch need not exist, but a rule that requires approvals or checks then blocks every push that would create it.
+A merge into the branch needs review, so without review such a rule freezes it until an admin removes both requirements.
+The server accepts the rule all the same and doesn't warn.
+With review, a merge into a branch with `required_checks` needs a current `success` from each `reporter` for the source commit (section 4.9).
 
 A client can send the body as slowly as section 3.1 allows, and the caller can lose access in that time.
 

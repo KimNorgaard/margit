@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json/v2"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -413,19 +414,24 @@ func (e *env) restore(id string, m *margitv1.Manifest) {
 	}
 }
 
-// Rules that need approvals can be set while review is off, or has ended after a
-// restore, so an admin can always set a lost rule again.
+// Rules that need approvals or checks can be set while review is off, or has ended after
+// a restore, so an admin can always set a lost rule again.
 func TestRefPolicyReviewEnded(t *testing.T) {
 	const main, marker = "refs/heads/main", "initial-01JF000000000000000000000M"
 	e, id := newPolicyEnv(t)
+	off := e.putPolicy(policyBody("", ruleWithChecks(main, 0, "ci", "ci")), main+"=0")
 	waltest.EnableReview(t, e.s, signingtest.Signer(), id, marker)
-	revision := e.withMarker(id, marker).putPolicy(policyBody("", rule(main, 1)), main+"=1")
+	revision := e.withMarker(id, marker).putPolicy(policyBody(off, rule(main, 1)), main+"=1")
 	if m := read(t, e, id).Manifest; m.GetReview().GetThroughSeq() != m.GetSeq() {
 		t.Errorf("the index ends at %d, want %d", m.GetReview().GetThroughSeq(), m.GetSeq())
 	}
-	e.withMarker(id, "restored-01JF000000000000000000000N").putPolicy(policyBody(revision, rule(main, 2)), main+"=2")
-	if m := read(t, e, id).Manifest; m.GetReview().GetThroughSeq() != m.GetSeq()-1 {
+	e.withMarker(id, "restored-01JF000000000000000000000N").putPolicy(policyBody(revision, ruleWithChecks(main, 2, "ci", "ci")), main+"=2")
+	m := read(t, e, id).Manifest
+	if m.GetReview().GetThroughSeq() != m.GetSeq()-1 {
 		t.Errorf("the index ends at %d, want the gap to start at %d", m.GetReview().GetThroughSeq(), m.GetSeq())
+	}
+	if n := len(m.GetRefPolicy().GetRules()[0].GetRequiredChecks()); n != 1 {
+		t.Errorf("%d required checks, want 1", n)
 	}
 }
 
@@ -436,6 +442,17 @@ func TestRefPolicyRefused(t *testing.T) {
 	many := make([]string, manifest.MaxRefPolicyRules+1)
 	for i := range many {
 		many[i] = rule(fmt.Sprintf("refs/heads/%03d", i), 0)
+	}
+	pairs := func(from, n int) []string {
+		out := make([]string, 0, 2*n)
+		for i := range n {
+			out = append(out, fmt.Sprintf("ci/%03d", from+i), "ci")
+		}
+		return out
+	}
+	distinct := make([]string, 6)
+	for i := range distinct {
+		distinct[i] = ruleWithChecks(fmt.Sprintf("refs/heads/%d", i), 0, pairs(17*i, 17)...)
 	}
 	for name, tc := range map[string]struct {
 		body string
@@ -463,7 +480,14 @@ func TestRefPolicyRefused(t *testing.T) {
 		"101 rules":           {policyBody("", many...), http.StatusUnprocessableEntity},
 		"over 60 KiB":         {policyBody("", rule(main, 1), rule("refs/heads/"+strings.Repeat("a", 26500), 1)), http.StatusUnprocessableEntity},
 		"over the body limit": {policyBody("", rule("refs/heads/"+strings.Repeat("a", 60000), 1)), http.StatusRequestEntityTooLarge},
-		"required check":      {policyBody("", `{"ref_raw":"`+raw+`","required_approvals":1,"required_checks":[{"context":"ci","reporter":"serviceaccount:ci"}]}`), http.StatusUnprocessableEntity},
+		"check, no reporter":  {policyBody("", `{"ref_raw":"`+raw+`","required_approvals":0,"required_checks":[{"context":"ci"}]}`), http.StatusUnprocessableEntity},
+		"check, no context":   {policyBody("", `{"ref_raw":"`+raw+`","required_approvals":0,"required_checks":[{"reporter":"serviceaccount:ci"}]}`), http.StatusUnprocessableEntity},
+		"check, null context": {policyBody("", `{"ref_raw":"`+raw+`","required_approvals":0,"required_checks":[{"context":null,"reporter":"serviceaccount:ci"}]}`), http.StatusUnprocessableEntity},
+		"check by a person":   {policyBody("", `{"ref_raw":"`+raw+`","required_approvals":0,"required_checks":[{"context":"ci","reporter":"alice"}]}`), http.StatusUnprocessableEntity},
+		"unknown check field": {policyBody("", `{"ref_raw":"`+raw+`","required_approvals":0,"required_checks":[{"context":"ci","reporter":"serviceaccount:ci","optional":true}]}`), http.StatusBadRequest},
+		"check twice":         {policyBody("", ruleWithChecks(main, 0, "ci", "a", "lint", "a", "ci", "a")), http.StatusUnprocessableEntity},
+		"21 checks":           {policyBody("", ruleWithChecks(main, 0, pairs(0, 21)...)), http.StatusUnprocessableEntity},
+		"101 distinct checks": {policyBody("", distinct...), http.StatusUnprocessableEntity},
 		"unknown field":       {policyBody("", `{"ref_raw":"`+raw+`","required_approvals":1,"force":true}`), http.StatusBadRequest},
 		"negative approvals":  {policyBody("", rule(main, -1)), http.StatusBadRequest},
 		"array":               {`[]`, http.StatusBadRequest},
@@ -523,24 +547,42 @@ func TestRefPolicyRechecksAccess(t *testing.T) {
 	}
 }
 
-// The policy that takes the most bytes without checks can be sent back as GET returned
-// it, also with names that aren't UTF-8 or that JSON escapes.
+// The policy that takes the most bytes, with the most distinct checks, can be sent back
+// as GET returned it, also with names that aren't UTF-8 or that JSON escapes.
 func TestRefPolicyRoundTrip(t *testing.T) {
 	refs := []string{"refs/heads/m\xff\xfe", "refs/heads/<&>\u2028\"q"}
-	rules := func(pad int) []*margitv1.RefPolicyRule {
-		out := make([]*margitv1.RefPolicyRule, 0, len(refs)+1)
-		for _, ref := range append(slices.Clone(refs), "refs/heads/"+strings.Repeat("a", pad)) {
-			out = append(out, &margitv1.RefPolicyRule{Ref: []byte(ref), RequiredApprovals: 100})
+	for i := len(refs); i < manifest.MaxRefPolicyRules-1; i++ {
+		refs = append(refs, fmt.Sprintf("refs/heads/%03d", i))
+	}
+	checks := func(from int) []*margitv1.RequiredCheck {
+		out := make([]*margitv1.RequiredCheck, 20)
+		for i := range out {
+			out[i] = &margitv1.RequiredCheck{Context: fmt.Sprintf("<&>\u2028\"%03d", from+i), Reporter: "serviceaccount:ci"}
 		}
+		return out
+	}
+	rules := func(pad, contextPad int) []*margitv1.RefPolicyRule {
+		out := make([]*margitv1.RefPolicyRule, 0, len(refs)+1)
+		for i, ref := range append(slices.Clone(refs), "refs/heads/"+strings.Repeat("a", pad)) {
+			r := &margitv1.RefPolicyRule{Ref: []byte(ref), RequiredApprovals: 100}
+			if i < 5 {
+				r.RequiredChecks = checks(i * 20)
+			}
+			out = append(out, r)
+		}
+		out[0].RequiredChecks[19].Context += strings.Repeat("a", contextPad)
 		slices.SortFunc(out, func(a, b *margitv1.RefPolicyRule) int { return bytes.Compare(a.GetRef(), b.GetRef()) })
 		return out
 	}
-	pad := 20000
-	for manifest.CheckRefPolicy(&margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: rules(pad + 1)}) == nil {
-		pad++
+	refused := func(pad, contextPad int) bool {
+		return manifest.CheckRefPolicy(&margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: rules(pad, contextPad)}) != nil
 	}
+	// A byte more in a ref can add 5 bytes, because ref_raw is base64. A byte more in a
+	// context adds one, so it fills the rest.
+	pad := sort.Search(manifest.MaxRefPolicyJSON, func(n int) bool { return refused(n+1, 0) })
+	contextPad := sort.Search(10, func(n int) bool { return refused(pad, n+1) })
 	e, id := newPolicyEnv(t)
-	if _, err := e.w.SetRefPolicy(t.Context(), wal.Actor{}, id, read(t, e, id), "", rules(pad)); err != nil {
+	if _, err := e.w.SetRefPolicy(t.Context(), wal.Actor{}, id, read(t, e, id), "", rules(pad, contextPad)); err != nil {
 		t.Fatal(err)
 	}
 	stored := read(t, e, id).Manifest.GetRefPolicy()
@@ -553,8 +595,17 @@ func TestRefPolicyRoundTrip(t *testing.T) {
 	}) {
 		t.Errorf("no rule for %q with its replaced name", refs[0])
 	}
-	if len(r.body) < 60000 {
-		t.Errorf("the largest policy takes %d bytes", len(r.body))
+
+	// The limit measures the rules as this encoder writes them. It escapes U+2028, which
+	// the body of the response doesn't.
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(p.Rules); err != nil {
+		t.Fatal(err)
+	}
+	if n := b.Len() - len("\n"); n != 61440 {
+		t.Errorf("the rules of the largest policy take %d bytes, want 61440", n)
 	}
 	var got storageapiv1.RefPolicy
 	e.do("PUT", policyPath, "appadmin", string(r.body)).decode(t, http.StatusOK, &got)
@@ -565,30 +616,50 @@ func TestRefPolicyRoundTrip(t *testing.T) {
 	}
 }
 
-// GET shows checks that a later release has set, and this one refuses to set them, also
-// if nothing would be written.
+// Checks are stored in one order whatever the order of the request, so a retry in
+// another order writes nothing. A changed check is another rule.
 func TestRefPolicyChecks(t *testing.T) {
+	const main = "refs/heads/main"
 	e, id := newPolicyEnv(t)
-	waltest.SetRefPolicy(t, e.s, signingtest.Signer(), id, &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{
-		{Ref: []byte("refs/heads/main"), RequiredChecks: []*margitv1.RequiredCheck{{Context: "ci", Reporter: "serviceaccount:ci"}}},
-	}})
+	first := e.putPolicy(policyBody("", ruleWithChecks(main, 0, "lint", "b", "ci", "b", "ci", "a")), main+"=0")
+	want := &margitv1.RefPolicyRule{Ref: []byte(main), RequiredChecks: []*margitv1.RequiredCheck{
+		{Context: "ci", Reporter: "serviceaccount:a"}, {Context: "ci", Reporter: "serviceaccount:b"}, {Context: "lint", Reporter: "serviceaccount:b"},
+	}}
+	if got := read(t, e, id).Manifest.GetRefPolicy().GetRules(); len(got) != 1 || !proto.Equal(got[0], want) {
+		t.Fatalf("stored %v, want %v", got, want)
+	}
+
+	before := read(t, e, id).Version
+	if again := e.putPolicy(policyBody("", ruleWithChecks(main, 0, "ci", "a", "lint", "b", "ci", "b")), main+"=0"); again != first || read(t, e, id).Version != before {
+		t.Errorf("retry: revision %q, want %q and no write", again, first)
+	}
+	e.refuse(id, "stale without the checks", policyBody("", rule(main, 0)), http.StatusConflict)
+	e.refuse(id, "stale with another reporter", policyBody("", ruleWithChecks(main, 0, "ci", "a", "ci", "b", "lint", "a")), http.StatusConflict)
+
 	r := e.do("GET", policyPath, "appreader", "")
 	var p storageapiv1.RefPolicy
 	r.decode(t, http.StatusOK, &p)
-	if c := p.Rules[0].RequiredChecks; c == nil || len(*c) != 1 || (*c)[0] != (storageapiv1.RequiredCheck{Context: "ci", Reporter: "serviceaccount:ci"}) {
+	if c := p.Rules[0].RequiredChecks; c == nil || !slices.Equal(*c, []storageapiv1.RequiredCheck{
+		{Context: "ci", Reporter: "serviceaccount:a"}, {Context: "ci", Reporter: "serviceaccount:b"}, {Context: "lint", Reporter: "serviceaccount:b"},
+	}) {
 		t.Errorf("GET = %s", r.body)
 	}
-	e.refuse(id, "current revision", string(r.body), http.StatusUnprocessableEntity)
-	stale := "01ARYZ6S41TSV4RRFFQ69G5FZZ"
-	p.Revision = &stale
-	b, err := json.Marshal(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.refuse(id, "stale revision", string(b), http.StatusUnprocessableEntity)
 
-	// An admin can remove the checks.
-	e.putPolicy(policyBody("01ARYZ6S41TSV4RRFFQ69G5FAV", rule("refs/heads/main", 0)), "refs/heads/main=0")
+	// An admin can remove the checks, and the response then leaves the field out.
+	e.putPolicy(policyBody(first, rule(main, 0)), main+"=0")
+	if r := e.do("GET", policyPath, "appreader", ""); strings.Contains(string(r.body), "required_checks") {
+		t.Errorf("GET without checks = %s", r.body)
+	}
+}
+
+// ruleWithChecks is rule with required checks, given as pairs of a context and the name
+// of a service account.
+func ruleWithChecks(ref string, approvals int, pairs ...string) string {
+	checks := make([]string, 0, len(pairs)/2)
+	for p := range slices.Chunk(pairs, 2) {
+		checks = append(checks, fmt.Sprintf(`{"context":%q,"reporter":"serviceaccount:%s"}`, p[0], p[1]))
+	}
+	return strings.TrimSuffix(rule(ref, approvals), "}") + `,"required_checks":[` + strings.Join(checks, ",") + "]}"
 }
 
 // A write that lands between the read and the CAS gives a conflict, and a store that

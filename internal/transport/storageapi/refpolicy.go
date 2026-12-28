@@ -2,6 +2,7 @@ package storageapi
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -112,16 +113,27 @@ func fromRefPolicy(p *storageapiv1.RefPolicy) ([]*margitv1.RefPolicyRule, error)
 		// A missing number would read as 0, which opens the branch to pushes.
 		case r.RequiredApprovals == nil:
 			return nil, fmt.Errorf("rule %d: required_approvals is required", i)
-
-		// Older pods in a mixed fleet could merge without looking the checks up. See
-		// docs/adr/0098-required-status-checks.md.
-		case r.RequiredChecks != nil && len(*r.RequiredChecks) > 0:
-			return nil, fmt.Errorf("rule %d: required_checks can't be set yet", i)
 		}
-		rules[i] = &margitv1.RefPolicyRule{Ref: r.RefRaw, RequiredApprovals: *r.RequiredApprovals}
+		rules[i] = &margitv1.RefPolicyRule{Ref: r.RefRaw, RequiredApprovals: *r.RequiredApprovals, RequiredChecks: fromRequiredChecks(r.RequiredChecks)}
 	}
 	slices.SortFunc(rules, func(a, b *margitv1.RefPolicyRule) int { return bytes.Compare(a.GetRef(), b.GetRef()) })
 	return rules, nil
+}
+
+// fromRequiredChecks returns checks, which is nil if a rule has none, in the order that
+// a manifest holds them.
+func fromRequiredChecks(checks *[]storageapiv1.RequiredCheck) []*margitv1.RequiredCheck {
+	if checks == nil {
+		return nil
+	}
+	out := make([]*margitv1.RequiredCheck, len(*checks))
+	for i, c := range *checks {
+		out[i] = &margitv1.RequiredCheck{Context: c.Context, Reporter: c.Reporter}
+	}
+	slices.SortFunc(out, func(a, b *margitv1.RequiredCheck) int {
+		return cmp.Or(cmp.Compare(a.GetContext(), b.GetContext()), cmp.Compare(a.GetReporter(), b.GetReporter()))
+	})
+	return out
 }
 
 // toRefPolicy returns p, which is nil if no policy was ever set, as the API shows it.

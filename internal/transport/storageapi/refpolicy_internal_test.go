@@ -2,6 +2,7 @@ package storageapi
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
@@ -19,8 +20,8 @@ import (
 )
 
 // FuzzRefPolicyBody reads the body of a PUT as the route does. An accepted body has every
-// required value, no null, no required check, and names that match, and the rules are
-// those of the body in the order of a manifest. Rules that a manifest takes survive a GET
+// required value, no null, and names that match, and the rules and their checks are those
+// of the body in the order of a manifest. Rules that a manifest takes survive a GET
 // and another PUT.
 func FuzzRefPolicyBody(f *testing.F) {
 	const (
@@ -38,6 +39,8 @@ func FuzzRefPolicyBody(f *testing.F) {
 		strings.Replace(valid, `:1}`, `:18446744073709551616}`, 1), strings.Replace(valid, `:1}`, `:1,"required_approvals":0}`, 1),
 		strings.Replace(valid, `[]`, `null`, 1), strings.Replace(valid, `[]`, `[null]`, 1),
 		strings.Replace(valid, `[]`, `[{"context":"ci","reporter":"serviceaccount:ci"}]`, 1),
+		strings.Replace(valid, `[]`, `[{"context":"ci","reporter":"serviceaccount:b"},{"context":"ci","reporter":"serviceaccount:a"},{"context":"<b>","reporter":"serviceaccount:b"}]`, 1),
+		strings.Replace(valid, `[]`, `[{"context":"ci"}]`, 1), strings.Replace(valid, `[]`, `[{"context":"ci","reporter":null}]`, 1),
 		strings.Replace(valid, `"revision"`, `"Revision"`, 1), strings.Replace(valid, `"ref_raw"`, `"other"`, 1),
 		strings.Replace(valid, other, rule, 1), strings.Replace(valid, "refs/heads/main", `refs\/heads\/\u006dain`, 1),
 	} {
@@ -86,11 +89,25 @@ func FuzzRefPolicyBody(f *testing.F) {
 			if v, ok := r["ref"]; ok && (string(v) == "null" || json.Unmarshal(v, &name) != nil || name != strings.ToValidUTF8(string(ref), "\uFFFD")) {
 				t.Fatalf("accepted ref %s for %q", v, ref)
 			}
-			var checks []json.RawMessage
-			if v, ok := r["required_checks"]; ok && (json.Unmarshal(v, &checks) != nil || checks == nil || len(checks) > 0) {
+			var checks []map[string]*string
+			if v, ok := r["required_checks"]; ok && (json.Unmarshal(v, &checks) != nil || checks == nil) {
 				t.Fatalf("accepted required_checks %s", v)
 			}
 			wantRules[i] = &margitv1.RefPolicyRule{Ref: ref, RequiredApprovals: *approvals}
+			for _, c := range checks {
+				// A manifest refuses the empty string that a missing value becomes.
+				check := &margitv1.RequiredCheck{}
+				if v, ok := c["context"]; ok {
+					check.Context = *v
+				}
+				if v, ok := c["reporter"]; ok {
+					check.Reporter = *v
+				}
+				wantRules[i].RequiredChecks = append(wantRules[i].RequiredChecks, check)
+			}
+			slices.SortFunc(wantRules[i].GetRequiredChecks(), func(a, b *margitv1.RequiredCheck) int {
+				return cmp.Or(strings.Compare(a.GetContext(), b.GetContext()), strings.Compare(a.GetReporter(), b.GetReporter()))
+			})
 		}
 		slices.SortStableFunc(wantRules, func(a, b *margitv1.RefPolicyRule) int { return bytes.Compare(a.GetRef(), b.GetRef()) })
 		policy := &margitv1.RefPolicy{Revision: revision, Rules: rules}
