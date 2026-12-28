@@ -338,22 +338,30 @@ func TestServeWithoutPathStyle(t *testing.T) {
 	}
 }
 
-// git runs git in dir. Its output has no URL credentials, but args can, so a
-// failure message names only the command.
-func git(t *testing.T, dir string, args ...string) ([]byte, error) {
+// gitCommand returns a git command that runs in dir with none of the inherited
+// variables of git. Some of them, such as GIT_DIR, name another repository, which
+// dir doesn't override.
+func gitCommand(t *testing.T, dir string, args ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", args...)
 	cmd.Dir = dir
 	for _, v := range os.Environ() {
 		// Traces print the credentials in a URL. Git traces if GIT_CURL_VERBOSE is
 		// set to anything, even 0, so an override can't turn it off.
-		if !strings.HasPrefix(v, "GIT_TRACE") && !strings.HasPrefix(v, "GIT_CURL_VERBOSE=") {
+		if !strings.HasPrefix(v, "GIT_") {
 			cmd.Env = append(cmd.Env, v)
 		}
 	}
 	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
-	out, err := cmd.CombinedOutput()
+	return cmd
+}
+
+// git runs git in dir. Its output has no URL credentials, but args can, so a
+// failure message names only the command.
+func git(t *testing.T, dir string, args ...string) ([]byte, error) {
+	t.Helper()
+	out, err := gitCommand(t, dir, args...).CombinedOutput()
 	return []byte(redact(string(out))), err
 }
 

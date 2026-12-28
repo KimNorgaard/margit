@@ -4,13 +4,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha512"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"net/http"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,6 +42,18 @@ const (
 // perfID returns the ULID that a test gives to its n-th pull request or operation.
 func perfID(n int) string { return fmt.Sprintf("01JF%022d", n) }
 
+// fastImport runs the fast-import commands of in on the repository in dir. It
+// returns an error if a branch would lose commits.
+func fastImport(t *testing.T, dir string, in io.Reader) error {
+	t.Helper()
+	cmd := gitCommand(t, dir, "fast-import", "--quiet")
+	cmd.Stdin = in
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("fast-import: %w\n%s", err, out)
+	}
+	return nil
+}
+
 // importCommits adds n commits on top of base to the repository in dir, each with a
 // change to one file, and returns their IDs, oldest first.
 func importCommits(t *testing.T, dir, base string, n int) []string {
@@ -56,10 +69,8 @@ func importCommits(t *testing.T, dir, base string, n int) []string {
 		}
 		fmt.Fprintf(&in, "M 100644 inline history\ndata %d\n%d\n", len(strconv.Itoa(i)), i)
 	}
-	cmd := exec.CommandContext(t.Context(), "git", "fast-import", "--quiet")
-	cmd.Dir, cmd.Stdin = dir, &in
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("fast-import: %v\n%s", err, out)
+	if err := fastImport(t, dir, &in); err != nil {
+		t.Fatal(err)
 	}
 	oids := strings.Fields(mustGit(t, dir, "rev-list", "--topo-order", "--reverse", base+"..refs/heads/history"))
 	if len(oids) != n {
@@ -190,22 +201,46 @@ func countReviewRecords(t *testing.T, g objectstore.Getter, repoID string, m *ma
 	return introducers, pullRequests
 }
 
-// reviewRecords reads the whole index of repoID and returns its records by key.
-func reviewRecords(t *testing.T, g objectstore.Getter, repoID string, m *margitv1.Manifest) map[string]*margitv1.ReviewRecord {
+// checkedNodes keeps the bytes of each node that reviewindex has checked, by key.
+type checkedNodes struct {
+	objectstore.Getter
+	nodes map[string][]byte
+}
+
+// Keep is called by reviewindex.
+func (c *checkedNodes) Keep(key string, b []byte) { c.nodes[key] = b }
+
+// walkReview reads the whole index of repoID, each node once, and calls visit with
+// each node, in the order of reviewindex.Walk.
+func walkReview(t *testing.T, g objectstore.Getter, repoID string, m *margitv1.Manifest, visit func(n *margitv1.ReviewNode)) {
 	t.Helper()
-	records := map[string]*margitv1.ReviewRecord{}
-	if err := reviewindex.Walk(t.Context(), g, reviewindex.Tree{RepoID: repoID, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}, func(key string) error {
-		var n margitv1.ReviewNode
-		if err := proto.Unmarshal(getObject(t, g, key), &n); err != nil {
+	checked := &checkedNodes{g, map[string][]byte{}}
+	if err := reviewindex.Walk(t.Context(), checked, reviewindex.Tree{RepoID: repoID, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}, func(key string) error {
+		b, ok := checked.nodes[key]
+		if !ok {
+			return fmt.Errorf("node %s wasn't kept", key)
+		}
+		delete(checked.nodes, key)
+		n := &margitv1.ReviewNode{}
+		if err := proto.Unmarshal(b, n); err != nil {
 			return err
 		}
-		for _, rec := range n.GetRecords() {
-			records[string(rec.GetKey())] = rec
-		}
+		visit(n)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// reviewRecords reads the whole index of repoID and returns its records by key.
+func reviewRecords(t *testing.T, g objectstore.Getter, repoID string, m *margitv1.Manifest) map[string]*margitv1.ReviewRecord {
+	t.Helper()
+	records := map[string]*margitv1.ReviewRecord{}
+	walkReview(t, g, repoID, m, func(n *margitv1.ReviewNode) {
+		for _, rec := range n.GetRecords() {
+			records[string(rec.GetKey())] = rec
+		}
+	})
 	return records
 }
 
@@ -213,6 +248,28 @@ func reviewRecords(t *testing.T, g objectstore.Getter, repoID string, m *margitv
 // their values.
 func sameReviewRecords(a, b map[string]*margitv1.ReviewRecord) bool {
 	return maps.EqualFunc(a, b, func(x, y *margitv1.ReviewRecord) bool { return proto.Equal(x, y) })
+}
+
+// readOnce returns an empty object when a key is read again.
+type readOnce struct {
+	objectstore.Getter
+	seen map[string]bool
+}
+
+func (r *readOnce) Get(ctx context.Context, key string, ifNoneMatch objectstore.Version) (*objectstore.Object, error) {
+	o, err := r.Getter.Get(ctx, key, ifNoneMatch)
+	if err != nil {
+		return nil, err
+	}
+	if r.seen[key] {
+		_ = o.Body.Close()
+		o.Body = http.NoBody
+	}
+	if r.seen == nil {
+		r.seen = map[string]bool{}
+	}
+	r.seen[key] = true
+	return o, nil
 }
 
 // The index has several leaves and records of a third kind.
@@ -264,7 +321,7 @@ func TestCountReviewRecords(t *testing.T) {
 		t.Fatalf("%d nodes, want a root and several leaves", len(nodes))
 	}
 	m := &margitv1.Manifest{SchemaVersion: manifest.ReviewSchemaVersion, Review: &margitv1.ReviewState{ThroughSeq: 2, Root: root}}
-	if i, p := countReviewRecords(t, s, markerRepo, m); i != introducers || p != pullRequests {
+	if i, p := countReviewRecords(t, &readOnce{Getter: s}, markerRepo, m); i != introducers || p != pullRequests {
 		t.Errorf("counted %d introducer records and %d pull requests, want %d and %d", i, p, introducers, pullRequests)
 	}
 
@@ -272,7 +329,7 @@ func TestCountReviewRecords(t *testing.T) {
 	for _, rec := range records {
 		want[string(rec.Key)] = &margitv1.ReviewRecord{Key: rec.Key, Seq: rec.Seq, Value: rec.UncheckedValue}
 	}
-	got := reviewRecords(t, s, markerRepo, m)
+	got := reviewRecords(t, &readOnce{Getter: s}, markerRepo, m)
 	if !sameReviewRecords(got, want) {
 		t.Errorf("read %d records that differ from the %d written", len(got), len(want))
 	}

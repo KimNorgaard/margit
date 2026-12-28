@@ -120,8 +120,47 @@ Before each table, the test counts the records in the stored index, prints the n
 The test prints the times and doesn't compare them with these limits.
 The store requests include those of the pods' background maintenance.
 
-Pushes of 1,000 commits into full leaves, which [ADR 0089](adr/0089-review-index.md#consequences) requires, are deferred to a test of their own.
-This test doesn't control how full the leaves are that a push changes, so its results don't cover that case.
+`TestPerfReview` doesn't control how full the leaves are that a push changes, so its results don't cover pushes into full leaves.
+
+`just perf '^TestPerfReviewFullLeaves$'` measures a push of 1,000 commits into full leaves, which [ADR 0089](adr/0089-review-index.md#consequences) also requires.
+See [one run](#splitting-1000-full-leaves).
+Each commit's introducer record goes into a different leaf that has no room for it, so the push splits 1,000 leaves.
+
+The test starts from the setup above, with 180,000 introducer records from pushes and one for the proposed commit.
+Then it prepares the leaves:
+
+1. It reads the stored index and picks 1,000 leaves that hold only introducer records.
+1. It creates commits whose IDs fall in the ranges of these leaves, as many as each has room for.
+   It can't choose an ID, so it tries commit messages until the ID fits.
+1. It pushes these commits to `refs/heads/full` over smart HTTP, up to 1,000 at a time, through a pod without the injected latency.
+   Storage writes every record itself, as for any other push.
+1. It compacts the repository again and reads the index back.
+   It fails unless 1,000 leaves would exceed 16 KiB with one more introducer record of the same account.
+
+It makes the 1,000 commits of the measured push in the same way, one for each of these leaves, and each changes a file.
+One new pod serves the repository with the injected latency, and the test clones it once from that pod.
+A single `git push` over smart HTTP then moves `refs/heads/full` to the last of the 1,000 commits.
+
+- The test prints how long the `git push` command took, how many store requests the pod sent meanwhile, and the leaves and branches before and after.
+  It holds the maintenance lease, as `TestPerfReviewRefs` does.
+- It fails unless the push is one commit that moves only this branch.
+- The WAL entry must have a valid signature, name the account, have a pack and sign the new index root.
+- The index must have an introducer record with the `seq` of the push for each new commit, the new `seq` for the branch, and otherwise the same records as before.
+- Each of the 1,000 leaves must have become two, and every other leaf must still be one.
+  The first and last record of each new leaf must be in the range of the same old leaf.
+- It compares the time with no limit, because the ADR sets none.
+
+The fixture has these limits:
+
+- Real commit IDs are random, so a push seldom meets this many full leaves.
+  The test measures the worst case for leaf splits, not a typical push.
+- The commits that fill the leaves all have the same tree, so they add little pack data.
+- The index is larger than in the other tests, about 240,000 introducer records.
+- It is one push through one pod, so it gives no percentile and doesn't cover contention or retries.
+
+`TestReviewLeafPlan` checks how the test picks leaves and commits, on a small index in memory.
+It needs no servers, and measures nothing.
+
 The [performance gate](review-workflow.md#production-rollout) (R2) stays open until every workload it lists has been measured.
 
 ### Branch movement lookups
@@ -534,7 +573,18 @@ The conflict count alone misses most of the contention.
 The test doesn't time the retries separately, so it can't say how much they contribute to the p95.
 
 The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
-The burst misses its criterion, and the remaining workloads include pushes into full leaves and GC during pushes.
+The burst misses its criterion, and the remaining workloads include GC during pushes.
+
+#### Splitting 1,000 full leaves
+
+On 2026-12-28, one run of `TestPerfReviewFullLeaves` took 19,118 ms for the push of 1,000 commits.
+The pod sent 3,058 store requests with a delay of 20 ms per request.
+The index grew from 1,178 leaves to 2,178 and from 18 branch nodes to 32.
+All 1,000 selected leaves split in two.
+
+The [fixture](#review-storage) took 61,774 commits to fill the leaves before the timed push, leaving 241,775 introducer records and 1,000 pull requests.
+The run used an Apple M3 Pro, Go 1.27.5, git 2.98.0 and versitygw 1.12.0 with the fixture at `fe93aeb6` plus the benchmark changes.
+Other race tests shared the machine, so the elapsed time includes contention for local resources.
 
 #### Creating 5,000 branches
 
