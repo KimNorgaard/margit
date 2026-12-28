@@ -259,6 +259,7 @@ main>.summary{max-width:none}
 .code pre:first-child{flex:none;text-align:right;color:var(--muted);border-right:1px solid var(--line);user-select:none;-webkit-user-select:none}
 .code pre:last-child{flex:1;min-width:0;overflow-x:auto;tab-size:4}
 .code code{font:inherit}
+.picture img{max-width:100%}
 .code .mark{position:absolute;z-index:-1;inset-inline:0;background:var(--mark)}
 
 @media(max-width:1100px){

@@ -306,6 +306,13 @@ type view struct {
 	// empty if that can't be read either.
 	Permalink string
 
+	// Raw and Download are the URLs of the file's bytes, or empty if it is too large.
+	Raw, Download string
+
+	// Image is the name of the file and its URL as an image, for a page that shows it as
+	// one.
+	Image *crumb
+
 	// HasBidi is set when direction controls were replaced on the page.
 	HasBidi bool
 
@@ -434,6 +441,7 @@ func New(c *client.Client, auth *Auth, format Formatter, cloneOrigin string, log
 	mux.HandleFunc("GET /{org}/{repo}/tree/{path...}", h.page((*handler).tree))
 	mux.HandleFunc("GET /{org}/{repo}/blob/{path...}", h.page((*handler).file))
 	mux.HandleFunc("GET /{org}/{repo}/image/{path...}", h.image)
+	mux.HandleFunc("GET /{org}/{repo}/raw/{path...}", h.raw)
 	mux.HandleFunc("GET /{org}/{repo}/commits/{path...}", h.page((*handler).history))
 	mux.HandleFunc("GET /{org}/{repo}/branches/{path...}", h.page((*handler).branches))
 	mux.HandleFunc("GET /{org}/{repo}/tags/{path...}", h.page((*handler).tags))
@@ -495,9 +503,7 @@ func New(c *client.Client, auth *Auth, format Formatter, cloneOrigin string, log
 		hd.Set("Cache-Control", "no-store")
 		hd.Set("X-Content-Type-Options", "nosniff")
 		hd.Set("Referrer-Policy", "no-referrer")
-		if isImagePath(r.URL.Path) {
-			setImageHeaders(hd)
-		}
+		setFileHeaders(hd, r.URL)
 		if len(r.RequestURI) > maxURI {
 			http.Error(w, "URL too long", http.StatusRequestURITooLong)
 			return
@@ -1390,8 +1396,8 @@ func age(now time.Time, secs int64) string {
 	return "just now"
 }
 
-// file shows a file's text, or only its size when it isn't UTF-8 text of at
-// most client.PreviewLimit bytes.
+// file shows an image, or a file's text, or only its size when it is neither an image
+// of at most maxImage bytes nor UTF-8 text of at most client.PreviewLimit bytes.
 func (h *handler) file(ctx context.Context, r *http.Request) (*view, error) {
 	repo, ref, v, err := h.open(ctx, r)
 	if err != nil {
@@ -1411,7 +1417,12 @@ func (h *handler) file(ctx context.Context, r *http.Request) (*view, error) {
 	if err != nil {
 		return nil, err
 	}
+	bidi := v.HasBidi
 	v.setText(blob)
+	if blob.Size >= 0 && blob.Size <= maxImage {
+		v.Raw = pageURL(repo, "raw", ref, path)
+		v.Download = v.Raw + "&download=1"
+	}
 	v.Lines = lineNumbers(v.Text)
 	commit := h.toolbar(ctx, v, repo, place{viewFile, ref, path})
 	markdown, plain := isMarkdown(path), r.URL.Query().Get("plain") == "1"
@@ -1420,6 +1431,18 @@ func (h *handler) file(ctx context.Context, r *http.Request) (*view, error) {
 		if plain {
 			v.Permalink += "&plain=1"
 		}
+	}
+	if isImagePath(path) && v.Raw != "" && (blob.TooLarge || imageType(path, blob.Data) != "") {
+		page := pageURL(repo, "blob", ref, path)
+		if !plain || v.Text == "" {
+			v.HasBidi = bidi // The page doesn't show the text.
+			v.Image = &crumb{Name: v.Crumbs[len(v.Crumbs)-1].Name, URL: pageURL(repo, "image", ref, path)}
+			if v.Text != "" {
+				v.SourceURL = page + "&plain=1"
+			}
+			return v, nil
+		}
+		v.FormattedURL = page
 	}
 	if markdown && !plain {
 		v.formatFile(repo, ref, path)

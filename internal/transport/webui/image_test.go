@@ -115,6 +115,9 @@ func TestImageOtherAnswers(t *testing.T) {
 	if w := getImage(t, h, "/acme/app/image/a//b.png", ""); w.Code/100 != 3 {
 		t.Errorf("path to clean: status %d", w.Code)
 	}
+	if w := getImage(t, h, "/acme/a%2Fb/image/a.png", ""); w.Code != http.StatusNotFound {
+		t.Errorf("slash in a name: status %d", w.Code)
+	}
 	if w := getImage(t, h, "/acme/app/image/"+strings.Repeat("a", 8200), ""); w.Code != http.StatusRequestURITooLong {
 		t.Errorf("long URL: status %d", w.Code)
 	}

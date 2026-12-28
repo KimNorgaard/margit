@@ -43,7 +43,7 @@ func TestLatestCommit(t *testing.T) {
 	s.blobCommit = ""
 
 	delete(s.heads, "acme/app "+mainRef)
-	if _, body := get(t, h, "/acme/app/blob/README.md"); strings.Contains(body, "data-copy") {
+	if _, body := get(t, h, "/acme/app/blob/README.md"); strings.Contains(body, "Permalink") {
 		t.Errorf("a permalink without a commit:\n%s", body)
 	}
 	w, body := get(t, h, "/acme/app/tree/src")

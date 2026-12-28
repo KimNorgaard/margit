@@ -49,6 +49,11 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 - A click on a line number of a file marks the line and puts it in the address, as in `#L3`, and a click with shift marks a range, as in `#L3-L7`.
   Permalink copies the address of the file at the commit that the page shows, with the marked lines, so later pushes don't change what the link shows.
   Both need JavaScript, and copying needs HTTPS.
+- A file page links to the raw file, as plain text or as a download, and has a button that copies the text as shown ([ADR 0116](adr/0116-raw-files.md)).
+  The links work for files up to 5 MiB.
+  A raw file that isn't UTF-8 text is always a download, and a link from another site opens the file page.
+- The page of an image file of up to 5 MiB shows the image.
+  An SVG file also has a link to its source.
 - An organization page marks private repositories.
 - A repository the visitor can't read gives the same page as a missing one.
 - The session cookie expires with the session after 8 hours, and the user then browses anonymously.

@@ -7,6 +7,9 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 
 ## Unreleased
 
+- Update log queries and alerts that match the message `image failed` of `margit-forge`.
+  It is now `file failed`, and also covers raw files ([ADR 0116](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0116-raw-files.md)).
+
 ## v0.1.0-rc.2 (2026-12-28)
 
 The second release candidate for `v0.1.0` ([ADR 0070](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0070-release-candidates-for-v0.1.0.md)).
