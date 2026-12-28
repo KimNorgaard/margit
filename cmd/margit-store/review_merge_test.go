@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -32,6 +33,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	"github.com/KimNorgaard/margit/pkg/api/reviewdigest"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
+	"github.com/KimNorgaard/margit/pkg/client"
 )
 
 const mergeCookie = "__Host-margit-review-merge"
@@ -45,10 +48,66 @@ func mergePod(t *testing.T) *registerPod {
 	return p
 }
 
+// mergeSetup replaces h's server with a pod that issues merge tickets, which uses the
+// account directory through b. It returns the setup and the configuration for
+// serveMerges. change edits the configuration.
+func (h *reviewHost) mergeSetup(b accountBootstrap, change ...func(*storageapi.Config)) (*authSetup, storageapi.Config) {
+	h.t.Helper()
+	var f *authSetup
+	var cfg storageapi.Config
+	o := h.options(b, h.st, append(change, func(c *storageapi.Config) { c.SealMergeTicket = sealMergeTicket(f.key) })...)
+	o.keep(&f, &cfg)
+	h.srv = policyPod(h.t, h.idp, h.st, o)
+	return f, cfg
+}
+
+// sealMergeTicket returns a storageapi.Config.SealMergeTicket with the pod's token key
+// and clock. The route answers 500 to an error that doesn't wrap storageapi.ErrInvalid.
+func sealMergeTicket(k token.Key) func(*margitv1.MergeTicket) (string, error) {
+	return func(mt *margitv1.MergeTicket) (string, error) {
+		s, err := token.SealMergeTicket(k, mt, time.Now())
+		if errors.Is(err, token.ErrInvalid) {
+			err = fmt.Errorf("%w: %w", storageapi.ErrInvalid, err)
+		}
+		return s, err
+	}
+}
+
+// aliceMerge signs alice in to the forge, which gives her an account, and returns the
+// merge of carol's pull request that the forge client clientID reserves for her. The IdP
+// signs in alice from then on.
+func (h *reviewHost) aliceMerge(clientID string) *margitv1.MergeBinding {
+	h.t.Helper()
+	h.idp.subject = func(string) string { return "alice" }
+	newWriteSession(h.t, h.srv, h.idp, true)
+	b := &margitv1.MergeBinding{
+		OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA3", Marker: sessionMarker, ForgeClientId: clientID,
+		RepoId: h.repo, PullRequestId: "01ARYZ6S41TSV4RRFFQ69G5FA1", VersionId: "01ARYZ6S41TSV4RRFFQ69G5FA2",
+		SourceRef: []byte("refs/heads/dev"), TargetRef: []byte("refs/heads/main"), SourceOid: h.dev, TargetOid: h.main, MergeBase: h.main,
+		ActorAccountId: h.binding("alice").GetAccountId(), ActorSubject: authn.HumanSubject(h.idp.URL, "alice"),
+	}
+	b.RequestDigest = reviewdigest.Merge(b)
+	return b
+}
+
+// askTicket asks h's pod for the ticket of b as the forge does.
+func (h *reviewHost) askTicket(b *margitv1.MergeBinding, deadline time.Time) (string, error) {
+	h.t.Helper()
+	return client.New(h.srv.URL, nil, h.srv.Client()).IssueMergeTicket(h.t.Context(), "acme", "app", "forge:"+forgeSecret(7), storageapiv1.MergeTicketRequest{
+		Binding: storageapiv1.MergeBinding{
+			OperationId: b.GetOperationId(), RequestDigest: hex.EncodeToString(b.GetRequestDigest()), Marker: b.GetMarker(), ForgeClientId: b.GetForgeClientId(),
+			RepositoryId: b.GetRepoId(), PullRequestId: b.GetPullRequestId(), VersionId: b.GetVersionId(),
+			SourceRefRaw: b.GetSourceRef(), TargetRefRaw: b.GetTargetRef(), SourceOid: b.GetSourceOid(), TargetOid: b.GetTargetOid(), MergeBase: b.GetMergeBase(),
+			ActorAccountId: b.GetActorAccountId(), ActorSubject: b.GetActorSubject(),
+		},
+		Deadline: deadline,
+	})
+}
+
 // serveMerges replaces p's server with one that completes sign-ins for merges and shows
-// their page, with the setup and the configuration of another pod's handlers. client is
+// their page, with the setup and the configuration of another pod's handlers. clientID is
 // the one forge client that may act on the repository.
-func (p *registerPod) serveMerges(f *authSetup, cfg storageapi.Config, client string) {
+func (p *registerPod) serveMerges(f *authSetup, cfg storageapi.Config, clientID string) {
 	t := p.t
 	t.Helper()
 	provider, err := f.provider(t.Context(), token.NewRevocationCache(p.st, time.Now), p.idp.Client())
@@ -56,7 +115,7 @@ func (p *registerPod) serveMerges(f *authSetup, cfg storageapi.Config, client st
 		t.Fatal(err)
 	}
 	clients, err := loadForgeClients(writeFile(t, "clients", fmt.Sprintf(
-		`{"clients": [{"id": %q, "secret_sha384": ["%096x"], "repositories": [%q]}]}`, client, 1, p.repo)))
+		`{"clients": [{"id": %q, "secret_sha384": ["%096x"], "repositories": [%q]}]}`, clientID, 1, p.repo)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,6 +193,12 @@ func (p *registerPod) followTicket(repoID, clientID string, deadline time.Time, 
 	if err != nil {
 		p.t.Fatal(err)
 	}
+	return p.openTicket(ticket)
+}
+
+// openTicket follows the forge's redirect with ticket and signs in.
+func (p *registerPod) openTicket(ticket string) reply {
+	p.t.Helper()
 	return p.followApproval(p.srv.URL+"/-/review/merge?"+url.Values{"ticket": {ticket}}.Encode(), p.srv)
 }
 
@@ -206,15 +271,7 @@ func TestReviewMergeFirstSignIn(t *testing.T) {
 			if wantIntents == 2 {
 				b = h.overtaken()
 			}
-			var f *authSetup
-			var cfg storageapi.Config
-			o := h.options(b, h.st, func(c *storageapi.Config) { cfg = *c })
-			setup := o.setup
-			o.setup = func(s *authSetup) {
-				setup(s)
-				f = s
-			}
-			policyPod(t, h.idp, h.st, o)
+			f, cfg := h.mergeSetup(b)
 			h.serveMerges(f, cfg, "web-1")
 			if h.binding("alice") != nil {
 				t.Fatal("alice has an account before she signs in")
@@ -271,10 +328,8 @@ func TestReviewMergeFirstSignIn(t *testing.T) {
 // again. Neither the page nor a refusal commits anything or writes another grant.
 func TestReviewMergeConfirm(t *testing.T) {
 	h := newReviewHost(t, "alice")
-	var f *authSetup
-	var cfg storageapi.Config
 	var lacks authz.Action
-	o := h.options(h.b, h.st, func(c *storageapi.Config) {
+	f, cfg := h.mergeSetup(h.b, func(c *storageapi.Config) {
 		allowed := c.Authz
 		c.Authz = authz.Func(func(ctx context.Context, by authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
 			if lacks != 0 && act == lacks {
@@ -282,19 +337,9 @@ func TestReviewMergeConfirm(t *testing.T) {
 			}
 			return allowed.Check(ctx, by, act, res)
 		})
-		cfg = *c
 	})
-	setup := o.setup
-	o.setup = func(s *authSetup) {
-		setup(s)
-		f = s
-	}
-	policyPod(t, h.idp, h.st, o)
-
-	// The forge knows alice's account from her sign-in there.
-	h.idp.subject = func(string) string { return "alice" }
-	newWriteSession(t, h.srv, h.idp, true)
-	alice, account := authn.HumanSubject(h.idp.URL, "alice"), h.binding("alice").GetAccountId()
+	b := h.aliceMerge("web-1")
+	digest, account := b.GetRequestDigest(), b.GetActorAccountId()
 	suspended := false
 	accepts := f.approvals.Accepts
 	f.approvals.Accepts = func(ctx context.Context, subject string, issued time.Time) (string, bool, error) {
@@ -304,12 +349,6 @@ func TestReviewMergeConfirm(t *testing.T) {
 	h.serveMerges(f, cfg, "web-1")
 	registered := h.read().Version
 
-	digest := reviewdigest.Merge(&margitv1.MergeBinding{
-		OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA3", Marker: sessionMarker, ForgeClientId: "web-1",
-		RepoId: h.repo, PullRequestId: "01ARYZ6S41TSV4RRFFQ69G5FA1", VersionId: "01ARYZ6S41TSV4RRFFQ69G5FA2",
-		SourceRef: []byte("refs/heads/dev"), TargetRef: []byte("refs/heads/main"), SourceOid: h.dev, TargetOid: h.main, MergeBase: h.main,
-		ActorAccountId: account, ActorSubject: alice,
-	})
 	deadline := time.Now().Add(15 * time.Minute)
 	got := h.followTicket(h.repo, "web-1", deadline, digest)
 	c := replyCookie(got, mergeCookie)
@@ -381,33 +420,44 @@ func TestReviewMergeConfirm(t *testing.T) {
 	}
 }
 
-// alice follows the forge's ticket, signs in, reads the page and presses its button. The
-// merge is hers, under the credential of the one grant. Pressing it again gives the first
-// receipt.
+// A deadline that token.SealMergeTicket refuses is the caller's error, not a failure of
+// the server.
+func TestReviewMergeTicketDeadline(t *testing.T) {
+	h := newReviewHost(t, "alice")
+	h.mergeSetup(h.b)
+	b := h.aliceMerge("forge")
+	before := h.read().Version
+	for name, ahead := range map[string]time.Duration{"passed": -time.Minute, "too far ahead": token.MaxMergeDeadline + time.Minute} {
+		ticket, err := h.askTicket(b, time.Now().Add(ahead))
+		e, ok := errors.AsType[*client.Error](err)
+		if ticket != "" || !ok || e.StatusCode != http.StatusUnprocessableEntity {
+			t.Errorf("%s: got a ticket: %t, %v, want 422", name, ticket != "", err)
+		}
+	}
+
+	// The client drops storage's message, so this shows that only the deadline was wrong.
+	if _, err := h.askTicket(b, time.Now().Add(15*time.Minute)); err != nil {
+		t.Errorf("15 minutes ahead: %v, want a ticket", err)
+	}
+	if h.read().Version != before {
+		t.Error("a request for a ticket changed the manifest")
+	}
+}
+
+// The forge gets a ticket for alice's merge from storage's route. She follows it, signs
+// in, reads the page and presses its button. The merge is hers, under the credential of
+// the one grant. Pressing it again gives the first receipt.
 func TestReviewMergeFlow(t *testing.T) {
 	h := newReviewHost(t, "alice")
-	var f *authSetup
-	var cfg storageapi.Config
-	o := h.options(h.b, h.st, func(c *storageapi.Config) { cfg = *c })
-	setup := o.setup
-	o.setup = func(s *authSetup) {
-		setup(s)
-		f = s
+	f, cfg := h.mergeSetup(h.b)
+	b := h.aliceMerge("forge")
+	ticket, err := h.askTicket(b, time.Now().Add(15*time.Minute))
+	if err != nil {
+		t.Fatal(err)
 	}
-	policyPod(t, h.idp, h.st, o)
+	h.serveMerges(f, cfg, "forge")
 
-	// The forge knows alice's account from her sign-in there.
-	h.idp.subject = func(string) string { return "alice" }
-	newWriteSession(t, h.srv, h.idp, true)
-	alice, account := authn.HumanSubject(h.idp.URL, "alice"), h.binding("alice").GetAccountId()
-	h.serveMerges(f, cfg, "web-1")
-
-	callback := h.followTicket(h.repo, "web-1", time.Now().Add(15*time.Minute), reviewdigest.Merge(&margitv1.MergeBinding{
-		OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA3", Marker: sessionMarker, ForgeClientId: "web-1",
-		RepoId: h.repo, PullRequestId: "01ARYZ6S41TSV4RRFFQ69G5FA1", VersionId: "01ARYZ6S41TSV4RRFFQ69G5FA2",
-		SourceRef: []byte("refs/heads/dev"), TargetRef: []byte("refs/heads/main"), SourceOid: h.dev, TargetOid: h.main, MergeBase: h.main,
-		ActorAccountId: account, ActorSubject: alice,
-	}))
+	callback := h.openTicket(ticket)
 	c := replyCookie(callback, mergeCookie)
 	if callback.status != http.StatusSeeOther || c == nil {
 		t.Fatalf("callback: %d with %v\n%s", callback.status, callback.cookies, callback.body)
@@ -441,8 +491,8 @@ func TestReviewMergeFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := h.grants()
-	if len(g) != 1 || e.GetPush().GetMerge().GetOperationId() != "01ARYZ6S41TSV4RRFFQ69G5FA3" ||
-		e.GetActor() != alice || e.GetActorAccountId() != account || e.GetActorTokenId() != g[0].GetTokenId() {
+	if len(g) != 1 || e.GetPush().GetMerge().GetOperationId() != b.GetOperationId() ||
+		e.GetActor() != b.GetActorSubject() || e.GetActorAccountId() != b.GetActorAccountId() || e.GetActorTokenId() != g[0].GetTokenId() {
 		t.Errorf("entry %v and grants %v, want alice's merge under her one grant", e, g)
 	}
 

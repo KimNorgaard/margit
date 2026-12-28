@@ -80,6 +80,17 @@ type podOptions struct {
 	setup func(*authSetup)
 }
 
+// keep makes a pod with these options store its setup in f and its configuration in cfg.
+// f is set ahead of every function in change, and cfg after those that are there now.
+func (o *podOptions) keep(f **authSetup, cfg *storageapi.Config) {
+	setup := o.setup
+	o.setup = func(s *authSetup) {
+		setup(s)
+		*f = s
+	}
+	o.change = append(o.change, func(c *storageapi.Config) { *cfg = *c })
+}
+
 // policyPod is storagePod with options. All routes share one revocation cache,
 // as in serve.
 func policyPod(t *testing.T, idp *forgeIdP, st *fake.Store, o podOptions) *httptest.Server {
