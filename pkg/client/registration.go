@@ -97,11 +97,14 @@ var (
 // registrationPath is repoPath for names that storage accepts (Spec 6 section 2).
 // The answer to any other name would leave the registration pending.
 func registrationPath(org, repo, suffix string) (string, error) {
-	if !orgName.MatchString(org) || org == "api" || !repoName.MatchString(repo) || strings.HasSuffix(repo, ".git") {
+	if !validOrg(org) || !repoName.MatchString(repo) || strings.HasSuffix(repo, ".git") {
 		return "", fmt.Errorf("%w: malformed or reserved organization or repository", ErrName)
 	}
 	return repoPath(org, repo, suffix)
 }
+
+// validOrg reports whether storage accepts name for an organization or a service account.
+func validOrg(name string) bool { return orgName.MatchString(name) && name != "api" }
 
 // GetRegistration returns nil only if storage holds the version that want names
 // with every value of want. SourceRef and TargetRef don't count, because two

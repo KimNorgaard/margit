@@ -25,24 +25,26 @@ import (
 )
 
 // ErrName reports an organization, repository or file name that would change
-// the request path, such as "", "." or a name with a "/". The registration methods
-// and SubmitMerge also return it for every other name that storage refuses.
+// the request path, such as "", "." or a name with a "/". The registration methods,
+// SubmitMerge and ReportCheck also return it for every other name that storage refuses.
 var ErrName = errors.New("client: invalid name")
 
 // ErrLink reports a Link header whose next URI isn't path-absolute, or isn't
-// the next page of the commit, ref or merge receipt list it came with.
+// the next page of the commit, ref, check result or merge receipt list it came with.
+// From ListChecks it can also report a Link header without a next link.
 var ErrLink = errors.New("client: invalid next link")
 
 // ErrTooLarge reports a response with commits, tags or paths that is over commitsLimit, a list
-// of refs over refsLimit, a WAL entry over walEntryLimit, or a patch over PreviewLimit.
+// of refs over refsLimit, a page of check results over checksLimit, a WAL entry over
+// walEntryLimit, or a patch over PreviewLimit.
 var ErrTooLarge = errors.New("client: response too large")
 
 // Error is a non-2xx response, with the body of Spec 13 section 3.2. From
-// VerifiedCaller, GetWALPosition, GetWALHead and the methods that read a patch
+// VerifiedCaller, GetWALPosition, GetWALHead, ListChecks and the methods that read a patch
 // it can also be a 2xx response other than 200. From SuspendAccount and ReactivateAccount it can be
 // any response, together with ErrOutcomeUnknown when the response doesn't settle
-// the outcome, and so it can from RegisterPullRequest, RegisterVersion and
-// SubmitMerge.
+// the outcome, and so it can from RegisterPullRequest, RegisterVersion,
+// SubmitMerge and ReportCheck.
 type Error struct {
 	StatusCode int
 
@@ -53,8 +55,8 @@ type Error struct {
 
 	// Code tells apart errors with the same status, such as
 	// CodeInvalidReviewerClient. It is empty for most errors. From the
-	// registration and receipt methods it is empty for a code that isn't one of
-	// theirs.
+	// registration, receipt and check methods it is empty for a code that isn't one
+	// of theirs.
 	Code string
 
 	// Account is the confirmed state of the account in a 409 from
@@ -116,8 +118,10 @@ type Client struct {
 //     ListMergeReceipts and in the Link header of its answer.
 //   - log or export the body of a merge, cancellation, receipt or merge ticket request,
 //     or of its answer. These hold the merge binding and the ticket.
-//   - send the POST of an account change, a registration, a merge or a cancellation
-//     more than once, whatever the answer or the error. The client would see only the
+//   - log or export the body of a check report or its answer, because a link can hold a
+//     secret that nothing recognizes.
+//   - send the POST of an account change, a registration, a merge, a cancellation or a
+//     check report more than once, whatever the answer or the error. The client would see only the
 //     last answer. That can be a refusal, although the first request can still commit,
 //     and the error then lacks ErrOutcomeUnknown. The client clears GetBody on these
 //     requests, which stops http.Transport but not a wrapper that buffers the body.

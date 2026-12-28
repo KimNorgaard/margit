@@ -13,11 +13,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
+	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
@@ -547,5 +549,155 @@ func TestClientRegistrationNames(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A reporter whose reply a proxy replaced sends the same report again and gets its result.
+// A newer run then keeps its late success out, and a list ends with the next commit.
+func TestClientChecks(t *testing.T) {
+	r := newRegistrationEnv(t)
+	e := r.registering(func(c *storageapi.Config) {
+		c.Authn = accountTokens{tokens{carolToken: reporters.tokens["ci"]}, nil}
+	})
+	const codeless = `{"message":"replaced","request_id":"01JF0000000000000000000001"}`
+	proxied, direct := clientOf(t, e, http.StatusBadGateway, codeless), clientOf(t, e, 0, "")
+	q := client.CheckQuery{RepositoryID: r.repoID, Commit: r.second.SourceOid}
+	page, err := direct.ListChecks(t.Context(), "acme", "app", q)
+	if err != nil || page.Marker != reviewMarker || len(page.Results) != 0 || page.Next != "" {
+		t.Fatalf("before: got %+v, %v, want the marker and no results", page, err)
+	}
+
+	report := func(op int, after uint64, state storageapiv1.CheckState) storageapiv1.CheckReport {
+		link := "https://ci.example/run?id=1&x=<y>"
+		return storageapiv1.CheckReport{
+			RepositoryId: r.repoID, Marker: page.Marker, Commit: q.Commit, Context: "ci/b\u00fcild", State: state, Id: operation(op), After: &after, TargetUrl: &link,
+		}
+	}
+	pending := report(1, 0, storageapiv1.CheckStatePending)
+	if _, err := proxied.ReportCheck(t.Context(), "acme", "app", pending); !errors.Is(err, client.ErrOutcomeUnknown) {
+		t.Errorf("replaced answer: err %v, want an unknown outcome", err)
+	}
+	var first *storageapiv1.CheckResult
+	r.unchanged("again", func() {
+		if first, err = direct.ReportCheck(t.Context(), "acme", "app", pending); err != nil {
+			t.Fatalf("again: %v", err)
+		}
+	})
+
+	// After a 409 without a code the caller has to stop, which it sees from the status.
+	r.unchanged("replaced by a 409", func() {
+		_, err := clientOf(t, e, http.StatusConflict, codeless).ReportCheck(t.Context(), "acme", "app", pending)
+		if e, ok := errors.AsType[*client.Error](err); !errors.Is(err, client.ErrOutcomeUnknown) || !ok || e.StatusCode != http.StatusConflict || e.Code != "" {
+			t.Errorf("replaced by a 409: err %v, want an unknown outcome with the 409", err)
+		}
+	})
+	if first.Reporter != ciSubject {
+		t.Errorf("reporter %q, want %q", first.Reporter, ciSubject)
+	}
+	newer, err := direct.ReportCheck(t.Context(), "acme", "app", report(2, first.Seq, storageapiv1.CheckStatePending))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.unchanged("late success", func() {
+		_, err := direct.ReportCheck(t.Context(), "acme", "app", report(3, first.Seq, storageapiv1.CheckStateSuccess))
+		checkClientRefusal(t, "late success", err, client.CodeCheckConflict)
+		other := report(4, newer.Seq, storageapiv1.CheckStateSuccess)
+		other.RepositoryId = latePull
+		_, err = direct.ReportCheck(t.Context(), "acme", "app", other)
+		checkClientRefusal(t, "another repository", err, client.CodeCheckRefused)
+	})
+
+	for i := range 100 {
+		r.record(fmt.Sprintf("opt/%03d", i), nil)
+	}
+	seen := map[string]bool{}
+	for _, n := range []int{100, 1} {
+		page, err := direct.ListChecks(t.Context(), "acme", "app", q)
+		if err != nil || len(page.Results) != n || (page.Next != "") != (n == 100) {
+			t.Fatalf("page %+v, %v, want %d results", page, err, n)
+		}
+		for _, c := range page.Results {
+			seen[c.Context] = true
+			if c.Context == newer.Context && c != *newer {
+				t.Errorf("listed %+v, want %+v", c, *newer)
+			}
+		}
+		if page.Next != "" {
+			q.Cursor = page.Next
+		}
+	}
+	if len(seen) != 101 || !seen[newer.Context] {
+		t.Errorf("%d checks, want 101", len(seen))
+	}
+	r.commit()
+	if _, err := direct.ListChecks(t.Context(), "acme", "app", q); err == nil {
+		t.Error("a cursor from before a commit still works")
+	} else {
+		checkClientRefusal(t, "changed list", err, client.CodeListChanged)
+	}
+}
+
+// The client sends exactly the reports whose values storage accepts, because the 422 for
+// any other one would leave the outcome unknown.
+func TestClientCheckForms(t *testing.T) {
+	changes := map[string]func(*wal.CheckReport){"unchanged": func(*wal.CheckReport) {}}
+	for _, s := range []string{"", "a", "a b", "\x00", "a\n", "\x7f", "\u0085", "\xe9", "\u00e9", "\u2028", strings.Repeat("a", 255), strings.Repeat("a", 256), strings.Repeat("\u00e9", 128)} {
+		changes[fmt.Sprintf("context %q", s)] = func(r *wal.CheckReport) { r.Context = s }
+
+		// Protobuf refuses invalid UTF-8 only when it encodes the entry.
+		if utf8.ValidString(s) {
+			changes[fmt.Sprintf("description %q", s)] = func(r *wal.CheckReport) { r.Description = s }
+		}
+	}
+	for _, s := range []string{
+		"", "http://ci", "https://ci.example/run?id=1#log", "HTTPS://ci.example", "https://ci.example:8443/", "https://[::1]/", "https://ci.example/\u00e9",
+		"ci.example", "/run", "//ci.example", "https://", "https:///run", "https://:443/", "javascript:alert(1)", "ftp://ci.example", "https://ci.example/%zz", "https://ci.example/#\n",
+		"https://ci@ci.example", "https://@ci.example", "https://ci:pw@ci.example",
+		"https://ci.example/?tokens=1", "https://ci.example/?token", "https://ci.example/?a=token", "https://ci.example/token=1", "https://ci.example/?%zz=1",
+		"https://ci.example/" + strings.Repeat("a", 1005), "https://ci.example/" + strings.Repeat("a", 1006),
+	} {
+		changes[fmt.Sprintf("link %q", s)] = func(r *wal.CheckReport) { r.TargetURL = s }
+	}
+	for _, name := range []string{
+		"access_token", "refresh_token", "id_token", "private_token", "job_token", "token", "client_secret", "password", "api_key", "apikey",
+		"x-amz-signature", "X-Goog-Signature", "to%6ben", "secret", "sig",
+	} {
+		for _, before := range []string{"?", "#", "?a=1&", "?a=1;", "#/run?"} {
+			link := "https://ci.example/" + before + name + "="
+			changes["link "+link] = func(r *wal.CheckReport) { r.TargetURL = link }
+		}
+	}
+	for _, oid := range []string{strings.Repeat("0", 39) + "1", strings.Repeat("0", 40), strings.Repeat("A", 40), strings.Repeat("a", 39), strings.Repeat("a", 64), strings.Repeat("a", 40) + "\n", "", "main"} {
+		changes["commit "+oid] = func(r *wal.CheckReport) { r.Commit = oid }
+	}
+	for _, id := range []string{"7ZZZZZZZZZZZZZZZZZZZZZZZZZ", "8ZZZZZZZZZZZZZZZZZZZZZZZZZ", strings.ToLower(latePull), latePull + "\n", ""} {
+		changes["ID "+id] = func(r *wal.CheckReport) { r.ID = id }
+	}
+
+	sent := false
+	c := client.New("https://git.example", func(context.Context) (string, error) { return carolToken, nil }, &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+		sent = true
+		return nil, errors.New("sent")
+	})})
+	actor := wal.Actor{Subject: ciSubject, TokenID: reporters.tokens["ci"].TokenID}
+	accepted := 0
+	for name, change := range changes {
+		r := wal.CheckReport{Commit: strings.Repeat("a", 40), Context: "ci/build", State: margitv1.CheckState_CHECK_STATE_SUCCESS, ID: latePull}
+		change(&r)
+		storageErr := r.Validate(actor)
+		if storageErr == nil {
+			accepted++
+		}
+		sent = false
+		_, err := c.ReportCheck(t.Context(), "acme", "app", storageapiv1.CheckReport{
+			RepositoryId: latePull, Marker: reviewMarker, Commit: r.Commit, Context: r.Context, State: storageapiv1.CheckStateSuccess,
+			Id: r.ID, After: new(uint64), Description: &r.Description, TargetUrl: &r.TargetURL,
+		})
+		if sent != (storageErr == nil) || errors.Is(err, client.ErrCheckRequest) == sent {
+			t.Errorf("%s: sent %t with err %v, but storage's error is %v", name, sent, err, storageErr)
+		}
+	}
+	if accepted == 0 || accepted == len(changes) {
+		t.Errorf("storage accepts %d of %d reports, want some of both", accepted, len(changes))
 	}
 }
