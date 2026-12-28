@@ -124,6 +124,19 @@ func (x merger) answers(name string, r *http.Request, status int, message string
 	}
 }
 
+// changesNothing checks that f, which sends retries, changes no row and asks storage for
+// no registration. Unlike refuses, it leaves the message to f, because refuses also
+// accepts one that is only in the log.
+func (x merger) changesNothing(name string, f func()) {
+	x.a.t.Helper()
+	before := mergeRows(x.a.t, x.db)
+	f()
+	x.s.want(name, 0, 0)
+	if after := mergeRows(x.a.t, x.db); after != before {
+		x.a.t.Errorf("%s: the rows changed from %s to %s", name, before, after)
+	}
+}
+
 // recover makes one attempt to recover the pending merge.
 func (x merger) recover() {
 	x.a.t.Helper()
@@ -255,6 +268,37 @@ func TestMergeStoppedBeforeSend(t *testing.T) {
 	x.sends("retry", 0)
 }
 
+// A new CSRF key doesn't detach a retry from the merge that its key reserved. The old
+// intent value changes nothing. With a new one, the retry reads the operation without
+// asking for the registration again, and gets the outcome that recovery recorded.
+func TestMergeStoppedBeforeNewCSRFKey(t *testing.T) {
+	db, _ := newDatabase(t)
+	x := newMerger(t, db)
+	x.a.serveMerge(db, csrfKey)
+	op := x.must(x.request("merge-1"), "pending", 1)
+	stale := x.request("merge-1")
+
+	x.a.usePod(db, newKey, true)
+	x.changesNothing("old value", func() { x.a.wantStale(stale) })
+	x.changesNothing("new value", func() {
+		x.answers("new value", x.request("merge-1"), http.StatusServiceUnavailable, mergePending)
+	})
+	if got := mustPendingOnly(t, db).Binding.OperationId; got != op {
+		t.Errorf("got the operation %s, want %s", got, op)
+	}
+
+	// Storage never got the merge, so recovery cancels it.
+	exec(t, db, `UPDATE margit_collaboration.merge_operations SET deadline = now() - interval '1 second'`)
+	x.recover()
+	x.changesNothing("recovered", func() {
+		for range 2 {
+			x.answers("recovered", x.request("merge-1"), http.StatusConflict, mergeEnded)
+		}
+	})
+	wantOperations(t, db, string(receiptCanceled))
+	x.sends("all requests", 0)
+}
+
 // If the forge can't record the receipt, it doesn't acknowledge the merge.
 func TestMergeNotRecorded(t *testing.T) {
 	db, _ := newDatabase(t)
@@ -276,21 +320,41 @@ func TestMergeNotRecorded(t *testing.T) {
 	x.sends("all requests", 1)
 }
 
-// The merge stays when the caller loses access before the answer.
+// Storage's receipt is recorded even if the caller loses read access before the answer.
+// The refusal doesn't say what became of the merge, and a retry does once access is back.
 func TestMergeLosesRead(t *testing.T) {
-	db, _ := newDatabase(t)
-	x := newMerger(t, db)
-	x.m.send = func(w http.ResponseWriter, _ *http.Request) {
-		x.a.mu.Lock()
-		x.a.answers["repo"] = refuse(http.StatusNotFound, "")
-		x.a.mu.Unlock()
-		reply(w, http.StatusOK, x.m.hold(x.m.last(), storageapiv1.Committed))
+	for _, tt := range []struct {
+		outcome storageapiv1.MergeReceiptOutcome
+		state   string // of the pull request
+		retry   func(x merger)
+	}{
+		{storageapiv1.Committed, "merged", func(x merger) { x.a.want(x.request("merge-1"), http.StatusOK) }},
+		{receiptCanceled, "open", func(x merger) {
+			x.answers("retry", x.request("merge-1"), http.StatusConflict, mergeEnded)
+		}},
+	} {
+		t.Run(string(tt.outcome), func(t *testing.T) {
+			db, _ := newDatabase(t)
+			x := newMerger(t, db)
+			x.m.send = func(w http.ResponseWriter, _ *http.Request) {
+				x.a.mu.Lock()
+				x.a.answers["repo"] = refuse(http.StatusNotFound, "")
+				x.a.mu.Unlock()
+				reply(w, http.StatusOK, x.m.hold(x.m.last(), tt.outcome))
+			}
+			// The whole message, because a longer one could tell the outcome.
+			if got := x.a.want(x.request("merge-1"), http.StatusNotFound)["message"]; got != "repository not found" {
+				t.Errorf("lost read access: message %q, want only %q", got, "repository not found")
+			}
+			wantOperations(t, db, string(tt.outcome))
+			if got := mustGet(t, db, x.id); got.State != tt.state {
+				t.Errorf("got the state %s, want %s", got.State, tt.state)
+			}
+			delete(x.a.answers, "repo")
+			tt.retry(x)
+			x.sends("all requests", 1)
+		})
 	}
-	x.answers("lost read access", x.request("merge-1"), http.StatusNotFound, "repository not found")
-	wantOperations(t, db, "committed")
-	delete(x.a.answers, "repo")
-	x.a.want(x.request("merge-1"), http.StatusOK)
-	x.sends("all requests", 1)
 }
 
 // Requests with one key at the same time send one merge.
