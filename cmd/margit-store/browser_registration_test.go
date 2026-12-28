@@ -77,15 +77,20 @@ func newForgeDatabase(t *testing.T) *sql.DB {
 
 // registerTransport carries the requests of one forge pod to storage. It counts the
 // registrations, records the lookups of one with their status, and loses the answer to
-// the next of either if lose is set.
+// the next of either if lose is set. It also records every POST to a merge route, whatever
+// storage answers.
 type registerTransport struct {
 	next    http.RoundTripper
 	sends   int
 	lookups []string
+	merges  []string
 	lose    bool
 }
 
 func (rt *registerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/review/merge") {
+		rt.merges = append(rt.merges, r.URL.Path)
+	}
 	res, err := rt.next.RoundTrip(r)
 	switch {
 	case strings.HasPrefix(r.URL.Path, "/-/sessions/register-"):
@@ -109,8 +114,9 @@ func (rt *registerTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 
 // registeringForge returns a forge pod whose web UI has the forms to open and refresh
 // on db, and the link to approve. The import rules keep the wiring of cmd/margit-forge
-// out of reach, so this has the parts of it that they need.
-func registeringForge(t *testing.T, p *registerPod, db *sql.DB, csrfKey [32]byte) (http.Handler, *registerTransport) {
+// out of reach, so this has the parts of it that they need. change edits the
+// configuration last.
+func registeringForge(t *testing.T, p *registerPod, db *sql.DB, csrfKey [32]byte, change ...func(*webui.Auth)) (http.Handler, *registerTransport) {
 	t.Helper()
 	rt := &registerTransport{next: p.srv.Client().Transport}
 	hc, credential := &http.Client{Transport: rt}, "forge:"+forgeSecret(7)
@@ -156,6 +162,9 @@ func registeringForge(t *testing.T, p *registerPod, db *sql.DB, csrfKey [32]byte
 	}
 	auth.RefreshPull = func(ctx context.Context, c *client.Client, post webui.RefreshPost) error {
 		return pulls.PostRefresh(ctx, db, c, credential, pulls.RefreshPost(post))
+	}
+	for _, f := range change {
+		f(&auth)
 	}
 	return webui.New(client.New(p.srv.URL, nil, hc), &auth, nil, "", slog.New(slog.DiscardHandler)), rt
 }
