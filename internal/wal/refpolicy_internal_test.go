@@ -80,7 +80,7 @@ func removePolicy(m *margitv1.Manifest) {
 	}
 }
 
-// One Entry of each type but SetRefPolicy, and a merge, go through several
+// One Entry of each type that this test can write, and a merge, go through several
 // attempts, as in a push that retries. Each stored entry must sign the ref policy and the review state of its
 // own manifest, and the guard must accept that manifest and no other policy.
 func TestAttemptSignsRefPolicy(t *testing.T) {
@@ -144,14 +144,15 @@ func TestAttemptSignsRefPolicy(t *testing.T) {
 	}
 
 	// SetRefPolicy can't be reused, because it fits only the manifest with the
-	// policy it sets. TestCommitSetRefPolicy covers it.
+	// policy it sets. TestCommitSetRefPolicy covers it. No writer signs a
+	// RegisterAutomaticVersion, which TestRegisterAutomaticRefused covers.
 	oneof := (&margitv1.Entry{}).ProtoReflect().Descriptor().Oneofs().ByName("body")
 	types := map[protoreflect.Name]bool{}
 	for _, e := range bodies {
 		types[e.ProtoReflect().WhichOneof(oneof).Name()] = true
 	}
-	if n := oneof.Fields().Len() - 1; len(types) != n || types["set_ref_policy"] {
-		t.Errorf("%d body types tested, want all %d but SetRefPolicy", len(types), n)
+	if n := oneof.Fields().Len() - 2; len(types) != n || types["set_ref_policy"] || types["register_automatic_version"] {
+		t.Errorf("%d body types tested, want %d, all but SetRefPolicy and RegisterAutomaticVersion", len(types), n)
 	}
 	for body, e := range bodies {
 		// A cancellation names the forge client and no person or token, and a report

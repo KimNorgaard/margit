@@ -1174,7 +1174,8 @@ The rule of Section 3.5.8 for a key of another kind applies here too.
 
 A valid record shows only that its fields are well formed.
 It doesn't show that the previous version is registered, that the branch moved at `source_seq` or that the commits exist.
-The entry and the commit that write these records, and how a reader finds a version of either kind, are not specified yet.
+Section 4.13 defines the entry that registers an automatic version.
+The commit that writes these records, and how a reader finds a version of either kind, are not specified yet.
 
 ### 3.6. Ref policy
 
@@ -1321,6 +1322,7 @@ flowchart LR
     cancel["CancelMerge"]
     pol["SetRefPolicy"]
     check["ReportCheck"]
+    auto["RegisterAutomaticVersion"]
 
     se --> raw
     se --> sigs
@@ -1338,6 +1340,7 @@ flowchart LR
     entry --> cancel
     entry --> pol
     entry --> check
+    entry --> auto
 ```
 
 ### 4.1. SignedEntry and Signature
@@ -1376,7 +1379,7 @@ It carries ten header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id
 | 1 | `seq` | `uint64` | Sequence number of this entry in the repository's WAL. |
 | 2 | `time` | `google.protobuf.Timestamp` | Timestamp from the writing pod's clock. |
 | 3 | `repo_id` | `string` | ULID of the repository that owns this entry. |
-| 4 | `actor` | `string` | Subject of the principal that caused the entry, or `forge:<client-id>` in a merge cancellation (Section 4.11), empty when neither did. |
+| 4 | `actor` | `string` | Subject of the principal that caused the entry, or `forge:<client-id>` in a merge cancellation (Section 4.11) or the registration of an automatic version (Section 4.13), empty when neither did. |
 | 5 | `actor_token_id` | `string` | ID of the access token the actor authenticated with, empty when none was used. |
 | 6 | `request_id` | `string` | ULID of the HTTP request that caused the entry, empty when the entry did not come from a request. |
 | 7 | `state_sha384` | `bytes` | SHA-384 digest of the repository state the entry produces, empty in entries written before the field existed. |
@@ -1395,6 +1398,7 @@ It carries ten header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id
 | 25 | `cancel_merge` | `CancelMerge` | `oneof body` case for cancelling a merge that didn't commit. |
 | 26 | `set_ref_policy` | `SetRefPolicy` | `oneof body` case for a change of the ref policy. |
 | 27 | `report_check` | `ReportCheck` | `oneof body` case for the reported result of a check. |
+| 28 | `register_automatic_version` | `RegisterAutomaticVersion` | `oneof body` case for registering a version that a forge asked for by itself, which every reader still rejects (Section 4.13). |
 
 `Entry` carries both `repo_id` and `seq` inside the signed bytes because `Manifest` is unsigned.
 Without those two fields, a corrupted or tampered manifest could point `Manifest.entries` at a validly signed entry copied from another repository or from a different position in the same repository.
@@ -1406,7 +1410,8 @@ Pods do not share a synchronized clock, so log order comes from `seq`, never fro
 
 The WAL is the repository's audit log, so every entry says who caused it ([ADR 0026](../adr/0026-audit-log.md)).
 `actor` is a subject in the forms of [Spec 9, Authentication and authorization](09-auth.md), such as `serviceaccount:ci` or `oidc-<issuer-key>:<sub>`.
-The one exception is a merge cancellation, which a forge requests without a principal (Section 4.11).
+The exceptions are a merge cancellation (Section 4.11) and the registration of an automatic version (Section 4.13), which a forge requests without a principal.
+Only the cancellation is in use, because writers don't sign the registration yet and readers reject it.
 `actor_token_id` lets an operator who revokes a leaked token find every entry that token caused.
 `request_id` is the value of the `X-Request-Id` response header, which the server generates per request and also logs, so an entry can be matched to its log lines.
 The three fields are signed with the rest of `Entry` and committed with the change they describe, so the record and the change cannot disagree.
@@ -1422,7 +1427,7 @@ A subject can get an account after the request, so a later lookup could name an 
 - A writer that retries on a newer manifest MUST sign the same `actor_account_id` again, without another lookup.
 - A reader MUST take an empty `actor_account_id` as an unknown account and MUST NOT infer one from `actor`.
 
-The field is empty for service accounts, anonymous callers, operator commands, merge cancellations (Section 4.11), people without an account and pods with accounts off.
+The field is empty for service accounts, anonymous callers, operator commands, merge cancellations (Section 4.11), registrations of automatic versions (Section 4.13), people without an account and pods with accounts off.
 It is also empty in entries written before the field existed, and those entries stay valid.
 A pod that doesn't know the field skips it when it reads an entry and leaves it out of the entries it writes, so an entry from such a pod also has an unknown account.
 
@@ -1752,7 +1757,7 @@ A forge sends a cancellation with only its own credential, so the entry names th
 These hold for a cancellation too.
 
 - `actor` is `forge:` followed by the `forge_client_id` of the binding.
-  No other entry has an `actor` of this form.
+  Of the other bodies, only `RegisterAutomaticVersion` takes an `actor` of this form, and no reader accepts that body yet (Section 4.13).
 - `actor_token_id` and `actor_account_id` are empty.
 - `request_id` is a ULID as Section 3.5.1 spells it.
 
@@ -1808,6 +1813,41 @@ These rules look at one entry.
 They don't show that the repository has the commit, that the reporter was allowed to report or that `after` names the result that was replaced.
 No server writes this entry yet.
 The commit that does is not specified yet.
+
+### 4.13. RegisterAutomaticVersion
+
+`RegisterAutomaticVersion` records that a forge registered a version by itself after the source branch of a pull request moved ([ADR 0112](../adr/0112-automatic-pull-request-versions.md)).
+It is a body of its own, because the author in a `RegisterVersion` must be a person (Section 4.8).
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `pull_request_id` | `string` | ID of the pull request, a ULID. |
+| 2 | `version_id` | `string` | ID of the new version, a ULID. |
+| 3 | `version` | `ReviewAutomaticVersion` | The value of the automatic version record. |
+
+The source move record needs no field here, because it holds only the pull request ID and the `source_seq` of `version`.
+The repository is that of the entry, and `review_sha384` covers the marker.
+
+A `RegisterAutomaticVersion` is valid if it follows these rules.
+
+- The IDs and `version` follow the rules of Section 3.5.15, which allow no unknown field in `version`.
+  The `seq` of the record is that of the entry, so `source_seq` is below it and at least `2`.
+- `actor` is `forge:` followed by the `forge_client_id` of `version`.
+- `actor_token_id` and `actor_account_id` are empty, because no token or person made the request.
+- `request_id` is a ULID as Section 3.5.1 spells it.
+
+The last three rules are those of a cancellation (Section 4.11), for the same reason.
+
+No reader accepts this entry yet, valid or not.
+It commits records that no index can hold before manifest version `5` (Section 3.5.15), so such an entry in the log of an earlier version is damage.
+A reader that skipped the entry would hide a version ID that is in use, and WAL read would show the client ID in its `actor`.
+
+- A writer MUST NOT sign an entry with a `RegisterAutomaticVersion`, even a valid one.
+- A reader MUST reject an entry as corrupt if its stored bytes hold a `register_automatic_version` field, whatever its value or wire type, and even if a later body replaces it.
+
+The second rule also covers a field that a decoder drops or takes for an unknown one, because the entry would then look like an ordinary one.
+The release that reads manifest version `5` replaces both rules.
+Its rules are not specified yet.
 
 ## 5. NameClaim, Organization, KeySet, Revocations, Lease, Cursor, and Endorsement
 
@@ -2442,7 +2482,8 @@ message Entry {
   google.protobuf.Timestamp time = 2;
   string repo_id = 3;
   // The subject of the principal that caused the entry, or forge:<client-id> in
-  // a CancelMerge. Empty in entries written before margit recorded it.
+  // a CancelMerge or RegisterAutomaticVersion. Empty in entries written before
+  // margit recorded it.
   string actor = 4;
   // The ID of the token the actor authenticated with, or empty.
   string actor_token_id = 5;
@@ -2474,6 +2515,7 @@ message Entry {
     CancelMerge cancel_merge = 25;
     SetRefPolicy set_ref_policy = 26;
     ReportCheck report_check = 27;
+    RegisterAutomaticVersion register_automatic_version = 28;
   }
 }
 
@@ -2616,6 +2658,21 @@ message ReportCheck {
   // The value of the check result record. Its reporter_subject and token_id are
   // the entry's actor and actor_token_id.
   ReviewCheckResult result = 2;
+}
+
+// RegisterAutomaticVersion registers a version of a pull request that a forge
+// client asked for after the source branch moved. The entry's actor is
+// forge:<client-id>, with the client in version. It has a request ID, but no
+// token ID or account ID, because no person made the request. Nothing writes it
+// yet, and readers refuse every entry that holds one. See
+// docs/adr/0112-automatic-pull-request-versions.md.
+message RegisterAutomaticVersion {
+  // The IDs of the pull request and the new version, both ULIDs.
+  string pull_request_id = 1;
+  string version_id = 2;
+  // The value of the automatic version record. Its source_seq is also the value
+  // of the source move record.
+  ReviewAutomaticVersion version = 3;
 }
 ```
 

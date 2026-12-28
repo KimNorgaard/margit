@@ -1040,10 +1040,21 @@ func FuzzDecode(f *testing.F) {
 		}
 		f.Add(b)
 	}
+
+	// Encode signs no automatic version, so this one has no signatures.
+	automatic, err := proto.Marshal(registerAutomatic())
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(bytesField(1, automatic))
+
 	f.Fuzz(func(t *testing.T, b []byte) {
 		_, e, err := wal.Decode(b)
 		if err != nil {
 			return
+		}
+		if e.GetRegisterAutomaticVersion() != nil {
+			t.Fatalf("accepted %v", e)
 		}
 		if set := e.GetSetRefPolicy(); set != nil {
 			if hash, err := wal.RefPolicyHash(set.GetNew()); err != nil || !bytes.Equal(hash, e.GetRefPolicySha384()) {

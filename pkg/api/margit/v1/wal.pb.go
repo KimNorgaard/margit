@@ -144,7 +144,8 @@ type Entry struct {
 	Time   *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=time,proto3" json:"time,omitempty"`
 	RepoId string                 `protobuf:"bytes,3,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
 	// The subject of the principal that caused the entry, or forge:<client-id> in
-	// a CancelMerge. Empty in entries written before margit recorded it.
+	// a CancelMerge or RegisterAutomaticVersion. Empty in entries written before
+	// margit recorded it.
 	Actor string `protobuf:"bytes,4,opt,name=actor,proto3" json:"actor,omitempty"`
 	// The ID of the token the actor authenticated with, or empty.
 	ActorTokenId string `protobuf:"bytes,5,opt,name=actor_token_id,json=actorTokenId,proto3" json:"actor_token_id,omitempty"`
@@ -177,6 +178,7 @@ type Entry struct {
 	//	*Entry_CancelMerge
 	//	*Entry_SetRefPolicy
 	//	*Entry_ReportCheck
+	//	*Entry_RegisterAutomaticVersion
 	Body          isEntry_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -397,6 +399,15 @@ func (x *Entry) GetReportCheck() *ReportCheck {
 	return nil
 }
 
+func (x *Entry) GetRegisterAutomaticVersion() *RegisterAutomaticVersion {
+	if x != nil {
+		if x, ok := x.Body.(*Entry_RegisterAutomaticVersion); ok {
+			return x.RegisterAutomaticVersion
+		}
+	}
+	return nil
+}
+
 type isEntry_Body interface {
 	isEntry_Body()
 }
@@ -449,6 +460,10 @@ type Entry_ReportCheck struct {
 	ReportCheck *ReportCheck `protobuf:"bytes,27,opt,name=report_check,json=reportCheck,proto3,oneof"`
 }
 
+type Entry_RegisterAutomaticVersion struct {
+	RegisterAutomaticVersion *RegisterAutomaticVersion `protobuf:"bytes,28,opt,name=register_automatic_version,json=registerAutomaticVersion,proto3,oneof"`
+}
+
 func (*Entry_Push) isEntry_Body() {}
 
 func (*Entry_CreateRepository) isEntry_Body() {}
@@ -472,6 +487,8 @@ func (*Entry_CancelMerge) isEntry_Body() {}
 func (*Entry_SetRefPolicy) isEntry_Body() {}
 
 func (*Entry_ReportCheck) isEntry_Body() {}
+
+func (*Entry_RegisterAutomaticVersion) isEntry_Body() {}
 
 type Push struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -1337,6 +1354,75 @@ func (x *ReportCheck) GetResult() *ReviewCheckResult {
 	return nil
 }
 
+// RegisterAutomaticVersion registers a version of a pull request that a forge
+// client asked for after the source branch moved. The entry's actor is
+// forge:<client-id>, with the client in version. It has a request ID, but no
+// token ID or account ID, because no person made the request. Nothing writes it
+// yet, and readers refuse every entry that holds one. See
+// docs/adr/0112-automatic-pull-request-versions.md.
+type RegisterAutomaticVersion struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The IDs of the pull request and the new version, both ULIDs.
+	PullRequestId string `protobuf:"bytes,1,opt,name=pull_request_id,json=pullRequestId,proto3" json:"pull_request_id,omitempty"`
+	VersionId     string `protobuf:"bytes,2,opt,name=version_id,json=versionId,proto3" json:"version_id,omitempty"`
+	// The value of the automatic version record. Its source_seq is also the value
+	// of the source move record.
+	Version       *ReviewAutomaticVersion `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RegisterAutomaticVersion) Reset() {
+	*x = RegisterAutomaticVersion{}
+	mi := &file_margit_v1_wal_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterAutomaticVersion) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterAutomaticVersion) ProtoMessage() {}
+
+func (x *RegisterAutomaticVersion) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_wal_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterAutomaticVersion.ProtoReflect.Descriptor instead.
+func (*RegisterAutomaticVersion) Descriptor() ([]byte, []int) {
+	return file_margit_v1_wal_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *RegisterAutomaticVersion) GetPullRequestId() string {
+	if x != nil {
+		return x.PullRequestId
+	}
+	return ""
+}
+
+func (x *RegisterAutomaticVersion) GetVersionId() string {
+	if x != nil {
+		return x.VersionId
+	}
+	return ""
+}
+
+func (x *RegisterAutomaticVersion) GetVersion() *ReviewAutomaticVersion {
+	if x != nil {
+		return x.Version
+	}
+	return nil
+}
+
 var File_margit_v1_wal_proto protoreflect.FileDescriptor
 
 const file_margit_v1_wal_proto_rawDesc = "" +
@@ -1350,7 +1436,7 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\tSignature\x12\x1c\n" +
 	"\talgorithm\x18\x01 \x01(\tR\talgorithm\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x14\n" +
-	"\x05value\x18\x03 \x01(\fR\x05value\"\xe3\b\n" +
+	"\x05value\x18\x03 \x01(\fR\x05value\"\xc8\t\n" +
 	"\x05Entry\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12.\n" +
 	"\x04time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x17\n" +
@@ -1375,7 +1461,8 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\bwithdraw\x18\x18 \x01(\v2\x13.margit.v1.WithdrawH\x00R\bwithdraw\x12;\n" +
 	"\fcancel_merge\x18\x19 \x01(\v2\x16.margit.v1.CancelMergeH\x00R\vcancelMerge\x12?\n" +
 	"\x0eset_ref_policy\x18\x1a \x01(\v2\x17.margit.v1.SetRefPolicyH\x00R\fsetRefPolicy\x12;\n" +
-	"\freport_check\x18\x1b \x01(\v2\x16.margit.v1.ReportCheckH\x00R\vreportCheckB\x06\n" +
+	"\freport_check\x18\x1b \x01(\v2\x16.margit.v1.ReportCheckH\x00R\vreportCheck\x12c\n" +
+	"\x1aregister_automatic_version\x18\x1c \x01(\v2#.margit.v1.RegisterAutomaticVersionH\x00R\x18registerAutomaticVersionB\x06\n" +
 	"\x04body\"\x8a\x01\n" +
 	"\x04Push\x12.\n" +
 	"\aupdates\x18\x01 \x03(\v2\x14.margit.v1.RefUpdateR\aupdates\x12#\n" +
@@ -1442,7 +1529,12 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\x03new\x18\x02 \x01(\v2\x14.margit.v1.RefPolicyR\x03new\"[\n" +
 	"\vReportCheck\x12\x16\n" +
 	"\x06commit\x18\x01 \x01(\tR\x06commit\x124\n" +
-	"\x06result\x18\x02 \x01(\v2\x1c.margit.v1.ReviewCheckResultR\x06resultB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\x06result\x18\x02 \x01(\v2\x1c.margit.v1.ReviewCheckResultR\x06result\"\x9e\x01\n" +
+	"\x18RegisterAutomaticVersion\x12&\n" +
+	"\x0fpull_request_id\x18\x01 \x01(\tR\rpullRequestId\x12\x1d\n" +
+	"\n" +
+	"version_id\x18\x02 \x01(\tR\tversionId\x12;\n" +
+	"\aversion\x18\x03 \x01(\v2!.margit.v1.ReviewAutomaticVersionR\aversionB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_wal_proto_rawDescOnce sync.Once
@@ -1456,38 +1548,40 @@ func file_margit_v1_wal_proto_rawDescGZIP() []byte {
 	return file_margit_v1_wal_proto_rawDescData
 }
 
-var file_margit_v1_wal_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_margit_v1_wal_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_margit_v1_wal_proto_goTypes = []any{
-	(*SignedEntry)(nil),           // 0: margit.v1.SignedEntry
-	(*Signature)(nil),             // 1: margit.v1.Signature
-	(*Entry)(nil),                 // 2: margit.v1.Entry
-	(*Push)(nil),                  // 3: margit.v1.Push
-	(*RefUpdate)(nil),             // 4: margit.v1.RefUpdate
-	(*CreateRepository)(nil),      // 5: margit.v1.CreateRepository
-	(*SetDefaultBranch)(nil),      // 6: margit.v1.SetDefaultBranch
-	(*SetVisibility)(nil),         // 7: margit.v1.SetVisibility
-	(*EnableReview)(nil),          // 8: margit.v1.EnableReview
-	(*RegisterPullRequest)(nil),   // 9: margit.v1.RegisterPullRequest
-	(*RegisterVersion)(nil),       // 10: margit.v1.RegisterVersion
-	(*Approve)(nil),               // 11: margit.v1.Approve
-	(*Withdraw)(nil),              // 12: margit.v1.Withdraw
-	(*CancelMerge)(nil),           // 13: margit.v1.CancelMerge
-	(*SetRefPolicy)(nil),          // 14: margit.v1.SetRefPolicy
-	(*ReportCheck)(nil),           // 15: margit.v1.ReportCheck
-	(*timestamppb.Timestamp)(nil), // 16: google.protobuf.Timestamp
-	(*Pack)(nil),                  // 17: margit.v1.Pack
-	(*MergeBinding)(nil),          // 18: margit.v1.MergeBinding
-	(Visibility)(0),               // 19: margit.v1.Visibility
-	(*ReviewPullRequest)(nil),     // 20: margit.v1.ReviewPullRequest
-	(*ReviewVersion)(nil),         // 21: margit.v1.ReviewVersion
-	(*ReviewApproval)(nil),        // 22: margit.v1.ReviewApproval
-	(*ReviewWithdrawal)(nil),      // 23: margit.v1.ReviewWithdrawal
-	(*RefPolicy)(nil),             // 24: margit.v1.RefPolicy
-	(*ReviewCheckResult)(nil),     // 25: margit.v1.ReviewCheckResult
+	(*SignedEntry)(nil),              // 0: margit.v1.SignedEntry
+	(*Signature)(nil),                // 1: margit.v1.Signature
+	(*Entry)(nil),                    // 2: margit.v1.Entry
+	(*Push)(nil),                     // 3: margit.v1.Push
+	(*RefUpdate)(nil),                // 4: margit.v1.RefUpdate
+	(*CreateRepository)(nil),         // 5: margit.v1.CreateRepository
+	(*SetDefaultBranch)(nil),         // 6: margit.v1.SetDefaultBranch
+	(*SetVisibility)(nil),            // 7: margit.v1.SetVisibility
+	(*EnableReview)(nil),             // 8: margit.v1.EnableReview
+	(*RegisterPullRequest)(nil),      // 9: margit.v1.RegisterPullRequest
+	(*RegisterVersion)(nil),          // 10: margit.v1.RegisterVersion
+	(*Approve)(nil),                  // 11: margit.v1.Approve
+	(*Withdraw)(nil),                 // 12: margit.v1.Withdraw
+	(*CancelMerge)(nil),              // 13: margit.v1.CancelMerge
+	(*SetRefPolicy)(nil),             // 14: margit.v1.SetRefPolicy
+	(*ReportCheck)(nil),              // 15: margit.v1.ReportCheck
+	(*RegisterAutomaticVersion)(nil), // 16: margit.v1.RegisterAutomaticVersion
+	(*timestamppb.Timestamp)(nil),    // 17: google.protobuf.Timestamp
+	(*Pack)(nil),                     // 18: margit.v1.Pack
+	(*MergeBinding)(nil),             // 19: margit.v1.MergeBinding
+	(Visibility)(0),                  // 20: margit.v1.Visibility
+	(*ReviewPullRequest)(nil),        // 21: margit.v1.ReviewPullRequest
+	(*ReviewVersion)(nil),            // 22: margit.v1.ReviewVersion
+	(*ReviewApproval)(nil),           // 23: margit.v1.ReviewApproval
+	(*ReviewWithdrawal)(nil),         // 24: margit.v1.ReviewWithdrawal
+	(*RefPolicy)(nil),                // 25: margit.v1.RefPolicy
+	(*ReviewCheckResult)(nil),        // 26: margit.v1.ReviewCheckResult
+	(*ReviewAutomaticVersion)(nil),   // 27: margit.v1.ReviewAutomaticVersion
 }
 var file_margit_v1_wal_proto_depIdxs = []int32{
 	1,  // 0: margit.v1.SignedEntry.signatures:type_name -> margit.v1.Signature
-	16, // 1: margit.v1.Entry.time:type_name -> google.protobuf.Timestamp
+	17, // 1: margit.v1.Entry.time:type_name -> google.protobuf.Timestamp
 	3,  // 2: margit.v1.Entry.push:type_name -> margit.v1.Push
 	5,  // 3: margit.v1.Entry.create_repository:type_name -> margit.v1.CreateRepository
 	6,  // 4: margit.v1.Entry.set_default_branch:type_name -> margit.v1.SetDefaultBranch
@@ -1500,25 +1594,27 @@ var file_margit_v1_wal_proto_depIdxs = []int32{
 	13, // 11: margit.v1.Entry.cancel_merge:type_name -> margit.v1.CancelMerge
 	14, // 12: margit.v1.Entry.set_ref_policy:type_name -> margit.v1.SetRefPolicy
 	15, // 13: margit.v1.Entry.report_check:type_name -> margit.v1.ReportCheck
-	4,  // 14: margit.v1.Push.updates:type_name -> margit.v1.RefUpdate
-	17, // 15: margit.v1.Push.pack:type_name -> margit.v1.Pack
-	18, // 16: margit.v1.Push.merge:type_name -> margit.v1.MergeBinding
-	19, // 17: margit.v1.SetVisibility.old:type_name -> margit.v1.Visibility
-	19, // 18: margit.v1.SetVisibility.new:type_name -> margit.v1.Visibility
-	20, // 19: margit.v1.RegisterPullRequest.pull_request:type_name -> margit.v1.ReviewPullRequest
-	21, // 20: margit.v1.RegisterPullRequest.first_version:type_name -> margit.v1.ReviewVersion
-	21, // 21: margit.v1.RegisterVersion.version:type_name -> margit.v1.ReviewVersion
-	22, // 22: margit.v1.Approve.approval:type_name -> margit.v1.ReviewApproval
-	23, // 23: margit.v1.Withdraw.withdrawal:type_name -> margit.v1.ReviewWithdrawal
-	18, // 24: margit.v1.CancelMerge.merge:type_name -> margit.v1.MergeBinding
-	24, // 25: margit.v1.SetRefPolicy.old:type_name -> margit.v1.RefPolicy
-	24, // 26: margit.v1.SetRefPolicy.new:type_name -> margit.v1.RefPolicy
-	25, // 27: margit.v1.ReportCheck.result:type_name -> margit.v1.ReviewCheckResult
-	28, // [28:28] is the sub-list for method output_type
-	28, // [28:28] is the sub-list for method input_type
-	28, // [28:28] is the sub-list for extension type_name
-	28, // [28:28] is the sub-list for extension extendee
-	0,  // [0:28] is the sub-list for field type_name
+	16, // 14: margit.v1.Entry.register_automatic_version:type_name -> margit.v1.RegisterAutomaticVersion
+	4,  // 15: margit.v1.Push.updates:type_name -> margit.v1.RefUpdate
+	18, // 16: margit.v1.Push.pack:type_name -> margit.v1.Pack
+	19, // 17: margit.v1.Push.merge:type_name -> margit.v1.MergeBinding
+	20, // 18: margit.v1.SetVisibility.old:type_name -> margit.v1.Visibility
+	20, // 19: margit.v1.SetVisibility.new:type_name -> margit.v1.Visibility
+	21, // 20: margit.v1.RegisterPullRequest.pull_request:type_name -> margit.v1.ReviewPullRequest
+	22, // 21: margit.v1.RegisterPullRequest.first_version:type_name -> margit.v1.ReviewVersion
+	22, // 22: margit.v1.RegisterVersion.version:type_name -> margit.v1.ReviewVersion
+	23, // 23: margit.v1.Approve.approval:type_name -> margit.v1.ReviewApproval
+	24, // 24: margit.v1.Withdraw.withdrawal:type_name -> margit.v1.ReviewWithdrawal
+	19, // 25: margit.v1.CancelMerge.merge:type_name -> margit.v1.MergeBinding
+	25, // 26: margit.v1.SetRefPolicy.old:type_name -> margit.v1.RefPolicy
+	25, // 27: margit.v1.SetRefPolicy.new:type_name -> margit.v1.RefPolicy
+	26, // 28: margit.v1.ReportCheck.result:type_name -> margit.v1.ReviewCheckResult
+	27, // 29: margit.v1.RegisterAutomaticVersion.version:type_name -> margit.v1.ReviewAutomaticVersion
+	30, // [30:30] is the sub-list for method output_type
+	30, // [30:30] is the sub-list for method input_type
+	30, // [30:30] is the sub-list for extension type_name
+	30, // [30:30] is the sub-list for extension extendee
+	0,  // [0:30] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_wal_proto_init() }
@@ -1541,6 +1637,7 @@ func file_margit_v1_wal_proto_init() {
 		(*Entry_CancelMerge)(nil),
 		(*Entry_SetRefPolicy)(nil),
 		(*Entry_ReportCheck)(nil),
+		(*Entry_RegisterAutomaticVersion)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1548,7 +1645,7 @@ func file_margit_v1_wal_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_wal_proto_rawDesc), len(file_margit_v1_wal_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   16,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
