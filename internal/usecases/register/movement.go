@@ -46,19 +46,30 @@ func (r Registrar) Movements(ctx context.Context, repoID string, m *margitv1.Man
 		if err != nil {
 			return nil, err
 		}
-		c := got.Comparison()
-		out[i] = Movement{PullRequestID: id.PullRequestID, VersionID: id.VersionID}
-		if out[i].Source, err = movement(ctx, reads, repoID, m, got.PullRequest.GetSourceRef(), c.SourceOID, got.seq); err != nil {
-			return nil, fmt.Errorf("register: movement of the source branch: %w", err)
+		if out[i], err = movementSince(ctx, reads, repoID, m, got); err != nil {
+			return nil, err
 		}
+		out[i].PullRequestID, out[i].VersionID = id.PullRequestID, id.VersionID
+	}
+	return out, nil
+}
 
-		// An automatic version commits only if it names the last move of its source.
-		if a := got.Automatic; a != nil && !out[i].Source.Moved && out[i].Source.Seq != a.GetSourceSeq() {
-			return nil, errors.New("register: the index has another last move of the source branch than its automatic version")
-		}
-		if out[i].Target, err = movement(ctx, reads, repoID, m, got.PullRequest.GetTargetRef(), c.TargetOID, got.seq); err != nil {
-			return nil, fmt.Errorf("register: movement of the target branch: %w", err)
-		}
+// movementSince returns the movement of both branches since the registration of got,
+// which came from m. It leaves the IDs empty, because got doesn't hold them.
+func movementSince(ctx context.Context, reads *wal.ReviewReads, repoID string, m *margitv1.Manifest, got Registration) (Movement, error) {
+	var out Movement
+	var err error
+	c := got.Comparison()
+	if out.Source, err = movement(ctx, reads, repoID, m, got.PullRequest.GetSourceRef(), c.SourceOID, got.seq); err != nil {
+		return Movement{}, fmt.Errorf("register: movement of the source branch: %w", err)
+	}
+
+	// An automatic version commits only if it names the last move of its source.
+	if a := got.Automatic; a != nil && !out.Source.Moved && out.Source.Seq != a.GetSourceSeq() {
+		return Movement{}, errors.New("register: the index has another last move of the source branch than its automatic version")
+	}
+	if out.Target, err = movement(ctx, reads, repoID, m, got.PullRequest.GetTargetRef(), c.TargetOID, got.seq); err != nil {
+		return Movement{}, fmt.Errorf("register: movement of the target branch: %w", err)
 	}
 	return out, nil
 }

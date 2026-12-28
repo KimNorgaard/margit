@@ -621,6 +621,17 @@ No route calls it yet.
 - The result names no ref, commit or person.
 - It sets no limit on the list, so a route that calls it has to.
 
+`(Registrar).CheckAutomatic` decides what one manifest says about a forge client's request for an automatic version ([Spec 5](spec/05-wal.md#345-deciding-on-an-automatic-version), [ADR 0112](adr/0112-automatic-pull-request-versions.md#storage-routes)).
+No route calls it yet, and nothing commits what it allows.
+
+- It returns the registered version for a repeated request, a refusal, or the current tips, which still need the merge base, the limits and the manifest cap checked.
+- `ErrSourceSeqAhead` and `ErrSuperseded` are separate errors, because only the second is final.
+- It makes the checks of `Movements` on the previous version, and on the registered one before it repeats an answer.
+  An index that fails them, whose source move record doesn't fit, or whose previous version follows the requested one gives an error that is no decision.
+  So does a source move record, or an automatic version that it read, with a `source_seq` below 5.
+- Its caller passes the client ID from the authenticated credential, and has checked that the client may add automatic versions to the repository.
+- It runs no git and writes nothing.
+
 `pkg/client` has a method of `Client` for each of the three routes that take a token, and `RegisterPullRequest` and `RegisterVersion` of `Sessions` for the two that take a browser session.
 `internal/forge/pulls` calls them when it has the forge's own credential, which `margit-forge` reads from `-forge-credential-file` ([Forge pull requests](#forge-pull-requests)).
 It calls the two of `Sessions` only from `PostOpen` and `PostRefresh`, which the [web UI](#web-ui)'s forms to open and refresh use.

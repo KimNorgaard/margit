@@ -44,12 +44,18 @@ func DecodeAutomaticVersion(r Record) (*margitv1.ReviewAutomaticVersion, error) 
 	return v, nil
 }
 
+// SourceMoveKey returns the key for the last source move of a pull request that has
+// an automatic version. Only Lookup in the index of a version 5 manifest takes it.
+func SourceMoveKey(pullRequestID string) ([]byte, error) {
+	return ulidKey(kindSourceMove, pullRequestID)
+}
+
 // SourceMoveRecord returns the record of the last source move of a pull request
 // that has an automatic version, registered in the commit seq. It gives ErrKey
 // for an invalid ID and ErrRecord for an invalid m, or one that doesn't agree
 // with seq. The nodes that can hold an automatic version can hold it too.
 func SourceMoveRecord(pullRequestID string, seq uint64, m *margitv1.ReviewSourceMove) (Record, error) {
-	key, err := ulidKey(kindSourceMove, pullRequestID)
+	key, err := SourceMoveKey(pullRequestID)
 	if err != nil {
 		return Record{}, err
 	}
