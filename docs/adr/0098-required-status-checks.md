@@ -1,6 +1,6 @@
 # 0098. Required status checks
 
-- Status: accepted, the nine record kinds in "Storage" superseded by [0112](0112-automatic-pull-request-versions.md)
+- Status: accepted, the nine record kinds in "Storage" superseded by [0112](0112-automatic-pull-request-versions.md), the rule in "Storage" that a required pair is never refused for lack of room, and the rules in "Order and replay" that any other report becomes current and that a client stops after a 409, only for the manifest size cap, superseded by [0119](0119-check-and-policy-manifest-cap.md)
 - Date: 2026-12-25
 - Feature: [Required status checks #40](https://github.com/KimNorgaard/margit/issues/40)
 - Supersedes:
