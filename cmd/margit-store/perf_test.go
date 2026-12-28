@@ -325,8 +325,20 @@ func ms(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10)
 // span is when something ran.
 type span struct{ start, end time.Time }
 
+// The stages of a bot's attempts, as indexes of stageNames and botResult.stages.
+const (
+	stageFetch = iota
+	stagePrepare
+	stagePushAccepted
+	stagePushFailed
+	stageBackoff
+)
+
+var stageNames = [...]string{"git fetch", "local preparation", "git push, accepted", "git push, failed", "backoff"}
+
 // botResult is what one bot measured.
 type botResult struct {
+	stages   [len(stageNames)][]time.Duration
 	pushes   []span          // each git push, also a rejected one
 	latency  []time.Duration // first attempt to accepted push, per update
 	attempts int
@@ -364,6 +376,11 @@ func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(
 	// git refuses an empty commit.
 	run := time.Now().UnixNano()
 	var r botResult
+	mark := func(stage int, start time.Time) time.Time {
+		end := time.Now()
+		r.stages[stage] = append(r.stages[stage], end.Sub(start))
+		return end
+	}
 	step := func(args ...string) bool {
 		out, err := git(t, dir, args...)
 		if err != nil {
@@ -378,7 +395,12 @@ func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(
 		start := time.Now()
 		for a := 1; ; a++ {
 			r.attempts++
-			if !step("fetch", "-q", "origin", branch) || !step("reset", "-q", "--hard", "FETCH_HEAD") {
+			fetchStart := time.Now()
+			if !step("fetch", "-q", "origin", branch) {
+				return r
+			}
+			prepareStart := mark(stageFetch, fetchStart)
+			if !step("reset", "-q", "--hard", "FETCH_HEAD") {
 				return r
 			}
 			if err := os.WriteFile(filepath.Join(dir, file), []byte(fmt.Sprintf("tag: %d-%d-%d\n", run, n, a)), 0o600); err != nil {
@@ -389,9 +411,16 @@ func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(
 				keepClone(t, dir)
 				return r
 			}
+			mark(stagePrepare, prepareStart)
+
+			// Not the end that mark returns, because the span must not begin before the push.
 			pushStart := time.Now()
 			out, err := git(t, dir, "push", "-q", "origin", "HEAD:refs/heads/"+branch)
-			r.pushes = append(r.pushes, span{pushStart, time.Now()})
+			pushed := stagePushAccepted
+			if err != nil {
+				pushed = stagePushFailed
+			}
+			r.pushes = append(r.pushes, span{pushStart, mark(pushed, pushStart)})
 			if err == nil {
 				r.latency = append(r.latency, time.Since(start))
 				if each != nil {
@@ -409,7 +438,9 @@ func runBot(t *testing.T, url, branch, file string, stop func() bool, each func(
 				}
 				break
 			}
+			backoffStart := time.Now()
 			time.Sleep(rand.N(min(backoffCap, backoffBase<<(a-1))))
+			mark(stageBackoff, backoffStart)
 		}
 	}
 	return r
@@ -498,6 +529,19 @@ func TestPerfPush(t *testing.T) {
 		{"3 pods, own branch", 3, true},
 	}
 	writers := []int{1, 2, 5, 10, 20}
+
+	// The stages go in a table of their own after the last burst. The defer logs the
+	// finished rows also when a later one stops the test.
+	stages := make([]string, 0, len(scenarios)*len(writers)*len(stageNames))
+	defer func() {
+		// Markdown needs a blank line between two tables.
+		t.Log("")
+		t.Logf("| Scenario | Bots | Stage | Count | Total ms | p50 ms | p95 ms | max ms |")
+		t.Logf("|---|---|---|---|---|---|---|---|")
+		for _, row := range stages {
+			t.Log(row)
+		}
+	}()
 	t.Logf("store delay %s, %s per row", storeDelay(t), dur)
 	logBurstHeader(t)
 	for _, sc := range scenarios {
@@ -519,7 +563,8 @@ func TestPerfPush(t *testing.T) {
 			}
 			mustGit(t, seed, append([]string{"push", "-q", e.url(0, repo)}, refs...)...)
 
-			e.burst(sc.name, repo, w, sc.ownRefs, dur)
+			sum := e.burst(sc.name, repo, w, sc.ownRefs, dur)
+			stages = append(stages, stageRows(sc.name, w, sum)...)
 			e.stopPods()
 		}
 	}
@@ -533,8 +578,9 @@ func logBurstHeader(t *testing.T) {
 }
 
 // burst runs w bots on repo for dur, spread over the pods, and logs one row. They
-// push to main, or each to its own branch bot-<i>. The branches must exist.
-func (e *perfEnv) burst(scenario, repo string, w int, ownRefs bool, dur time.Duration) {
+// push to main, or each to its own branch bot-<i>. The branches must exist. It
+// returns what all bots measured.
+func (e *perfEnv) burst(scenario, repo string, w int, ownRefs bool, dur time.Duration) botResult {
 	e.t.Helper()
 	conflicts0 := e.metric("margit_pushes_total", `result="conflict"`)
 	req0 := e.proxy.total()
@@ -564,7 +610,7 @@ func (e *perfEnv) burst(scenario, repo string, w int, ownRefs bool, dur time.Dur
 	sum, err := sumBots(results)
 	if err != nil {
 		e.t.Errorf("%s, %d bots: %v", scenario, w, err)
-		return
+		return sum
 	}
 	reqs := e.proxy.total() - req0
 	updates := float64(len(sum.latency))
@@ -572,10 +618,25 @@ func (e *perfEnv) burst(scenario, repo string, w int, ownRefs bool, dur time.Dur
 		scenario, w, float64(inTime.Load())/dur.Seconds(), float64(sum.attempts)/updates,
 		ms(pct(sum.latency, 0.5)), ms(pct(sum.latency, 0.95)), ms(pct(sum.latency, 1)), sum.gaveUp, sum.busy,
 		e.metric("margit_pushes_total", `result="conflict"`)-conflicts0, float64(reqs)/updates)
+	return sum
 }
 
-// sumBots adds up results and sorts the latencies. It returns an error if no
-// update succeeded, because the percentiles would then be 0.
+// stageRows returns a table row for each stage of sum, which sumBots returned.
+func stageRows(scenario string, w int, sum botResult) []string {
+	rows := make([]string, 0, len(stageNames))
+	for i, d := range sum.stages {
+		var total time.Duration
+		for _, v := range d {
+			total += v
+		}
+		rows = append(rows, fmt.Sprintf("| %s | %d | %s | %d | %s | %s | %s | %s |",
+			scenario, w, stageNames[i], len(d), ms(total), ms(pct(d, 0.5)), ms(pct(d, 0.95)), ms(pct(d, 1))))
+	}
+	return rows
+}
+
+// sumBots adds up results and sorts the stages and the latencies. It returns an
+// error if no update succeeded, because the latency percentiles would then be 0.
 func sumBots(results []botResult) (botResult, error) {
 	var sum botResult
 	for _, r := range results {
@@ -584,6 +645,12 @@ func sumBots(results []botResult) (botResult, error) {
 		sum.attempts += r.attempts
 		sum.busy += r.busy
 		sum.gaveUp += r.gaveUp
+		for i, d := range r.stages {
+			sum.stages[i] = append(sum.stages[i], d...)
+		}
+	}
+	for _, d := range sum.stages {
+		slices.Sort(d)
 	}
 	if len(sum.latency) == 0 {
 		return sum, fmt.Errorf("no update succeeded in %d attempts, %d gave up, %d got a 429", sum.attempts, sum.gaveUp, sum.busy)
@@ -599,6 +666,75 @@ func TestSumBots(t *testing.T) {
 	sum, err := sumBots([]botResult{{latency: []time.Duration{3, 1}, attempts: 4, busy: 1}, {latency: []time.Duration{2}, attempts: 11, gaveUp: 1}})
 	if err != nil || !slices.Equal(sum.latency, []time.Duration{1, 2, 3}) || sum.attempts != 15 || sum.busy != 1 || sum.gaveUp != 1 {
 		t.Errorf("sumBots = %+v, %v", sum, err)
+	}
+}
+
+func TestStageRows(t *testing.T) {
+	var a, b botResult
+	a.stages[stageFetch] = []time.Duration{30 * time.Millisecond, 10 * time.Millisecond}
+	b.stages[stageFetch] = []time.Duration{20 * time.Millisecond}
+	b.stages[stagePushFailed] = []time.Duration{40 * time.Millisecond}
+
+	// Without a successful update, the stages still count.
+	sum, err := sumBots([]botResult{a, b})
+	if err == nil {
+		t.Error("no error without a successful update")
+	}
+	want := []string{
+		"| s | 2 | git fetch | 3 | 60 | 20 | 30 | 30 |",
+		"| s | 2 | local preparation | 0 | 0 | 0 | 0 | 0 |",
+		"| s | 2 | git push, accepted | 0 | 0 | 0 | 0 | 0 |",
+		"| s | 2 | git push, failed | 1 | 40 | 40 | 40 | 40 |",
+		"| s | 2 | backoff | 0 | 0 | 0 | 0 | 0 |",
+	}
+	if got := stageRows("s", 2, sum); !slices.Equal(got, want) {
+		t.Errorf("stageRows = %q, want %q", got, want)
+	}
+}
+
+// TestRunBotStages needs no store. The bot pushes to a local repository that
+// refuses the first push.
+func TestRunBotStages(t *testing.T) {
+	remote := t.TempDir()
+	mustGit(t, remote, "init", "-q", "-b", "main")
+	mustGit(t, remote, "commit", "-q", "--allow-empty", "-m", "seed")
+	mustGit(t, remote, "branch", "bot")
+	hook := filepath.Join(remote, ".git", "hooks", "pre-receive")
+	if err := os.MkdirAll(filepath.Dir(hook), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\n[ -e refused ] || { touch refused; exit 1; }\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	done := false
+	r := runBot(t, remote, "bot", "bot.yaml", func() bool { return done }, func(time.Duration, bool) { done = true })
+
+	var counts [len(stageNames)]int
+	var stages, pushes, spans time.Duration
+	for i, d := range r.stages {
+		counts[i] = len(d)
+		for _, v := range d {
+			stages += v
+			if i == stagePushAccepted || i == stagePushFailed {
+				pushes += v
+			}
+		}
+	}
+	for _, p := range r.pushes {
+		spans += p.end.Sub(p.start)
+	}
+	want := [len(stageNames)]int{stageFetch: 2, stagePrepare: 2, stagePushAccepted: 1, stagePushFailed: 1, stageBackoff: 1}
+	if counts != want || r.attempts != 2 || len(r.latency) != 1 {
+		t.Fatalf("stage counts %v, %d attempts, %d updates, want %v, 2, 1", counts, r.attempts, len(r.latency), want)
+	}
+	if pushes != spans {
+		t.Errorf("the push stages took %s, the pushes %s", pushes, spans)
+	}
+
+	// The stages of an update don't overlap, so they fit in its latency.
+	if stages > r.latency[0] {
+		t.Errorf("the stages took %s, the update %s", stages, r.latency[0])
 	}
 }
 
