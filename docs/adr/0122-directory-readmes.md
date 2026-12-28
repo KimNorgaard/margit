@@ -1,6 +1,6 @@
 # 0122. READMEs of all directories
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-28
 - Feature: Web UI, [#53](https://github.com/KimNorgaard/margit/issues/53)
 - Supersedes, only for where a README is shown: "also as the README of the root directory" in [0103](0103-rendered-repository-text.md#decision)
