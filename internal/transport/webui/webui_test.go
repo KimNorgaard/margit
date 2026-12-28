@@ -64,6 +64,9 @@ type storage struct {
 	tagResults map[string]storageapiv1.SignatureResult
 	tagsStatus int
 
+	// taggers maps the full name of an annotated tag to who made it.
+	taggers map[string]storageapiv1.Signature
+
 	// tips maps the full name of a branch to its commit. branchesStatus, when set,
 	// answers every request for branches.
 	tips           map[string]storageapiv1.Commit
@@ -226,7 +229,11 @@ func (s *storage) listRefs(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				result.State = storageapiv1.SignatureResultStateNone
 			}
-			tags.Tags = append(tags.Tags, storageapiv1.Tag{Name: ref.Name, NameRaw: ref.NameRaw, Oid: ref.Oid, Signature: result})
+			tag := storageapiv1.Tag{Name: ref.Name, NameRaw: ref.NameRaw, Oid: ref.Oid, Signature: result}
+			if tagger, ok := s.taggers[string(ref.NameRaw)]; ok {
+				tag.Tagger = &tagger
+			}
+			tags.Tags = append(tags.Tags, tag)
 		}
 		s.write(w, tags)
 		return

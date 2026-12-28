@@ -230,6 +230,9 @@ type view struct {
 	// file or diff page has no text.
 	Message string
 
+	// Hidden is set on an error page if signing in could show the page instead.
+	Hidden bool
+
 	// Query is the organization name the home page's form shows, and Home the rest of
 	// that page. Listed is the list on that page and on an organization's, and Search the
 	// text that filters it.
@@ -264,6 +267,9 @@ type view struct {
 	// CloneURL is what git clones the repository from, on the page of its root
 	// directory. It is empty if the forge doesn't know that address.
 	CloneURL string
+
+	// PushCommands push a first commit to the default branch of an empty repository.
+	PushCommands string
 
 	// Heading, Refs, Path and Current belong to a branch or tag page. Path is
 	// the path its links keep, and Current the URL the visitor came from. It is
@@ -380,6 +386,7 @@ type refRow struct {
 	Default, Selected       bool
 	Signature               *signature
 	Last                    *commitRow
+	Tagger                  *person // who made an annotated tag, if storage answered it
 }
 
 // refMenu is the menu of branches and tags. Branches and Tags are the paths of
@@ -762,6 +769,10 @@ func (h *handler) refs(ctx context.Context, r *http.Request, prefix string) (*vi
 		if s, ok := page.signed[full]; ok {
 			row.Signature = v.signature(&s, "tag")
 		}
+		if s, ok := page.taggers[full]; ok {
+			tagger := v.person(s)
+			row.Tagger = &tagger
+		}
 		if c, ok := page.commits[item.Oid]; ok {
 			// Only text on the page counts for the notice about bidi characters.
 			c.Author = storageapiv1.Signature{Time: c.Author.Time, TzOffset: c.Author.TzOffset}
@@ -911,6 +922,9 @@ func (h *handler) latest(ctx context.Context, repo *storageapiv1.Repository, at 
 	return &page.Commits[0]
 }
 
+// plainBranch matches the full names of branches that a shell takes as they are.
+var plainBranch = regexp.MustCompile(`^refs/heads/[A-Za-z0-9._/-]+$`)
+
 // tree shows a directory. Without a path and a ref, it is the repository's
 // overview.
 func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
@@ -927,6 +941,9 @@ func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
 	tree, err := h.client.GetTree(ctx, repo.Org, repo.Name, ref, path)
 	if unborn(r, err) {
 		v.Unborn = true
+		if v.CloneURL != "" && plainBranch.MatchString(repo.DefaultBranch) {
+			v.PushCommands = "git remote add origin " + v.CloneURL + "\ngit push -u origin HEAD:" + repo.DefaultBranch
+		}
 		h.menu(ctx, v, repo, place{"", ref, path})
 		return v, nil
 	}
@@ -1691,7 +1708,7 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		code == http.StatusUnauthorized, code == http.StatusForbidden,
 		code == http.StatusNotFound, code == http.StatusUnprocessableEntity:
 		status = http.StatusNotFound
-		v.Title, v.Message = "Not found", "This page doesn't exist, or the repository isn't public."
+		v.Title, v.Message, v.Hidden = "Not found", "This page doesn't exist, or the repository isn't public.", true
 		if s, _ := h.session(r); s != nil {
 			v.Message = "This page doesn't exist, or you don't have access to it."
 		}

@@ -187,6 +187,7 @@
 {{- if .Selected}} <span class="tag">Selected</span>{{end}}
 {{- template "signature" .Signature}}
 {{- with .Last}} <span class="last"><a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a> {{template "when" .Author}}{{end}}
+{{- with .Tagger}} <span class="muted"><bdi>{{.Name}}</bdi> · {{template "when" .}}</span>{{end}}
 {{- if .Root}} <span><a href="{{.Root}}" aria-label="Root of {{.Name}}">Root</a></span>{{end}}{{if .Last}}</span>{{end}}</li>
 {{end}}</ul>
 {{else}}<p>{{if eq .Heading "Tags"}}No tags found.{{else}}No branches found.{{end}}</p>
@@ -200,7 +201,10 @@
 {{define "repo"}}{{template "head" .}}
 {{template "path" .}}
 {{if .Unborn}}<p>The default branch has no commits yet.</p>
-{{else if or .Entries .Truncated}}{{if .Truncated}}<p class="notice">This directory is too large to show in full. Only the first {{len .Entries}} entries are listed.</p>
+{{if .PushCommands}}<section class="push"><p>With write access, push a first commit from a repository on your computer: <button type="button" class="copy" data-copy="{{.PushCommands}}" title="Copy the commands" hidden>{{template "icon" "Copy"}} Copy</button></p>
+<pre tabindex="0" role="region" aria-label="Commands"><code>{{.PushCommands}}</code></pre>
+<p class="unseen" role="status" id="copy-status"></p></section>
+{{end}}{{else if or .Entries .Truncated}}{{if .Truncated}}<p class="notice">This directory is too large to show in full. Only the first {{len .Entries}} entries are listed.</p>
 {{end}}{{template "latest" .}}<table class="files" aria-label="Files on {{.Ref}}">
 <thead><tr><th scope="col">Name</th>{{if .HasLast}}<th scope="col" class="last">Last commit</th><th scope="col" class="age">Changed</th>{{end}}<th scope="col">Size</th></tr></thead>
 <tbody>
@@ -318,7 +322,7 @@
 {{template "open-form" .}}</details>
 {{else if .FormNote}}<p class="notice muted">{{.FormNote}}</p>
 {{end}}{{template "bidi" .}}{{if .Pulls}}<ol class="commits" aria-label="Pull requests, newest first">
-{{range .Pulls}}  <li><span class="tag">{{.State}}</span> <a href="{{.URL}}"><bdi>{{.Title}}</bdi></a> <span class="muted">{{template "branch" .Source}} into {{template "branch" .Target}} · {{.Date}}</span></li>
+{{range .Pulls}}  <li><span class="tag">{{.State}}</span> <a href="{{.URL}}"><bdi>{{.Title}}</bdi></a> <span class="muted">{{template "branch" .Source}} into {{template "branch" .Target}} · {{template "when" .}}</span></li>
 {{end}}</ol>
 {{else}}<p>No pull requests found.</p>
 {{end}}{{if or .First .Next}}<nav class="bar" aria-label="Pages of pull requests">{{if .First}}<a href="{{.First}}">Newest</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Older</a>{{end}}</nav>
@@ -329,7 +333,7 @@
 <p class="summary"><span class="tag">{{.Pull.State}}</span>{{if .Pull.Outdated}} <span class="tag">Outdated</span>{{end}}{{with .Pull.Version}} <span class="tag">{{if .Current}}Current version{{else}}Earlier version{{end}}</span>{{end}}
   <span>{{template "branch" .Pull.Source}} at <a href="{{.Pull.SourceCommit.URL}}"><code>{{.Pull.SourceCommit.Name}}</code></a> into {{template "branch" .Pull.Target}} at <a href="{{.Pull.TargetCommit.URL}}"><code>{{.Pull.TargetCommit.Name}}</code></a></span>
   <span class="muted">Merge base <a href="{{.Pull.MergeBase.URL}}"><code>{{.Pull.MergeBase.Name}}</code></a></span>
-  <span class="muted">Opened {{.Pull.Date}}</span>
+  <span class="muted">Opened {{template "when" .Pull}}</span>
   <a href="#comments">Comments</a>
   {{- if .Pull.Versions}}
   <a href="{{.Pull.Versions}}">Versions</a>
@@ -373,7 +377,7 @@
 <section id="comments">
 <h2>Comments on {{if .Pull.Version}}this{{else}}the current{{end}} version</h2>
 {{if .Pull.Comments}}<ol class="comments">
-{{range .Pull.Comments}}  <li id="comment-{{.ID}}"><p class="muted">{{.Date}} · <a href="#comment-{{.ID}}"><code>{{.ID}}</code></a>
+{{range .Pull.Comments}}  <li id="comment-{{.ID}}"><p class="muted">{{template "when" .}} · <a href="#comment-{{.ID}}"><code>{{.ID}}</code></a>
   {{- if .Parent.Name}} · In reply to {{if .Parent.URL}}<a href="{{.Parent.URL}}"><code>{{.Parent.Name}}</code></a>{{else}}<code>{{.Parent.Name}}</code> on another page{{end}}{{end}}</p>{{if .HTML}}<section class="md" dir="auto">{{.HTML}}</section>{{else}}<div class="message" dir="auto">{{.Text}}</div>{{end}}
 {{- if .Reply}}
   <details><summary>Reply</summary><form class="reply" action="{{.Reply.URL}}" method="post">
@@ -557,7 +561,7 @@
 
 {{define "error"}}{{template "head" .}}
 <div class="bar"><h1>{{.Title}}</h1></div>
-<p>{{.Message}}</p>
+<p>{{.Message}}{{if and .Hidden .SignIn}} If you have access to it, <a href="/-/login">sign in</a> to see it.{{end}}</p>
 {{template "comment-form" .}}{{template "close-form" .}}{{template "open-form" .}}{{template "refresh-form" .}}{{template "merge-form" .}}{{template "list-form" .}}{{template "withdraw-form" .}}{{template "reviewer-form" .}}{{if .Reviewers}}<p><a href="{{.Reviewers.URL}}"{{if .ReviewerForm}} target="_blank" rel="noopener"{{end}}>Open the reviewers page</a></p>
 {{end}}{{if .Listing}}<p><a href="{{.Listing}}"{{if or .ListForm .WithdrawForm}} target="_blank" rel="noopener"{{end}}>Open the reviewer listing</a></p>
 {{end}}{{if .PullList}}<p><a href="{{.PullList}}"{{if .OpenForm}} target="_blank" rel="noopener"{{end}}>Show pull requests</a></p>

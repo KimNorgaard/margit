@@ -34,6 +34,8 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
   Each of those two pages links to the other.
 - With an address to clone from ([`-clone-url`](deployment.md#web-ui)), the root directory of a repository has a Clone control with the HTTPS URL.
   Without JavaScript, only the copy button is missing.
+- With that address, the page of an empty repository shows the commands that push a first commit.
+  It leaves them out if the name of the default branch has characters that a shell could treat specially.
 - Directory and file pages have a bar with the last commit that changed them and a link to their history.
   If that commit can't be read, only the link is there.
 - A commit page links to the files and the history at that commit.
@@ -53,6 +55,8 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
   At most 100 files are listed, those with the text in their name first, and the page says when a repository has too many files to search them all.
 - The page of branches shows the subject and age of the last commit on each branch.
   If the commits can't be read, the names are still there.
+- The page of tags shows who made each annotated tag, and its age.
+  Lightweight tags have no such record.
 - A directory shows the subject and age of the last commit that changed each entry.
   Narrow screens show only the age.
 - The root directory of a repository shows its README below the files.
@@ -79,6 +83,7 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
   An SVG file also has a link to its source.
 - An organization page marks private repositories.
 - A repository the visitor can't read gives the same page as a missing one.
+  With sign-in on, that page has a link to sign in for a visitor who isn't signed in.
 - The session cookie expires with the session after 8 hours, and the user then browses anonymously.
 - A cookie whose session storage refuses, such as a revoked one, gives an error page with a sign-in link.
 
@@ -98,6 +103,7 @@ Commit, pull request and Changes pages show diffs the same way.
 
 Signed-in users can list pull requests, read the changes in the current version and the comments on it ([how they work](deployment.md#pull-request-pages)).
 
+- The lists of pull requests and comments show ages, with the date in a tooltip.
 - The list and the page of a pull request show its state as Open, Merging, Merged or Closed.
   Merging means that the forge is waiting for storage to confirm whether the merge was committed or cancelled.
 - The page of a pull request shows its title, state, branches and commits at the top.

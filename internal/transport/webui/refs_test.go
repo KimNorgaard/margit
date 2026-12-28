@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
@@ -42,5 +43,16 @@ func TestBranchesWithoutCommits(t *testing.T) {
 			t.Errorf("branches answered with %d: page has status %d, logged: %v", status, w.Code, logged)
 		}
 		contains(t, body, "<bdi>feature/x</bdi>")
+	}
+}
+
+func TestTaggers(t *testing.T) {
+	s := newStorage()
+	s.refs["acme/app"] = []string{mainRef, "refs/tags/v1", "refs/tags/v2"}
+	s.taggers = map[string]storageapiv1.Signature{"refs/tags/v1": {Name: "<b>Eve", Time: time.Now().Add(-49 * time.Hour).Unix(), TzOffset: "+0000"}}
+	_, body := get(t, start(t, s), "/acme/app/tags/")
+	contains(t, body, `<bdi>v1</bdi></a> <span class="muted"><bdi>&lt;b&gt;Eve</bdi> · <span title="`, "2 days ago</span></span>")
+	if strings.Count(body, " ago</span>") != 1 {
+		t.Errorf("a lightweight tag has a tagger:\n%s", body)
 	}
 }
