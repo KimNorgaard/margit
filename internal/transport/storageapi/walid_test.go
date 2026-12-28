@@ -2,6 +2,7 @@ package storageapi_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/compact"
+	"github.com/KimNorgaard/margit/internal/forge/projector"
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -30,6 +32,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
+	"github.com/KimNorgaard/margit/pkg/client"
 )
 
 const walPath = "/-/api/v1/repos/acme/app/wal"
@@ -316,4 +319,44 @@ func TestWALEntryIDRestore(t *testing.T) {
 	if h := head("/-/api/v1/repos/acme/other/wal"); h.RepositoryId != other || other == e.id {
 		t.Errorf("another repository: head = %+v, want repository ID %s", h, other)
 	}
+}
+
+// The forge's check of a cursor gives the right result with the answers of the real
+// routes, before and after a restore.
+func TestProjectorCursorRestore(t *testing.T) {
+	e := newWALEnv(t)
+	restored := read(t, e.env, e.id)
+	e.setVisibility(t, margitv1.Visibility_VISIBILITY_PRIVATE)
+	storage := func() *client.Client {
+		return client.New(e.srv.URL, func(context.Context) (string, error) { return "reader", nil }, e.srv.Client())
+	}
+	cursor, err := storage().GetWALHead(t.Context(), "acme", "app")
+	if err != nil || cursor.Seq != 7 || cursor.RepositoryID != e.id {
+		t.Fatalf("head = %+v, %v, want entry 7 of %s", cursor, err, e.id)
+	}
+	check := func(name, repo string, want projector.Status) {
+		t.Helper()
+		got, err := projector.CheckCursor(t.Context(), storage(), "acme", repo, *cursor)
+		if got != want || (err != nil) != (want == projector.Undecided) {
+			t.Errorf("%s: got %d, %v, want %d", name, got, err, want)
+		}
+	}
+	check("no restore", "app", projector.Continue)
+	check("missing repository", "ghost", projector.Undecided)
+	e.repo("acme", "other", false)
+	check("another repository", "other", projector.Undecided)
+
+	b, err := manifest.Encode(e.id, restored.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	(&verifyEnv{walEnv: e}).overwrite(t, manifest.Key(e.id), b)
+	e = restart(t, e, signingtest.Verifier(t, fake.New(nil)), signingtest.Signer())
+	check("restored", "app", projector.Rewind)
+
+	// The same change again is another entry at the cursor's seq.
+	e.setVisibility(t, margitv1.Visibility_VISIBILITY_PRIVATE)
+	check("same seq after the restore", "app", projector.Mismatch)
+	e.setVisibility(t, margitv1.Visibility_VISIBILITY_PUBLIC)
+	check("newer entries after the restore", "app", projector.Mismatch)
 }
