@@ -610,6 +610,17 @@ The code that registers works as follows.
 - A refusal for the manifest cap ends the request without a retry.
   It doesn't show that no other request registered the same IDs.
 
+`(Registrar).Movements` says for a list of registered versions whether each of their two branches has moved since the registration, and the `seq` of its last move ([Spec 5](spec/05-wal.md#344-reading-branch-movement), [ADR 0112](adr/0112-automatic-pull-request-versions.md)).
+No route calls it yet.
+
+- It takes every answer from the one manifest that its caller authorized, runs no git, and reads each index node once per request up to the limits of `ReviewReads`.
+- It compares the ref record with the `seq` of the version's own record, for a version of either kind, so a branch that moved away and back counts as moved.
+- One version that it can't answer for ends the request, and so does an index that contradicts itself or the tips in the manifest.
+  An automatic version whose source hasn't moved must name the `seq` of that branch's ref record as its `source_seq`.
+- It refuses an empty list, which names no repository ID or marker to check.
+- The result names no ref, commit or person.
+- It sets no limit on the list, so a route that calls it has to.
+
 `pkg/client` has a method of `Client` for each of the three routes that take a token, and `RegisterPullRequest` and `RegisterVersion` of `Sessions` for the two that take a browser session.
 `internal/forge/pulls` calls them when it has the forge's own credential, which `margit-forge` reads from `-forge-credential-file` ([Forge pull requests](#forge-pull-requests)).
 It calls the two of `Sessions` only from `PostOpen` and `PostRefresh`, which the [web UI](#web-ui)'s forms to open and refresh use.
