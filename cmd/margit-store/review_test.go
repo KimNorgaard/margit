@@ -209,12 +209,7 @@ func reviewSetup(t *testing.T) (*registerPod, *authSetup, storageapi.Config) {
 	var cfg storageapi.Config
 	p := newRegisterPod(t, func(o *podOptions) {
 		o.accounts, o.forgeURL = admitAll{}, reviewForge
-		setup := o.setup
-		o.setup = func(s *authSetup) {
-			setup(s)
-			f = s
-		}
-		o.change = append(o.change, func(c *storageapi.Config) { cfg = *c })
+		o.keep(&f, &cfg)
 	})
 	return p, f, cfg
 }
@@ -482,11 +477,7 @@ func TestReviewMergeOff(t *testing.T) {
 		var f *authSetup
 		p := newRegisterPod(t, func(o *podOptions) {
 			o.accounts, o.forgeURL = admitAll{}, forgeURL
-			setup := o.setup
-			o.setup = func(s *authSetup) {
-				setup(s)
-				f = s
-			}
+			o.keep(&f, new(storageapi.Config))
 		})
 		now := time.Now()
 		ticket, err := token.SealMergeTicket(f.key, &margitv1.MergeTicket{

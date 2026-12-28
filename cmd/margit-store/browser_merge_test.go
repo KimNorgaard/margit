@@ -11,17 +11,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/KimNorgaard/margit/internal/authn"
-	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
-	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/transport/webui"
 	"github.com/KimNorgaard/margit/internal/wal"
-	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
@@ -56,22 +52,9 @@ func TestBrowserMergeRoundTrip(t *testing.T) {
 	h := newReviewHost(t, "alice")
 	h.idp.subject = func(string) string { return "alice" }
 
-	// serve can't turn on browser merges yet, so the test adds the ticket route to one pod
-	// and the sign-in and the page to another.
-	var f *authSetup
-	var cfg storageapi.Config
-	o := h.options(h.b, h.st, func(c *storageapi.Config) {
-		c.SealMergeTicket = func(mt *margitv1.MergeTicket) (string, error) {
-			return token.SealMergeTicket(f.key, mt, time.Now())
-		}
-		cfg = *c
-	})
-	setup := o.setup
-	o.setup = func(s *authSetup) {
-		setup(s)
-		f = s
-	}
-	h.srv = policyPod(t, h.idp, h.st, o)
+	// serve can't turn on browser merges yet, so mergeSetup adds the ticket route to one pod
+	// and serveMerges the sign-in and the page to another.
+	f, cfg := h.mergeSetup(h.b)
 	credential := "forge:" + forgeSecret(7)
 	storage := client.New(h.srv.URL, nil, h.srv.Client())
 	pr := h.openRegistered(db)
