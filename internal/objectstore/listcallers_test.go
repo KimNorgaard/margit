@@ -15,20 +15,21 @@ import (
 // repositories and names, to read audit/, by GC, and by margit-store key
 // revoke (docs/architecture.md, Storage invariants).
 var listCallers = map[string]string{
-	"internal/gc/gc.go (*GC).repos":                                  "GC",
-	"internal/gc/gc.go (*GC).named":                                  "GC",
-	"internal/gc/gc.go (*GC).candidates":                             "GC",
-	"internal/gc/gc.go (*GC).stillOld":                               "GC",
-	"internal/gc/gc.go (*GC).unnamed":                                "GC",
-	"internal/gc/gc.go (*GC).probes":                                 "GC",
-	"internal/gc/reviewnodes.go (*GC).listDated":                     "GC",
-	"internal/maintenance/maintenance.go (*Maintainer).sweep":        "enumerates names",
-	"internal/eventbridge/bridge.go (*Bridge).list":                  "enumerates names",
-	"internal/transport/storageapi/repos.go (*handler).listRepos":    "enumerates repositories",
-	"internal/transport/storageapi/audit.go (*handler).listAudit":    "reads audit/",
-	"internal/usecases/revokekey/revokekey.go repoIDs":               "key revoke",
-	"internal/usecases/revokekey/revokekey.go lastModified":          "key revoke",
-	"internal/usecases/revokekey/revokekey.go (*Plan).checkExisting": "key revoke",
+	"internal/gc/gc.go (*GC).repos":                                   "GC",
+	"internal/gc/gc.go (*GC).named":                                   "GC",
+	"internal/gc/gc.go (*GC).candidates":                              "GC",
+	"internal/gc/gc.go (*GC).stillOld":                                "GC",
+	"internal/gc/gc.go (*GC).unnamed":                                 "GC",
+	"internal/gc/gc.go (*GC).probes":                                  "GC",
+	"internal/gc/reviewnodes.go (*GC).listDated":                      "GC",
+	"internal/maintenance/maintenance.go (*Maintainer).sweep":         "enumerates names",
+	"internal/eventbridge/bridge.go (*Bridge).list":                   "enumerates names",
+	"internal/transport/storageapi/repos.go (*handler).listRepos":     "enumerates repositories",
+	"internal/transport/storageapi/allrepos.go (*handler).firstNames": "enumerates names",
+	"internal/transport/storageapi/audit.go (*handler).listAudit":     "reads audit/",
+	"internal/usecases/revokekey/revokekey.go repoIDs":                "key revoke",
+	"internal/usecases/revokekey/revokekey.go lastModified":           "key revoke",
+	"internal/usecases/revokekey/revokekey.go (*Plan).checkExisting":  "key revoke",
 }
 
 // TestListCallers fails when non-test code calls List or ListAfter outside
