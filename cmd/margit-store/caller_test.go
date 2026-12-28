@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -43,6 +44,7 @@ type reply struct {
 	requestID string
 	cookies   []*http.Cookie
 	body      string
+	header    http.Header
 }
 
 // send returns the reply to req, without following a redirect.
@@ -55,17 +57,21 @@ func send(t *testing.T, srv *httptest.Server, req *http.Request) reply {
 	return r
 }
 
-// trySend is send for a goroutine that can't end the test.
+// trySend is send for a goroutine that can't end the test. Its error leaves out the URL,
+// which can hold a ticket or a login state.
 func trySend(srv *httptest.Server, req *http.Request) (reply, error) {
 	hc := *srv.Client()
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := hc.Do(req)
 	if err != nil {
+		if e, ok := errors.AsType[*url.Error](err); ok {
+			err = e.Err
+		}
 		return reply{}, err
 	}
 	defer func() { _ = res.Body.Close() }()
 	b, err := io.ReadAll(res.Body)
-	return reply{res.StatusCode, res.Header.Get("Location"), res.Header.Get(requestid.Header), res.Cookies(), string(b)}, err
+	return reply{res.StatusCode, res.Header.Get("Location"), res.Header.Get(requestid.Header), res.Cookies(), string(b), res.Header}, err
 }
 
 func newRequest(t *testing.T, method, target string, form url.Values) *http.Request {

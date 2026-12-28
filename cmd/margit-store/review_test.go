@@ -264,7 +264,8 @@ func (p *registerPod) followApproval(target string, srv *httptest.Server) reply 
 	login := replyCookie(start, loginCookie)
 	to, err := url.Parse(start.location)
 	if err != nil || start.status != http.StatusFound || login == nil || !strings.HasPrefix(start.location, p.idp.URL+"/auth?") {
-		p.t.Fatalf("start: %d to %q, %v, want the IdP", start.status, start.location, err)
+		// The location and its parse error can hold the login state.
+		p.t.Fatalf("start: %d with a login cookie: %t, want 302 to the IdP with one", start.status, login != nil)
 	}
 	q := to.Query()
 	if got := q.Get("redirect_uri"); got != "https://git.example.com/-/auth/callback" {

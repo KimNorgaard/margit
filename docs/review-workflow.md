@@ -631,7 +631,11 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Built so far: the form and the "Confirm merge" link on the page of the pull request, in `internal/transport/webui`, with the continuation from `MergeLink` in `internal/forge/pulls` ([Spec 14](spec/14-forge-api.md#6242-continuing-to-storage)).
       `TestMergeForm`, `TestMergeOrRefresh`, `TestConfirmMergeLink`, `TestConfirmMergeLinkLosesAccess`, `TestConfirmMergeLinkLeavesTime`, `TestConfirmMergeLinkCheckFails`, `TestMergeControlsOff` and `TestMergeVersionPage` in `internal/transport/webui`, and `TestMergeLink`, `TestMergeLinkAPIMerge` and `TestMergeTicketAccess` in `internal/forge/pulls` cover them.
       `margit-forge` sets no `Auth.MergeLink`, so no build shows either.
-      The forge's `-browser-merge` isn't built yet.
+    - Built so far: `TestBrowserMergeRoundTrip` in `cmd/margit-store` covers the whole flow on PostgreSQL, from the merge form and the link on the forge through the ticket, storage's sign-in and its page to the entry in the log.
+      Nothing before the last form moves the target branch, and one attempt of recovery then settles the merge from storage's receipt.
+      It runs the handlers of both servers in one process with the merge routes turned on by the test, and storage has an object store in memory.
+      It checks the policy headers and the redirects, but no browser enforces them there.
+    - The forge's `-browser-merge` isn't built yet.
       The trial of the handoff in Chrome, Firefox and Safari and the restore test of ADR 0113 are left too.
     - Done when the tests of ADR 0092 pass, and storage refuses to start with `-browser-merge` unless it enforces ref policy on every merge.
 - [ ] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.
