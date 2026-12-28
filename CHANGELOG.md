@@ -12,6 +12,8 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   Before, a visitor had to know the name of an organization.
 - Update log queries and alerts that match the message `image failed` of `margit-forge`.
   It is now `file failed`, and also covers raw files ([ADR 0116](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0116-raw-files.md)).
+- Upgrade every storage pod to `v0.1.0-rc.2` or later before an admin sets a ref policy through the new Storage API route.
+  Older pods refuse a repository that has a policy, also an empty one, and there is no way back for it ([ADR 0093](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0093-ref-policy.md)).
 
 ## v0.1.0-rc.2 (2026-12-28)
 

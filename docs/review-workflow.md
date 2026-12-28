@@ -10,7 +10,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Pull requests can be opened, listed, read, refreshed, described, closed and commented on through the Forge API, which also lists their versions.
   The browser shows them and their earlier versions, can post comments and replies, and can close them and edit their descriptions.
   It also has forms to open and refresh them, but only with registration, so they work only in a repository with review enabled.
-- Nothing protects a branch, and there is no check.
+- A ref policy protects exact branches of a repository once an admin sets it (P3), and there is no check.
   Storage has routes that register a pull request and its versions and read a registration, for a forge with its client credential.
   They take the person's access token, or their browser session to register.
   `margit-forge` calls them only if it has `-forge-credential-file`, with the access token for the Forge API and the session for its forms.
@@ -27,7 +27,8 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   `margit-store review enable` turns review on for one repository, and no release has the command before R5.
   `serve` turns on that GC for repositories in its marker file.
 - Pushes check the ref policy, and production code reads and writes manifests with a policy, also one with required checks.
-  No route sets one before P3, so no repository can have a policy.
+  The policy routes (P3) set one without required checks.
+  The release that ships them is N+1, and R5 lists what it needs.
 - Storage can load forge clients and verify their credential.
   Only the routes for registrations, moved versions, merges, merge cancellations, merge tickets and merge receipts accept it.
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
@@ -61,9 +62,9 @@ These items can proceed at the same time.
 
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
-| Review storage | R2 | R3 and R4 after P3 | Policy, in `internal/manifest` and `internal/wal` |
+| Review storage | R2, R3 and R4 | None | Policy, in `internal/manifest` and `internal/wal` |
 | Browser review and merge | B4 | B6 after B4 | None |
-| Ref policy | P3 and C2 | C5 after P3 | Review storage, in `internal/manifest` and `internal/wal` |
+| Ref policy | C2 and C5 | None | Review storage, in `internal/manifest` and `internal/wal` |
 | Reviewers | D1 | B9 | None |
 
 B9 can start when the server API of D1 is merged, before D1 is checked.
@@ -97,8 +98,8 @@ The release after it is the first that may turn on review, set a policy or accep
 
 ## First working workflow
 
-Production code can enable review since S9 and set a policy only after P3.
-Items that don't need S9 or P3 test with fixtures that write the review state or the policy directly.
+Production code can enable review since S9 and set a policy since P3.
+Items from before S9 or P3 test with fixtures that write the review state or the policy directly.
 
 ### Review storage
 
@@ -325,7 +326,7 @@ All items belong to [#36] and ADR [0093].
       `TestAttemptSignsRefPolicy` and `TestCommitSetRefPolicy` in `internal/wal` cover both hashes on all twelve entry types.
       `TestGuardChecksRefPolicy` and `TestGuardRead` in `internal/wal` cover a policy, or an absence, that the head entry doesn't sign.
       `TestVerifyRefPolicyHash` and `TestVerifyRefPolicyRemoved` in `internal/transport/storageapi` cover the same check and the replay in `verify`.
-      These tests use fixtures, because nothing writes a `SetRefPolicy` entry.
+      These tests use fixtures, because nothing wrote a `SetRefPolicy` entry before P3.
       Pushes enforce a policy from P2, release N (R1) is the first to accept version 4, and P3 is the first to set a policy.
       The tests of S8 on version 4 manifests stay with R1.
 - [x] **P2. Enforcement on pushes.** `RefChecker` runs after `Admit` and git's object checks.
@@ -339,10 +340,18 @@ All items belong to [#36] and ADR [0093].
       `TestWriterKeepsRefPolicy` in `internal/wal`, `TestCompactKeepsReview` in `internal/compact`, `TestVerifyStoredReview` in `internal/transport/storageapi` and `TestMaintainerReviewNodes` in `cmd/margit-store` cover stored version 4 manifests with and without `review`.
       The signed head entry of each manifest holds the hash of its policy, and of its `review` if it has one.
       The crash, restart and restore drills on version 4 manifests stay with R1.
-- [ ] **P3. Policy routes.** GET and PUT `/-/api/v1/repos/{org}/{repo}/ref-policy`.
-    - Needs P2 and R1.
-    - Done when every row of the revision table passes, including a lost reply and a delayed PUT after a restore.
-      PUT also returns 422 for rules over the [size limit of ADR 0098](adr/0098-required-status-checks.md#rule), which applies from the first release that can set a policy, and refuses required checks until C5.
+- [x] **P3. Policy routes.** GET and PUT `/-/api/v1/repos/{org}/{repo}/ref-policy`.
+    - Evidence: the pull request that checks this box.
+      `TestSetRefPolicyRevisions`, `TestSetRefPolicyLostCAS` and `TestSetRefPolicyLostReply` in `internal/wal` cover every row of the revision table.
+      `TestRefPolicyRevisions`, `TestRefPolicyLostReply` and `TestRefPolicyCASLost` in `internal/transport/storageapi` cover the same rows through the API.
+      `TestRefPolicyRestore` there follows the restore steps with a lost reply and a PUT from before the restore, with a policy, with empty rules and without one, and with a restore to before review was enabled.
+      `TestRefPolicyRefused` there covers the 422 for null values, for rules over the [size limit of ADR 0098](adr/0098-required-status-checks.md#rule) and for required checks, which stay refused until C5.
+      `FuzzRefPolicyBody` there fuzzes the body of a PUT.
+      The manifest cap of [ADR 0119](adr/0119-check-and-policy-manifest-cap.md) stops a policy before any upload.
+      `TestSetRefPolicyManifestSize`, `TestSetRefPolicyShrinksManifest`, `TestSetRefPolicyManifestSizeAfterConflict`, `TestSetRefPolicyLostReplyAtManifestSize`, `TestSetRefPolicyUnknownAtManifestSize` and `TestSetRefPolicyRacesMergeAtManifestSize` in `internal/wal` cover it, and `TestRefPolicyManifestTooLarge` and `TestRefPolicyRestoreManifestTooLarge` cover the API and a restore.
+      C2 owns the cap for check reports and the recovery of an earlier success.
+      `TestServeAPI` in `cmd/margit-store` sets a policy and pushes against it with a git client.
+      R3 covers a PUT that races a merge, and R4 the restore on a real store.
 
 ### Required CI checks
 
@@ -375,7 +384,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - Route: `TestMergePolicy` in `internal/transport/storageapi`.
 - [ ] **C2. Report a check.** The scope `check`, and the Storage API routes that commit a result and read the results of a commit.
     - Needs C4 and R8.
-    - Done when the ADR 0098 tests of the order, states, scope, limits and marker pass, including an old run's late `success` and a lost reply retried on another pod.
+    - Done when the ADR 0098 tests of the order, states, scope, limits and marker pass, and those of [ADR 0119](adr/0119-check-and-policy-manifest-cap.md) for reports, including an old run's late `success` and a lost reply retried on another pod.
 - [ ] **C5. Set required checks.** PUT of a policy accepts `required_checks`.
     - Needs P3, C4 and R8.
     - Done when PUT accepts checks also while review is unavailable, and accepts the GET result of the largest policy.

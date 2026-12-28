@@ -566,6 +566,7 @@ func TestEntryAccount(t *testing.T) {
 			r.decode(t, http.StatusOK, &repo)
 			check(body, r, repo.Id)
 		}
+		check("ref policy", e.do("PUT", "/-/api/v1/repos/acme/"+token+"/ref-policy", token, policyBody("")), repo.Id)
 	}
 }
 

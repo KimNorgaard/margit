@@ -1238,9 +1238,9 @@ func (x *CancelMerge) GetMerge() *MergeBinding {
 	return nil
 }
 
-// SetRefPolicy replaces the ref policy of the repository. Nothing writes one
-// yet. Readers refuse unknown fields anywhere in it, and an entry whose
-// ref_policy_sha384 isn't the hash of new. See docs/adr/0093-ref-policy.md.
+// SetRefPolicy replaces the ref policy of the repository. Readers refuse unknown
+// fields anywhere in it, and an entry whose ref_policy_sha384 isn't the hash of
+// new. See docs/adr/0093-ref-policy.md.
 type SetRefPolicy struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Unset if the repository had no policy.

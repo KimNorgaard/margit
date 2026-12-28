@@ -20,7 +20,7 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, refs, trees, files, history, compare, tags, registrations, approvals and their withdrawals, merges, their cancellations and the receipts of both, merge tickets, moved versions, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
+This version covers the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, ref policies, refs, trees, files, history, compare, tags, registrations, approvals and their withdrawals, merges, their cancellations and the receipts of both, merge tickets, moved versions, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
 Section 17 defines the digest that storage computes for a review request, and section 18 lists what later revisions add.
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md) and [ADR 0038](../adr/0038-storage-api-openapi.md).
 The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route under `/-/api/v1/` and the schema of every body, and the Go types are generated from it.
@@ -69,7 +69,7 @@ Every error response has this body:
 `request_id` is the ULID the server assigned to the request and returned in `X-Request-Id` ([Spec 11, Audit log](11-audit-log.md)).
 A server MUST NOT copy a client's `X-Request-Id` into it.
 Where a client has to tell apart two errors with the same status, the body also has a `code`, a fixed string.
-The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2), `invalid_forge_client` and `not_registered` (section 4.5), `registration_refused`, `registration_mismatch`, `registration_conflict`, `manifest_too_large` and `outcome_unknown` (section 4.5.1), `decision_refused`, `decision_conflict` and `operation_reused` (section 4.6), `merge_refused` (sections 4.7 and 4.7.2), `merge_conflict` (section 4.7), `receipt_not_found` (section 4.7.1), and `write_denied` (sections 14.1, 14.2 and 14.3), and every other error leaves the field out.
+The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2), `invalid_forge_client` and `not_registered` (section 4.5), `registration_refused`, `registration_mismatch`, `registration_conflict`, `manifest_too_large` (sections 4.5.1, 4.6, 4.7 and 6.3) and `outcome_unknown` (section 4.5.1), `decision_refused`, `decision_conflict` and `operation_reused` (section 4.6), `merge_refused` (sections 4.7 and 4.7.2), `merge_conflict` (section 4.7), `receipt_not_found` (section 4.7.1), and `write_denied` (sections 14.1, 14.2 and 14.3), and every other error leaves the field out.
 A 409 from the routes of section 4.3 also has `account`, the current state of the account.
 A failed check of a name or value in a body is 422.
 A 500 response carries no detail, and the server logs the cause with the request ID.
@@ -121,7 +121,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 | --- | --- |
 | The host | Caller identity, account suspension, signer keys, organization create and get, audit log, tokens, verify, usage |
 | The organization in the path | Repository create |
-| The repository in the path | Repository get and update, active accounts, registrations, approvals and withdrawals, merges, refs, browse, write-ahead log |
+| The repository in the path | Repository get and update, ref policy, active accounts, registrations, approvals and withdrawals, merges, refs, browse, write-ahead log |
 
 The two repository lists check `Read` on each item instead (sections 6.1 and 6.2).
 The cancellation of a merge, the reads of merge receipts, the request for a merge ticket and the question about moved versions have no action, because there is no principal to check it for.
@@ -1016,6 +1016,77 @@ A body follows section 3.1 all the same.
 `incomplete` tells a caller a little about repositories that the caller may not read.
 Section 16 says what.
 A server older than this route answers 404.
+
+### 6.3. Ref policy
+
+A ref policy protects branches of one repository from everyone who can write to it ([Spec 4, Data formats](04-formats.md), section 3.6).
+[Spec 9, Authentication and authorization](09-auth.md), sections 9.1 and 9.2, says what a rule refuses.
+An admin replaces the whole policy at once, so two admins who edit it at the same time could undo each other's rules without noticing.
+Each request therefore names the revision that it replaces.
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `GET /-/api/v1/repos/{org}/{repo}/ref-policy` | `Read` on the repository | 200 and a `RefPolicy` |
+| `PUT /-/api/v1/repos/{org}/{repo}/ref-policy` | `Admin` on the repository | 200 and a `RefPolicy` |
+
+`RefPolicy` is the body of both responses and of the `PUT` request, so a client can change what it read and send it back.
+
+| Field | Meaning |
+| --- | --- |
+| `revision` | In a response, the revision of the stored policy, empty if none was ever set. In a request, the revision that the client last read. |
+| `rules` | The rules, at most 100, each for another branch. A response sorts them by the bytes of the branch name, and a request can have them in any order. |
+
+Each rule has these fields.
+
+| Field | Meaning |
+| --- | --- |
+| `ref_raw`, `ref` | The full branch name, as `name_raw` and `name` of a ref (section 7). A request can leave out `ref`. |
+| `required_approvals` | How many approvals a merge needs, from 0 to 100. |
+| `required_checks` | The checks that a merge needs, each with a `context` and a `reporter`. A response leaves the field out if there are none. |
+
+A public repository shows its policy to anonymous callers too, because the route needs only `Read`.
+
+- A server MUST refuse with 422 a request without `revision` or `rules`, or with a rule that lacks `ref_raw` or `required_approvals`.
+  A missing number would otherwise read as 0, which opens the branch to pushes.
+- A server MUST refuse with 422 a request in which any value is null.
+  A null `ref` or `required_checks` would otherwise read as one that was left out, and skip the check of its value.
+- A server MUST refuse with 422 a rule whose `ref` isn't the `name` that belongs to its `ref_raw`.
+  A client that edits only `ref` would otherwise protect another branch than the one it shows.
+- A server MUST refuse with 422 a rule with one or more `required_checks`.
+  A pod of an older release could still merge without looking the results up, so a later release accepts such rules ([ADR 0098](../adr/0098-required-status-checks.md#consequences)).
+
+Rules that break a limit of Spec 4, section 3.6, such as the one of 60 KiB, are 422 too.
+The branch need not exist, but a rule that requires approvals then blocks every push that would create it.
+
+A client can send the body as slowly as section 3.1 allows, and the caller can lose access in that time.
+
+- After it has read and checked the body of a `PUT`, a server MUST repeat steps 2 to 4 of section 4, and base the commit on the manifest that it reads then.
+
+The result depends on the revision in the request and on the policy in that manifest ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.1).
+
+| `revision` in the request | `rules` in the request | Result |
+| --- | --- | --- |
+| Current, and the manifest has room | Any, also equal to the stored rules or empty | 200, and the rules are stored under a new revision |
+| Current, but the change would grow the manifest past its limit ([Spec 5](05-wal.md), section 3.3) | Any | 409 with the code `manifest_too_large` |
+| Not current | Equal to the stored rules | 200, and nothing is written |
+| Not current | Different | 409 |
+| Current, but another commit to the repository lands first | Any | 409 |
+
+Without a stored policy the current revision is empty, and any other one with empty rules is the third row.
+The response is then a policy with an empty revision.
+
+A 503 for an unknown outcome means that the server can't tell whether the policy was set.
+The client sends the same request again.
+If the first one landed, its revision is no longer current, and the retry succeeds without a write as long as nobody has set other rules since.
+The 200 says only that the rules in the response were stored when the server read them, because someone else may have set the same ones.
+
+A 409 with the code `manifest_too_large` means that this request stored nothing, and an earlier copy of it can still commit ([ADR 0119](../adr/0119-check-and-policy-manifest-cap.md)).
+The client can send the identical request again, with the same revision, once compaction or a deletion of refs has made room.
+Every other 409 has no code, and the client then reads the policy again before it decides what to send.
+
+A restored manifest brings back its older policy and revision.
+A `PUT` from before the restore can therefore name a revision that is current again, and [ADR 0093](../adr/0093-ref-policy.md#restore) has the steps that prevent this.
+In those steps, the admin reads the policy again also after `manifest_too_large`, because the older `PUT` can use the new room first.
 
 ## 7. Refs
 
@@ -1951,6 +2022,9 @@ This table covers the routes under `/-/api/v1/`.
 | Cause | Status |
 | --- | --- |
 | A name, branch or visibility in the body fails its check, or the default branch isn't an existing branch | 422 |
+| A ref policy lacks a field, has a null value, breaks a limit, or has a rule whose `ref` and `ref_raw` differ or that requires a check (section 6.3) | 422 |
+| A ref policy request names another revision and other rules than the stored ones (section 6.3) | 409 |
+| A ref policy would grow the manifest past its limit (section 6.3) | 409 with the code `manifest_too_large` |
 | The organization or repository already exists | 409 |
 | The manifest changed between the read and the write | 409 |
 | The organization or repository doesn't exist, for a caller who may know | 404 |
@@ -2039,6 +2113,7 @@ The routes that register take the opener and the author from that person's token
 A compromised forge can still register versions as anyone whose write token it holds.
 It can also approve as that person, because an approval needs only their token ([ADR 0086](../adr/0086-approval-attestations.md#consequences)).
 It can merge as that person too, within the ref policy.
+With a token that allows `Admin` on the repository, it can also change that policy, and the log then names the person.
 The forge credential on its own approves and merges nothing.
 It does cancel merges of its own client, and a cancelled merge changes no branch.
 It also reads the receipts of its own client, and never those of another client.

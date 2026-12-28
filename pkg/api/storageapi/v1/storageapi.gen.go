@@ -768,6 +768,30 @@ type RefList struct {
 	Refs []Ref `json:"refs"`
 }
 
+// RefPolicy The rules that protect branches of a repository. The result of a GET is a valid PUT if no rule has required_checks.
+type RefPolicy struct {
+	// Revision A ULID that is new on every write, or empty if no policy was ever set. A PUT names the revision that it expects.
+	Revision *string `json:"revision"`
+
+	// Rules At most 100 rules, one per branch, and at most 60 KiB as JSON. A response has them in byte order of ref_raw, and a request can have any order.
+	Rules []RefPolicyRule `json:"rules"`
+}
+
+// RefPolicyRule A rule that protects one branch.
+type RefPolicyRule struct {
+	// Ref The full name of the branch, with each run of bytes that aren't UTF-8 replaced by one U+FFFD. Every response has it. A request can leave it out, and otherwise it must match ref_raw.
+	Ref *string `json:"ref,omitempty"`
+
+	// RefRaw The exact name, which starts with refs/heads/. Standard base64.
+	RefRaw []byte `json:"ref_raw"`
+
+	// RequiredApprovals The number of approvals that a merge needs. With 1 or more, the branch moves only through a merge.
+	RequiredApprovals *uint64 `json:"required_approvals"`
+
+	// RequiredChecks The checks that must succeed before a merge. Absent if there are none. A PUT with any is refused with 422.
+	RequiredChecks *[]RequiredCheck `json:"required_checks,omitempty"`
+}
+
 // RegisterPullRequestRequest The body of a request to register a pull request with its first version.
 type RegisterPullRequestRequest struct {
 	// Marker The review marker that the client expects the repository to have.
@@ -902,6 +926,15 @@ type RepositoryVisibility string
 // RepositoryList One page of an organization's repositories, in name order.
 type RepositoryList struct {
 	Repositories []Repository `json:"repositories"`
+}
+
+// RequiredCheck A check that a rule requires.
+type RequiredCheck struct {
+	// Context The name of the check.
+	Context string `json:"context"`
+
+	// Reporter The only service account whose result counts, serviceaccount:<name>.
+	Reporter string `json:"reporter"`
 }
 
 // ReviewReceipt What an approval or a withdrawal recorded.
@@ -1499,6 +1532,9 @@ type UpdateRepositoryJSONRequestBody = UpdateRepositoryRequest
 
 // GetActiveAccountsJSONRequestBody defines body for GetActiveAccounts for application/json ContentType.
 type GetActiveAccountsJSONRequestBody = ActiveAccountsRequest
+
+// SetRefPolicyJSONRequestBody defines body for SetRefPolicy for application/json ContentType.
+type SetRefPolicyJSONRequestBody = RefPolicy
 
 // CancelMergeJSONRequestBody defines body for CancelMerge for application/json ContentType.
 type CancelMergeJSONRequestBody = MergeBinding

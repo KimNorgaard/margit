@@ -1,0 +1,15 @@
+{
+  "revision": "<ulid>",
+  "rules": [
+    {
+      "ref": "refs/heads/a�",
+      "ref_raw": "cmVmcy9oZWFkcy9h/w==",
+      "required_approvals": 0
+    },
+    {
+      "ref": "refs/heads/main",
+      "ref_raw": "cmVmcy9oZWFkcy9tYWlu",
+      "required_approvals": 1
+    }
+  ]
+}

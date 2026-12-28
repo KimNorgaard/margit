@@ -6,7 +6,7 @@ Stateless pods serve Git over HTTP and keep every durable byte in one bucket, so
 This document describes how the parts that run today fit together, and why.
 The [specs](spec/01-overview.md) define formats, protocols and limits, and the [ADRs](adr/) record the decisions.
 Where this document and a spec disagree, the spec is right.
-The design of features that are not built yet, such as SSH, OpenFGA, setting a ref policy, attestation and the rest of the forge, is in [planned-design.md](planned-design.md).
+The design of features that are not built yet, such as SSH, OpenFGA, reporting status checks, attestation and the rest of the forge, is in [planned-design.md](planned-design.md).
 
 ## Goals
 
@@ -17,7 +17,7 @@ The design of features that are not built yet, such as SSH, OpenFGA, setting a r
 - Signed commits and signed, attributable ref updates.
 - Every UI action is available through an API and the CLI.
 
-Pushes check ref rules, but no release can set one, ReBAC is not built yet, commit signatures are checked but never required, and the UI only browses repositories.
+A ref rule can't require a status check or a signature yet, ReBAC is not built yet, commit signatures are checked but never required, and the UI only browses repositories.
 
 ## Non-goals
 
@@ -1230,7 +1230,8 @@ Only the caller route uses it alone, and the access check of an approval in the 
 ### Ref policy
 
 A ref policy is a list of rules that protect branches of one repository ([ADR 0093](adr/0093-ref-policy.md)).
-Pushes and the code that merges enforce a policy, but nothing can set one yet ([planned design](planned-design.md#ref-policy)).
+An admin sets a policy through the Storage API, and pushes and merges enforce it.
+Nothing can set a rule with required checks yet ([planned design](planned-design.md#ref-policy)).
 
 - Each rule names one exact branch and the number of approvals it requires, from 0 to 100.
 - A rule can also require up to 20 checks, each a name and the service account that reports it, and a policy at most 100 distinct pairs ([ADR 0098](adr/0098-required-status-checks.md#rule)).
@@ -1260,7 +1261,22 @@ Pushes and the code that merges enforce a policy, but nothing can set one yet ([
   Each required check needs a current `success` from its reporter for the exact source commit, which `internal/usecases/decide` looks up in the review index of the manifest that the merge replaces.
   An unknown number of approvals or an unreadable result refuses the merge too.
 
-[Spec 4](spec/04-formats.md#36-ref-policy) defines the format, and [Spec 9](spec/09-auth.md#91-ref-policy-on-a-push) the checks.
+`GET` and `PUT` `/-/api/v1/repos/{org}/{repo}/ref-policy` read and replace the policy (`internal/transport/storageapi`), and `wal.Writer.SetRefPolicy` commits it.
+
+- Reading needs `Read`, so anyone can read the policy of a public repository, and replacing needs `Admin` on the repository.
+- A `PUT` replaces all rules and names the revision it expects, which is empty if no policy was ever set.
+  With the current revision it writes the rules under a new revision, also equal ones, unless the manifest has no room.
+  With another revision it succeeds without a write if the stored rules are equal, and is 409 if they aren't.
+- After a lost reply the client sends the same `PUT` again.
+- A `PUT` that loses its CAS is 409 and isn't retried.
+- A `PUT` that would grow the manifest past 2 MiB gives `ErrManifestTooLarge` before any upload, which is 409 with the code `manifest_too_large` ([ADR 0119](adr/0119-check-and-policy-manifest-cap.md)).
+  This includes one with equal rules, and one that renews the policy after a restore.
+  Above the cap, a `PUT` that doesn't make the manifest larger still commits.
+- The pod authorizes a `PUT` again and reads the manifest again once the body has arrived, because a client can take minutes to send it.
+- The first policy raises the manifest to version 4, and an emptied policy stays, so older pods refuse the repository from then on.
+- A restored manifest can make the revision of a delayed `PUT` current again, so an admin renews the revision after a [restore](recovery.md#renew-the-ref-policy).
+
+[Spec 4](spec/04-formats.md#36-ref-policy) defines the format, [Spec 9](spec/09-auth.md#91-ref-policy-on-a-push) the checks, and [Spec 13](spec/13-storage-api.md#63-ref-policy) the routes.
 
 ### Check result format
 

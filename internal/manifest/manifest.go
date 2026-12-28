@@ -29,9 +29,9 @@ const uncheckedVersion = 1
 const ReviewSchemaVersion = 3
 
 // RefPolicySchemaVersion is the schema version of a manifest with a ref policy,
-// with or without review state, in a repository without automatic versions. A writer
-// keeps it and never starts it, so nothing here sets a policy. A policy without rules
-// keeps it too, so the version never goes back. See docs/adr/0093-ref-policy.md.
+// with or without review state, in a repository without automatic versions. The first
+// policy starts it. A policy without rules keeps it too, so the version never goes
+// back. See docs/adr/0093-ref-policy.md.
 const RefPolicySchemaVersion = 4
 
 // AutomaticSchemaVersion is the schema version of a manifest whose review index can
