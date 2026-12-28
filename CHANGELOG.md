@@ -33,6 +33,9 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   The role of the pull request API keeps `SELECT` on the whole `pull_request_versions` table, which lets it read `automatic_source_seq`.
   If the pull request API was ever on, its role has `INSERT` on the whole `pull_request_versions` table, which covers the new column and would let the role add automatic versions.
   [Take that grant back](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#take-back-insert-on-whole-versions), also for a role that has the grants to register.
+  Version 14 adds four indexes and needs no new grant.
+  They cover the pending rows of `automatic_version_requests`, the open rows of `pull_requests` that have a repository name, the published rows of `pull_request_registrations` that opened a pull request, and the cancelled rows of `merge_operations`.
+  If an earlier build already migrated to version 13, run `margit-forge database migrate` again for it.
   If the pull request API is on, run the [updated SQL block for the role of `margit-forge serve`](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#pull-request-api) after the migration.
   Skip the block, here and wherever this entry says to run it again, if the role already has the [grants to register pull requests](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#register-pull-requests-in-storage).
   Such a role has every grant of the block, and the block would take back `INSERT` on `created_at`, `org` and `repo` of `pull_requests`.

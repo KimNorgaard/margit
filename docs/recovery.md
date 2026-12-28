@@ -664,6 +664,7 @@ From version 11, there is also the `pull_request_registrations` table, and `idem
 Only a forge with `-forge-credential-file` writes that table and the two columns that name a registration, but the pull request API always reads them, and it writes other keys to `idempotency_keys` without the flag too.
 From version 12, there is also the `merge_operations` table, `idempotency_keys` can name a merge operation, and a pull request can be `merging` or `merged`.
 From version 13, there is also the `automatic_version_requests` table, `pull_requests` has columns for the name of the repository, and a version can name a source move in place of an author.
+Version 14 adds only four indexes, one each on that table, `pull_requests`, `pull_request_registrations` and `merge_operations`, which `pg_restore` builds again from the rows.
 With `-recover-merges`, the forge settles a pending merge operation, which changes the state of the operation and of its pull request.
 Of what version 13 adds, only the name of the repository is written yet, by a forge that registers.
 [ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions, comments, reviewer listings and assignments.
@@ -1326,7 +1327,7 @@ They were not run against AWS S3.
 The `kubectl` commands were not run.
 On GCS the same steps apply, but the commands differ and were not tested.
 
-The tests in `internal/forge/collabdb` and `cmd/margit-forge` cover the upgrades from version 1, from version 2 with a profile, from version 3 with idempotency keys, from version 4 with a closed pull request, from version 5 with a comment, from version 6 with a profile and a pull request, from version 7 with keys and a listing, from version 8 with listing keys and an assignment, from version 9 with a pull request, from version 10 with an edited description and keys, from version 11 with registrations and keys and from version 12 with a merge and its key, the constraints of `profiles` and of the pull request, comment, key, reviewer, registration, merge and automatic version request tables, interrupted migrations, concurrent migrators, damaged ledgers and the messages of `check`.
+The tests in `internal/forge/collabdb` and `cmd/margit-forge` cover the upgrades from version 1, from version 2 with a profile, from version 3 with idempotency keys, from version 4 with a closed pull request, from version 5 with a comment, from version 6 with a profile and a pull request, from version 7 with keys and a listing, from version 8 with listing keys and an assignment, from version 9 with a pull request, from version 10 with an edited description and keys, from version 11 with registrations and keys, from version 12 with a merge and its key and from version 13 with automatic version requests, the constraints of `profiles` and of the pull request, comment, key, reviewer, registration, merge and automatic version request tables, interrupted migrations, concurrent migrators, damaged ledgers and the messages of `check`.
 The backup and restore drill passed on PostgreSQL 17.12 with separate databases on one test server.
 `TestIntentAfterRestore` in `internal/forge/pulls` delivers API requests from before a restore, of a copied database and of only the bucket.
 It shows that they are refused with a new CSRF key and take effect with the old one.

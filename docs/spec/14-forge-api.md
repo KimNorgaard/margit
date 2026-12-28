@@ -291,8 +291,18 @@ Ending a request prevents later claims and its publication, but it can't take ba
 A pod can claim a send and pause while another pod ends the request.
 If the first pod then sends it, storage can still register the version, and no forge publishes it.
 
-How a forge polls storage, sends a request and finds the ones to end is not specified yet.
-No forge records, claims, publishes or ends a request yet either, because nothing starts one.
+A pod can stop between any two of these steps, so the database is the only place that knows which requests are left.
+After a restart, a forge reads its pending requests from there and continues each one.
+A published automatic version for a later move can end a request without a report.
+Any other request of an open pull request needs a new report about the version that is current now.
+One that waits for a merge or for its next send needs no send yet.
+
+- A forge MUST look up its pending requests in all repositories by its own client ID, because storage gives its first answer again only to the same client.
+- It MUST take the repository of each request from the recorded repository ID, and MUST NOT take it from the recorded name, because the name can lead to another repository by now.
+- It MUST include the pending requests of closed and merged pull requests, because a close or a merge doesn't end them.
+
+How a forge polls storage and sends a request is not specified yet.
+No forge records, claims, publishes, looks up or ends a request yet either, because nothing starts one.
 
 ## 6. Pull requests
 
