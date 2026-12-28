@@ -1,5 +1,5 @@
 // Closes the menus, filters the branches and tags while the visitor types, copies the
-// clone URL, commit IDs and links to a file, marks the lines in the address, and changes
+// clone URL, commit IDs, files and links to them, marks the lines in the address, and changes
 // the theme without a new page, which would lose a comment that isn't sent. The server
 // rendered every name and link, and the script only hides or shows them.
 "use strict";
@@ -24,8 +24,8 @@ if (navigator.clipboard) for (const button of document.querySelectorAll("[data-c
   button.addEventListener("click", async () => {
     let result = "Copied";
     try {
-      const text = button.dataset.copy;
-      await navigator.clipboard.writeText(text.startsWith("/") ? location.origin + text + location.hash : text);
+      const text = button.dataset.copy || document.querySelector(".code code").textContent;
+      await navigator.clipboard.writeText(button.dataset.copy.startsWith("/") ? location.origin + text + location.hash : text);
     } catch {
       result = "Can't copy";
     }

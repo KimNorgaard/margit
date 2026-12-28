@@ -706,7 +706,7 @@ func TestFileLimits(t *testing.T) {
 				if chunked {
 					size = tt.chunkedSize
 				}
-				if w.Code != http.StatusOK || !strings.Contains(body, `<p class="notice muted">`+size+"</p>") {
+				if w.Code != http.StatusOK || !regexp.MustCompile(`<p class="notice muted">`+regexp.QuoteMeta(size)+"( ·|</p>)").MatchString(body) {
 					t.Errorf("status %d, want size %q", w.Code, size)
 				}
 				if !strings.Contains(body, tt.notice) {
@@ -732,7 +732,7 @@ func TestFileExpansion(t *testing.T) {
 		if w.Code != http.StatusOK || len(body) > 8*client.PreviewLimit {
 			t.Errorf("%s: status %d, %d bytes of HTML", name, w.Code, len(body))
 		}
-		if n := strings.Count(body, "<"); n > 150 {
+		if n := strings.Count(body, "<"); n > 160 {
 			t.Errorf("%s: %d tags", name, n)
 		}
 	}

@@ -2532,7 +2532,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - Logout is a POST that needs a form token and a same-origin request.
   The forge clears the cookie only after storage confirms the logout, and leaves the identity provider's own session alone.
 - A private repository the visitor can't read and a missing one give the same page.
-- One small script filters the names in the menu of branches and tags, copies the clone URL, commit IDs and links to a file, marks lines, and switches the theme without a new page.
+- One small script filters the names in the menu of branches and tags, copies the clone URL, commit IDs, files and links to them, marks lines, and switches the theme without a new page.
   It creates no HTML, and only copying, the filter and marking lines need it.
   A content security policy on every response blocks inline scripts, inline styles and other origins.
 - `POST /-/theme` keeps the choice of light or dark in the cookie `__Host-margit-forge-theme`, and the page follows the browser without one.
@@ -2553,7 +2553,11 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   The filter writes `img`, `picture` and `source` only with paths of the route `/{org}/{repo}/image/{path...}`, at most 50 in a text.
   The route serves PNG, JPEG, GIF, WebP and SVG files of at most 5 MiB with the visitor's own access.
   Its answers have a policy of their own with `sandbox`, and `Content-Disposition: attachment`, so an SVG file can't run as a page of the forge.
-  A pod serves 8 images at once, apart from the pages, and a request waits up to 5 seconds for its turn.
+  A pod serves 8 images and raw files at once, apart from the pages, and a request waits up to 5 seconds for its turn.
+- The route `/{org}/{repo}/raw/{path...}` serves the bytes of a file of at most 5 MiB with the visitor's own access ([ADR 0116](adr/0116-raw-files.md)).
+  UTF-8 text is `text/plain`, and any other file is an attachment.
+  A request from another site is redirected to the file page or refused before the forge looks at the repository, so that site can't learn what the visitor can read.
+  The page of an image file shows it through the image route.
 - A file page redirects to the directory page if the path is a directory, because a link in Markdown doesn't say what it leads to.
 - A directory page shows at most 1,000 entries, because names and paths are the pusher's choice.
   A repository's root directory also shows its README, with the limits of a file page, so the largest page is about 13 MiB of HTML, or 8 MiB more if its text is formatted.
@@ -2561,7 +2565,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - A directory page shows the last commit that changed each entry.
   Storage finds them with `git last-modified` on each request, and `git log` where that fails, without an index ([Spec 13](spec/13-storage-api.md#831-last-commits)).
   If they can't be read within 3 seconds, or a push changed the directory in between, the page lists the files without them.
-- A file page shows UTF-8 text of at most 1 MiB with line numbers, and only the size of any other file.
+- A file page shows an image of at most 5 MiB, UTF-8 text of at most 1 MiB with line numbers, and only the size of any other file.
   The preview replaces bidirectional control characters with U+FFFD and warns the reader.
   The forge reads nothing of a file whose declared length is over the limit, and never more than the limit plus one byte.
 - The line numbers are one block of text beside the file, not markup for each line, so the page of a file is at most about 8 MiB of HTML without colors.
