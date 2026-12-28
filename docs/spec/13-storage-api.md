@@ -1351,6 +1351,8 @@ A server MUST NOT skip such an entry, because a log with a silent hole tells the
 
 | Field | Content |
 | --- | --- |
+| `entry_id` | The entry ID (section 9.1) |
+| `repository_id` | The `repo_id` inside the signed entry |
 | `seq` | The sequence number |
 | `time` | The writing pod's clock when it wrote the entry |
 | `actor`, `actor_token_id`, `request_id` | Who caused the change, empty in entries written before margit recorded them. In the cancellation of a merge and the registration of an automatic version, `actor` is the text `forge` and `actor_token_id` is empty |
@@ -1386,6 +1388,7 @@ A merge still moves a ref, which every reader of the repository can see, so it a
   The entry's own `actor` and `actor_token_id` stay visible, although an approval repeats them.
 - A server MUST NOT return any field of `Push.merge` or of a `CancelMerge` in a `WALEntry`.
   The ref update and the `actor` of a merge stay visible, although the binding repeats them.
+  So does the entry's own `repository_id`.
 - A server MUST return `forge` as the `actor` of a `CancelMerge`, to every caller including a host admin.
 - A server MUST NOT put the client ID or a value of the binding, except the repository ID, in an error, a log line or a verify report about a `CancelMerge`.
 
@@ -1412,6 +1415,41 @@ A check result counts only while the review markers match and the review index i
 WAL read checks neither, so a result in the log could look current after a restore.
 
 - A server MUST NOT return the commit of a `ReportCheck` or any value of its result in a `WALEntry`, apart from the entry's own `actor`, `actor_token_id` and `seq`.
+
+### 9.1. Entry IDs
+
+A reader that follows the log stores the sequence number of the last entry it applied.
+After a restore of the manifest, the next change reuses a sequence number, and the number alone no longer says which entry the reader applied.
+`entry_id` tells the two entries apart ([ADR 0115](../adr/0115-wal-entry-id.md)).
+
+An entry ID is `v1:` followed by 96 lowercase hexadecimal digits, the SHA-384 of the entry's signatures.
+The hash covers the `value` of every `Signature` in `SignedEntry.signatures`, in stored order, and before each value its length in bytes as a 4-byte big-endian integer.
+It covers no other field, because the API hides some of the signed ones and the ID must not depend on them.
+
+- A server MUST compute `entry_id` over every signature in the entry, including those that verification skips.
+  An ID over the verified ones only would change with the trusted keys.
+- A server MUST return the same `entry_id` for the same stored entry on both routes.
+- A server MUST NOT return or log the `value` of an entry's signature.
+- A server MUST NOT change what the `v1:` form is computed from, because readers store IDs.
+  Another derivation takes another prefix.
+
+Compaction, key rotation and an endorsement leave the stored entry as it is, so its ID stays too.
+Any change to the values or their order gives another ID, even if the signed bytes are the same.
+
+As an example, two signatures with the ASCII values `first` and `second` give this ID.
+
+```text
+v1:dd165dcaee866a5585f59822fe6de0f07d6430df056865a679071e91d6db4d4999247264fe6a903cb3c971795ea89741
+```
+
+A reader compares both `repository_id` and `entry_id` of the entry at its cursor with the values that it stored.
+An equal ID covers that entry and says nothing about the others.
+
+A 404 for the entry doesn't show that the log is shorter now, because a missing repository gives 404 too.
+A list with `limit=1` returns the newest entry, which shows the repository and its last `seq` in one answer.
+
+A server older than these two fields leaves them out.
+A reader MUST treat a missing `entry_id` or `repository_id`, or an `entry_id` with a prefix it doesn't know, as a failure to compare and not as another entry.
 
 ## 10. Audit log
 

@@ -32,12 +32,13 @@ var walTime = time.Date(2026, 1, 2, 3, 4, 5, 120_000_000, time.UTC)
 // compresses a pack.
 var packSizes = map[string]bool{"pack_bytes": true, "bytes": true}
 
-// ulidPattern and keyIDPattern match the IDs that differ between runs:
-// repository, organization and request IDs, and the IDs of the test signing
-// keys, which are generated per process.
+// ulidPattern, keyIDPattern and entryIDPattern match the IDs that differ between
+// runs: repository, organization and request IDs, the IDs of the test signing
+// keys, which are generated per process, and the IDs of the entries they sign.
 var (
-	ulidPattern  = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
-	keyIDPattern = regexp.MustCompile(`^[0-9a-f]{96}$`)
+	ulidPattern    = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
+	keyIDPattern   = regexp.MustCompile(`^[0-9a-f]{96}$`)
+	entryIDPattern = regexp.MustCompile(`^v1:[0-9a-f]{96}$`)
 )
 
 // TestGolden records the JSON body of every route in testdata/golden, so a
@@ -242,6 +243,8 @@ func normalize(v any) any {
 			return "<ulid>"
 		case keyIDPattern.MatchString(v):
 			return "<key-id>"
+		case entryIDPattern.MatchString(v):
+			return "<entry-id>"
 		}
 	}
 	return v

@@ -5028,6 +5028,14 @@
         "type": "object",
         "description": "One entry of a repository's write-ahead log, after its size, hash and signatures were verified. At most one body is present, and none for a registration of a pull request or a version, automatic or not, for an approval or its withdrawal, for the cancellation of a merge, for a change of the ref policy, for a check report, or for a body this server doesn't know.",
         "properties": {
+          "entry_id": {
+            "type": "string",
+            "description": "Identifies the stored entry, as v1: and 96 lowercase hex digits. Compaction, key rotation and endorsements keep it. Compare two IDs only if repository_id is the same and both start with v1:. Another ID at the same seq then means that the stored entry changed, for example after a restore. In any other case the comparison fails and says nothing about the entry."
+          },
+          "repository_id": {
+            "type": "string",
+            "description": "The repository ID in the signed entry."
+          },
           "seq": {
             "type": "integer",
             "format": "uint64",
@@ -5076,6 +5084,8 @@
           }
         },
         "required": [
+          "entry_id",
+          "repository_id",
           "seq",
           "time",
           "actor",

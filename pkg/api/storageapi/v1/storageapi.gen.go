@@ -1128,12 +1128,18 @@ type WALEntry struct {
 	// EnableReview Review storage turned on. No release writes this entry yet.
 	EnableReview *WALEnableReview `json:"enable_review,omitempty"`
 
+	// EntryId Identifies the stored entry, as v1: and 96 lowercase hex digits. Compaction, key rotation and endorsements keep it. Compare two IDs only if repository_id is the same and both start with v1:. Another ID at the same seq then means that the stored entry changed, for example after a restore. In any other case the comparison fails and says nothing about the entry.
+	EntryId string `json:"entry_id"`
+
 	// KeyIds The keys that signed the entry.
 	KeyIds []string `json:"key_ids"`
 
 	// Push A push, or the merge of a pull request, which looks like any other push here.
-	Push      *WALPush `json:"push,omitempty"`
-	RequestId string   `json:"request_id"`
+	Push *WALPush `json:"push,omitempty"`
+
+	// RepositoryId The repository ID in the signed entry.
+	RepositoryId string `json:"repository_id"`
+	RequestId    string `json:"request_id"`
 
 	// Seq The sequence number.
 	Seq uint64 `json:"seq"`

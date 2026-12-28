@@ -2,6 +2,9 @@ package storageapi
 
 import (
 	"context"
+	"crypto/sha512"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -127,6 +130,7 @@ func entrySeq(repoID string, ref *margitv1.ObjectRef) (uint64, error) {
 
 func toWALEntry(se *margitv1.SignedEntry, e *margitv1.Entry) storageapiv1.WALEntry {
 	out := storageapiv1.WALEntry{
+		EntryId: entryID(se), RepositoryId: e.GetRepoId(),
 		Seq: e.GetSeq(), Actor: e.GetActor(), ActorTokenId: e.GetActorTokenId(), RequestId: e.GetRequestId(),
 		Time: timestamp(e.GetTime()), KeyIds: make([]string, 0, len(se.GetSignatures())),
 	}
@@ -176,6 +180,22 @@ func toWALEntry(se *margitv1.SignedEntry, e *margitv1.Entry) storageapiv1.WALEnt
 		// look current. See docs/adr/0098-required-status-checks.md.
 	}
 	return out
+}
+
+// entryID returns the ID that a projector stores with its cursor. It covers every
+// signature, including those that Verify skips, so the trusted keys don't affect
+// it. Stored cursors hold it, so the bytes behind v1 can't change. See
+// docs/adr/0115-wal-entry-id.md.
+func entryID(se *margitv1.SignedEntry) string {
+	h := sha512.New384()
+	for _, s := range se.GetSignatures() {
+		v := s.GetValue()
+		var n [4]byte
+		binary.BigEndian.PutUint32(n[:], uint32(len(v))) // #nosec G115 -- a protobuf field is below 2 GiB.
+		h.Write(n[:])
+		h.Write(v)
+	}
+	return "v1:" + hex.EncodeToString(h.Sum(nil))
 }
 
 func visibility(v margitv1.Visibility) string {
