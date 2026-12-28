@@ -1874,6 +1874,7 @@ Refreshing adds a version, with these rules:
       The recorded `automatic_source_seq` shows this without a report, also after the source branch was deleted or a person's refresh replaced the version.
       It must equal the `source_seq` of that version's own request, which must be `published`.
       That request and the published registration of the opening must both have the request's marker.
+      If several published registrations claim to have opened the pull request, the version shows nothing, even if all have the same marker.
       A version that also has a row in `pull_request_registrations`, in any state, shows nothing, because the two records contradict each other.
       The search reads the later requests of the pull request in the order of their `source_seq` from the unique index on it, and stops at the first match.
       Without a match it reads all of them.
@@ -2137,6 +2138,7 @@ With the credential, the routes differ in these ways:
   An answer without a well-formed marker is 503 and stores nothing, because it can come from a storage pod that predates the marker.
 - A refresh first reads whether the pull request was opened with a registration.
   If it wasn't, the comparison doesn't ask for the marker and the version isn't registered.
+  If several published registrations claim to have opened it, the answer is 503 before the comparison, and nothing is stored.
 - With a marker, the handler starts a registration, looks the key up again and hands the request to `Dispatcher`.
 - Every lookup and write that finds an unpublished registration under the key goes to `Dispatcher` too, before any comparison, so no such request opens or refreshes without registration.
 - A handler without the credential also hands such a request to `Dispatcher`, which then only reads the outcome and changes nothing.
@@ -2240,6 +2242,9 @@ One transaction publishes a registration, once storage has answered with it ([AD
   Any login of the account can publish, and the recorded login stays the opener or author.
 - Every value of the answer must equal the recorded one, except the readable text of the refs, because the raw names are compared.
   For a later version, the opener and the first version come from the published pull request, so one that was opened without registration never matches.
+  If several published registrations claim to have opened it, the records contradict each other.
+  Nothing is then sent or published, and the [check before a merge](#forge-pull-requests) of a later version fails too, before it asks storage.
+  A pending refresh is then 503 without a request to storage, or 409 if a close, a merge or another refresh came first, because it can never be published.
   A difference changes nothing, and the registration stays pending.
 - The transaction inserts the pull request, or makes the version the current one, and then inserts the version and sets the state to `published`, which gives the key its result.
   No other transaction sees any of it before the commit.

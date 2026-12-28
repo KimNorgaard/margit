@@ -172,19 +172,20 @@ func (r Registration) match(ctx context.Context, tx *sql.Tx, got storageapiv1.Re
 // wanted returns the only registration that storage may answer with for r,
 // without the text of the refs. The opener and the first version of a later
 // version come from the published pull request. If that was opened without
-// registration, no answer can match, and wanted returns ErrMismatch. An automatic
+// registration, no answer can match, and wanted returns ErrMismatch. If several
+// registrations claim to have opened it, wanted returns errInconsistent. An automatic
 // version is always a later one.
 func (r Registration) wanted(ctx context.Context, tx *sql.Tx) (storageapiv1.Registration, error) {
 	v := r.Version
 	opener, first := v.Author, v.ID
 	if r.ExpectedVersionID != "" || v.automatic {
-		err := tx.QueryRowContext(ctx, selectOpening, r.RepositoryID, r.PullRequestID).
-			Scan(&opener.AccountID, &opener.Subject, &first)
+		var err error
+		opener, first, err = readOpening(ctx, tx, r.RepositoryID, r.PullRequestID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return storageapiv1.Registration{}, ErrMismatch
 		}
 		if err != nil {
-			return storageapiv1.Registration{}, fmt.Errorf("pulls: read the opening of a pull request: %w", err)
+			return storageapiv1.Registration{}, err
 		}
 	}
 	return storageapiv1.Registration{
@@ -194,6 +195,24 @@ func (r Registration) wanted(ctx context.Context, tx *sql.Tx) (storageapiv1.Regi
 		SourceRefRaw: []byte(v.SourceRef), TargetRefRaw: []byte(v.TargetRef),
 		SourceOid: v.SourceOID, TargetOid: v.TargetOID, MergeBase: v.MergeBaseOID,
 	}, nil
+}
+
+// readOpening returns the opener and the first version of a pull request that was
+// opened with registration. Its error is sql.ErrNoRows if no published registration
+// opened it, and errInconsistent if several claim to have, even with the same marker,
+// because nothing tells which of them did.
+func readOpening(ctx context.Context, tx *sql.Tx, repositoryID, id string) (opener Actor, first string, err error) {
+	var openings int
+	err = tx.QueryRowContext(ctx, selectOpening, repositoryID, id).Scan(&opener.AccountID, &opener.Subject, &first, &openings)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return Actor{}, "", sql.ErrNoRows
+	case err != nil:
+		return Actor{}, "", fmt.Errorf("pulls: read the opening of a pull request: %w", err)
+	case openings != 1:
+		return Actor{}, "", errInconsistent
+	}
+	return opener, first, nil
 }
 
 // changeOne runs a statement that has to change exactly one row.
@@ -206,12 +225,13 @@ func changeOne(ctx context.Context, tx *sql.Tx, query string, args ...any) error
 }
 
 const selectOpening = `
-SELECT p.opener_account_id, p.opener_subject, r.version_id
+SELECT p.opener_account_id, p.opener_subject, min(r.version_id), count(*)
 FROM margit_collaboration.pull_requests p
 JOIN margit_collaboration.pull_request_registrations r
 	ON r.repository_id = p.repository_id AND r.pull_request_id = p.id
 	AND r.expected_version_id IS NULL AND r.state = 'published'
-WHERE p.repository_id = $1 AND p.id = $2`
+WHERE p.repository_id = $1 AND p.id = $2
+GROUP BY p.repository_id, p.id`
 
 // Both inserts copy created_at from the registration. The IDs were made at its
 // start, and List sorts by them, so the time of the publication would contradict

@@ -108,14 +108,18 @@ func pendingError(err error) error {
 }
 
 // openedRegistered reports whether the pull request was opened with a
-// registration. Storage refuses to register a version of any other one.
+// registration. Storage refuses to register a version of any other one. If several
+// registrations claim to have opened it, the error is errInconsistent, because false
+// would let a refresh go on without registration.
 func openedRegistered(ctx context.Context, db *sql.DB, repositoryID, id string) (bool, error) {
 	var ok bool
 	err := collabdb.Read(ctx, db, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (`+selectOpening+`)`, repositoryID, id).Scan(&ok); err != nil {
-			return fmt.Errorf("pulls: read the registration of a pull request: %w", err)
+		_, _, err := readOpening(ctx, tx, repositoryID, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
 		}
-		return nil
+		ok = err == nil
+		return err
 	})
 	return ok, err
 }

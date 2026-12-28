@@ -160,6 +160,7 @@ A retry continues the attempt without a comparison, and gets the commits that th
 
 - A server that registers MUST take the marker, both tips and the merge base from one comparison, because a registration is refused unless they fit together.
 - It MUST answer 503 and store nothing when the comparison doesn't say whether there is a marker, as from a storage pod of an older version, because a pull request that is opened without registration can never get one.
+- It MUST answer 503 and store nothing for a new refresh if its records hold more than one published registration that opened the pull request, because it can't tell which one storage has, and MUST NOT refresh without registration instead.
 - It MUST NOT open or refresh a pull request without registration under a key that has started one, also when the marker is null by then or the forge has no credential anymore, because storage can have the registration.
 - It MUST commit the key, the IDs and every value that it sends before it sends them, because it could otherwise not ask for them after a lost reply.
 - It MUST ask storage for the registration by its IDs before it sends one again whose outcome is unknown, and MUST send the recorded values and not those of the branches now.

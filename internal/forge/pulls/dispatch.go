@@ -70,6 +70,10 @@ type Dispatcher struct {
 //   - ErrMismatch: the recorded values can't be those of a registration, as for a
 //     new version of a pull request that was opened without one.
 //
+// If several registrations claim to have opened the pull request of a new version, the
+// error is none of these, except for the ErrSuperseded of Refresh. Nothing is sent, and
+// the attempt stays pending.
+//
 // An error of CheckWrite is returned as it is, and leaves the attempt pending.
 // Whatever the error, the caller must never open the pull request without
 // registration instead, because storage can have the registration.
@@ -98,7 +102,8 @@ func (d Dispatcher) Open(ctx context.Context, db *sql.DB, r OpenRequest) (PullRe
 // If one commits during a request to storage that fails or finds nothing, Refresh
 // returns ErrSuperseded in place of ErrUnpublished or ErrOtherLogin. The attempt
 // then stays pending with its unresolved sends, because storage can have the
-// registration.
+// registration. If several registrations claim to have opened the pull request, it
+// returns ErrSuperseded in the same way, but without the lookup.
 // Without d.Credential, a close, a merge or another refresh also gives
 // ErrSuperseded and leaves the attempt pending.
 //
@@ -121,8 +126,9 @@ func (d Dispatcher) Refresh(ctx context.Context, db *sql.DB, r RefreshRequest) (
 	pr, err := d.dispatch(ctx, db, r.keyUse(), r.Author, func(got storageapiv1.Registration) (PullRequest, error) {
 		return PublishRefresh(ctx, db, r, Publication{got, d.Org, d.Repo})
 	})
-	if errors.Is(err, ErrUnpublished) {
-		// If this read fails, the retry that ErrUnpublished allows makes it again.
+	if errors.Is(err, ErrUnpublished) || errors.Is(err, errInconsistent) {
+		// If this read fails, a retry makes it again. Contradicting openings can't make
+		// a superseded version publishable, so they don't hide that answer either.
 		if _, outcomeErr := outcome(); errors.Is(outcomeErr, ErrSuperseded) {
 			return PullRequest{}, ErrSuperseded
 		}
@@ -346,8 +352,8 @@ type pendingAttempt struct {
 	sent bool
 }
 
-// pending returns the attempt of k. Its errors are those of registration, and
-// ErrMismatch.
+// pending returns the attempt of k. Its errors are those of registration and
+// wanted.
 func (k keyUse) pending(ctx context.Context, db *sql.DB) (a pendingAttempt, err error) {
 	err = collabdb.Read(ctx, db, func(tx *sql.Tx) error {
 		var err error

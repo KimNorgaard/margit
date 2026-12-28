@@ -190,6 +190,22 @@ func TestMergePreflightLaterVersion(t *testing.T) {
 	x.must(x.request("merge-1"), "pending", 1)
 }
 
+// Nothing tells which of two openings storage has, even if both have the same marker, so
+// a merge of a later version stops before storage is asked.
+func TestMergePreflightTwoOpenings(t *testing.T) {
+	db, _ := newDatabase(t)
+	x := newPreflight(t, db)
+	first := x.version
+	x.a.move()
+	_, x.version = idsOf(t, x.a.want(x.a.refresh(aliceToken, "refresh", x.id, first), http.StatusCreated))
+	x.s.want("refresh", 0, 1)
+
+	addOpening(t, db, first)
+	x.refuses("other marker", x.request("merge-1"), http.StatusServiceUnavailable, "contradict each other", 0)
+	exec(t, db, `UPDATE margit_collaboration.pull_request_registrations SET marker = $1`, marker)
+	x.refuses("same marker", x.request("merge-1"), http.StatusServiceUnavailable, "contradict each other", 0)
+}
+
 func TestMergePreflightRefused(t *testing.T) {
 	db, _ := newDatabase(t)
 	x := newPreflight(t, db)
