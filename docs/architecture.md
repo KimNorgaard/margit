@@ -1370,7 +1370,7 @@ No route that a build serves reaches either yet, and `serve -recover-merges` rea
 Version 13 adds `automatic_version_requests`, `org` and `repo` to `pull_requests`, and `automatic_source_seq` to `pull_request_versions`, for [automatic versions](adr/0112-automatic-pull-request-versions.md#forge).
 It also lets the author of an automatic version be null.
 Publishing a registration writes `org` and `repo`.
-`pulls.ReserveAutomaticVersion` reads them and writes `automatic_version_requests`, but nothing that a build runs calls it yet.
+`pulls.ReserveAutomaticVersion` reads them and writes `automatic_version_requests`, and `pulls.ClaimAutomaticSend` updates that table, but nothing that a build runs calls either yet.
 Reading a version uses `automatic_source_seq`, and nothing writes it yet.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
@@ -1510,7 +1510,8 @@ Reading a version uses `automatic_source_seq`, and nothing writes it yet.
   Without `INSERT` on `automatic_source_seq` it can't add an automatic version, even for a pending request, and the grants to register don't include it.
   A role from before version 13 has `INSERT` on the whole table, which the operator [takes back](deployment.md#take-back-insert-on-whole-versions).
 - `pulls.ReserveAutomaticVersion` needs `SELECT` and `INSERT` on that table and `SELECT` of `org` and `repo`, besides the grants to register.
-  A build that calls it must document those grants for the forge that has automatic versions turned on, and for no other role.
+  `pulls.ClaimAutomaticSend` also needs `UPDATE` of `retry_wait_seconds` and `next_send_at`.
+  A build that calls them must document those grants for the forge that has automatic versions turned on, and for no other role.
 - Registering needs more privileges, which come with the flag for the forge's credential.
   They include `INSERT` and `UPDATE` of `org` and `repo`, but not `SELECT`, because nothing that a build runs reads the name yet.
   `UPDATE` on `idempotency_keys` must not be one of them.
@@ -1777,9 +1778,26 @@ Refreshing adds a version, with these rules:
   While a merge is pending it returns nothing, and after a cancellation it returns the same request again.
 - It sends nothing to storage and reads neither `next_send_at` nor a credential.
   Its caller gets the report from storage first, with the name and version that the pull request holds, and passes on only a move of the source.
-  Before each send, the caller must check again that the pull request is open and that the request is pending and due.
+  Before each send, the caller must claim it with `pulls.ClaimAutomaticSend`.
 
-No code polls storage, sends a request or publishes an automatic version yet.
+`pulls.ClaimAutomaticSend` allows one send of that request, with these rules:
+
+- One transaction locks the row of the pull request and then changes the request, only if the pull request passes the checks of a reservation again and the request is `pending` and due.
+  Of two pods that claim at once, the second waits for the lock and is then refused until the stored wait has passed.
+- The marker and the forge client of the caller must equal the recorded ones.
+- It sets `next_send_at` to the time of the claim plus `retry_wait_seconds`, and doubles that wait up to 900 seconds.
+  The `UPDATE` reads the database's clock after the lock, both to check that the request is due and to set the next time, so a wait for the lock doesn't shorten the wait for the next send.
+- It returns the recorded request unchanged, so every send repeats the same values.
+- It sends nothing to storage.
+  Its caller sends the request only after the commit succeeded, so no transaction is open during the send.
+  If the reply to the commit is lost, the caller sends nothing and claims again after the wait.
+- A pending merge refuses the claim and leaves the wait as it is, so a cancelled merge resumes the request.
+- A claim doesn't exclude another send, because its commit or its send can take longer than the wait.
+  Another pod can then claim and send the same request.
+  Storage has to answer a repeated request with the first registration if that succeeded.
+  It doesn't repeat a refusal, so a later send can succeed, for example after compaction made room in the manifest.
+
+No code that a build runs calls either function, and none polls storage, sends a request or publishes an automatic version yet.
 
 `pulls.PendingMerges` lists the pending operations that recovery has to finish, with these rules:
 

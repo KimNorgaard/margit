@@ -74,8 +74,8 @@ type AutomaticRequest struct {
 // storage registered before the move was published after the request.
 //
 // Nothing here blocks a close, a merge or a refresh. Before each send, the caller must
-// therefore check again that the pull request is open, and also that the request is
-// pending and due.
+// therefore call ClaimAutomaticSend, which checks again that the pull request is open,
+// and also that the request is pending and due.
 //
 // After any other error the request may be recorded, because the reply to the commit can
 // be lost. The caller must not send anything then, and calling again is safe. If the

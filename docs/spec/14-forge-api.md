@@ -227,8 +227,22 @@ It can lead to another one by the time of a send, so the request carries the rep
 A move keeps its first request even if the current version is another one by then.
 That happens when a person's version, which storage registered before the move, is published after the request was recorded.
 
+Every pod can find the same request, so a pod claims each send before it makes it.
+Claims of the same request run one after the other, and each one is refused until the stored wait has passed.
+The wait starts when a claim updates the request, and the next claim compares it with the time of its own update.
+
+- A forge MUST claim every send first, in one atomic step that repeats the checks above and also checks that the request is pending and due and was recorded with the marker in the report and the forge's client ID, because the pull request can have changed since the last send.
+- It MUST record in the same step that the next send is due 10 seconds after the first claim updates the request, and after twice the previous wait for each later claim, up to 15 minutes, because a refusal or a lost reply can repeat for hours.
+- It MUST NOT send unless it knows that the claim was committed, because another pod could otherwise claim the same send.
+
+A pending merge refuses the claim and leaves the wait as it is, so the request goes on if the merge is cancelled.
+A claim is not a lock.
+If a claim takes longer than the wait to commit, or a send takes longer than the wait, another pod can claim and send the same request at the same time.
+If storage has registered the version, it answers the same request with that registration again.
+It doesn't repeat a refusal, so the same request can get another answer later, for example after compaction made room for it.
+
 How a forge polls storage, sends a request and publishes the answer is not specified yet.
-No forge records a request yet either, because nothing starts one.
+No forge records a request or claims a send yet either, because nothing starts one.
 
 ## 6. Pull requests
 
