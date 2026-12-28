@@ -2487,6 +2487,31 @@ Any writer can remove any assignment, whoever made it.
 - It sends storage no account IDs and doesn't look at the listing, so a reviewer who withdrew or was suspended stays in the list like anyone else.
 - The log of a failure names the route and the step, and never the cursor or a handle.
 
+## Forge projection cursor
+
+`internal/forge/projector` checks the cursor of a [projector that isn't built yet](planned-design.md#forge) against storage's log ([ADR 0115](adr/0115-wal-entry-id.md)).
+Nothing calls it, stores a cursor or applies an entry.
+
+A cursor is the repository ID, sequence number and entry ID of the last entry that was applied.
+`CheckCursor` reads the entry at that sequence number, and the newest entry only after a 404.
+
+| Answer | Result |
+|---|---|
+| Same repository ID and entry ID | `Continue` |
+| Same repository ID, different `v1` entry ID | `Mismatch` |
+| 404, then a newest entry with the same repository ID and a lower sequence number | `Rewind` |
+| Anything else | `Undecided`, with an error |
+
+- `Undecided` is the zero value, so a caller that drops the error can't take it for `Continue`.
+- A cursor that is incomplete or has an unknown ID version gives an error without a request, because comparing it could look like a mismatch.
+- `GetWALPosition` and `GetWALHead` in `pkg/client` read the entries with the token of a signed-in caller who may read the repository.
+  They accept only a 200 with all three values in their known form, the requested sequence number, and exactly one entry in a list.
+- The client accepts an entry or list answer of at most 40 MiB, and reads one more byte to detect a longer one.
+  A push can have 8 MiB of ref update lines, and JSON makes them up to 3.9 times as long.
+  The decoder skips the ref updates, so they don't stay in memory.
+- The check sets no time limit and doesn't retry.
+  A restore can happen right after it, so `Continue` says nothing about the entries that are read next.
+
 ## Web UI
 
 `margit-forge` is a separate, optional process that renders repository pages on the server ([ADR 0074](adr/0074-web-ui-architecture.md)).

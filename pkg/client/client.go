@@ -34,12 +34,12 @@ var ErrName = errors.New("client: invalid name")
 var ErrLink = errors.New("client: invalid next link")
 
 // ErrTooLarge reports a response with commits or tags that is over commitsLimit, a list
-// of refs over refsLimit, or a patch over PreviewLimit.
+// of refs over refsLimit, a WAL entry over walEntryLimit, or a patch over PreviewLimit.
 var ErrTooLarge = errors.New("client: response too large")
 
 // Error is a non-2xx response, with the body of Spec 13 section 3.2. From
-// VerifiedCaller and the methods that read a patch it can also be a 2xx
-// response other than 200. From SuspendAccount and ReactivateAccount it can be
+// VerifiedCaller, GetWALPosition, GetWALHead and the methods that read a patch
+// it can also be a 2xx response other than 200. From SuspendAccount and ReactivateAccount it can be
 // any response, together with ErrOutcomeUnknown when the response doesn't settle
 // the outcome, and so it can from RegisterPullRequest, RegisterVersion and
 // SubmitMerge.
