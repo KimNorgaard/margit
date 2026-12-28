@@ -725,7 +725,7 @@ type PathList struct {
 	// PathsRaw Each path from the root as raw bytes, with a slash between names.
 	PathsRaw [][]byte `json:"paths_raw"`
 
-	// Truncated Set when the revision has more files than the response holds.
+	// Truncated Set when the server stopped at a bound, so files can be missing.
 	Truncated bool `json:"truncated"`
 }
 

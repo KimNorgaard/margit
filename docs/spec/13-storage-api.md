@@ -1106,7 +1106,8 @@ Submodules aren't listed, because the repository doesn't have their content.
 
 Paths are in the order git stores them.
 A response holds at most 100,000 paths and at most 8 MiB of them, counted before base64.
-`truncated` is true when the revision has more files, and the paths after the last one are missing.
+The server also reads at most about 13 MiB of git's output, in which submodules count too.
+`truncated` is true when the server stopped at one of these bounds, and files after the last path can be missing.
 A list can't be continued from there.
 The list is made for each request, without an index.
 

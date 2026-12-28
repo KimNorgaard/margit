@@ -33,7 +33,7 @@ var ErrName = errors.New("client: invalid name")
 // the next page of the commit, ref or merge receipt list it came with.
 var ErrLink = errors.New("client: invalid next link")
 
-// ErrTooLarge reports a response with commits or tags that is over commitsLimit, a list
+// ErrTooLarge reports a response with commits, tags or paths that is over commitsLimit, a list
 // of refs over refsLimit, a WAL entry over walEntryLimit, or a patch over PreviewLimit.
 var ErrTooLarge = errors.New("client: response too large")
 

@@ -4553,7 +4553,7 @@
           },
           "truncated": {
             "type": "boolean",
-            "description": "Set when the revision has more files than the response holds."
+            "description": "Set when the server stopped at a bound, so files can be missing."
           }
         },
         "required": [

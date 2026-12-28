@@ -20,6 +20,7 @@ func TestBrowseOtherRepositorysObjects(t *testing.T) {
 		"/commits?ref=" + b.main,
 		"/tree?ref=" + b.main,
 		"/last-commits?ref=" + b.main,
+		"/paths?ref=" + b.main,
 		"/blob/README.md?ref=" + b.main,
 		"/compare?base=" + b.main + "&head=" + b.main,
 		"/compare/file?base=" + b.main + "&head=" + head + "&path=README.md",
