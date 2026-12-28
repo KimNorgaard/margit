@@ -2208,7 +2208,9 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   `margit-forge` sets only the last one, so no build shows either.
   `Auth.MergeLink` is meant for `pulls.MergeLink`, which asks storage for the caller, the repository and write access again, so the page of a pending merge costs a few more requests.
   An outage there, or in the check of write access before it, costs only the link and the forms, and the page has a note in their place.
-  `offerMerge` gives the lookup 10 seconds, and then asks storage again whether the visitor can read the repository, also after a lookup that found nothing or failed.
+  `offerMerge` gives the lookup at most 10 seconds and ends it at least 10 seconds before the page's time does.
+  If no time is left for it, there is no lookup, and the page has the same note as after an outage.
+  In every case, `offerMerge` then asks storage again whether the visitor can read the repository.
   If that check fails, there is no page.
   The page of a version has neither the form nor the link.
 - `-browser-pull-requests` also turns on a page per repository on which a writer lists themselves as a reviewer, renews or withdraws ([ADR 0095](adr/0095-browser-reviewer-assignment.md), [Spec 14](spec/14-forge-api.md#615-the-forms-of-the-listing-page)).

@@ -1458,6 +1458,7 @@ No release serves the route yet.
 While a merge is pending, the page of the pull request has this link for the visitor who can confirm it.
 Everyone else sees only the state `merging`, also when the Forge API reserved the merge.
 If storage or the database can't answer, the page says that it can't tell, and has no link.
+The same holds if the page has already taken so long that a lookup would leave too little time for the last check of section 4.
 The lookup of the merge is a database query like any other, so the last check of section 4 comes after it, whether it finds a merge, finds none or fails.
 If storage then refuses the visitor, names another repository ID or can't answer, the forge doesn't send the page at all.
 The link stays until recovery has recorded the end of the merge or the deadline has passed, so it can still be there after the person has confirmed.
