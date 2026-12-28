@@ -1992,6 +1992,20 @@ Refreshing adds a version, with these rules:
 - Its errors have fixed texts without an ID or a text from storage or the database.
   A change of the pull request or of the request by someone else isn't an error.
 
+`(pulls.SourcePoll).Round` polls every repository once, with these rules:
+
+- It calls `Page` for all pages of the open versions, and then `Continue` for every request in all pages of `pulls.PendingAutomaticRequests`.
+  A move that it finds can therefore be published in the same round.
+- The caller gives the page size of both lists, which has to be positive and at most the number of versions that storage takes in one question.
+  There is no default, because the list limit and the interval between rounds haven't been measured yet.
+- A failure skips only the versions or the request that it concerns.
+  If a page of a list can't be read, that list ends for this round, and the pending requests are still continued after the list of open versions failed.
+  Both cursors strictly decrease otherwise, so every round ends.
+- Its error counts the failed pages and requests, and keeps only the first failure, with the fixed text that `Page` or `Continue` gave it.
+- If the caller cancels, it starts nothing more and returns the cancellation.
+  All progress is in the database, so the next round starts from the beginning in any pod and repeats no publication.
+- It does one step at a time and doesn't wait between rounds, so the caller has to wait, also after an error.
+
 No code that a build runs calls any of these functions, and no function that asks storage for a report or sends it a request exists yet.
 
 `pulls.PendingMerges` lists the pending operations that recovery has to finish, with these rules:
