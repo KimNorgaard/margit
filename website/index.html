@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>margit: self-hosted Git server</title>
-<meta name="description" content="A self-hosted Git server that stores repositories in S3 or GCS and records every push in a signed log.">
+<meta name="description" content="An open source Git server for organizations with strict security, compliance and data sovereignty requirements.">
 <meta name="theme-color" content="#0D1117">
 <meta property="og:title" content="margit">
-<meta property="og:description" content="A self-hosted Git server that stores repositories in S3 or GCS and records every push in a signed log.">
+<meta property="og:description" content="An open source Git server for organizations with strict security, compliance and data sovereignty requirements.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://margit.cloud/">
 <meta property="og:image" content="https://margit.cloud/social.png">
@@ -30,8 +30,9 @@
     font: 1.125rem/1.6 system-ui, sans-serif;
   }
   h1 { margin: 0; line-height: 0; }
-  h1 img { width: min(34rem, 80vw, 58vh); height: auto; }
-  p { max-width: 36rem; margin: 1.5rem auto 0; }
+  h1 img { width: min(34rem, 80vw, 42vh); height: auto; }
+  h2 { margin: 1.5rem 0 0; font-size: 1.5rem; line-height: 1.3; }
+  p { max-width: 36rem; margin: 1rem auto 0; }
   .status { font-size: 1rem; opacity: .75; }
   a {
     display: inline-block;
@@ -49,8 +50,9 @@
 <body>
 <main>
   <h1><img src="/logo.svg" alt="margit" width="594" height="554"></h1>
-  <p>A self-hosted Git server for teams that need highly available repository storage and an audit trail. Stateless pods serve Git over HTTP from S3 or GCS, and a signed log records the identity behind each push.</p>
-  <p class="status">Under development and not ready for production.</p>
+  <h2>Git for organizations with strict requirements</h2>
+  <p>margit is an open source Git server for organizations where security, compliance and data sovereignty come first. Run it in your own data center, your own cloud or a network with no internet access. Your code stays on storage you control, every push goes into a signed audit log, and the service stays up when a server fails.</p>
+  <p class="status">margit is still being built and isn't ready for production. Required approvals, CI checks and team-based access are on the way.</p>
   <a href="https://github.com/KimNorgaard/margit">View on GitHub</a>
 </main>
 </body>
