@@ -458,6 +458,64 @@ func TestMergeForm(t *testing.T) {
 	}
 }
 
+// The page offers a merge, a refresh or neither, but never both. A version that can't be
+// merged gets a refresh only if a new version is of use, and otherwise only the guidance.
+func TestMergeOrRefresh(t *testing.T) {
+	const diverged, integrated = "The branches have diverged", "already contains the source branch"
+	moved := new(true)
+	for name, tt := range map[string]struct {
+		base           string // the recorded merge base
+		source, target *bool  // whether the branch has moved
+		forward        string
+		merge, refresh bool
+		notice         string
+	}{
+		"current, ahead":           {"target", nil, nil, "possible", true, false, ""},
+		"current, diverged":        {"other", nil, nil, "rebase_needed", false, false, diverged},
+		"current, integrated":      {"source", nil, nil, "integrated", false, false, integrated},
+		"target moved, diverged":   {"target", nil, moved, "rebase_needed", false, false, diverged},
+		"target moved, integrated": {"target", nil, moved, "integrated", false, false, integrated},
+		"source moved, ahead":      {"target", moved, nil, "possible", false, true, "The source branch has moved"},
+		"source rebased":           {"other", moved, nil, "possible", false, true, "The source branch has moved"},
+		"source moved, diverged":   {"other", moved, nil, "rebase_needed", false, true, diverged},
+		"source moved, integrated": {"target", moved, nil, "integrated", false, false, integrated},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newContinueEnv(t)
+			e.auth.RefreshPull = newRegisterEnv(t).auth.RefreshPull
+			e.pod = e.pullPod(e.pulls)
+			d := e.pulls.details
+			d.Registered = true
+			d.MergeBaseOID = map[string]string{"source": d.SourceOID, "target": d.TargetOID, "other": oid(9)}[tt.base]
+			d.Outdated = tt.source != nil || tt.target != nil
+			d.Movement = &webui.Movement{Outdated: d.Outdated, SourceMoved: tt.source, TargetMoved: tt.target, FastForward: &tt.forward}
+			d.Refreshable = tt.refresh
+
+			check := func(merge, refresh bool) {
+				t.Helper()
+				w, body := e.b.get(t, e.pod, secretPull)
+				if w.Code != http.StatusOK {
+					t.Errorf("status %d, want 200", w.Code)
+				}
+				if got := readMergeForm(t, body) != nil; got != merge {
+					t.Errorf("merge form %v, want %v:\n%s", got, merge, body)
+				}
+				if got := registerForms["refresh"].read(t, body) != nil; got != refresh {
+					t.Errorf("refresh form %v, want %v:\n%s", got, refresh, body)
+				}
+				if tt.notice == "" && strings.Contains(body, `<p class="notice">`) || !strings.Contains(body, tt.notice) {
+					t.Errorf("want the notice %q:\n%s", tt.notice, body)
+				}
+			}
+			check(tt.merge, tt.refresh)
+
+			// The guidance needs no write access, but both forms do.
+			e.store.writeAccess = writeDenied
+			check(false, false)
+		})
+	}
+}
+
 // The page of a pending merge links the visitor who can confirm it to continueMerge, and
 // shows nobody a form for another merge.
 func TestConfirmMergeLink(t *testing.T) {

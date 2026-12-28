@@ -2951,10 +2951,13 @@ With one more flag, they [link to storage's approval page](#approval-links).
 
 - An anonymous visitor gets the 401 for public repositories too, whether or not the repository exists.
 - The page of a pull request makes a comparison and reads a patch, one after the other, and each takes one of storage's read slots.
-  It makes one more comparison when the first 100 branches of the repository don't show whether the version is outdated.
+  It makes one more comparison when the first 100 branches of the repository don't show whether the version is outdated, or when an open pull request is outdated and both branches exist.
+  In the second case that comparison gets at most 10 seconds, and is left out when less than 30 of the page's 40 seconds remain.
+  If it fails, the page asks the visitor to reload, and the log has a `pull request page without a comparison of the branches` line.
 - The list of changes and the diff of a file each include a comparison, which takes one of storage's read slots.
   The list of changes includes a second one when it tries to show the diff of a single file with few changed lines.
 - With the session's call included, the page of a pull request makes up to ten Storage API calls, or eleven when it needs the extra comparison.
+  A merge that is cancelled while the page is read adds up to two more.
   The list of changes makes five, or nine when it tries to show a diff itself, even if the diff turns out to be too large to show.
   The diff of a file makes five.
   The list of versions makes four, and the page of a version up to nine, with a comparison and a patch of its own.
@@ -3044,6 +3047,7 @@ A 409 means that the form stored nothing, usually because the description was ed
 #### Forms to open and refresh
 
 With both `-browser-pull-requests` and `-forge-credential-file`, a writer can open a pull request from the list of a repository, and refresh an open one from its page once a branch has moved ([Spec 14](spec/14-forge-api.md#620-the-form-to-open-a-pull-request)).
+If the branches have diverged, the page has the form only after a push to the source branch, and it has none while the target contains the source ([Spec 14](spec/14-forge-api.md#621-the-refresh-form)).
 With only one of the flags, neither the forms nor their routes exist.
 
 The forms register in storage with the visitor's session, and never open or refresh without that.
@@ -3097,6 +3101,8 @@ The page has a form that repeats the same request, which opens or adds at most o
 | 409, the pull request was closed or refreshed | Opens the pull request to see its current state |
 | 422, storage can't register the pull request | Uses the API, whose pull request or version then can't get independent review |
 | 422, neither branch has moved from the version | Has nothing to refresh, for example because a branch moved back. Only the API adds a version with the same commits |
+| 422, the source branch needs a rebase | Rebases the source branch onto the target branch, pushes it and refreshes from the page of the pull request |
+| 422, the target contains the source | Has nothing to refresh. The pull request stays open until someone closes it |
 
 A retry can go to any forge pod with both flags.
 A pod without them answers 405 and changes nothing, which can happen during a rollout.
@@ -3115,7 +3121,7 @@ If the first request failed before the forge recorded its key, the API handles t
 
 - If storage can't register the pull request or the version, the API opens or refreshes without registration.
   A pull request opened that way can never get independent review.
-- If neither branch has moved, the API still adds a version with the same commits, and the page of the pull request no longer shows the comments on the earlier one.
+- If neither branch has moved, the source needs a rebase or the target contains the source, the API still adds a version, and the page of the pull request no longer shows the comments on the earlier one.
 
 The page with the form can't tell whether the key was recorded.
 

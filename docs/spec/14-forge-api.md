@@ -1222,22 +1222,55 @@ In every other case the handle is the safe way to try again, because the list do
 
 ### 6.21. The refresh form
 
-The page of an open pull request has a form to refresh it when the current version is `outdated` (section 6.2), under the same conditions as the form of section 6.20.
-A version with the same commits is left to the API.
+The page of an open pull request says what its branches have done since the current version was recorded, and has a form to refresh it when a new version is of use ([ADR 0112](../adr/0112-automatic-pull-request-versions.md#forge)).
+The form exists under the same conditions as the one of section 6.20.
+The forge decides from the fields of section 6.2, and a branch counts as moved only if `source_moved` or `target_moved` is true.
+
+| `fast_forward` | The page says | Refresh allowed |
+| --- | --- | --- |
+| `possible` | Which branch has moved | If either branch has moved |
+| `rebase_needed` | Also that the source needs a rebase onto the target and a push | Only if the source has moved |
+| `integrated` | Also that the target contains the source, and that the pull request stays open | No |
+| null | Also the reason in `fast_forward_reason` | No |
+
+A version for a target that moved away from the source would have the same source commit, and it couldn't be merged either.
+A refresh is of use only after the rebase, and the push of the rebased branch moves the source.
+A source that moved away and back has null in `source_moved`, so the forge treats it as one that hasn't moved.
+The API refreshes in every case in which it can compare the branches (section 6.8).
+
+A pull request that isn't open can't be refreshed.
+Its page says only that a branch has moved, and the forge compares its branches only if the page of branches doesn't show that.
+A pending merge can be cancelled while the forge reads the page.
+If the pull request is open again after the comments were read, the forge looks at the branches once more, because the page of an open pull request needs all of the table.
+
+margit gives the whole page 40 seconds.
+When the page of branches already has an answer, the comparison for the page of an open pull request gets at most 10 of them, and none of the last 30.
+If less is left, the forge makes no comparison.
+The recorded diff comes after it and gets at most 20 seconds, but none of the last 5, because the page shows nothing without the access check that follows (section 4).
+The page of one version (section 6.8.2) shows none of this.
+
+- A forge MUST show this form only if the pull request is open and a refresh is allowed by the table above, because any other version would have no changes, or the same source commit that still needs a rebase.
+- A forge MUST show the visitor the rebase advice, that the target contains the source, or why the branches couldn't be compared, whether or not the visitor may write, because the page would otherwise not say why it has no form.
+- A forge MUST NOT call a pull request merged because the target contains the source, because a push can have put the same commits there.
+- A forge MUST still show the page when only the comparison fails and the page of branches has shown that the version is outdated, because the recorded commits and the comments don't depend on it.
 
 The form sends `POST /{org}/{repo}/pulls/{id}/versions` with the fields of the close form (section 6.10).
 The action in `context` is `refresh`.
 Section 6.9's requirements for a form apply to this one too, and so do those of section 6.20.
 It makes the same record as section 6.8, and only at the version that the page showed.
 
-A branch can move back after the page was made, so the forge checks again when it gets the form.
+A branch can move after the page was made, so the forge applies the table again when it gets the form.
 It uses the comparison that names the commits to register, and asks storage nothing more for it.
-A key that already recorded its commits never gets this far, so a retry isn't refused for branches that moved back since.
+A key that already recorded its commits never gets this far, so a retry isn't refused for what the branches did since.
 Storage takes a version for stale once a branch has moved, even if it moved back ([ADR 0086](../adr/0086-approval-attestations.md)).
 Approving the same commits then needs a new version, which the visitor adds through the API.
 
 - A forge MUST NOT start a registration from this form if the comparison of the request has both tips of the expected version, because the new version would have the same commits and take the comments off the page.
 - A forge MUST look the key up again after that comparison and before it refuses the form, because another request with the key can have recorded other commits meanwhile.
+- A forge MUST apply the table again to the comparison that names the commits to register, and MUST NOT start a registration if a refresh isn't allowed, because a branch can move after the page was made.
+- A forge MUST NOT start a registration if a tip or the merge base in that comparison is missing, malformed or all zeros, because it would otherwise apply the table to a damaged answer.
+- A forge MUST check write access, the state of the pull request, its current version and read access again before it says that a refresh isn't allowed, because that answer tells the visitor about the branches.
+- A forge MUST NOT apply the table to a retry whose first request recorded its commits, because storage can have that registration and only the same key can finish it.
 
 A refresh redirects with 303 to the page of the pull request, and so does its retry, even if the pull request has another version by then.
 A retry whose first request recorded its commits adds the version with those, even if a branch has moved since (section 5.2).
@@ -1255,6 +1288,8 @@ Every other answer is a page with the statuses of section 6.20, with these diffe
   The page names the route of section 6.8.
 - 422 without a form also means that neither branch has moved from the commits of the version.
   That page names the same route and links to the pull request.
+- 422 without a form also means that the source needs a rebase, or that the target contains the source.
+  Both pages link to the pull request, whose page has a form with a new key once a refresh is allowed.
 
 ### 6.22. The approval link
 

@@ -190,7 +190,7 @@ type view struct {
 
 	// OpenForm opens a pull request, on the list or on an error page after sending
 	// it. That error page has the URL of the list in PullList. RefreshForm adds a
-	// version to an outdated pull request, on its page or on an error page.
+	// version to a pull request whose branches allow it, on its page or on an error page.
 	OpenForm    *pullFormView
 	PullList    string
 	RefreshForm *pullFormView

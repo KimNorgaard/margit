@@ -15,9 +15,15 @@ import (
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
-// reviewTimeout bounds the comparison and the patch of ReadReview together. The
-// page has other content, which a slow diff must not hold up.
-const reviewTimeout = 20 * time.Second
+const (
+	// reviewTimeout bounds the comparison and the patch of ReadReview together. The
+	// page has other content, which a slow diff must not hold up.
+	reviewTimeout = 20 * time.Second
+
+	// reviewReserve is the part of a page's time that they leave for the access check
+	// after them, because the page shows nothing without it.
+	reviewReserve = 5 * time.Second
+)
 
 // DiffRequest names what ReadChanges, ReadFilePatch or ReadReview reads. All of
 // it comes from the visitor's request.
@@ -61,7 +67,7 @@ func ReadReview(ctx context.Context, db *sql.DB, storage *client.Client, r DiffR
 	if err != nil {
 		return Review{}, err
 	}
-	diffCtx, cancel := context.WithTimeout(ctx, reviewTimeout)
+	diffCtx, cancel := withReserve(ctx, reviewTimeout, reviewReserve)
 	defer cancel()
 	var v Review
 	v.Changes, v.Err = c.changes(diffCtx, pr.Version, c.client.CompareSigned)

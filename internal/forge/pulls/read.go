@@ -5,8 +5,20 @@ import (
 	"database/sql"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/KimNorgaard/margit/pkg/client"
+)
+
+const (
+	// pageCompareTimeout bounds the comparison of the branches for the page of a pull
+	// request.
+	pageCompareTimeout = 10 * time.Second
+
+	// pageReserve is the part of a page's time that this comparison leaves for the
+	// rest: the diff of ReadReview, and the access checks before and after that. The web
+	// UI gives the whole page 40 seconds.
+	pageReserve = reviewTimeout + 2*reviewReserve
 )
 
 // PageRequest names what ReadList, ReadPull, ReadVersion or ReadVersions reads. All
@@ -57,6 +69,17 @@ type PullView struct {
 	// doesn't look at the branches and leaves it false.
 	Outdated bool
 
+	// Movement says which branch has moved and whether the target can fast-forward
+	// to the source. ReadPull always sets it for an open pull request. It can be nil
+	// for another one, because nobody can refresh that. CompareErr says why a
+	// comparison failed that Outdated didn't need.
+	Movement   *Movement
+	CompareErr error
+
+	// Refreshable means that PostRefresh would accept the branches as Movement has
+	// them.
+	Refreshable bool
+
 	// Superseded means that the pull request has another current version.
 	Superseded bool
 
@@ -84,15 +107,25 @@ func ReadPull(ctx context.Context, db *sql.DB, storage *client.Client, r PageReq
 	if err != nil {
 		return PullView{}, err
 	}
-	outdated, err := c.outdated(ctx, pr.Version)
-	if err != nil {
-		return PullView{}, err
-	}
-	stale := r.Cursor != "" && version != pr.Version.ID
+	var v PullView
 	var comments []Comment
 	var more bool
-	if !stale {
-		shown := pr.Version.ID
+	shown := pr.Version.ID
+	stale := r.Cursor != "" && version != shown
+	for {
+		if pr.State == stateOpen {
+			var m Movement
+			m, v.CompareErr, err = c.movement(ctx, pr.Version, pageCompareTimeout, pageReserve)
+			v.Outdated, v.Movement, v.Refreshable = m.Outdated, &m, m.checkRefresh() == nil
+		} else {
+			v.Outdated, err = c.outdated(ctx, pr.Version)
+		}
+		if err != nil {
+			return PullView{}, err
+		}
+		if stale {
+			break
+		}
 		comments, more, err = ListComments(ctx, db, VersionRef{pr.RepositoryID, pr.ID, shown}, after, defaultLimit)
 		if err != nil {
 			return PullView{}, databaseError(err)
@@ -105,6 +138,12 @@ func ReadPull(ctx context.Context, db *sql.DB, storage *client.Client, r PageReq
 			return PullView{}, databaseError(err)
 		}
 		stale = pr.Version.ID != shown
+
+		// A canceled merge opens the pull request again, and its page then needs the
+		// movement. The second pass sets it, so there is no third.
+		if stale || pr.State != stateOpen || v.Movement != nil {
+			break
+		}
 	}
 
 	// A conflict tells the caller about the pull request, as a success does.
@@ -114,7 +153,7 @@ func ReadPull(ctx context.Context, db *sql.DB, storage *client.Client, r PageReq
 	if stale {
 		return PullView{}, &refusal{http.StatusConflict, "the pull request has another current version now"}
 	}
-	v := PullView{PullRequest: pr, Outdated: outdated, Comments: comments}
+	v.PullRequest, v.Comments = pr, comments
 	if more {
 		v.Next = pr.Version.ID + "." + comments[len(comments)-1].ID
 	}

@@ -99,22 +99,48 @@ func TestCheckMarker(t *testing.T) {
 	}
 }
 
-// Only a browser session refuses to record the same two commits again.
+// Only a browser session refuses a refresh that ADR 0112 doesn't offer.
 func TestCheckMoved(t *testing.T) {
 	token, session := Dispatcher{}, Dispatcher{Sessions: &client.Sessions{}}
-	v := Version{SourceOID: "1", TargetOID: "2", MergeBaseOID: "3"}
-	same := OpenRequest{SourceOID: "1", TargetOID: "2", MergeBaseOID: "3"}
-	for _, err := range []error{
-		token.checkMoved(v, same),
-		session.checkMoved(v, OpenRequest{SourceOID: "4", TargetOID: "2", MergeBaseOID: "3"}),
-		session.checkMoved(v, OpenRequest{SourceOID: "1", TargetOID: "4", MergeBaseOID: "3"}),
+	oid := func(digit string) string { return strings.Repeat(digit, 40) }
+	v := Version{SourceOID: oid("1"), TargetOID: oid("2"), MergeBaseOID: oid("3")}
+	for name, tt := range map[string]struct {
+		source, target, mergeBase string
+		want                      error
+	}{
+		"unmoved":                 {"1", "2", "3", ErrUnchanged},
+		"source moved, ahead":     {"4", "2", "2", nil},
+		"source moved, diverged":  {"4", "2", "3", nil},
+		"source moved, contained": {"4", "2", "4", ErrIntegrated},
+		"target moved, ahead":     {"1", "4", "4", nil},
+		"target moved, diverged":  {"1", "4", "3", ErrRebaseNeeded},
+		"target moved, contained": {"1", "4", "1", ErrIntegrated},
+		"both moved, ahead":       {"4", "5", "5", nil},
+		"both moved, diverged":    {"4", "5", "3", nil},
+		"both at one commit":      {"4", "4", "4", ErrIntegrated},
 	} {
-		if err != nil {
-			t.Errorf("got %v, want no error", err)
+		now := OpenRequest{SourceOID: oid(tt.source), TargetOID: oid(tt.target), MergeBaseOID: oid(tt.mergeBase)}
+		if err := token.checkMoved(v, now); err != nil {
+			t.Errorf("%s: got %v for a token, want no error", name, err)
+		}
+		err := session.checkMoved(v, now)
+		if tt.want == nil && err == nil {
+			continue
+		}
+		if tt.want == nil || !errors.Is(err, tt.want) || refusalStatus(err) != http.StatusUnprocessableEntity {
+			t.Errorf("%s: got %v, want %v with status 422", name, err, tt.want)
 		}
 	}
-	if err := session.checkMoved(v, same); !errors.Is(err, ErrUnchanged) || refusalStatus(err) != http.StatusUnprocessableEntity {
-		t.Errorf("got %v, want ErrUnchanged with status 422", err)
+
+	// A damaged answer says nothing about the branches, so it is no refusal.
+	for _, now := range []OpenRequest{
+		{SourceOID: oid("4"), TargetOID: oid("2")},
+		{SourceOID: oid("0"), TargetOID: oid("2"), MergeBaseOID: oid("3")},
+		{SourceOID: oid("4"), TargetOID: "x", MergeBaseOID: oid("3")},
+	} {
+		if err := session.checkMoved(v, now); err == nil || refusalStatus(err) != 0 {
+			t.Errorf("%+v: got %v, want an error without a status", now, err)
+		}
 	}
 }
 

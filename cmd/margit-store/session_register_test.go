@@ -137,6 +137,9 @@ type registerPod struct {
 	repo      string
 	main, dev string
 
+	// next is the child of dev. The repository has it, but no branch reaches it.
+	next string
+
 	// casing counts the CASes. The first loses to another commit if race is set.
 	casing int
 	race   bool
@@ -186,7 +189,7 @@ func newRegisterPod(t *testing.T, change ...func(*podOptions)) *registerPod {
 	return p
 }
 
-// push gives acme/app its two branches. dev adds a file. If review is on, by introduced
+// push gives acme/app its two branches and the commit next. dev adds a file. If review is on, by introduced
 // both commits.
 func (p *registerPod) push(by wal.Actor) {
 	p.t.Helper()
@@ -208,8 +211,9 @@ func (p *registerPod) push(by wal.Actor) {
 	p.main = git("", "commit-tree", tree, "-m", "main")
 	blob := git("hello\n", "hash-object", "-w", "--stdin")
 	p.dev = git("", "commit-tree", git("100644 blob "+blob+"\thello.txt\n", "mktree"), "-m", "dev", "-p", p.main)
+	p.next = git("", "commit-tree", p.dev+"^{tree}", "-m", "next", "-p", p.dev)
 	base := filepath.Join(p.t.TempDir(), "p")
-	name := base + "-" + git(p.dev+"\n", "pack-objects", "-q", "--revs", base)
+	name := base + "-" + git(p.next+"\n", "pack-objects", "-q", "--revs", base)
 	data, err := os.ReadFile(name + ".pack") // #nosec G304 -- The test wrote the file.
 	if err != nil {
 		p.t.Fatal(err)

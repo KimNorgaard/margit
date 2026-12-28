@@ -174,7 +174,7 @@ func (x posting) fails(t *testing.T, v visitor, status int, reason error) {
 	t.Helper()
 	id, err := x.send(v, "key-1")
 	wantNothingShown(t, id != "", err, status)
-	for _, e := range []error{pulls.ErrNotPending, pulls.ErrOtherLogin, pulls.ErrUnregistrable, pulls.ErrUnchanged, pulls.ErrMerging} {
+	for _, e := range []error{pulls.ErrNotPending, pulls.ErrOtherLogin, pulls.ErrUnregistrable, pulls.ErrUnchanged, pulls.ErrRebaseNeeded, pulls.ErrIntegrated, pulls.ErrMerging} {
 		if errors.Is(err, e) != (e == reason) { //nolint:errorlint // reason is one of the listed values or nil.
 			t.Errorf("got %v, want the reason %v", err, reason)
 		}
@@ -436,10 +436,117 @@ func TestPostRefreshUnchanged(t *testing.T) {
 	wantVersions(t, x.db, 3)
 }
 
-// Another request with the key records moved branches while this one compares them
-// unmoved. This one then finishes the registration.
-func TestPostRefreshUnchangedRace(t *testing.T) {
+// The page offers a refresh exactly where the form is accepted, because the form checks
+// the same rule again.
+func TestPostRefreshMovement(t *testing.T) {
+	moved, other := strings.Repeat("4", 40), strings.Repeat("5", 40)
+	tooLarge := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(bytes.Repeat([]byte(" "), 16<<20+1)) }
+	for name, tt := range map[string]struct {
+		change func(a *api, source, target string)
+		status int // 0 if the form adds a version
+		reason error
+	}{
+		"unmoved":                 {func(*api, string, string) {}, 422, pulls.ErrUnchanged},
+		"source moved, ahead":     {func(a *api, _, target string) { a.branches[topic], a.base = moved, target }, 0, nil},
+		"source moved, diverged":  {func(a *api, _, _ string) { a.branches[topic] = moved }, 0, nil},
+		"source moved, contained": {func(a *api, _, _ string) { a.branches[topic], a.base = moved, moved }, 422, pulls.ErrIntegrated},
+		"target moved, ahead":     {func(a *api, _, _ string) { a.branches[main], a.base = other, other }, 0, nil},
+		"target moved, diverged":  {func(a *api, _, _ string) { a.branches[main] = other }, 422, pulls.ErrRebaseNeeded},
+		"target moved, contained": {func(a *api, source, _ string) { a.branches[main], a.base = other, source }, 422, pulls.ErrIntegrated},
+		"both moved, diverged":    {func(a *api, _, _ string) { a.branches[topic], a.branches[main] = moved, other }, 0, nil},
+		"source gone":             {func(a *api, _, _ string) { delete(a.branches, topic) }, 422, nil},
+		"target gone":             {func(a *api, _, _ string) { delete(a.branches, main) }, 422, nil},
+		"no merge base": {func(a *api, _, _ string) {
+			a.branches[topic], a.answers["compare"] = moved, refuse(http.StatusNotFound, "")
+		}, 422, nil},
+		"too large":          {func(a *api, _, _ string) { a.branches[topic], a.answers["compare"] = moved, tooLarge }, 422, nil},
+		"comparison fails":   {func(a *api, _, _ string) { a.branches[topic], a.answers["compare"] = moved, refuse(500, "") }, 503, nil},
+		"comparison damaged": {func(a *api, _, _ string) { a.branches[topic], a.base = moved, strings.Repeat("0", 40) }, 503, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x, id := newUnmoved(t)
+			tt.change(x.a, x.a.branches[topic], x.a.branches[main])
+			v, err := x.a.readPull(t.Context(), x.db, id)
+			if err != nil || v.Refreshable != (tt.status == 0) {
+				t.Errorf("the page has refreshable %v, %v, want %v", v.Refreshable, err, tt.status == 0)
+			}
+			if tt.status == 0 {
+				x.must(t, aliceSession, "key-1")
+				wantVersions(t, x.db, 2)
+				return
+			}
+			x.fails(t, aliceSession, tt.status, tt.reason)
+			x.s.want(name, 0, 0)
+			x.wantAttempts(t, x.db, name, "")
+			x.wantUnseen(t, x.db)
+			wantVersions(t, x.db, 1)
+		})
+	}
+}
+
+// integrate makes the target contain the source.
+func (a *api) integrate() { a.branches[main], a.base = strings.Repeat("5", 40), a.branches[topic] }
+
+// The refusal says something about the branches and the pull request, so losing access or
+// a close during the comparison comes first.
+func TestPostRefreshRefusedLate(t *testing.T) {
+	for name, tt := range map[string]struct {
+		during func(x posting, id string)
+		status int
+	}{
+		"lost write access": {func(x posting, _ string) { x.a.writers[aliceSession.token] = false }, http.StatusForbidden},
+		"lost read access":  {func(x posting, _ string) { x.a.answers["repo"] = refuse(http.StatusForbidden, "") }, http.StatusForbidden},
+		"closed": {func(x posting, id string) {
+			if _, err := x.db.ExecContext(x.a.t.Context(), `UPDATE margit_collaboration.pull_requests SET state = 'closed' WHERE id = $1`, id); err != nil {
+				x.a.t.Error(err)
+			}
+		}, http.StatusConflict},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x, id := newUnmoved(t)
+			x.a.integrate()
+			x.a.afterCompare = func() { tt.during(x, id) }
+			x.fails(t, aliceSession, tt.status, nil)
+			x.wantAttempts(t, x.db, name, "")
+			wantVersions(t, x.db, 1)
+		})
+	}
+}
+
+// A retry finishes what the first request recorded, although the target contains the
+// source by then and a new form would be refused.
+func TestPostRefreshRetryIntegrated(t *testing.T) {
 	x, id := newUnmoved(t)
+	x.a.move()
+	source := x.a.branches[topic]
+	x.s.answers = []http.HandlerFunc{x.s.commitLost}
+	x.fails(t, aliceSession, http.StatusServiceUnavailable, nil)
+	x.a.integrate()
+	for range 2 {
+		x.must(t, aliceSignedIn, "key-1")
+	}
+	if pr := mustGet(t, x.db, id); pr.Version.SourceOID != source {
+		t.Errorf("got the source %s, want %s of the first request", pr.Version.SourceOID, source)
+	}
+	wantVersions(t, x.db, 2)
+}
+
+// Another request with the key records moved branches while this one compares them and
+// would be refused. This one then finishes the registration.
+func TestPostRefreshUnchangedRace(t *testing.T) {
+	for name, before := range map[string]func(*api){
+		"unmoved":       func(*api) {},
+		"rebase needed": func(a *api) { a.branches[main] = strings.Repeat("5", 40) },
+		"integrated":    (*api).integrate,
+	} {
+		t.Run(name, func(t *testing.T) { testRefreshRace(t, before) })
+	}
+}
+
+func testRefreshRace(t *testing.T, before func(*api)) {
+	t.Helper()
+	x, id := newUnmoved(t)
+	before(x.a)
 	x.a.afterCompare = func() {
 		x.a.move()
 		_, err := pulls.StartRefreshRegistration(t.Context(), x.db, pulls.RefreshRequest{

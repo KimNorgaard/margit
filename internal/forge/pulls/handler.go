@@ -291,7 +291,7 @@ func (h *handler) getPull(r *http.Request, c call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	m, compareErr, err := c.movement(ctx, pr.Version)
+	m, compareErr, err := c.movement(ctx, pr.Version, reviewTimeout, accessReserve)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -402,8 +402,7 @@ func (h *handler) refreshPull(r *http.Request, c call) (int, any, error) {
 // refresh is open for a new version, with the commits that the branches of the
 // current one point at now. The version and the key of req come from newClose.
 //
-// With d.Sessions it also returns ErrUnchanged if those are the commits of the
-// current version.
+// With d.Sessions it also returns the refusals of Movement.checkRefresh.
 func (c call) refresh(ctx context.Context, db *sql.DB, req RefreshRequest, d Dispatcher) (PullRequest, error) {
 	if !ulid.MatchString(req.Version.PullRequestID) {
 		return PullRequest{}, databaseError(ErrNotFound)
@@ -747,7 +746,7 @@ func (c call) compare(ctx context.Context, req *OpenRequest, register bool) (mar
 	return marker, nil
 }
 
-// outdated is the field Outdated of movement. It compares the branches only if the
+// outdated is the field Outdated of Movement. It compares the branches only if the
 // first page of them doesn't have the answer.
 func (c call) outdated(ctx context.Context, v Version) (bool, error) {
 	source, target, err := c.tips(ctx, v)
@@ -1118,7 +1117,7 @@ type versionBody struct {
 	*movementBody
 }
 
-// movementBody is a movement. A null member is unknown, except that a null
+// movementBody is a Movement. A null member is unknown, except that a null
 // FastForwardReason means that FastForward is known.
 type movementBody struct {
 	Outdated    bool    `json:"outdated"`

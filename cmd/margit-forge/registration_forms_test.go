@@ -35,6 +35,8 @@ func TestFormError(t *testing.T) {
 		pulls.ErrOtherLogin:    webui.ErrOtherLogin,
 		pulls.ErrUnregistrable: webui.ErrUnregistrable,
 		pulls.ErrUnchanged:     webui.ErrUnchanged,
+		pulls.ErrRebaseNeeded:  webui.ErrRebaseNeeded,
+		pulls.ErrIntegrated:    webui.ErrIntegrated,
 		pulls.ErrMerging:       webui.ErrMerging,
 		pulls.ErrMerged:        webui.ErrMerged,
 	}
@@ -220,12 +222,15 @@ func (s *sessionRegisterStorage) ServeHTTP(w http.ResponseWriter, r *http.Reques
 			map[string]any{"name": "refs/heads/main", "name_raw": []byte("refs/heads/main"), "oid": oid("2")},
 			map[string]any{"name": "refs/heads/topic", "name_raw": []byte("refs/heads/topic"), "oid": s.tip},
 		}})
-	case r.URL.Path == root+"/compare" && r.URL.Query().Has("review"):
-		writeJSON(w, map[string]any{
+	case r.URL.Path == root+"/compare" && r.URL.Query().Get("head") == "refs/heads/topic":
+		cmp := map[string]any{
 			"base_oid": oid("2"), "head_oid": s.tip, "merge_base": oid("3"), "ahead_by": 1, "behind_by": 1,
 			"commits": []any{map[string]any{"oid": s.tip}}, "files": []any{}, "truncated": false,
-			"review": map[string]any{"marker": s.marker},
-		})
+		}
+		if r.URL.Query().Has("review") {
+			cmp["review"] = map[string]any{"marker": s.marker}
+		}
+		writeJSON(w, cmp)
 	case r.Method == http.MethodGet && s.versions[r.URL.Path] != nil:
 		if r.Header.Get("Authorization") != "Bearer "+registerToken || r.Header.Get("Margit-Forge-Client") != "forge:"+keyText(5) {
 			s.t.Errorf("%s got the wrong secrets", r.URL.Path)

@@ -2,6 +2,7 @@ package pulls_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"maps"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
@@ -429,6 +431,43 @@ func TestReadDiffRefused(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// A diff without an answer leaves time for the access check, however little time the page
+// has left, and access that ended meanwhile is still a refusal.
+func TestReadReviewLeavesTime(t *testing.T) {
+	db, _ := newDatabase(t)
+	setup := newAPI(t, db)
+	_, id, diff := setup.open(pullsPath, "key-1")
+	_, version := commentsOf(diff)
+	read := func(t *testing.T, left time.Duration, change func(*api)) (pulls.Review, error) {
+		t.Helper()
+		f, c := newStorage(t)
+		f.answers["compare"] = func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+			change(&api{fakeStorage: f})
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), left)
+		defer cancel()
+		return pulls.ReadReview(ctx, db, c.WithToken("mgt_bob"), pulls.DiffRequest{Org: "acme", Repo: "app", ID: id, Version: version})
+	}
+	for name, left := range map[string]time.Duration{
+		"diff stalls":     pulls.ReviewReserve + time.Second,
+		"no time to read": pulls.ReviewReserve - time.Second,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := read(t, left, func(*api) {})
+			if err != nil || got.Err == nil || got.Changes != nil || got.Patch != nil {
+				t.Errorf("got %+v, %v, want only the reason why there is no diff", got, err)
+			}
+		})
+	}
+	for name, tt := range lostAccess {
+		t.Run(name, func(t *testing.T) {
+			got, err := read(t, pulls.ReviewReserve+time.Second, tt.change)
+			wantNothingShown(t, got.Changes != nil || got.Err != nil, err, tt.status)
+		})
 	}
 }
 

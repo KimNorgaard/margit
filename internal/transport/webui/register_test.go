@@ -101,9 +101,15 @@ func newRegisterEnv(t *testing.T) *registerEnv {
 		repository: testRepository, opened: map[string]webui.OpenPost{}, refreshed: map[string]webui.RefreshPost{},
 	}}
 	e.auth.OpenPull, e.auth.RefreshPull = e.registers.open, e.registers.refresh
-	e.pulls.details.Outdated = true
+	e.moved(&webui.Movement{Outdated: true, SourceMoved: new(true), FastForward: new("possible")}, true)
 	e.pod = e.pullPod(e.pulls)
 	return e
+}
+
+// moved makes m the movement of the pull request.
+func (e *registerEnv) moved(m *webui.Movement, refreshable bool) {
+	d := e.pulls.details
+	d.Outdated, d.Movement, d.Refreshable = m.Outdated, m, refreshable
 }
 
 // registerForm is one of the two forms, for the tests that both share.
@@ -369,15 +375,106 @@ func (s slowPage) WriteHeader(code int) {
 	<-s.read
 }
 
-// The branch can move back after the page offered the form.
-func TestRefreshUnchanged(t *testing.T) {
-	e := newRegisterEnv(t)
+// A branch can move after the page offered the form.
+func TestRefreshNotAllowed(t *testing.T) {
 	f := registerForms["refresh"]
-	form := e.load(t, f)
-	e.registers.before = fmt.Errorf("%w: %w", webui.ErrUnchanged, refused(http.StatusUnprocessableEntity))
-	body := e.submit(t, f, form, http.StatusUnprocessableEntity)
-	contains(t, body, "Nothing to refresh", f.nothing, "/-/forge/v1/repos"+versionsPath)
-	f.gone(t, body, form)
+	for name, tt := range map[string]struct {
+		err  error
+		want []string
+	}{
+		"unchanged":     {webui.ErrUnchanged, []string{"Nothing to refresh", "/-/forge/v1/repos" + versionsPath}},
+		"rebase needed": {webui.ErrRebaseNeeded, []string{"Rebase needed", "Rebase the source branch onto the target branch and push it."}},
+		"integrated":    {webui.ErrIntegrated, []string{"Nothing to refresh", "already contains the source branch", "stays open"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newRegisterEnv(t)
+			form := e.load(t, f)
+			e.registers.before = fmt.Errorf("%w: %w", tt.err, refused(http.StatusUnprocessableEntity))
+			body := e.submit(t, f, form, http.StatusUnprocessableEntity)
+			contains(t, body, append(tt.want, f.nothing)...)
+			f.gone(t, body, form)
+		})
+	}
+}
+
+// The page hides why the branches couldn't be compared, so the log says it.
+func TestPullCompareErrorLogged(t *testing.T) {
+	e := newRegisterEnv(t)
+	e.pulls.details.CompareErr = errors.New("comparison sentinel")
+	_, body := e.b.get(t, e.pod, secretPull)
+	if strings.Contains(body, "sentinel") || !strings.Contains(e.logs.String(), "without a comparison of the branches") ||
+		!strings.Contains(e.logs.String(), "comparison sentinel") {
+		t.Errorf("want the error only in the log:\n%s\n%s", e.logs.String(), body)
+	}
+}
+
+// The page says what the branches have done, and has the form only where a refresh
+// makes sense.
+func TestPullMovement(t *testing.T) {
+	const (
+		diverged = "The branches have diverged"
+		recorded = "since this version was recorded. The commits below are the recorded ones."
+	)
+	yes, forward := new(true), func(s string) *string { return &s }
+	for name, tt := range map[string]struct {
+		movement    *webui.Movement
+		refreshable bool
+		notices     []string // the start of each one, in order
+	}{
+		"unmoved, ahead":         {&webui.Movement{FastForward: forward("possible")}, false, nil},
+		"unmoved, diverged":      {&webui.Movement{FastForward: forward("rebase_needed")}, false, []string{diverged}},
+		"source moved, ahead":    {&webui.Movement{Outdated: true, SourceMoved: yes, FastForward: forward("possible")}, true, []string{"The source branch has moved or is gone " + recorded}},
+		"target moved, ahead":    {&webui.Movement{Outdated: true, TargetMoved: yes, FastForward: forward("possible")}, true, []string{"The target branch has moved or is gone " + recorded}},
+		"both moved, diverged":   {&webui.Movement{Outdated: true, SourceMoved: yes, TargetMoved: yes, FastForward: forward("rebase_needed")}, true, []string{"Both branches have moved or are gone " + recorded, diverged}},
+		"target moved, diverged": {&webui.Movement{Outdated: true, TargetMoved: yes, FastForward: forward("rebase_needed")}, false, []string{"The target branch has moved", diverged}},
+		"integrated":             {&webui.Movement{Outdated: true, TargetMoved: yes, FastForward: forward("integrated")}, false, []string{"The target branch has moved", "The target branch already contains the source branch, so there is nothing to refresh. The pull request stays open"}},
+		"branch gone":            {&webui.Movement{Outdated: true, SourceMoved: yes, Reason: forward("branch_gone")}, false, []string{"The source branch has moved or is gone", "A branch is gone, so"}},
+		"not comparable":         {&webui.Movement{Outdated: true, Reason: forward("not_comparable")}, false, []string{"A branch has moved or is gone", "A branch is gone or the branches have no common history"}},
+		"too large":              {&webui.Movement{Outdated: true, SourceMoved: yes, Reason: forward("comparison_too_large")}, false, []string{"The source branch", "The comparison of the branches is too large"}},
+		"failed":                 {&webui.Movement{Outdated: true, SourceMoved: yes, Reason: forward("comparison_failed")}, false, []string{"The source branch", "The branches can&#39;t be compared right now"}},
+		"later reason":           {&webui.Movement{Outdated: true, SourceMoved: yes, Reason: forward("later")}, false, []string{"The source branch", "The branches can&#39;t be compared right now"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newRegisterEnv(t)
+			e.moved(tt.movement, tt.refreshable)
+			check := func(notices []string, form bool) {
+				t.Helper()
+				w, body := e.b.get(t, e.pod, secretPull)
+				e.check(t, w, body, http.StatusOK)
+				got := strings.Split(body, `<p class="notice">`)[1:]
+				if len(got) != len(notices) {
+					t.Fatalf("%d notices, want %d:\n%s", len(got), len(notices), body)
+				}
+				for i, want := range notices {
+					if !strings.HasPrefix(got[i], want) {
+						t.Errorf("notice %d doesn't start with %q:\n%s", i, want, got[i])
+					}
+				}
+				if got := registerForms["refresh"].read(t, body) != nil; got != form {
+					t.Errorf("form to refresh %v, want %v:\n%s", got, form, body)
+				}
+			}
+			check(tt.notices, tt.refreshable)
+
+			// Someone who can't write sees the same guidance, but no form.
+			e.store.writeAccess = writeDenied
+			check(tt.notices, false)
+
+			// In another state the page gives no advice, and the movement can be unknown.
+			e.store.writeAccess = nil
+			var generic []string
+			if tt.movement.Outdated {
+				generic = []string{"A branch has moved or is gone " + recorded}
+			}
+			for _, state := range []string{"merging", "merged", "closed"} {
+				e.moved(tt.movement, tt.refreshable)
+				e.pulls.details.State = state
+				check(tt.notices[:min(len(tt.notices), len(generic))], false)
+				e.pulls.details.Movement, e.pulls.details.Refreshable = nil, false
+				check(generic, false)
+			}
+		})
+	}
 }
 
 // The registration of the first account can be pending, and the list doesn't show it.
@@ -731,7 +828,7 @@ func TestRegisterFormsHidden(t *testing.T) {
 		note          string
 	}{
 		"outdated":     {func(*registerEnv) {}, true, true, ""},
-		"current":      {func(e *registerEnv) { e.pulls.details.Outdated = false }, true, false, ""},
+		"current":      {func(e *registerEnv) { e.moved(&webui.Movement{FastForward: new("possible")}, false) }, true, false, ""},
 		"closed":       {func(e *registerEnv) { e.pulls.details.State = "closed" }, true, false, ""},
 		"merging":      {func(e *registerEnv) { e.pulls.details.State = "merging" }, true, false, ""},
 		"merged":       {func(e *registerEnv) { e.pulls.details.State = "merged" }, true, false, ""},

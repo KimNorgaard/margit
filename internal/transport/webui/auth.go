@@ -185,7 +185,7 @@ type Auth struct {
 	//
 	// The rules are those of AddComment, except that a refusal can wrap
 	// ErrNotPending, ErrOtherLogin or ErrUnregistrable, and one of RefreshPull also
-	// ErrUnchanged or ErrMerging. Any other status 409 means that the form to refresh can never
+	// ErrUnchanged, ErrRebaseNeeded, ErrIntegrated or ErrMerging. Any other status 409 means that the form to refresh can never
 	// succeed, or that the key of the form to open was used with other values, which
 	// can still open a pull request. They get 95 seconds less the time of the session
 	// exchange, and can take 10 seconds more to record a refusal.

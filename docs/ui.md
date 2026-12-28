@@ -142,9 +142,11 @@ The forms to open and refresh a pull request also need `-forge-credential-file` 
 
 - The list of pull requests has an Open a pull request control that opens the form in place, without JavaScript.
   The branches are full names, and the fields start with `refs/heads/`.
-- The page of an open pull request has a Refresh pull request button below the notice that a branch has moved.
+- The page of an open pull request says which branch has moved, and has a Refresh pull request button below that when a new version is of use.
   The page has no button while the version is current, because a refresh takes the earlier comments off the page.
-  If the branches have moved back by the time the form is sent, nothing is added and the page says so.
+  If the branches have diverged, the page advises to rebase the source branch and push it, and has the button only if the source has moved.
+  If the target contains the source, a branch is gone or the branches can't be compared, the page says so and has no button.
+  The forge checks the branches again when the form is sent, and if they no longer allow a refresh, nothing is added and the page says why.
 - If the outcome is unknown, the page has a form that repeats the same request.
   To open a pull request, the visitor enters the same values again.
   With other values the attempt is refused, and the page has the form again.

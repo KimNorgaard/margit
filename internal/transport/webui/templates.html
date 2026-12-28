@@ -301,7 +301,7 @@
 {{.Text}}</textarea>
   <button type="submit">Save description</button>
 </form></details>
-{{end}}{{end}}{{if .Pull.Outdated}}<p class="notice">A branch has moved or is gone since this version was recorded. The commits below are the recorded ones.</p>
+{{end}}{{end}}{{range .Pull.Notices}}<p class="notice">{{.}}</p>
 {{end}}{{template "refresh-form" .}}{{template "merge-form" .}}{{if .Pull.ConfirmMerge}}<p class="notice"><a href="{{.Pull.ConfirmMerge}}">Confirm merge</a> on a page of the storage server. If you already did, reload this page to see the result.</p>
 {{end}}<div class="review">
 <div>

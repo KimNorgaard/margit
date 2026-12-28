@@ -283,7 +283,7 @@ func newPullFormView(r *http.Request, route string, h retryHandle) *pullFormView
 
 // offerForms adds a comment form to the page of pr, a reply form to each of its
 // comments, a link to its reviewers, a form for its description if the visitor
-// opened pr and, while pr is open, a close form and, if it is outdated, a refresh
+// opened pr and, while pr is open, a close form and, if it is refreshable, a refresh
 // form, or a note if the visitor can't write. With browserMerge it also adds a merge form
 // or the link to confirm a pending merge. An outage costs only these, but a
 // session that storage refuses costs the page, so that error is returned. This check
@@ -335,7 +335,7 @@ func (h *handler) offerForms(ctx context.Context, r *http.Request, v *view, pr *
 		if pr.State == stateOpen {
 			v.CloseForm = form(routeClose, actionClose)
 		}
-		if h.auth.RefreshPull != nil && pr.State == stateOpen && pr.Outdated {
+		if h.auth.RefreshPull != nil && pr.State == stateOpen && pr.Refreshable {
 			v.RefreshForm = form(routeVersions, actionRefresh)
 		}
 		if h.auth.browserMerge() {
@@ -535,7 +535,8 @@ func (h *handler) failClose(w http.ResponseWriter, r *http.Request, handle retry
 // has to decide on it again.
 // failRegister makes one more exception, for a form that opens a pull request.
 func uselessHandle(status int, err error) bool {
-	return errors.Is(err, errOtherForm) || errors.Is(err, ErrUnregistrable) || errors.Is(err, ErrUnchanged) ||
+	return errors.Is(err, errOtherForm) || errors.Is(err, ErrUnregistrable) ||
+		errors.Is(err, ErrUnchanged) || errors.Is(err, ErrRebaseNeeded) || errors.Is(err, ErrIntegrated) ||
 		status == http.StatusConflict && !errors.Is(err, ErrOtherLogin) && !errors.Is(err, ErrMerging)
 }
 
