@@ -1,6 +1,6 @@
 # 0115. WAL entry ID for projection cursors
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-28
 - Feature: [WAL projector to Postgres #49](https://github.com/KimNorgaard/margit/issues/49) and [PostgreSQL persistence for forge collaboration #719](https://github.com/KimNorgaard/margit/issues/719)
 
