@@ -137,13 +137,13 @@ Setting a policy is not built yet.
 
 [ADR 0098](adr/0098-required-status-checks.md) is the accepted design for required checks.
 [architecture.md](architecture.md#check-result-format) covers what exists, which is the format of a result in the review index and the WAL entry that records a report.
+[Authorization](architecture.md#policy) has the scope `check` for reporters.
 The [ref policy](architecture.md#ref-policy) holds the checks that a rule requires, and pushes to a branch with such a rule are refused.
 A merge into it looks up the results.
 Reporting results, reading them through the Storage API and setting a rule with checks are not built yet.
 
 - A rule names each required check and the service account that reports it.
 - A merge to a branch with required checks needs `success` from that account for the exact source commit.
-- Reporting a check needs its own token scope, which grants nothing else.
 
 Rules for tags, the host baseline and signatures need their own decisions.
 

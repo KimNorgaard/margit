@@ -1,6 +1,8 @@
 package builtin_test
 
 import (
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/KimNorgaard/margit/internal/authn"
@@ -55,8 +57,8 @@ func TestCheck(t *testing.T) {
 		{"uppercase", alice("ACME/app:write"), authz.Read, private, false},
 		{"empty scope", alice(""), authz.Read, private, false},
 		{"zero action", alice("acme/app:write"), 0, public, false},
-		{"unknown action", alice("acme/app:admin", "host:admin"), authz.WriteSelf + 1, private, false},
-		{"unknown action on host", alice("acme/app:admin", "host:admin"), authz.WriteSelf + 1, host, false},
+		{"unknown action", alice("acme/app:admin", "host:admin"), authz.Check + 1, private, false},
+		{"unknown action on host", alice("acme/app:admin", "host:admin"), authz.Check + 1, host, false},
 		{"no scopes reads self", alice(), authz.ReadSelf, host, true},
 		{"anonymous reads self", anonymous, authz.ReadSelf, host, false},
 		{"anonymous with scopes reads self", authn.Principal{Scopes: []string{"host:admin"}}, authz.ReadSelf, host, false},
@@ -73,6 +75,7 @@ func TestCheck(t *testing.T) {
 		{"service account writes self", authn.Principal{Subject: "serviceaccount:ci", Scopes: []string{"acme/app:write"}}, authz.WriteSelf, host, false},
 		{"anonymous writes self", authn.Principal{Scopes: []string{"acme/app:write"}}, authz.WriteSelf, host, false},
 		{"write self on repository", human("acme/app:write"), authz.WriteSelf, private, false},
+		{"check scope writes self", human("acme/*:check"), authz.WriteSelf, host, false},
 		{"no scopes administers host", alice(), authz.HostAdmin, host, false},
 		{"admin scope reads", alice("acme/app:admin"), authz.Read, private, true},
 		{"admin scope writes", alice("acme/app:admin"), authz.Write, private, true},
@@ -113,6 +116,71 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+// Only the check scope of a service account grants Check, and it grants nothing
+// else.
+func TestCheckReport(t *testing.T) {
+	const ci = "serviceaccount:ci"
+	alice := authn.HumanSubject("https://idp.example.com", "alice")
+	private := authz.Resource{Org: "acme", Repo: "app"}
+	public := authz.Resource{Org: "acme", Repo: "app", Public: true}
+	for _, tc := range []struct {
+		name    string
+		subject string
+		scopes  []string
+		res     authz.Resource
+		want    bool
+	}{
+		{"check scope", ci, []string{"acme/app:check"}, private, true},
+		{"check scope on public", ci, []string{"acme/app:check"}, public, true},
+		{"wildcard", ci, []string{"acme/*:check"}, private, true},
+		{"beside read", ci, []string{"acme/app:read", "acme/app:check"}, private, true},
+		{"no scopes", ci, nil, private, false},
+		{"no scopes on public", ci, nil, public, false},
+		{"every other scope", ci, []string{"acme/app:read", "acme/app:write", "acme/app:admin", "acme/*:admin", "host:admin"}, private, false},
+		{"every other scope on public", ci, []string{"acme/app:read", "acme/app:write", "acme/app:admin", "acme/*:admin", "host:admin"}, public, false},
+		{"other repository", ci, []string{"acme/web:check"}, private, false},
+		{"other organization", ci, []string{"other/*:check"}, private, false},
+		{"organization wildcard", ci, []string{"*/*:check"}, private, false},
+		{"extra colon", ci, []string{"acme/app:check:x"}, private, false},
+		{"uppercase action", ci, []string{"acme/app:CHECK"}, private, false},
+		{"on organization", ci, []string{"acme/*:check"}, authz.Resource{Org: "acme"}, false},
+		{"on host", ci, []string{"acme/*:check"}, authz.Resource{}, false},
+		{"human", alice, []string{"acme/app:check", "acme/*:admin", "host:admin"}, private, false},
+		{"human from before issuer keys", "oidc:alice", []string{"acme/app:check"}, private, false},
+		{"anonymous", "", []string{"acme/app:check"}, public, false},
+		{"forge", "forge:web", []string{"acme/app:check"}, private, false},
+		{"no prefix", "ci", []string{"acme/app:check"}, private, false},
+		{"no name", "serviceaccount:", []string{"acme/app:check"}, private, false},
+		{"bad name", "serviceaccount:CI", []string{"acme/app:check"}, private, false},
+		{"prefix in capitals", "ServiceAccount:ci", []string{"acme/app:check"}, private, false},
+	} {
+		p := authn.Principal{Subject: tc.subject, Scopes: tc.scopes}
+		if ok, err := builtin.New().Check(t.Context(), p, authz.Check, tc.res); ok != tc.want || err != nil {
+			t.Errorf("%s: got %v, %v, want %v", tc.name, ok, err, tc.want)
+		}
+	}
+
+	for _, subject := range []string{ci, alice} {
+		p := authn.Principal{Subject: subject, Scopes: []string{"acme/app:check", "acme/*:check"}}
+		for name, tc := range map[string]struct {
+			act authz.Action
+			res authz.Resource
+		}{
+			"Read":                  {authz.Read, private},
+			"Write":                 {authz.Write, private},
+			"Write on public":       {authz.Write, public},
+			"Admin":                 {authz.Admin, private},
+			"Admin on organization": {authz.Admin, authz.Resource{Org: "acme"}},
+			"HostAdmin":             {authz.HostAdmin, authz.Resource{}},
+			"WriteSelf":             {authz.WriteSelf, authz.Resource{}},
+		} {
+			if ok, err := builtin.New().Check(t.Context(), p, tc.act, tc.res); ok || err != nil {
+				t.Errorf("%s with only check, %s: got %v, %v, want a denial", subject, name, ok, err)
+			}
+		}
+	}
+}
+
 func TestCheckScope(t *testing.T) {
 	for s, ok := range map[string]bool{
 		"acme/app:read":  true,
@@ -120,7 +188,12 @@ func TestCheckScope(t *testing.T) {
 		"acme/*:write":   true,
 		"acme/app:admin": true,
 		"acme/*:admin":   true,
+		"acme/app:check": true,
+		"acme/*:check":   true,
 		"host:admin":     true,
+		"host:check":     false,
+		"*/*:check":      false,
+		"acme/app:Check": false,
 		"host:write":     false,
 		"host:admin:x":   false,
 		"acme/app:owner": false,
@@ -136,4 +209,66 @@ func TestCheckScope(t *testing.T) {
 			t.Errorf("CheckScope(%q) = %v, want ok %v", s, err, ok)
 		}
 	}
+}
+
+func TestCheckGroupScope(t *testing.T) {
+	for s, ok := range map[string]bool{
+		"acme/app:read":  true,
+		"acme/*:write":   true,
+		"acme/*:admin":   true,
+		"host:admin":     true,
+		"acme/app:check": false,
+		"acme/*:check":   false,
+		"acme/app:owner": false,
+		"acme:admin":     false,
+		"":               false,
+	} {
+		if err := builtin.CheckGroupScope(s); (err == nil) != ok {
+			t.Errorf("CheckGroupScope(%q) = %v, want ok %v", s, err, ok)
+		}
+	}
+}
+
+// scopeSyntax is the syntax in Spec 9, section 8.2, without host:admin, the
+// reserved organization api and the refused suffix .git.
+var scopeSyntax = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?/(\*|[a-z0-9][a-z0-9._-]{0,99}):(read|write|admin|check)$`)
+
+// FuzzCheckScope checks that CheckScope accepts exactly the syntax of the spec,
+// that CheckGroupScope refuses only check on top of that, and that a scope lets
+// only a service account report a check, and only if it is a valid check scope.
+func FuzzCheckScope(f *testing.F) {
+	for _, s := range []string{
+		"acme/app:read", "acme/*:write", "acme/app:admin", "acme/app:check", "acme/*:check", "host:admin",
+		"", "host:check", "*/*:check", "api/app:check", "acme/app.git:check", "acme/app:check:x", "acme/app:CHECK",
+		"acme/app/x:check", "acme:check", "acme/:check", "acme/app:check\n", "acme/app",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		valid := s == "host:admin" ||
+			scopeSyntax.MatchString(s) && !strings.HasPrefix(s, "api/") && !strings.Contains(s, ".git:")
+		check := strings.HasSuffix(s, ":check")
+		if err := builtin.CheckScope(s); (err == nil) != valid {
+			t.Fatalf("CheckScope(%q) = %v, want ok %v", s, err, valid)
+		}
+		if err := builtin.CheckGroupScope(s); (err == nil) != (valid && !check) {
+			t.Fatalf("CheckGroupScope(%q) = %v, want ok %v", s, err, valid && !check)
+		}
+
+		target, _, _ := strings.Cut(s, ":")
+		org, repo, _ := strings.Cut(target, "/")
+		if repo == "*" {
+			repo = "app"
+		}
+		res := authz.Resource{Org: org, Repo: repo}
+		for subject, want := range map[string]bool{
+			"serviceaccount:ci": valid && check,
+			authn.HumanSubject("https://idp.example.com", "alice"): false,
+		} {
+			p := authn.Principal{Subject: subject, Scopes: []string{s}}
+			if ok, err := builtin.New().Check(t.Context(), p, authz.Check, res); ok != want || err != nil {
+				t.Fatalf("%s with %q reports a check: got %v, %v, want %v", subject, s, ok, err, want)
+			}
+		}
+	})
 }

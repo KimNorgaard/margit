@@ -160,6 +160,7 @@ func TestOIDCFiles(t *testing.T) {
 		"missing scope map":                {set(base, "oidc-scope-map", filepath.Join(dir, "missing")), "scope map"},
 		"duplicate group":                  {set(base, "oidc-scope-map", write("dup.json", `{"a": [], "a": []}`)), "scope map"},
 		"bad scope":                        {set(base, "oidc-scope-map", write("bad.json", `{"a": ["acme:admin"]}`)), "scope map"},
+		"check scope for a group":          {set(base, "oidc-scope-map", write("check.json", `{"a": ["acme/app:read", "acme/app:check"]}`)), "a group can't grant check"},
 		"scope map not JSON":               {set(base, "oidc-scope-map", write("x.json", `x`)), "scope map"},
 		"scope map with null":              {set(base, "oidc-scope-map", write("null.json", `{"a": null}`)), "scope map"},
 	} {

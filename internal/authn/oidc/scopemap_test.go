@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/KimNorgaard/margit/internal/authz/builtin"
 )
 
 func checkScope(s string) error {
@@ -60,12 +62,17 @@ func TestCheckAlgorithms(t *testing.T) {
 	}
 }
 
+// FuzzParseScopeMap uses the validator that serve passes, so that the scopes of
+// a parsed map are ones that a group may grant.
 func FuzzParseScopeMap(f *testing.F) {
 	f.Add([]byte(`{"ops": ["acme/*:write"]}`))
 	f.Add([]byte(`{"a": [], "a": []}`))
 	f.Add([]byte(`null`))
+	f.Add([]byte(`{"ops": ["acme/app:read", "acme/app:check"]}`))
+	f.Add([]byte(`{"ops": ["acme/app:\u0063heck"]}`))
+	f.Add([]byte(`{"ops": ["host:admin"], "dev": ["acme/app.git:read"]}`))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		m, err := ParseScopeMap(b, checkScope)
+		m, err := ParseScopeMap(b, builtin.CheckGroupScope)
 		if err != nil {
 			return
 		}
@@ -74,8 +81,8 @@ func FuzzParseScopeMap(f *testing.F) {
 				t.Fatalf("group %q scopes %v", g, scopes)
 			}
 			for _, s := range scopes {
-				if checkScope(s) != nil {
-					t.Fatalf("scope %q", s)
+				if err := builtin.CheckGroupScope(s); err != nil {
+					t.Fatal(err)
 				}
 			}
 		}

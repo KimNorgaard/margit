@@ -210,7 +210,7 @@ func TestAPITokens(t *testing.T) {
 	api := apiTokens{st, audit.NewWriter(st, signingtest.Signer(), time.Now), keys, tokenKeyID(t)}
 	actor := wal.Actor{Subject: "serviceaccount:admin", TokenID: "01JF0000000000000000000001", RequestID: "01JF000000000000000000000R"}
 
-	tok, id, expires, err := api.Issue(t.Context(), actor, "ci", []string{"acme/*:read"}, time.Hour)
+	tok, id, expires, err := api.Issue(t.Context(), actor, "ci", []string{"acme/*:read", "acme/app:check"}, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestAPITokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if at.GetSubject() != "serviceaccount:ci" || at.GetId() != id || !at.GetExpiresAt().AsTime().Equal(expires) {
+	if at.GetSubject() != "serviceaccount:ci" || !slices.Equal(at.GetScopes(), []string{"acme/*:read", "acme/app:check"}) || at.GetId() != id || !at.GetExpiresAt().AsTime().Equal(expires) {
 		t.Errorf("token %v", at)
 	}
 	if _, err := api.Revoke(t.Context(), actor, id, ""); err != nil {

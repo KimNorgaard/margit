@@ -35,6 +35,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - The Forge API refuses to open, refresh, comment, close, edit a description, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
 - Required checks follow ADR [0098].
   Direct pushes to a branch with required checks are refused, and a merge into it looks up their results, but nothing writes a result or a rule with checks.
+  Authorization knows the scope `check`, which only a service account can use, but no route asks for it before C2 is done.
 
 ## How to update
 

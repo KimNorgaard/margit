@@ -232,7 +232,7 @@ func readOIDCFiles(c oidcConfig, keys token.Keys) (authSetup, error) {
 	if err != nil {
 		return f, fmt.Errorf("oidc scope map: %w", err)
 	}
-	if f.scopeMap, err = oidc.ParseScopeMap(b, builtin.CheckScope); err != nil {
+	if f.scopeMap, err = oidc.ParseScopeMap(b, builtin.CheckGroupScope); err != nil {
 		return f, fmt.Errorf("oidc scope map %s: %w", c.scopeMapFile, err)
 	}
 	f.sessionSecrets, err = readForgeSecrets("session secret", c.sessionSecretFile, c.prevSessionSecretFile)
