@@ -261,13 +261,10 @@ func mergeBinding(e *margitv1.Entry) *margitv1.MergeBinding {
 }
 
 // checkRegistered returns nil only if the index of m holds a valid registration of
-// both IDs, and ErrNotRegistered if it lacks one.
+// both IDs, and ErrNotRegistered if it lacks one. A forge client can have registered
+// the version.
 func checkRegistered(ctx context.Context, reads *ReviewReads, repoID string, m *margitv1.Manifest, pullRequestID, versionID string) error { //nolint:revive // argument-limit: the arguments of Lookup with the IDs for the key.
 	pullRequestKey, err := reviewindex.PullRequestKey(pullRequestID)
-	if err != nil {
-		return err
-	}
-	versionKey, err := reviewindex.VersionKey(pullRequestID, versionID)
 	if err != nil {
 		return err
 	}
@@ -275,7 +272,7 @@ func checkRegistered(ctx context.Context, reads *ReviewReads, repoID string, m *
 	if err != nil {
 		return fmt.Errorf("wal: look up the pull request: %w", err)
 	}
-	version, foundVersion, err := reads.Lookup(ctx, repoID, m, versionKey)
+	_, foundVersion, err := reads.LookupVersion(ctx, repoID, m, pullRequestID, versionID)
 	if err != nil {
 		return fmt.Errorf("wal: look up the version: %w", err)
 	}
@@ -284,10 +281,7 @@ func checkRegistered(ctx context.Context, reads *ReviewReads, repoID string, m *
 	}
 
 	// An invalid registration isn't a registration.
-	if _, err := reviewindex.DecodePullRequest(pullRequest); err != nil {
-		return err
-	}
-	_, err = reviewindex.DecodeVersion(version)
+	_, err = reviewindex.DecodePullRequest(pullRequest)
 	return err
 }
 

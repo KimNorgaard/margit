@@ -13,22 +13,27 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// Lookup returns the record with exactly the given key in the index of repoID,
-// and whether the index has one. It reads only the nodes on the path to that
-// key, at most maxLevel+1 of them. The caller has authenticated root and
-// throughSeq, and ctx bounds the requests.
+// Lookup returns the record with exactly the given key in t, and whether t has
+// one. It reads only the nodes on the path to that key, at most maxLevel+1 of
+// them. ctx bounds the requests. A key that the manifest's version can't have in
+// its index gives ErrKey, and a version that can't have an index ErrNode, both
+// before any request.
 //
 // The result is false with a nil error only if the nodes on the path are intact
 // and none of them has the key. A missing node gives objectstore.ErrNotFound, an
 // invalid one ErrNode, and any other failed read the error of the store.
 //
-// A record says what the index held at throughSeq. It doesn't say that the index
-// is current, or that an approval counts.
-func Lookup(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64, key []byte) (Record, bool, error) { //nolint:revive // argument-limit: the store and the key plus the repository's ID, root and sequence from its manifest
-	if err := CheckKey(key); err != nil {
+// A record says what the index held at its through_seq. It doesn't say that the
+// index is current, or that an approval counts.
+func Lookup(ctx context.Context, g objectstore.Getter, t Tree, key []byte) (Record, bool, error) {
+	lastKind, err := lastKindFor(t.ManifestVersion)
+	if err != nil {
 		return Record{}, false, err
 	}
-	n, err := readRoot(ctx, g, repoID, root, throughSeq)
+	if err := checkIndexKey(key, lastKind); err != nil {
+		return Record{}, false, err
+	}
+	n, err := readTree(ctx, g, t)
 	if err != nil {
 		return Record{}, false, err
 	}
@@ -45,7 +50,7 @@ func Lookup(ctx context.Context, g objectstore.Getter, repoID string, root *marg
 			// The key sorts before every key in the index.
 			return Record{}, false, nil
 		}
-		if n, err = n.readChild(ctx, g, i, throughSeq); err != nil {
+		if n, err = n.readChild(ctx, g, i, t.Review.GetThroughSeq()); err != nil {
 			return Record{}, false, err
 		}
 	}
@@ -57,6 +62,52 @@ func Lookup(ctx context.Context, g objectstore.Getter, repoID string, root *marg
 		return Record{}, false, nil
 	}
 	return n.Records[i], true, nil
+}
+
+// LookupVersion returns the record of a version of a pull request in t, and
+// whether t has one. A person or a forge client can have registered it, so in a
+// version 5 manifest it looks for both kinds. Older ones can hold only the first,
+// and it sends no request for the other.
+//
+// The value of the record is valid for its kind. An invalid one gives ErrRecord,
+// and so does an ID that has a record of both kinds. The other errors are those of
+// Lookup, and an error in either path means no answer.
+func LookupVersion(ctx context.Context, g objectstore.Getter, t Tree, pullRequestID, versionID string) (Record, bool, error) {
+	key, err := VersionKey(pullRequestID, versionID)
+	if err != nil {
+		return Record{}, false, err
+	}
+	person, foundPerson, err := Lookup(ctx, g, t, key)
+	if err != nil {
+		return Record{}, false, err
+	}
+	if foundPerson {
+		if _, err := DecodeVersion(person); err != nil {
+			return Record{}, false, err
+		}
+	}
+	if t.ManifestVersion < 5 {
+		return person, foundPerson, nil
+	}
+
+	key, err = ulidKey(kindAutomaticVersion, pullRequestID, versionID)
+	if err != nil {
+		return Record{}, false, err
+	}
+	automatic, foundAutomatic, err := Lookup(ctx, g, t, key)
+	if err != nil {
+		return Record{}, false, err
+	}
+	if !foundAutomatic {
+		return person, foundPerson, nil
+	}
+	if foundPerson {
+		return Record{}, false, fmt.Errorf("%w: version registered as two kinds", ErrRecord)
+	}
+	if _, err := DecodeAutomaticVersion(automatic); err != nil {
+		return Record{}, false, err
+	}
+	return automatic, true, nil
 }
 
 // readRoot is readTree for the callers that don't know the manifest's version.

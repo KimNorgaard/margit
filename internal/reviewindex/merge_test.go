@@ -495,7 +495,7 @@ func TestKeepOnlyIntactNodes(t *testing.T) {
 	seq := c.seq() - 1
 	for name, read := range map[string]func(g objectstore.Getter, root *margitv1.ObjectRef) error{
 		"lookup": func(g objectstore.Getter, root *margitv1.ObjectRef) error {
-			_, _, err := reviewindex.Lookup(t.Context(), g, idA, root, seq, c.key(reviewindex.VersionKey(idC, idB)))
+			_, _, err := reviewindex.Lookup(t.Context(), g, tree(root, seq), c.key(reviewindex.VersionKey(idC, idB)))
 			return err
 		},
 		"approval": func(g objectstore.Getter, root *margitv1.ObjectRef) error {

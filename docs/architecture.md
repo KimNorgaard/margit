@@ -1221,8 +1221,14 @@ Nothing registers such a version, and no manifest version for it exists.
 - `Walk` and `WalkParallel` take that version with the tree, and GC and `verify` pass the one in the manifest they read.
   An observation doesn't hold the version of its manifest, so GC reads the observed tree by the version of the current one, which never goes back from 5.
   A tree that the version doesn't allow stops the deletes in its batch and ends the pass, and is a problem in the report of `verify`.
-- `DecodeRoot`, and with it every lookup and update, refuses both records.
-  No pod reads a version 5 manifest yet, so GC and `verify` refuse them too.
+- `Lookup` takes the tree with its version too, and refuses a key that the version doesn't allow before it sends a request.
+- `LookupVersion` finds a version of either kind in one tree.
+  In version 5 it looks for both, and refuses an ID that has both records or a path it can't read.
+  In versions 3 and 4 it looks only for the one that a person registered, so it reads no more than before.
+- Only a withdrawal finds its version with `LookupVersion`, through `(*ReviewReads).LookupVersion` in `internal/wal`.
+  Registrations, approvals, merges and compare still look only for versions that a person registered.
+- Updates and the reads of many records at once, such as those for approvals and merges, refuse both records.
+  No pod reads a version 5 manifest yet, so GC, `verify` and withdrawals refuse them too.
 - A `RegisterAutomaticVersion` entry holds both IDs and the value of the first record.
   Its actor is the forge client, and it names no token or account.
 - Writers sign no such entry and readers refuse every one, even a valid one, because every manifest version that a pod reads can also be read by a release that doesn't know the entry.

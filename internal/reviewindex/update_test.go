@@ -64,7 +64,7 @@ func upload(tb testing.TB, s *fake.Store, nodes []reviewindex.NewNode) {
 // is 0.
 func wantSeq(tb testing.TB, s *fake.Store, root *margitv1.ObjectRef, i int, seq uint64) {
 	tb.Helper()
-	r, found, err := reviewindex.Lookup(tb.Context(), s, idA, root, newSeq, numberedKey(i))
+	r, found, err := reviewindex.Lookup(tb.Context(), s, tree(root, newSeq), numberedKey(i))
 	if err != nil || found != (seq > 0) || r.Seq != seq {
 		tb.Errorf("key %d: got seq %d, %t, %v, want seq %d", i, r.Seq, found, err, seq)
 	}
@@ -180,7 +180,7 @@ func TestUpdateKeepsFirstIntroducer(t *testing.T) {
 		"ref":              {refKey1, 5, ""},
 		"withdrawal":       {withdrawal, 5, "new"},
 	} {
-		r, found, err := reviewindex.Lookup(t.Context(), s, idA, root, 5, tt.key)
+		r, found, err := reviewindex.Lookup(t.Context(), s, tree(root, 5), tt.key)
 		if err != nil || !found || r.Seq != tt.seq || string(r.UncheckedValue) != tt.value {
 			t.Errorf("%s: got seq %d, value %q, %t, %v, want seq %d, value %q", name, r.Seq, r.UncheckedValue, found, err, tt.seq, tt.value)
 		}
@@ -265,7 +265,7 @@ func TestUpdateRegistered(t *testing.T) {
 		"moved ref":      ref,
 		"other ref":      {Key: numberedKey(4), Seq: 4},
 	} {
-		r, found, err := reviewindex.Lookup(t.Context(), s, idA, root, newSeq+1, want.Key)
+		r, found, err := reviewindex.Lookup(t.Context(), s, tree(root, newSeq+1), want.Key)
 		if err != nil || !found || r.Seq != want.Seq || !bytes.Equal(r.UncheckedValue, want.UncheckedValue) {
 			t.Errorf("%s: got %+v, %t, %v, want %+v", name, r, found, err, want)
 		}
@@ -383,7 +383,7 @@ func TestUpdateLevelLimit(t *testing.T) {
 			t.Errorf("level 7: %d new nodes, want 17", len(nodes))
 		}
 		upload(t, s, nodes)
-		if r, found, err := reviewindex.Lookup(t.Context(), s, idA, newRoot, 2, key); err != nil || !found || r.Seq != 2 {
+		if r, found, err := reviewindex.Lookup(t.Context(), s, tree(newRoot, 2), key); err != nil || !found || r.Seq != 2 {
 			t.Errorf("level 7: got %+v, %t, %v", r, found, err)
 		}
 	}

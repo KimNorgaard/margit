@@ -132,8 +132,7 @@ func lookUp(t *testing.T, s objectstore.Getter, snap manifest.Snapshot, key []by
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := snap.Manifest.GetReview()
-	rec, found, err := reviewindex.Lookup(t.Context(), s, reviewRepo, r.GetRoot(), r.GetThroughSeq(), key)
+	rec, found, err := reviewindex.Lookup(t.Context(), s, reviewTree(reviewRepo, snap.Manifest), key)
 	if err != nil {
 		t.Fatal(err)
 	}

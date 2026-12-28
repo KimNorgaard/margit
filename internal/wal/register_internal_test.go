@@ -1,14 +1,18 @@
 package wal
 
 import (
+	"bytes"
+	"crypto/sha512"
 	"errors"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -64,7 +68,7 @@ func TestRegister(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rec, found, err := reviewindex.Lookup(t.Context(), s, reviewRepo, m.GetReview().GetRoot(), 4, key)
+			rec, found, err := reviewindex.Lookup(t.Context(), s, reviewTree(reviewRepo, m), key)
 			if err != nil || !found || rec.Seq != seq {
 				t.Errorf("version %s: seq %d, %t, %v, want %d", id, rec.Seq, found, err, seq)
 			}
@@ -74,7 +78,7 @@ func TestRegister(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rec, found, err := reviewindex.Lookup(t.Context(), s, reviewRepo, m.GetReview().GetRoot(), 4, key)
+		rec, found, err := reviewindex.Lookup(t.Context(), s, reviewTree(reviewRepo, m), key)
 		if err != nil || !found {
 			t.Fatalf("pull request: %t, %v, want its record", found, err)
 		}
@@ -272,4 +276,102 @@ func TestRegisterLookupsBounded(t *testing.T) {
 			t.Errorf("%d nodes of %d bytes over the limit kept after the commit", len(reads.overflow), reads.overflowSize)
 		}
 	})
+}
+
+// putLeaf stores a leaf with records as the whole index of a manifest at seq 7. It
+// can hold automatic versions, which no writer stores yet.
+func putLeaf(t *testing.T, s *fake.Store, version uint32, records ...reviewindex.Record) *margitv1.Manifest {
+	t.Helper()
+	n := &margitv1.ReviewNode{SchemaVersion: 1, RepoId: reviewRepo}
+	for _, r := range records {
+		n.Records = append(n.Records, &margitv1.ReviewRecord{Key: r.Key, Seq: r.Seq, Value: r.UncheckedValue})
+	}
+	b, err := proto.Marshal(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "repos/" + reviewRepo + "/review/" + laterID
+	if _, err := s.Put(t.Context(), key, bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha512.Sum384(b)
+	root := &margitv1.ObjectRef{Key: key, Size: uint64(len(b)), Sha384: sum[:]}
+	return &margitv1.Manifest{SchemaVersion: version, Seq: 7, Review: &margitv1.ReviewState{Marker: podMarker, ThroughSeq: 7, Root: root}}
+}
+
+// A version counts as registered whoever registered it, and anything but one intact
+// record of it is refused.
+func TestCheckRegistered(t *testing.T) {
+	r := registration()
+	must := func(rec reviewindex.Record, err error) reviewindex.Record {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	pullRequest := must(reviewindex.PullRequestRecord(pullRequestID, r.GetPullRequest()))
+	person := must(reviewindex.VersionRecord(pullRequestID, laterVersionID, 7, registeredVersion()))
+	automatic := must(reviewindex.AutomaticVersionRecord(pullRequestID, laterVersionID, 7, &margitv1.ReviewAutomaticVersion{
+		ForgeClientId: forgeClient, PreviousVersionId: firstVersionID, SourceSeq: 6, SourceOid: newOID, TargetOid: oldOID, MergeBase: oldOID,
+	}))
+	garbage := func(rec reviewindex.Record) reviewindex.Record {
+		rec.UncheckedValue = []byte("garbage")
+		return rec
+	}
+
+	for name, tc := range map[string]struct {
+		version uint32
+		records []reviewindex.Record
+		fault   fake.Fault
+		want    error
+	}{
+		"version 3, person":         {version: 3, records: []reviewindex.Record{pullRequest, person}},
+		"version 4, person":         {version: 4, records: []reviewindex.Record{pullRequest, person}},
+		"version 5, person":         {version: 5, records: []reviewindex.Record{pullRequest, person}},
+		"version 5, automatic":      {version: 5, records: []reviewindex.Record{pullRequest, automatic}},
+		"version 4, automatic":      {version: 4, records: []reviewindex.Record{pullRequest, automatic}, want: reviewindex.ErrNode},
+		"version 4, no version":     {version: 4, records: []reviewindex.Record{pullRequest}, want: ErrNotRegistered},
+		"version 5, no version":     {version: 5, records: []reviewindex.Record{pullRequest}, want: ErrNotRegistered},
+		"no pull request":           {version: 5, records: []reviewindex.Record{automatic}, want: ErrNotRegistered},
+		"both kinds":                {version: 5, records: []reviewindex.Record{pullRequest, person, automatic}, want: reviewindex.ErrRecord},
+		"damaged person's version":  {version: 5, records: []reviewindex.Record{pullRequest, garbage(person)}, want: reviewindex.ErrRecord},
+		"damaged automatic version": {version: 5, records: []reviewindex.Record{pullRequest, garbage(automatic)}, want: reviewindex.ErrRecord},
+		"damaged pull request":      {version: 5, records: []reviewindex.Record{garbage(pullRequest), automatic}, want: reviewindex.ErrRecord},
+		"missing node":              {version: 5, records: []reviewindex.Record{pullRequest, automatic}, fault: fake.Fail(objectstore.ErrNotFound), want: objectstore.ErrNotFound},
+		"damaged node":              {version: 5, records: []reviewindex.Record{pullRequest, automatic}, fault: fake.Corrupt(), want: reviewindex.ErrNode},
+		"version without an index":  {version: 2, records: []reviewindex.Record{pullRequest, person}, want: reviewindex.ErrNode},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(time.Now)
+			m := putLeaf(t, s, tc.version, tc.records...)
+			if tc.fault != (fake.Fault{}) {
+				s.Add(fake.Rule{Op: fake.OpGet, Fault: tc.fault})
+			}
+			gets := &countedGets{Getter: s, gets: map[string]int{}}
+			reads := &ReviewReads{reviewReads{g: gets, maxOverflow: maxRegisterOverflow}}
+			if err := checkRegistered(t.Context(), reads, reviewRepo, m, pullRequestID, laterVersionID); !errors.Is(err, tc.want) {
+				t.Errorf("checkRegistered = %v, want %v", err, tc.want)
+			}
+
+			// The lookups of one manifest share its nodes.
+			if n := gets.gets[m.GetReview().GetRoot().GetKey()]; n > 1 {
+				t.Errorf("read the root %d times, want at most once", n)
+			}
+		})
+	}
+}
+
+// A failed version lookup keeps no node, as a failed Lookup.
+func TestLookupVersionDropsNodes(t *testing.T) {
+	s := fake.New(time.Now)
+	m := putLeaf(t, s, 4)
+	reads := &ReviewReads{reviewReads{g: s, maxOverflow: maxRegisterOverflow}}
+	if _, found, err := reads.LookupVersion(t.Context(), reviewRepo, m, pullRequestID, laterVersionID); found || err != nil || len(reads.nodes) != 1 || reads.lookingUp {
+		t.Fatalf("LookupVersion = %t, %v with %d nodes kept, want an absent version and the root", found, err, len(reads.nodes))
+	}
+	m.Review.Root.Sha384 = make([]byte, 48)
+	if _, found, err := reads.LookupVersion(t.Context(), reviewRepo, m, pullRequestID, laterVersionID); found || !errors.Is(err, reviewindex.ErrNode) || len(reads.nodes) != 0 || reads.size != 0 {
+		t.Errorf("LookupVersion = %t, %v with %d nodes kept, want ErrNode and none", found, err, len(reads.nodes))
+	}
 }

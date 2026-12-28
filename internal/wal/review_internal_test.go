@@ -717,16 +717,16 @@ func TestAttemptAdvancesReview(t *testing.T) {
 					if slices.Contains(changed, i) {
 						want = 3
 					}
-					if got, found, err := reviewindex.Lookup(t.Context(), s, reviewRepo, r.GetRoot(), 3, key); err != nil || !found || got.Seq != want {
+					if got, found, err := reviewindex.Lookup(t.Context(), s, reviewTree(reviewRepo, next), key); err != nil || !found || got.Seq != want {
 						t.Errorf("ref %d in the new index: seq %d, %t, %v, want seq %d", i, got.Seq, found, err, want)
 					}
-					if got, found, err := reviewindex.Lookup(t.Context(), s, reviewRepo, old.GetRoot(), 2, key); err != nil || found != (i < indexedRefs) || found && got.Seq != 2 {
+					if got, found, err := reviewindex.Lookup(t.Context(), s, reviewindex.Tree{RepoID: reviewRepo, ManifestVersion: next.GetSchemaVersion(), Review: old}, key); err != nil || found != (i < indexedRefs) || found && got.Seq != 2 {
 						t.Errorf("ref %d in the old index: seq %d, %t, %v", i, got.Seq, found, err)
 					}
 				}
 				for _, oid := range []string{oldOID, newOID} {
 					want := slices.Contains(oids, oid)
-					if got, found, err := reviewindex.Lookup(t.Context(), s, reviewRepo, r.GetRoot(), 3, introducer(t, 0, oid, reviewindex.Unattributed).Key); err != nil || found != want || found && got.Seq != 3 {
+					if got, found, err := reviewindex.Lookup(t.Context(), s, reviewTree(reviewRepo, next), introducer(t, 0, oid, reviewindex.Unattributed).Key); err != nil || found != want || found && got.Seq != 3 {
 						t.Errorf("introducer of %s: seq %d, %t, %v, want found %t", oid, got.Seq, found, err, want)
 					}
 				}
@@ -771,9 +771,8 @@ func commitNodes(t *testing.T, s *slowStore, w *Writer, snap manifest.Snapshot, 
 // have in these tests. want leaves out the accounts without a record.
 func checkIntroducers(t *testing.T, s objectstore.Getter, m *margitv1.Manifest, oid string, want map[string]uint64) {
 	t.Helper()
-	r := m.GetReview()
 	for _, account := range []string{alice, bob, reviewindex.Unattributed} {
-		got, found, err := reviewindex.Lookup(t.Context(), s, reviewRepo, r.GetRoot(), r.GetThroughSeq(), introducer(t, 0, oid, account).Key)
+		got, found, err := reviewindex.Lookup(t.Context(), s, reviewTree(reviewRepo, m), introducer(t, 0, oid, account).Key)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1822,7 +1821,7 @@ func TestAttemptReusesReviewReads(t *testing.T) {
 			case i == other:
 				seq = 3
 			}
-			got, found, err := reviewindex.Lookup(t.Context(), s, reviewRepo, next.GetReview().GetRoot(), 4, refRecords(t, 0, i)[0].Key)
+			got, found, err := reviewindex.Lookup(t.Context(), s, reviewTree(reviewRepo, next), refRecords(t, 0, i)[0].Key)
 			if err != nil || !found || got.Seq != seq {
 				t.Errorf("ref %d: seq %d, %t, %v, want seq %d", i, got.Seq, found, err, seq)
 			}

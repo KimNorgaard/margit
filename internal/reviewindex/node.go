@@ -76,14 +76,24 @@ func DecodeRoot(b []byte, repoID string) (*Node, error) {
 //
 // Pack refuses these records in every node, because nothing writes them yet.
 func DecodeRootFor(b []byte, repoID string, manifestVersion uint32) (*Node, error) {
+	lastKind, err := lastKindFor(manifestVersion)
+	if err != nil {
+		return nil, err
+	}
+	return decode(b, repoID, nil, lastKind)
+}
+
+// lastKindFor returns the highest record kind in the index of a manifest with the
+// given schema version, or ErrNode for a version that can't have an index.
+func lastKindFor(manifestVersion uint32) (byte, error) {
 	// The manifest package imports this one, so its constants can't be used here.
 	switch manifestVersion {
 	case 3, 4:
-		return decode(b, repoID, nil, kindCheckResult)
+		return kindCheckResult, nil
 	case 5:
-		return decode(b, repoID, nil, kindSourceMove)
+		return kindSourceMove, nil
 	default:
-		return nil, fmt.Errorf("%w: manifest version without a known index format", ErrNode)
+		return 0, fmt.Errorf("%w: manifest version without a known index format", ErrNode)
 	}
 }
 

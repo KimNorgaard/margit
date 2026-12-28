@@ -503,7 +503,7 @@ func TestPushReadBackSnapshot(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if rec, found, err := reviewindex.Lookup(t.Context(), s, repo, r.GetRoot(), r.GetThroughSeq(), key); err != nil || !found || rec.Seq != want.seq {
+				if rec, found, err := reviewindex.Lookup(t.Context(), s, reviewindex.Tree{RepoID: repo, ManifestVersion: m.GetSchemaVersion(), Review: r}, key); err != nil || !found || rec.Seq != want.seq {
 					t.Errorf("introducer %s of %.7s: seq %d, %t, %v, want seq %d", want.account, want.oid, rec.Seq, found, err, want.seq)
 				}
 			}

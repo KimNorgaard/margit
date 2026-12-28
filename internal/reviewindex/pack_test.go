@@ -381,7 +381,7 @@ func TestPackLowerBound(t *testing.T) {
 	}
 	ref := putBytes(t, s, pack(t, top)[0].Bytes)
 	for _, i := range []int{5, 10, 30, 50} {
-		if _, found, err := reviewindex.Lookup(t.Context(), s, idA, ref, 1, key(i)); err != nil || !found {
+		if _, found, err := reviewindex.Lookup(t.Context(), s, tree(ref, 1), key(i)); err != nil || !found {
 			t.Errorf("lookup of %d = %t, %v", i, found, err)
 		}
 	}

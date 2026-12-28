@@ -247,10 +247,10 @@ func TestNodesRefuseAutomaticRecords(t *testing.T) {
 
 		s := fake.New(nil)
 		root := putBytes(t, s, leaf)
-		if _, _, err := reviewindex.Lookup(t.Context(), s, idA, root, 7, r.Key); !errors.Is(err, reviewindex.ErrKey) {
+		if _, _, err := reviewindex.Lookup(t.Context(), s, tree(root, 7), r.Key); !errors.Is(err, reviewindex.ErrKey) {
 			t.Errorf("%s: Lookup of its key = %v, want ErrKey", name, err)
 		}
-		if _, found, err := reviewindex.Lookup(t.Context(), s, idA, root, 7, refKey1); found || !errors.Is(err, reviewindex.ErrNode) {
+		if _, found, err := reviewindex.Lookup(t.Context(), s, tree(root, 7), refKey1); found || !errors.Is(err, reviewindex.ErrNode) {
 			t.Errorf("%s: Lookup beside it = %t, %v, want ErrNode", name, found, err)
 		}
 		if _, _, err := walk(t, s, root, 7); !errors.Is(err, reviewindex.ErrNode) {

@@ -178,6 +178,7 @@ func (m Merger) checkRules(ctx context.Context, r MergeRequest, snap manifest.Sn
 		return ok, err
 	}
 	index := snap.Manifest.GetReview()
+	tree := reviewindex.Tree{RepoID: r.RepoID, ManifestVersion: snap.Manifest.GetSchemaVersion(), Review: index}
 	succeeded := func(ctx context.Context, oid string, c *margitv1.RequiredCheck) (bool, error) {
 		key, err := reviewindex.CheckResultKey(oid, c.GetContext(), c.GetReporter())
 		if err != nil {
@@ -186,7 +187,7 @@ func (m Merger) checkRules(ctx context.Context, r MergeRequest, snap manifest.Sn
 
 		// Not reads.Lookup, because its extra room is for the nodes that the commit
 		// changes.
-		rec, found, err := reviewindex.Lookup(ctx, reads, r.RepoID, index.GetRoot(), index.GetThroughSeq(), key)
+		rec, found, err := reviewindex.Lookup(ctx, reads, tree, key)
 		if err != nil || !found {
 			return false, err
 		}
