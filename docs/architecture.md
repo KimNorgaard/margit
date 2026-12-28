@@ -1370,8 +1370,9 @@ No route that a build serves reaches either yet, and `serve -recover-merges` rea
 Version 13 adds `automatic_version_requests`, `org` and `repo` to `pull_requests`, and `automatic_source_seq` to `pull_request_versions`, for [automatic versions](adr/0112-automatic-pull-request-versions.md#forge).
 It also lets the author of an automatic version be null.
 Publishing a registration writes `org` and `repo`.
-`pulls.ReserveAutomaticVersion` reads them and writes `automatic_version_requests`, and `pulls.ClaimAutomaticSend` updates that table, but nothing that a build runs calls either yet.
-Reading a version uses `automatic_source_seq`, and nothing writes it yet.
+`pulls.ReserveAutomaticVersion` reads them and writes `automatic_version_requests`, and `pulls.ClaimAutomaticSend` updates that table.
+`pulls.PublishAutomaticVersion` updates it too, and writes `automatic_source_seq`, which reading a version uses.
+Nothing that a build runs calls any of the three yet.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -1457,7 +1458,7 @@ Reading a version uses `automatic_source_seq`, and nothing writes it yet.
       Code must set the deadline to 15 minutes ahead, compute the digest and settle only a pending operation.
 - A key with `merge_operation_id` belongs to a merge operation by the same account, and an operation has at most one key.
   As for a registration, the key never changes and has no result of its own, and code must insert both in one transaction.
-- `org` and `repo` of a pull request are the repository's name when a registered version was last published, for a forge that polls storage without a person.
+- `org` and `repo` of a pull request are the repository's name when a version that a person registered was last published, for a forge that polls storage without a person.
   They follow the [name rules of storage](spec/06-names.md#2-name-rules), and are both set or both null.
   Null means that the name is unknown.
   A pull request that an earlier build opened with registration gets its name at its next refresh with registration.
@@ -1511,6 +1512,7 @@ Reading a version uses `automatic_source_seq`, and nothing writes it yet.
   A role from before version 13 has `INSERT` on the whole table, which the operator [takes back](deployment.md#take-back-insert-on-whole-versions).
 - `pulls.ReserveAutomaticVersion` needs `SELECT` and `INSERT` on that table and `SELECT` of `org` and `repo`, besides the grants to register.
   `pulls.ClaimAutomaticSend` also needs `UPDATE` of `retry_wait_seconds` and `next_send_at`.
+  `pulls.PublishAutomaticVersion` needs `UPDATE` of `state` there and `INSERT` on `automatic_source_seq` of `pull_request_versions`, besides those to reserve.
   A build that calls them must document those grants for the forge that has automatic versions turned on, and for no other role.
 - Registering needs more privileges, which come with the flag for the forge's credential.
   They include `INSERT` and `UPDATE` of `org` and `repo`, but not `SELECT`, because nothing that a build runs reads the name yet.
@@ -1797,7 +1799,31 @@ Refreshing adds a version, with these rules:
   Storage has to answer a repeated request with the first registration if that succeeded.
   It doesn't repeat a refusal, so a later send can succeed, for example after compaction made room in the manifest.
 
-No code that a build runs calls either function, and none polls storage, sends a request or publishes an automatic version yet.
+`pulls.PublishAutomaticVersion` makes the version that storage registered for the request the current one, with these rules:
+
+- Its caller passes the request that it sent, storage's answer with both tips and the merge base, and storage's report that the current version's source last moved at the `source_seq` of the request.
+  The current version can be a person's version that was published after the request, and the report must then be about that one.
+  A version that was registered after the move has no such report, so it isn't replaced.
+- One transaction locks the row of the pull request, inserts the version, makes it the current one and changes the request from `pending` to `published`.
+  It does so only if the recorded request equals the one that was sent, the report has the request's marker and forge client, and the pull request is open at the reported version, which is registered with that marker.
+- The refs come from the version that the request names as the previous one, and `created_at` from the request, whose time is also in the version ID.
+  The version has no author.
+  The repository's name on the pull request stays, because the one in the request can be older.
+- It reads the version back before the commit, and rolls back if the pull request has no published registration of its opening, because storage registers no automatic version then.
+- It changes no earlier version and no comment.
+  Approvals are in storage and name their version, so they stay with it too.
+- If the request is already published, it changes nothing and succeeds, whatever became of the pull request since.
+  Pods that publish at once, and a retry after a lost reply to the commit, therefore get the same result.
+  An answer with other commits than the published version is refused.
+- A pending merge refuses the publication and leaves the request pending.
+  After a cancellation, the caller must get a new report from storage before it publishes, even though the current version is the same, because the source can have moved during the merge.
+  If the report names a later move, the caller reserves a request for that one and doesn't publish the earlier request.
+  The function can't detect a report from before the cancellation.
+- A close, a finished merge or another current version refuses it too, and the request also stays `pending`.
+  No code changes a request to `ended` yet.
+- A person's refresh that is still being registered gets a conflict once the automatic version is current, as after another refresh.
+
+No code that a build runs calls any of these functions, and none polls storage or sends a request yet.
 
 `pulls.PendingMerges` lists the pending operations that recovery has to finish, with these rules:
 

@@ -142,17 +142,10 @@ func (m SourceMove) reservable(ctx context.Context, tx *sql.Tx) (org, repo strin
 // recorded returns the request for the move of m if m's client may send it. Its error
 // is sql.ErrNoRows if the move has none.
 func (m SourceMove) recorded(ctx context.Context, tx *sql.Tx) (AutomaticRequest, error) {
-	req := AutomaticRequest{
-		RepositoryID: m.Version.RepositoryID, PullRequestID: m.Version.PullRequestID, SourceSeq: m.SourceSeq,
-	}
-	var state string
-	err := tx.QueryRowContext(ctx, selectAutomatic, req.RepositoryID, req.PullRequestID, seqText(req.SourceSeq)).
-		Scan(&req.VersionID, &req.PreviousVersionID, &req.Org, &req.Repo, &req.Marker, &req.ForgeClientID, &state)
+	req, state, err := m.stored(ctx, tx)
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return AutomaticRequest{}, sql.ErrNoRows
 	case err != nil:
-		return AutomaticRequest{}, fmt.Errorf("pulls: read an automatic version request: %w", err)
+		return AutomaticRequest{}, err
 	case state != statePending:
 		return AutomaticRequest{}, ErrNotPending
 	case req.Marker != m.Marker:
@@ -161,6 +154,23 @@ func (m SourceMove) recorded(ctx context.Context, tx *sql.Tx) (AutomaticRequest,
 		return AutomaticRequest{}, ErrOtherClient
 	}
 	return req, nil
+}
+
+// stored returns the request for the move of m and its state, whatever its marker and
+// client. Its error is sql.ErrNoRows if the move has none.
+func (m SourceMove) stored(ctx context.Context, tx *sql.Tx) (req AutomaticRequest, state string, err error) {
+	req = AutomaticRequest{
+		RepositoryID: m.Version.RepositoryID, PullRequestID: m.Version.PullRequestID, SourceSeq: m.SourceSeq,
+	}
+	err = tx.QueryRowContext(ctx, selectAutomatic, req.RepositoryID, req.PullRequestID, seqText(req.SourceSeq)).
+		Scan(&req.VersionID, &req.PreviousVersionID, &req.Org, &req.Repo, &req.Marker, &req.ForgeClientID, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AutomaticRequest{}, "", sql.ErrNoRows
+	}
+	if err != nil {
+		return AutomaticRequest{}, "", fmt.Errorf("pulls: read an automatic version request: %w", err)
+	}
+	return req, state, nil
 }
 
 // seqText returns seq as decimal text, because database/sql refuses a uint64 with its
