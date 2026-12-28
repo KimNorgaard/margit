@@ -504,6 +504,20 @@ func TestBlobPreviewLimit(t *testing.T) {
 	}
 }
 
+func TestBlobCommit(t *testing.T) {
+	oid := strings.Repeat("a", 40)
+	for header, want := range map[string]string{oid: oid, "": "", "main": "", oid + "a": ""} {
+		c, _, _ := serve(t, http.StatusOK, "abc", http.Header{"Margit-Commit-Oid": {header}})
+		// A file that is too large to read has a commit as well.
+		for _, limit := range []int64{2, 3} {
+			got, err := c.GetBlobLimited(t.Context(), "acme", "app", "", "f", limit)
+			if err != nil || got.Commit != want {
+				t.Errorf("header %q, limit %d: %+v, err %v", header, limit, got, err)
+			}
+		}
+	}
+}
+
 func TestGetBlobLimited(t *testing.T) {
 	for limit, tooLarge := range map[int64]bool{2: true, 3: false, PreviewLimit + 1: false} {
 		c, _, _ := serve(t, http.StatusOK, "abc", nil)

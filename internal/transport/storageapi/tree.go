@@ -68,6 +68,10 @@ func (h *handler) getTree(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 }
 
+// commitOIDHeader names the commit that a file was read from, so a client can link to
+// the same version after the ref moves.
+const commitOIDHeader = "Margit-Commit-Oid"
+
 // getBlob answers the bytes of the file at the path.
 func (h *handler) getBlob(w http.ResponseWriter, r *http.Request, c *call) {
 	rev, p := r.URL.Query().Get("ref"), r.PathValue("path")
@@ -86,16 +90,16 @@ func (h *handler) getBlob(w http.ResponseWriter, r *http.Request, c *call) {
 		if e == nil || e.Type != "blob" {
 			return notFound("file not found")
 		}
-		return streamBlob(ctx, w, g, e)
+		return streamBlob(ctx, w, g, commit, e)
 	})
 }
 
-// streamBlob sends blob e. The headers depend on its first sniffLen bytes,
+// streamBlob sends blob e, which was found in commit. The headers depend on its first sniffLen bytes,
 // and once they are sent, a failure aborts the connection, so the client
 // never takes a short body for the whole file. Writes stop at ctx's
 // deadline, because the stream runs under the cache lock and a client that
 // stops reading would hold it.
-func streamBlob(ctx context.Context, w http.ResponseWriter, g *git, e *storageapiv1.TreeEntry) error {
+func streamBlob(ctx context.Context, w http.ResponseWriter, g *git, commit string, e *storageapiv1.TreeEntry) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := g.command(ctx, "cat-file", "blob", e.Oid)
@@ -126,6 +130,9 @@ func streamBlob(ctx context.Context, w http.ResponseWriter, g *git, e *storageap
 			return err
 		}
 	}
+
+	// Every error answer is behind us, and none of them names a commit.
+	w.Header().Set(commitOIDHeader, commit)
 	w.WriteHeader(http.StatusOK)
 	_, err = w.Write(head)
 	if err == nil {

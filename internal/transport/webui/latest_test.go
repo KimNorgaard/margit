@@ -31,11 +31,16 @@ func TestLatestCommit(t *testing.T) {
 		}
 	}
 
-	// The permalink has the commit, and keeps the page with the source of Markdown.
+	// The permalink has the commit that storage read the file from, or else the last one
+	// that changed it, and keeps the page with the source of Markdown.
 	for query, want := range map[string]string{"": `"`, "?plain=1": `&amp;plain=1"`} {
 		_, body := get(t, h, "/acme/app/blob/README.md"+query)
 		contains(t, body, `data-copy="/acme/app/blob/README.md?ref=`+oid(9)+want)
 	}
+	s.blobCommit = oid(4)
+	_, body := get(t, h, "/acme/app/blob/README.md")
+	contains(t, body, `data-copy="/acme/app/blob/README.md?ref=`+oid(4)+`"`)
+	s.blobCommit = ""
 
 	delete(s.heads, "acme/app "+mainRef)
 	if _, body := get(t, h, "/acme/app/blob/README.md"); strings.Contains(body, "data-copy") {

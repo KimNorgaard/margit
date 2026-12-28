@@ -1096,6 +1096,13 @@ A path that names anything but a tree is 404.
 A file response is the blob's bytes, with `Content-Length`.
 `HEAD` answers the same headers without the body.
 A path that names a tree or a submodule is 404.
+
+A branch can move between two requests, so a client that asks for a file and then for its commit can get two versions.
+The response therefore names the commit in the header `Margit-Commit-Oid`, as a 40-character lowercase hex commit ID.
+A server MUST send `Margit-Commit-Oid` exactly once with every file, and MUST take its value from the commit that it read the file from.
+An error doesn't have the header.
+A server from before this header doesn't send it, so a client can't rely on it.
+
 A symbolic link is answered as the blob git stores for it, which holds the link's target.
 
 The server picks the content type from the first 8,000 bytes, and never from the name, a sniffer or a request header.
