@@ -1,0 +1,10 @@
+{
+  "after": 0,
+  "context": "ci/build",
+  "description": "42 tests",
+  "id": "<ulid>",
+  "reporter": "serviceaccount:ci",
+  "seq": 9,
+  "state": "success",
+  "target_url": "https://ci.example/run/42"
+}

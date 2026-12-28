@@ -10,7 +10,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Pull requests can be opened, listed, read, refreshed, described, closed and commented on through the Forge API, which also lists their versions.
   The browser shows them and their earlier versions, can post comments and replies, and can close them and edit their descriptions.
   It also has forms to open and refresh them, but only with registration, so they work only in a repository with review enabled.
-- A ref policy protects exact branches of a repository once an admin sets it (P3), and there is no check.
+- A ref policy protects exact branches of a repository once an admin sets it (P3).
   Storage has routes that register a pull request and its versions and read a registration, for a forge with its client credential.
   They take the person's access token, or their browser session to register.
   `margit-forge` calls them only if it has `-forge-credential-file`, with the access token for the Forge API and the session for its forms.
@@ -36,8 +36,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - The Forge API refuses to open, refresh, comment, close, edit a description, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
 - Required checks follow ADR [0098].
   Direct pushes to a branch with required checks are refused, and a merge into it looks up their results, but no route sets a rule with checks.
-  The code that commits a report and reads results is merged without a route.
-  Authorization knows the scope `check`, which only a service account can use, but no route asks for it before C2 is done.
+  A service account with the scope `check` reports results through the Storage API, and anyone signed in with `Read` lists them, in a repository with review enabled (C2).
 
 ## How to update
 
@@ -385,13 +384,17 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - Route: `TestMergePolicy` in `internal/transport/storageapi`.
 - [ ] **C2. Report a check.** The scope `check`, and the Storage API routes that commit a result and read the results of a commit.
     - Needs C4 and R8.
-    - Merged so far: the scope, and the commit and the reads in `internal/wal` and `internal/usecases/decide`.
-      The Storage API routes, their OpenAPI description and the client are missing.
+    - Built so far: the scope, the commit and the reads in `internal/wal` and `internal/usecases/decide`, and the Storage API routes with their OpenAPI description.
+      The client in `pkg/client` is missing, and so is the `just perf` run with 20 reports per push that ADR [0098] requires before M+1.
         - Order and states: `TestReportCheckOrder` and `TestReportCheckCommit` in `internal/wal`.
         - Limits: `TestReportCheckOptionalLimit`, `TestReportCheckLimitAfterPolicyChange` and `TestReportCheckManifestSize` there.
         - Marker: `TestReportCheckRefusedBeforeUpload` there.
         - Bounded reads: `TestCheckReadsBounded` and `TestCheckResultsSnapshot` there.
         - Races, crashes and lost replies: `TestReportCheckLinearizable`, `TestReportCheckCrash` and `TestReportCheckLostReply` there, and `TestReportCheckLostCAS` and `TestReportCheckUnknownOutcome` in `internal/usecases/decide`.
+        - Routes: `TestCheckRoutes` in `internal/transport/storageapi` covers every state, an old run's late `success` and a lost reply retried on another pod.
+          `TestCheckPermissions` and `TestReportCheckReauthorized` there cover the scope, also a `check` token that reads a private repository's marker.
+          `TestReportCheckBody`, `TestReportCheckRefused`, `TestReportCheckTooMany`, `TestReportCheckManifestTooLarge`, `TestReportCheckConflict`, `TestReportCheckUnknownOutcome`, `TestReportCheckTakesReadSlot` and `FuzzCheckReportBody` there cover the values, the limits and the outcomes.
+          `TestListChecksPages`, `TestListChecksRequest`, `TestListChecksUnavailable` and `FuzzCheckCursor` there cover the list.
     - Done when the ADR 0098 tests of the order, states, scope, limits and marker pass, and those of [ADR 0119](adr/0119-check-and-policy-manifest-cap.md) for reports, including an old run's late `success` and a lost reply retried on another pod.
 - [ ] **C5. Set required checks.** PUT of a policy accepts `required_checks`.
     - Needs P3, C4 and R8.

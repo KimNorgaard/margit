@@ -1,0 +1,5 @@
+{
+  "code": "check_conflict",
+  "message": "the current result isn't the one that the report replaces, or has its id and other values",
+  "request_id": "<ulid>"
+}

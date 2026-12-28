@@ -209,7 +209,7 @@ func checkRoom(ctx context.Context, reads *ReviewReads, repoID string, m *margit
 		return nil
 	}
 	optional := 0
-	page := CheckPages{tree: reviewTree(repoID, m), commit: r.Commit}
+	page := CheckPages{tree: reviewTree(repoID, m), commit: r.Commit, limit: checkPageSize}
 	for more := true; more; {
 		var results []CheckResult
 		var err error
@@ -228,7 +228,8 @@ func checkRoom(ctx context.Context, reads *ReviewReads, repoID string, m *margit
 	return nil
 }
 
-// checkPageSize is how many results one call of CheckPages.Next returns at most.
+// checkPageSize is how many results one call of CheckPages.Next returns at most, unless
+// Resume sets a lower limit.
 const checkPageSize = 100
 
 // CheckPages reads the current check results of one commit in parts, because their number
@@ -238,7 +239,9 @@ type CheckPages struct {
 	w      *Writer
 	tree   reviewindex.Tree
 	commit string
-	after  []byte // The key of the last result returned.
+	limit  int
+	after  []byte // The key that Next goes on behind.
+	last   []byte // The key of the last result returned.
 	done   bool
 }
 
@@ -258,10 +261,31 @@ func (w *Writer) CheckResults(repoID string, m *margitv1.Manifest, commit string
 	if !reviewindex.ValidCommit(commit) {
 		return nil, fmt.Errorf("%w: commit", reviewindex.ErrKey)
 	}
-	return &CheckPages{w: w, tree: reviewTree(repoID, m), commit: commit}, nil
+	return &CheckPages{w: w, tree: reviewTree(repoID, m), commit: commit, limit: checkPageSize}, nil
 }
 
-// Next returns up to 100 more results, in the order of the index, and whether others
+// Resume makes Next go on behind the result with the key after, with up to limit results,
+// from 1 to 100, in each call. A nil after starts at the first result. A key that no result
+// of the commit can have gives reviewindex.ErrKey.
+//
+// The pages are parts of one list only if after came from Last on a manifest with the
+// same seq, which the caller checks.
+func (p *CheckPages) Resume(after []byte, limit int) error {
+	if limit < 1 || limit > checkPageSize {
+		return fmt.Errorf("wal: page of %d check results", limit)
+	}
+	if after != nil && !reviewindex.IsCheckResultKey(p.commit, after) {
+		return fmt.Errorf("%w: not a check result of the commit", reviewindex.ErrKey)
+	}
+	p.after, p.last, p.limit, p.done = after, nil, limit, false
+	return nil
+}
+
+// Last returns the key of the last result that Next returned, or nil if it has returned
+// none since Resume.
+func (p *CheckPages) Last() []byte { return p.last }
+
+// Next returns up to 100 more results, or the limit of Resume, in the order of the index, and whether others
 // follow. The caller has all results only once none follow. The memory and the requests of
 // one call don't depend on how many results the commit has. ctx bounds the requests.
 //
@@ -276,7 +300,7 @@ func (p *CheckPages) read(ctx context.Context, reads *ReviewReads) (results []Ch
 	if p.done {
 		return nil, false, nil
 	}
-	records, more, err := reviewindex.CheckResults(ctx, reads, p.tree, p.commit, p.after, checkPageSize)
+	records, more, err := reviewindex.CheckResults(ctx, reads, p.tree, p.commit, p.after, p.limit)
 	if err != nil {
 		return nil, false, fmt.Errorf("wal: list the check results: %w", err)
 	}
@@ -289,7 +313,8 @@ func (p *CheckPages) read(ctx context.Context, reads *ReviewReads) (results []Ch
 		results[i] = CheckResult{Seq: rec.Seq, Result: c}
 	}
 	if len(records) > 0 {
-		p.after = records[len(records)-1].Key
+		p.last = records[len(records)-1].Key
+		p.after = p.last
 	}
 	p.done = !more
 	return results, more, nil

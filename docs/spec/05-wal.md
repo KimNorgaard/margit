@@ -664,7 +664,7 @@ Once a newer run has reported pending, the older run's `after` is wrong for good
 
 A request names the repository ID, the marker, the commit, the name of the check, the state, an ID that the reporter chose, `after`, and optionally a description and a link.
 The writer takes the reporter and the token ID from the credential.
-The routes are not specified yet ([Spec 13, Storage API](13-storage-api.md), section 18).
+[Spec 13, Storage API](13-storage-api.md), section 4.9, has the routes.
 
 The writer checks a report in this order, on the manifest that the compare-and-swap replaces.
 

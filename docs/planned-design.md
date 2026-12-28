@@ -132,11 +132,11 @@ Policy data comes from three places:
 [architecture.md](architecture.md#ref-policy) covers it, because all of it is built.
 
 [ADR 0098](adr/0098-required-status-checks.md) is the accepted design for required checks.
-[architecture.md](architecture.md#check-result-format) covers what exists, which is the format of a result in the review index, the WAL entry that records a report, and the [code that commits a report and reads results](architecture.md#check-reports).
+[architecture.md](architecture.md#check-result-format) covers what exists, which is the format of a result in the review index, the WAL entry that records a report, and the [routes that report and list results](architecture.md#check-reports).
 [Authorization](architecture.md#policy) has the scope `check` for reporters.
 The [ref policy](architecture.md#ref-policy) holds the checks that a rule requires, and pushes to a branch with such a rule are refused.
 A merge into it looks up the results.
-The Storage API routes that report and read results, and setting a rule with checks, are not built yet.
+Setting a rule with checks is not built yet.
 
 - A rule names each required check and the service account that reports it.
 - A merge to a branch with required checks needs `success` from that account for the exact source commit.

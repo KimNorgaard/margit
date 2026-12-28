@@ -336,6 +336,9 @@ var routes = []route{
 	{"POST /-/api/v1/repos/{org}/{repo}/review/merge-tickets", 0, repository, (*handler).issueMergeTicket, ticketIssuer},
 	{"GET /-/api/v1/repos/{org}/{repo}/review/merges", 0, repository, (*handler).listMerges, receiptReader},
 	{"GET /-/api/v1/repos/{org}/{repo}/review/merges/{operation_id}", 0, repository, (*handler).getMerge, receiptReader},
+	// The scope check includes no Read, so a reporter of a private repository needs both.
+	{"POST /-/api/v1/repos/{org}/{repo}/review/checks", authz.Check, repository, (*handler).reportCheck, signedIn},
+	{"GET /-/api/v1/repos/{org}/{repo}/review/checks/{commit}", authz.Read, repository, (*handler).listChecks, signedIn},
 	// WAL entries name the principals that acted.
 	{"GET /-/api/v1/repos/{org}/{repo}/wal", authz.Read, repository, (*handler).listWAL, signedIn},
 	{"GET /-/api/v1/repos/{org}/{repo}/wal/{seq}", authz.Read, repository, (*handler).getWAL, signedIn},

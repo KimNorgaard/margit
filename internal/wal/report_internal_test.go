@@ -3,6 +3,7 @@ package wal
 import (
 	"bytes"
 	"context"
+	"crypto/sha512"
 	"errors"
 	"fmt"
 	"slices"
@@ -676,6 +677,85 @@ func TestCheckResultsSnapshot(t *testing.T) {
 		}
 		if !slices.EqualFunc(got, want, func(a, b CheckResult) bool { return a.Seq == b.Seq && proto.Equal(a.Result, b.Result) }) {
 			t.Errorf("%d results differ from the %d of the first manifest", len(got), len(want))
+		}
+	})
+}
+
+// A reader that kept only the last key goes on behind it with its own limit, and reads no
+// more nodes for a later page.
+func TestCheckPagesResume(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, w := optionalSnapshot(t, 250)
+		snap := current(t, s)
+		want, err := checksOf(t, w, snap.Manifest, newOID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gets := &nodeGets{Getter: s}
+		w.guard.g = gets
+		open := func(commit string) *CheckPages {
+			t.Helper()
+			pages, err := w.CheckResults(reviewRepo, snap.Manifest, commit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return pages
+		}
+		var got []CheckResult
+		var after []byte
+		for more := true; more; {
+			pages := open(newOID)
+			if err := pages.Resume(after, 30); err != nil {
+				t.Fatal(err)
+			}
+			gets.n = 0
+			var page []CheckResult
+			if page, more, err = pages.Next(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if len(page) > 30 || more && len(page) != 30 || gets.n > 4 {
+				t.Errorf("page of %d results, more %t, after %d node reads", len(page), more, gets.n)
+			}
+			got, after = append(got, page...), pages.Last()
+		}
+		if !slices.EqualFunc(got, want, func(a, b CheckResult) bool { return a.Seq == b.Seq && proto.Equal(a.Result, b.Result) }) {
+			t.Errorf("%d results differ from the %d of one read", len(got), len(want))
+		}
+
+		// The end of the list and a key behind every result give an empty page, and no key.
+		beyond := append(slices.Clone(after[:len(after)-sha512.Size384]), bytes.Repeat([]byte{0xff}, sha512.Size384)...)
+		pages := open(newOID)
+		if pages.Last() != nil {
+			t.Error("a key before the first page")
+		}
+		for name, key := range map[string][]byte{"last": after, "beyond": beyond} {
+			// The page before leaves a key, which Resume forgets.
+			if err := pages.Resume(nil, 1); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := pages.Next(t.Context()); err != nil || pages.Last() == nil {
+				t.Fatalf("first page: key %x, %v", pages.Last(), err)
+			}
+			if err := pages.Resume(key, 30); err != nil {
+				t.Fatal(err)
+			}
+			if page, more, err := pages.Next(t.Context()); len(page) != 0 || more || err != nil || pages.Last() != nil {
+				t.Errorf("behind the %s key: %d results, more %t, key %x, %v, want an empty page and no key", name, len(page), more, pages.Last(), err)
+			}
+		}
+
+		for name, key := range map[string][]byte{"empty": {}, "short": after[:len(after)-1], "long": append(slices.Clone(after), 0)} {
+			if err := open(newOID).Resume(key, 30); !errors.Is(err, reviewindex.ErrKey) {
+				t.Errorf("%s key: %v, want ErrKey", name, err)
+			}
+		}
+		if err := open(oldOID).Resume(after, 30); !errors.Is(err, reviewindex.ErrKey) {
+			t.Errorf("key of another commit: %v, want ErrKey", err)
+		}
+		for _, limit := range []int{-1, 0, checkPageSize + 1} {
+			if err := open(newOID).Resume(nil, limit); err == nil {
+				t.Errorf("limit %d: got no error", limit)
+			}
 		}
 	})
 }

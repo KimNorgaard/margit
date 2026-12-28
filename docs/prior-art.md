@@ -886,7 +886,7 @@ Two reporters that use one name therefore have separate results.
 A branch with required checks refuses direct pushes, and a merge into it needs a `success` from the named reporter for the exact source commit (`internal/admission/policy/refs.go`, `internal/usecases/decide/merge.go`).
 The key of a stored result includes the reporter (`internal/reviewindex/check.go`), and a WAL entry must name its actor as the reporter (`internal/wal/check.go`).
 `internal/usecases/decide/check.go` refuses a report from anyone but a service account, and `TestReportCheckOrder` in `internal/wal` has two reporters under one name.
-No route calls that code yet.
+`TestCheckRoutes` and `TestCheckPermissions` in `internal/transport/storageapi` check both through the route.
 Only the scope `check` of a service account allows a report, and `write` and `admin` don't include it (`internal/authz/builtin/builtin.go`).
 
 ### Signature trust

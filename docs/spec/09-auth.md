@@ -1217,7 +1217,7 @@ Authorization defines seven actions, `Read`, `Write`, `Admin`, `Check`, `HostAdm
 On Git over HTTP endpoints ([Spec 8, Git over HTTP](08-git-http.md)), `git-upload-pack` ref advertisement and POST map to `Read`, and `git-receive-pack` ref advertisement and POST map to `Write`.
 The active accounts route of the Storage API checks `Write` too, and needs a client secret of the forge besides the caller's token ([Spec 13, Storage API](13-storage-api.md), section 4.2).
 `Admin` covers changes to a repository's settings, repository creation and the withdrawal of another person's approval ([Spec 13, Storage API](13-storage-api.md), section 4.6).
-`Check` covers reporting the result of a status check for a commit, and no route asks for it yet.
+`Check` covers reporting the result of a status check for a commit ([Spec 13, Storage API](13-storage-api.md), section 4.9).
 An authorizer MUST NOT allow `Check` to any principal whose subject isn't `serviceaccount:<name>` with a valid name, whatever its scopes, because a person could otherwise report a success for their own change.
 `HostAdmin` covers actions on the host as a whole, such as creating an organization.
 `ReadSelf` covers a caller reading its own identity ([Spec 13, Storage API](13-storage-api.md), section 4.1).
@@ -2078,9 +2078,8 @@ The items below are left for later specifications.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.
   Groups are carried on principals and passed to admission, while the built-in authorizer grants nothing from groups.
-- Additional admission steps and the routes for reporting the result of a check are not specified yet.
+- Additional admission steps are not specified yet.
   Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
-  A service account will report check results under the scope action `check` (Section 8.2), with the commit of [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.9.
 
 ## Appendix A. ReviewConfirmation
 

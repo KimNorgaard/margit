@@ -90,16 +90,25 @@ func CheckResults(ctx context.Context, g objectstore.Getter, t Tree, oid string,
 	if !validOID(oid) {
 		return nil, false, fmt.Errorf("%w: OID", ErrKey)
 	}
-	prefix := append([]byte{kindCheckResult}, oid...)
+	prefix := checkResultPrefix(oid)
 	start := prefix
 	if after != nil {
-		if len(after) != len(prefix)+sha512.Size384 || !bytes.HasPrefix(after, prefix) {
+		if !IsCheckResultKey(oid, after) {
 			return nil, false, fmt.Errorf("%w: not a check result of the commit", ErrKey)
 		}
 		start = after
 	}
 	return readPage(ctx, g, t, prefix, start, limit)
 }
+
+// IsCheckResultKey reports whether key has the form of the key of a check result of the
+// commit oid. The index need not have one under it.
+func IsCheckResultKey(oid string, key []byte) bool {
+	prefix := checkResultPrefix(oid)
+	return validOID(oid) && len(key) == len(prefix)+sha512.Size384 && bytes.HasPrefix(key, prefix)
+}
+
+func checkResultPrefix(oid string) []byte { return append([]byte{kindCheckResult}, oid...) }
 
 // CheckStoredState refuses a state in the encoded result b that decoding would
 // cut to its low 32 bits, because the rest could read as success. It checks every

@@ -50,7 +50,7 @@ func TestRoutesWrapped(t *testing.T) {
 			t.Errorf("%q: missing handler, action, kind or caller", rt.pattern)
 			continue
 		}
-		path = strings.NewReplacer("{org}", "acme", "{repo}", "app", "{ref...}", "heads/main", "{path...}", "docs", "{oid}", strings.Repeat("a", 40), "{seq}", "1", "{id}", "01JF0000000000000000000000", "{pull_request_id}", "01JF0000000000000000000000", "{version_id}", "01JF0000000000000000000000", "{fingerprint}", strings.Repeat("a", 43), "{operation_id}", "01JF0000000000000000000000").Replace(path)
+		path = strings.NewReplacer("{org}", "acme", "{repo}", "app", "{ref...}", "heads/main", "{path...}", "docs", "{oid}", strings.Repeat("a", 40), "{commit}", strings.Repeat("a", 40), "{seq}", "1", "{id}", "01JF0000000000000000000000", "{pull_request_id}", "01JF0000000000000000000000", "{version_id}", "01JF0000000000000000000000", "{fingerprint}", strings.Repeat("a", 43), "{operation_id}", "01JF0000000000000000000000").Replace(path)
 		checked = nil
 		w := httptest.NewRecorder()
 		body := "{}"
@@ -92,7 +92,7 @@ func (s stubAuthn) Authenticate(*http.Request) (authn.Principal, string, error) 
 // recorder has no read deadline, so closeUnread logs a line for each request.
 func TestPathsNotLogged(t *testing.T) {
 	const marker = "7f3a"
-	fill := strings.NewReplacer("{org}", "org-"+marker, "{repo}", "repo-"+marker, "{ref...}", "heads/"+marker, "{path...}", marker+"%0Aforged", "{oid}", marker, "{seq}", marker, "{id}", marker, "{pull_request_id}", marker, "{version_id}", marker, "{fingerprint}", marker, "{operation_id}", marker)
+	fill := strings.NewReplacer("{org}", "org-"+marker, "{repo}", "repo-"+marker, "{ref...}", "heads/"+marker, "{path...}", marker+"%0Aforged", "{oid}", marker, "{commit}", marker, "{seq}", marker, "{id}", marker, "{pull_request_id}", marker, "{version_id}", marker, "{fingerprint}", marker, "{operation_id}", marker)
 	alice := authn.Principal{Subject: "alice", TokenID: "T1"}
 	revoked := &authn.RefusedError{Subject: "alice", TokenID: "T1", Reason: "is revoked"}
 	for name, a := range map[string]stubAuthn{

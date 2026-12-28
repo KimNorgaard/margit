@@ -141,6 +141,11 @@ func TestGolden(t *testing.T) {
 		check("register_"+w.name, http.StatusOK, sendJSON(registering, w.path, "carol", w.body, forgeCredential))
 	}
 
+	reported, listed, conflict := newRegistrationEnv(t).goldenChecks()
+	check("report_check", http.StatusOK, reported)
+	check("list_checks", http.StatusOK, listed)
+	check("error_check_conflict", http.StatusConflict, conflict)
+
 	decided := newDecisionEnv(t)
 	deciding := decided.registering(nil)
 	for _, q := range decided.decisions() {

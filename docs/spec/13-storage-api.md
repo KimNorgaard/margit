@@ -20,7 +20,7 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, ref policies, refs, trees, files, history, compare, tags, registrations, approvals and their withdrawals, merges, their cancellations and the receipts of both, merge tickets, moved versions, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
+This version covers the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, ref policies, refs, trees, files, history, compare, tags, registrations, approvals and their withdrawals, check results, merges, their cancellations and the receipts of both, merge tickets, moved versions, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
 Section 17 defines the digest that storage computes for a review request, and section 18 lists what later revisions add.
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md) and [ADR 0038](../adr/0038-storage-api-openapi.md).
 The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route under `/-/api/v1/` and the schema of every body, and the Go types are generated from it.
@@ -69,7 +69,7 @@ Every error response has this body:
 `request_id` is the ULID the server assigned to the request and returned in `X-Request-Id` ([Spec 11, Audit log](11-audit-log.md)).
 A server MUST NOT copy a client's `X-Request-Id` into it.
 Where a client has to tell apart two errors with the same status, the body also has a `code`, a fixed string.
-The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2), `invalid_forge_client` and `not_registered` (section 4.5), `registration_refused`, `registration_mismatch`, `registration_conflict`, `manifest_too_large` (sections 4.5.1, 4.6, 4.7 and 6.3) and `outcome_unknown` (section 4.5.1), `decision_refused`, `decision_conflict` and `operation_reused` (section 4.6), `merge_refused` (sections 4.7 and 4.7.2), `merge_conflict` (section 4.7), `receipt_not_found` (section 4.7.1), and `write_denied` (sections 14.1, 14.2 and 14.3), and every other error leaves the field out.
+The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2), `invalid_forge_client` and `not_registered` (section 4.5), `registration_refused`, `registration_mismatch`, `registration_conflict`, `manifest_too_large` (sections 4.5.1, 4.6, 4.7, 4.9.1 and 6.3) and `outcome_unknown` (sections 4.5.1 and 4.9.1), `decision_refused`, `decision_conflict` and `operation_reused` (section 4.6), `merge_refused` (sections 4.7 and 4.7.2), `merge_conflict` (section 4.7), `receipt_not_found` (section 4.7.1), `check_refused` and `check_conflict` (section 4.9.1), `list_changed` (section 4.9.2), and `write_denied` (sections 14.1, 14.2 and 14.3), and every other error leaves the field out.
 A 409 from the routes of section 4.3 also has `account`, the current state of the account.
 A failed check of a name or value in a body is 422.
 A 500 response carries no detail, and the server logs the cause with the request ID.
@@ -90,6 +90,7 @@ A server checks this before the credentials, except on the routes of section 4.7
 A page can hold fewer items than `limit` even when more follow, because some lists also bound a page's size in bytes.
 When more items follow, the response carries a `Link` header with `rel="next"` and a path-absolute URI for the next page.
 A client MUST follow that URI and MUST NOT build a cursor itself.
+The cursor of a list of check results ends with the next commit to the repository (section 4.9.2).
 There are no page numbers and no totals, because counting the items would mean reading all of them.
 
 ## 4. Authorization
@@ -121,7 +122,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 | --- | --- |
 | The host | Caller identity, account suspension, signer keys, organization create and get, audit log, tokens, verify, usage |
 | The organization in the path | Repository create |
-| The repository in the path | Repository get and update, ref policy, active accounts, registrations, approvals and withdrawals, merges, refs, browse, write-ahead log |
+| The repository in the path | Repository get and update, ref policy, active accounts, registrations, approvals and withdrawals, check results, merges, refs, browse, write-ahead log |
 
 The two repository lists check `Read` on each item instead (sections 6.1 and 6.2).
 The cancellation of a merge, the reads of merge receipts, the request for a merge ticket and the question about moved versions have no action, because there is no principal to check it for.
@@ -937,6 +938,132 @@ Somebody then removed the key between the server's write and its answer.
 
 With accounts off, the routes answer 501.
 A pod that runs an older version answers 404.
+
+### 4.9. Check results
+
+A CI system reports what it found for a commit, and a branch that requires the check moves only after a success ([ADR 0098](../adr/0098-required-status-checks.md)).
+Reports can arrive late, so each one names the result that it replaces.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.9, has the rules of the commit, and this section the two routes.
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `POST /-/api/v1/repos/{org}/{repo}/review/checks` | Signed in, `Check` on the repository | 200 and a `CheckResult` |
+| `GET /-/api/v1/repos/{org}/{repo}/review/checks/{commit}` | Signed in, `Read` on the repository | 200 and a `CheckResultList` |
+
+`Check` includes no `Read`, so a reporter for a private repository needs a scope for each.
+Neither route takes the forge credential of section 4.4.
+
+#### 4.9.1. Reporting
+
+`CheckReport` has these fields.
+
+| Field | Content |
+| --- | --- |
+| `repository_id`, `marker` | As in the query of section 4.5 |
+| `commit` | The full ID of a commit that the repository has |
+| `context` | The name of the check, 1 to 255 bytes without control characters |
+| `state` | `pending`, `success`, `failure`, `error` or `skipped` |
+| `id` | A ULID that the client chose for this report |
+| `after` | The `seq` of the result that the report replaces, or `0` to state that there is none |
+| `description` | Optional, a text of at most 255 bytes |
+| `target_url` | Optional, a link of at most 1,024 bytes under the rules of [Spec 4, Data formats](04-formats.md), section 3.5.12 |
+
+The reporter is the caller, so a body that names one has an unknown field and is 400.
+
+- A server MUST answer 403 to a report by anyone but a service account, before it reads the body and whatever the authorizer allows.
+  A person could otherwise report a success for their own change.
+- A server MUST refuse with 422 a report in which a required field is missing or any value is null.
+  A missing `after` would otherwise read as `0`, and state that there is no result to replace.
+
+A report records the ID of the caller's token, so a token whose ID isn't a ULID can't report, and the answer is 403.
+
+Git looks for the commit, and a commit can lose its compare-and-swap and be tried again, as for an approval.
+
+- In every attempt, and also when the result is recorded already, a server MUST repeat steps 2 to 4 of section 4 where [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.9.1, requires a check of the caller.
+- A server MUST answer a check that fails during a report with the status that section 4 gives it, and with 403 if the credential now belongs to another subject or token, and MUST NOT report it as a conflict or an unknown outcome.
+- A server MUST take a read slot for the Git command of a report, as for a browse request (section 8.7).
+  A request that gets no slot in time is 429 with `Retry-After: 10` on a closed connection.
+  A recorded result and a conflict need no Git and no slot.
+
+| Outcome | Status | Code |
+| --- | --- | --- |
+| This request, or an earlier one with the same values, is the current result | 200 | |
+| A value fails its check, or the repository has no such commit | 422 | |
+| The current result isn't the one that `after` names, or has the `id` of the report and other values | 409 | `check_conflict` |
+| Other writes won every attempt | 409 | `check_conflict` |
+| The repository has another ID, or takes no review request with this marker | 409 | `check_refused` |
+| The commit has 100 results that no rule requires, and the report would add another | 409 | `check_refused` |
+| The manifest has no room ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.3) | 409 | `manifest_too_large` |
+| The compare-and-swap was sent and its outcome is unknown | 503 | `outcome_unknown` |
+| A time limit ended the request before a compare-and-swap was sent | 503 | |
+| The manifest or the index can't be read or verified | 500 | |
+
+A 409 with one of these codes proves that this request recorded nothing.
+An earlier copy of it can still commit.
+
+After a lost reply, `outcome_unknown` or `manifest_too_large`, the client sends the same report again, on any pod and with a renewed token if it needs one ([ADR 0119](../adr/0119-check-and-policy-manifest-cap.md)).
+After a 429 or a 503 without a code it can do the same.
+margit sends those only when the request recorded nothing, but a proxy can replace the answer to a report that committed, and the status alone doesn't show who sent it.
+
+- A client MUST NOT take any answer except a 409 with a code in the table as proof that its request recorded nothing.
+- After any other answer except a 200, or none, a client MUST treat the outcome as unknown until the same request, sent again, returns the result.
+  A 409 to the second request doesn't settle the first, which can have committed and been replaced, or can still commit.
+  A client that has to stop after a 409 therefore leaves the outcome unknown.
+- A client MUST store the `id` and the values of a report before it sends the request, because after a lost reply only the same request finds the result.
+- After any 409 without the code `manifest_too_large`, a client MUST stop, and MUST NOT send its result with a newer `after`.
+  A newer run may have reported, and an old success would replace its result.
+
+`CheckResult` has these fields, all of them present.
+
+| Field | Content |
+| --- | --- |
+| `context`, `state`, `id`, `after` | The values of the report |
+| `description`, `target_url` | The values of the report, empty if it had none |
+| `reporter` | The subject of the service account that reported it |
+| `seq` | The sequence number of the commit that recorded it, which the next report names in `after` |
+
+The result leaves out the ID of the reporter's token, which the log has.
+
+#### 4.9.2. Listing
+
+A run lists the results before its first report, to learn the marker and the `seq` that it replaces.
+The query has `repository_id`, the ID of the repository that the client means.
+It has no marker, because the client learns it here.
+
+`CheckResultList` has `marker` and `results`, a list of `CheckResult` paged as in section 3.4.
+Their order has no meaning.
+A commit that the repository doesn't have has no results, and the answer doesn't say that the commit is missing.
+
+A commit can have more results than fit in one page, so a client that reads several could mix two states of the repository.
+Each request reads the current manifest to check the caller's access, and an older one isn't kept.
+The cursor therefore holds for one manifest.
+
+- A server MUST answer from the manifest that it read in step 3 of section 4, and refuse a cursor from a manifest with another `seq` with 409 and the code `list_changed`.
+  The client then starts again without a cursor.
+- A client MUST NOT take the results for complete before it has a page without a `Link` header.
+- A server MUST NOT answer any part of the page when it can't read or verify a node of the index or a result.
+  A result that is left out would look like a check that nobody reported.
+- A server MUST bound the time that it spends on the index for one request.
+  margit gives each read of a node 10 seconds, and all of them together 30 seconds.
+  Whichever limit ends first ends the request with 503, and any other failure to read or verify the index is 500.
+
+A client that asks for 100 results at a time needs one page for all but a commit with a long history of required checks.
+On a repository with constant writes, a list of several pages can need several starts.
+
+| Outcome | Status | Code |
+| --- | --- | --- |
+| A page, which can be empty | 200 | |
+| A body has any field | 400 | |
+| `repository_id` isn't given exactly once as a ULID, or `{commit}`, `limit` or `cursor` fails its check | 422 | |
+| The repository has another ID, or review is unavailable in it | 409 | |
+| The repository changed since the first page | 409 | `list_changed` |
+| A read of a node, or all reads of the index together, run past their time limit | 503 | |
+| The manifest can't be read or verified, also because its read timed out | 500 | |
+| The index can't be read or verified for a reason other than a time limit | 500 | |
+
+Review is unavailable if it was never enabled, if the marker that the server holds isn't the one in `review`, or if `through_seq` isn't `seq`.
+
+A pod of an older version answers 404 on both routes.
 
 ## 5. Organizations
 
@@ -2069,6 +2196,14 @@ This table covers the routes under `/-/api/v1/`.
 | The binding or the deadline of a request for a merge ticket fails its check (section 4.7.2) | 422 |
 | The repository has another ID than a request for a merge ticket names, or takes no review request with its marker (section 4.7.2) | 409 |
 | A request for a merge ticket reaches a server with browser merges off (section 4.7.2) | 501 |
+| A caller who reports a check isn't a service account, or has a token whose ID isn't a ULID (section 4.9.1) | 403 |
+| A field of a check report is missing, null or fails its check, or the repository has no such commit (section 4.9.1) | 422 |
+| A check report doesn't replace the current result, reuses an ID, is refused by a rule, loses to other writes or finds no room in the manifest (section 4.9.1) | 409 |
+| A check report gets no read slot in time (section 4.9.1) | 429 |
+| A check report runs past a time limit before its compare-and-swap (section 4.9.1) | 503 |
+| The commit or the query of a list of check results fails its check (section 4.9.2) | 422 |
+| A list of check results names another repository ID, finds review unavailable or has a cursor from before another commit (section 4.9.2) | 409 |
+| A list of check results runs past a time limit for the index (section 4.9.2) | 503 |
 | The `account_ids` of an active accounts request fail their check (section 4.2) | 422 |
 | The `subject` or `suspension_event_id` of a suspension or reactivation fails its check (section 4.3) | 422 |
 | The subject of a suspension or reactivation has no account (section 4.3) | 404 |
@@ -2122,6 +2257,8 @@ The ticket alone merges nothing, because a person still has to confirm the merge
 With the permission for automatic versions, a stolen credential tells whether and when the branches of a version have moved, if the thief knows the IDs and the marker.
 A receipt names a person, but that of a cancelled merge doesn't show that this person asked for it.
 Storage may never have received the merge, and the forge alone supplied the name ([ADR 0101](../adr/0101-forge-cancellation-actor.md#signed-entry)).
+Whoever holds a reporter's token can report any result under that name, and no credential of the forge can.
+A result's description and link come from the reporter, so a client shows them as text that storage hasn't checked beyond its form.
 The suspension routes tell whether a subject has an account and whether it is suspended, so only a host admin reaches them.
 A stolen token with a `write` scope can register the thief's SSH key for its owner, and commits signed with that key then name the owner until someone removes it.
 Revoking the token doesn't remove the key.
@@ -2239,7 +2376,7 @@ The source ref ends in the byte `0xe9` and isn't valid UTF-8.
 
 ## 18. Not specified yet
 
-- Rename, transfer, deletion, membership, status checks and user-managed webhooks are not specified yet.
+- Rename, transfer, deletion, membership and user-managed webhooks are not specified yet.
 
 ## References
 
