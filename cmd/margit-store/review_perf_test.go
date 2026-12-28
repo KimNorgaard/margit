@@ -21,7 +21,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/authn"
-	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/manifest"
@@ -114,13 +113,7 @@ func newReviewPerf(t *testing.T, introducers, extra int) *reviewPerf {
 
 	// The token of the seed has no account, and those of accountToken expire within
 	// minutes.
-	keys, err := token.LoadKeys(tokenKeyDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if e.token, _, err = token.Issue(keys[tokenKeyID(t)], token.Claims{Subject: alice.subject, Scopes: []string{"acme/widgets:write"}}, time.Now(), 24*time.Hour); err != nil {
-		t.Fatal(err)
-	}
+	e.token = perfToken(t, alice.subject, "acme/widgets:write")
 
 	// A push to a repository with a review index is refused if a repack commits
 	// before it, because its retry needs the merged pack in the cache.
