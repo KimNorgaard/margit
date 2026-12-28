@@ -64,6 +64,9 @@ func Lookup(ctx context.Context, g objectstore.Getter, t Tree, key []byte) (Reco
 	return n.Records[i], true, nil
 }
 
+// errTwoKinds means that nothing says which record of a version is right.
+var errTwoKinds = fmt.Errorf("%w: version registered as two kinds", ErrRecord)
+
 // LookupVersion returns the record of a version of a pull request in t, and
 // whether t has one. A person or a forge client can have registered it, so in a
 // version 5 manifest it looks for both kinds. Older ones can hold only the first,
@@ -102,7 +105,7 @@ func LookupVersion(ctx context.Context, g objectstore.Getter, t Tree, pullReques
 		return person, foundPerson, nil
 	}
 	if foundPerson {
-		return Record{}, false, fmt.Errorf("%w: version registered as two kinds", ErrRecord)
+		return Record{}, false, errTwoKinds
 	}
 	if _, err := DecodeAutomaticVersion(automatic); err != nil {
 		return Record{}, false, err

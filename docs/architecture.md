@@ -1225,13 +1225,17 @@ Nothing registers such a version, and no manifest version for it exists.
 - `LookupVersion` finds a version of either kind in one tree.
   In version 5 it looks for both, and refuses an ID that has both records or a path it can't read.
   In versions 3 and 4 it looks only for the one that a person registered, so it reads no more than before.
-- Only a withdrawal finds its version with `LookupVersion`, through `(*ReviewReads).LookupVersion` in `internal/wal`.
-  Registrations, approvals, merges and compare still look only for versions that a person registered.
+- A withdrawal finds its version with `LookupVersion`, through `(*ReviewReads).LookupVersion` in `internal/wal`.
+- `CheckEligible`, `CheckMergeVersion` and `EvaluateMerge` take the tree with its version too, and follow the same rules for the two kinds.
+  They read both keys in the descent that reads the pull request and its two branches, which in version 5 adds at most one path.
+  Independence, attribution, staleness and the limits are the same for both kinds, and the forge client excludes nobody.
+- `CountIntroducers` takes the tree with its version, and an automatic version in it changes no count.
 - `ForgeOperations` and `RecordedCommits` take the tree with its version as well.
   `internal/wal` gets it from the manifest that a page of receipts or a push reads, so both can read an index with either record in version 5 and still refuse one in versions 3 and 4.
-- Updates, the count of introducers and the checks of an approval or a merge don't know the version, and refuse both records.
-  A push therefore still fails at the update of a node that has one.
-- No pod reads a version 5 manifest yet, so GC, `verify`, withdrawals and pages of receipts refuse such an index too.
+- Registrations still look only for versions that a person registered.
+- `Update` doesn't know the version, and refuses both records.
+  A push, a registration or a decision therefore still fails at the update of a node that has one.
+- No pod reads a version 5 manifest yet, so none of these readers accepts such an index outside the tests.
 - A `RegisterAutomaticVersion` entry holds both IDs and the value of the first record.
   Its actor is the forge client, and it names no token or account.
 - Writers sign no such entry and readers refuse every one, even a valid one, because every manifest version that a pod reads can also be read by a release that doesn't know the entry.

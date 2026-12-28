@@ -23,8 +23,8 @@ const (
 	maxVersionApprovals   = 100
 )
 
-// CheckEligible returns nil only if the index of repoID lets the account
-// reviewerID approve what a names. The version must be registered with the values
+// CheckEligible returns nil only if t lets the account reviewerID approve what a
+// names. A person or a forge client must have registered the version with the values
 // in a, neither of its refs may have moved since, and the reviewer may be neither
 // the opener nor anyone who introduced a proposed commit. Every proposed commit
 // needs a known introducer, and a must name the latest withdrawal. See
@@ -36,14 +36,15 @@ const (
 //
 // It checks neither the operation ID, digest and credential in a, nor the caller's
 // account and access, nor whether an earlier request left a receipt. The caller has
-// also checked that throughSeq is the sequence of the manifest that the approval
-// will replace, and calls it again for each newer manifest.
+// also checked that t is complete up to the sequence of the manifest that the
+// approval will replace, and calls it again for each newer manifest.
 //
 // A rule that doesn't hold gives ErrApprovalRefused. Any other error means that
 // nothing was decided, and is ErrKey for an invalid ID or OID in commits,
-// ErrRecord for an invalid record, or as in RecordedCommits. It reads as
-// CountIntroducers does, so g must allow concurrent calls.
-func CheckEligible(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64, reviewerID string, a *margitv1.Approve, commits []string) error { //nolint:revive // argument-limit: the arguments of CountIntroducers with the approval for the limit
+// ErrRecord for an invalid record or a version that has a record of both kinds, or
+// as in RecordedCommits. It reads as CountIntroducers does, so g must allow
+// concurrent calls.
+func CheckEligible(ctx context.Context, g objectstore.Getter, t Tree, reviewerID string, a *margitv1.Approve, commits []string) error { //nolint:revive // argument-limit: the arguments of CountIntroducers with the approval for the limit
 	withdrawalKey, err := WithdrawalKey(a.GetPullRequestId(), a.GetVersionId(), reviewerID)
 	if err != nil {
 		return err
@@ -53,7 +54,7 @@ func CheckEligible(ctx context.Context, g objectstore.Getter, repoID string, roo
 		sourceRef: a.GetSourceRef(), targetRef: a.GetTargetRef(),
 		sourceOID: a.GetSourceOid(), targetOID: a.GetTargetOid(), mergeBase: a.GetMergeBase(),
 	}
-	f, err := readVersionFacts(ctx, g, repoID, root, throughSeq, ErrApprovalRefused, c, commits, withdrawalKey)
+	f, err := readVersionFacts(ctx, g, t, ErrApprovalRefused, c, commits, withdrawalKey)
 	if err != nil {
 		return err
 	}
@@ -71,17 +72,17 @@ type comparison struct {
 	sourceOID, targetOID, mergeBase string
 }
 
-// readVersionFacts reads what the index says about the version that c names and its
+// readVersionFacts reads what t says about the version that c names and its
 // proposed commits, and the records with the keys in extra. It refuses a version
 // that isn't registered with the values in c, is stale or has too many commits,
 // introducers or approvals. A refusal wraps refusal, and the other errors are those
 // of CheckEligible.
-func readVersionFacts(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64, refusal error, c comparison, commits []string, extra ...[]byte) (*versionFacts, error) { //nolint:revive // argument-limit: the arguments of CheckEligible with the refusal and more keys
+func readVersionFacts(ctx context.Context, g objectstore.Getter, t Tree, refusal error, c comparison, commits []string, extra ...[]byte) (*versionFacts, error) { //nolint:revive // argument-limit: the arguments of CheckEligible with the refusal and more keys
 	f := &versionFacts{refusal: refusal, records: map[string]Record{}, introduced: map[string]bool{}, introducers: map[string]bool{}, approvals: map[string]approvalFact{}}
 	if err := CheckComparison(c.sourceRef, c.targetRef, c.sourceOID, c.targetOID, c.mergeBase); err != nil {
 		return nil, f.refuse(err.Error())
 	}
-	keys, err := newVersionKeys(c)
+	keys, err := newVersionKeys(c, t.ManifestVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +96,7 @@ func readVersionFacts(ctx context.Context, g objectstore.Getter, repoID string, 
 	}
 	unread := slices.Concat(prefixes, keys.exact(), extra, [][]byte{keys.approvals})
 	slices.SortFunc(unread, bytes.Compare)
-	if err := visitPrefixes(ctx, g, repoID, root, throughSeq, unread, f.add); err != nil {
+	if err := visitPrefixes(ctx, g, t, unread, f.add); err != nil {
 		return nil, err
 	}
 	if err := f.checkVersion(keys, c); err != nil {
@@ -113,23 +114,35 @@ func readVersionFacts(ctx context.Context, g objectstore.Getter, repoID string, 
 type versionKeys struct {
 	pullRequest, version, sourceRef, targetRef []byte
 
+	// automaticVersion is nil if the index can't hold an automatic version.
+	automaticVersion []byte
+
 	// approvals is what the keys of all approvals of the version start with.
 	approvals []byte
 }
 
-func newVersionKeys(c comparison) (versionKeys, error) {
+// newVersionKeys returns the keys for the index of a manifest with the given schema
+// version.
+func newVersionKeys(c comparison, manifestVersion uint32) (versionKeys, error) {
 	var k versionKeys
-	var errs [5]error
+	var errs [6]error
 	k.pullRequest, errs[0] = PullRequestKey(c.pullRequestID)
 	k.version, errs[1] = VersionKey(c.pullRequestID, c.versionID)
 	k.sourceRef, errs[2] = RefKey(c.sourceRef)
 	k.targetRef, errs[3] = RefKey(c.targetRef)
 	k.approvals, errs[4] = ulidKey(kindApproval, c.pullRequestID, c.versionID)
+	if manifestVersion >= 5 {
+		k.automaticVersion, errs[5] = ulidKey(kindAutomaticVersion, c.pullRequestID, c.versionID)
+	}
 	return k, errors.Join(errs[:]...)
 }
 
 func (k versionKeys) exact() [][]byte {
-	return [][]byte{k.pullRequest, k.version, k.sourceRef, k.targetRef}
+	keys := [][]byte{k.pullRequest, k.version, k.sourceRef, k.targetRef}
+	if k.automaticVersion != nil {
+		keys = append(keys, k.automaticVersion)
+	}
+	return keys
 }
 
 // versionFacts is what the index says about one version.
@@ -206,6 +219,12 @@ func (f *versionFacts) add(n *Node, prefixes [][]byte) error {
 func (f *versionFacts) checkVersion(keys versionKeys, c comparison) error {
 	pr, foundPR := f.records[string(keys.pullRequest)]
 	version, foundVersion := f.records[string(keys.version)]
+	if automatic, found := f.records[string(keys.automaticVersion)]; found {
+		if foundVersion {
+			return errTwoKinds
+		}
+		version, foundVersion = automatic, true
+	}
 	if !foundPR || !foundVersion {
 		return f.refuse("the version isn't registered")
 	}
@@ -213,12 +232,12 @@ func (f *versionFacts) checkVersion(keys versionKeys, c comparison) error {
 	if err != nil {
 		return err
 	}
-	v, err := DecodeVersion(version)
+	registered, err := decodeVersionOIDs(version)
 	if err != nil {
 		return err
 	}
 	if !bytes.Equal(p.GetSourceRef(), c.sourceRef) || !bytes.Equal(p.GetTargetRef(), c.targetRef) ||
-		v.GetSourceOid() != c.sourceOID || v.GetTargetOid() != c.targetOID || v.GetMergeBase() != c.mergeBase {
+		registered != (versionOIDs{source: c.sourceOID, target: c.targetOID, mergeBase: c.mergeBase}) {
 		return f.refuse("the version is registered with other refs or commits")
 	}
 
@@ -234,6 +253,22 @@ func (f *versionFacts) checkVersion(keys versionKeys, c comparison) error {
 	}
 	f.opener = p.GetOpenerAccountId()
 	return nil
+}
+
+// versionOIDs holds the commits of a registered version.
+type versionOIDs struct {
+	source, target, mergeBase string
+}
+
+// decodeVersionOIDs returns the commits in r, a version record of either kind, or
+// ErrRecord.
+func decodeVersionOIDs(r Record) (versionOIDs, error) {
+	if r.Key[0] == kindAutomaticVersion {
+		v, err := DecodeAutomaticVersion(r)
+		return versionOIDs{source: v.GetSourceOid(), target: v.GetTargetOid(), mergeBase: v.GetMergeBase()}, err
+	}
+	v, err := DecodeVersion(r)
+	return versionOIDs{source: v.GetSourceOid(), target: v.GetTargetOid(), mergeBase: v.GetMergeBase()}, err
 }
 
 // checkIndependent refuses the opener and whoever introduced a proposed commit, and

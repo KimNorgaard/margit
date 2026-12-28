@@ -34,11 +34,14 @@ type approvalCase struct {
 	reviewer string
 	approve  *margitv1.Approve
 	commits  []string
+
+	// manifestVersion is that of the manifest that names the index.
+	manifestVersion uint32
 }
 
 func newApprovalCase(tb testing.TB) *approvalCase {
 	tb.Helper()
-	c := &approvalCase{tb: tb, reviewer: reviewer, commits: []string{oid, commit(1)}, approve: &margitv1.Approve{
+	c := &approvalCase{tb: tb, manifestVersion: 4, reviewer: reviewer, commits: []string{oid, commit(1)}, approve: &margitv1.Approve{
 		PullRequestId: idC, VersionId: idB,
 		SourceRef: []byte("refs/heads/topic"), TargetRef: []byte("refs/heads/main"),
 		SourceOid: oid, TargetOid: oid2, MergeBase: oid3,
@@ -137,6 +140,12 @@ func (c *approvalCase) updated(s *fake.Store) *margitv1.ObjectRef {
 // scattered returns an index with the same records, each in a leaf of its own.
 func (c *approvalCase) scattered(s *fake.Store) (root *margitv1.ObjectRef, leaves []*margitv1.ReviewChild) {
 	c.tb.Helper()
+	return c.split(s, 1)
+}
+
+// split returns an index with the same records, n in each leaf.
+func (c *approvalCase) split(s *fake.Store, n int) (root *margitv1.ObjectRef, leaves []*margitv1.ReviewChild) {
+	c.tb.Helper()
 	records := map[string]reviewindex.Record{}
 	for _, commit := range c.history {
 		for _, r := range commit {
@@ -146,16 +155,26 @@ func (c *approvalCase) scattered(s *fake.Store) (root *margitv1.ObjectRef, leave
 		}
 	}
 	top := &margitv1.ReviewNode{SchemaVersion: 1, RepoId: idA, Level: 1}
-	for _, key := range slices.Sorted(maps.Keys(records)) {
-		r := records[key]
-		l := leaf(record(r.Key, r.Seq, string(r.UncheckedValue)))
-		top.Children = append(top.Children, &margitv1.ReviewChild{FirstKey: r.Key, Node: putNode(c.tb, s, l)})
+	for keys := range slices.Chunk(slices.Sorted(maps.Keys(records)), n) {
+		l := leaf()
+		for _, key := range keys {
+			r := records[key]
+			l.Records = append(l.Records, record(r.Key, r.Seq, string(r.UncheckedValue)))
+		}
+		top.Children = append(top.Children, &margitv1.ReviewChild{FirstKey: l.GetRecords()[0].GetKey(), Node: putNode(c.tb, s, l)})
 	}
 	return putNode(c.tb, s, top), top.GetChildren()
 }
 
+// tree returns the index that root names, which ends with the history.
+func (c *approvalCase) tree(root *margitv1.ObjectRef) reviewindex.Tree {
+	tr := tree(root, c.seq()-1)
+	tr.ManifestVersion = c.manifestVersion
+	return tr
+}
+
 func (c *approvalCase) check(g objectstore.Getter, root *margitv1.ObjectRef) error {
-	return reviewindex.CheckEligible(c.tb.Context(), g, idA, root, c.seq()-1, c.reviewer, c.approve, c.commits)
+	return reviewindex.CheckEligible(c.tb.Context(), g, c.tree(root), c.reviewer, c.approve, c.commits)
 }
 
 func TestCheckEligible(t *testing.T) {
@@ -453,10 +472,12 @@ func TestCheckEligibleDamaged(t *testing.T) {
 	}
 
 	// A record from after the end of the index.
-	if err := reviewindex.CheckEligible(t.Context(), s, idA, root, c.seq()-2, c.reviewer, c.approve, c.commits); !errors.Is(err, reviewindex.ErrNode) {
+	if err := reviewindex.CheckEligible(t.Context(), s, tree(root, c.seq()-2), c.reviewer, c.approve, c.commits); !errors.Is(err, reviewindex.ErrNode) {
 		t.Errorf("index that ends too early: got %v, want ErrNode", err)
 	}
-	if err := reviewindex.CheckEligible(t.Context(), s, idB, root, c.seq()-1, c.reviewer, c.approve, c.commits); !errors.Is(err, reviewindex.ErrNode) {
+	foreign := c.tree(root)
+	foreign.RepoID = idB
+	if err := reviewindex.CheckEligible(t.Context(), s, foreign, c.reviewer, c.approve, c.commits); !errors.Is(err, reviewindex.ErrNode) {
 		t.Errorf("index of another repository: got %v, want ErrNode", err)
 	}
 }

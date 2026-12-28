@@ -8,22 +8,20 @@ import (
 	"sync"
 
 	"github.com/KimNorgaard/margit/internal/objectstore"
-	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 // errCounted ends a count that has passed its limit.
 var errCounted = errors.New("reviewindex: over the limit")
 
 // CountIntroducers returns how many introducer records the commits oids have
-// together in the index of repoID, for any account or Unattributed. It stops soon
-// after it has counted more than limit, and then returns some number over limit.
-// An OID can occur twice and counts once. Without oids, it reads nothing.
+// together in t, for any account or Unattributed. It stops soon after it has counted
+// more than limit, and then returns some number over limit. An OID can occur twice
+// and counts once. Without oids, it reads nothing.
 //
 // It reads each node that can hold one of the records once, up to maxRequests at a
-// time, so g must allow concurrent calls. The caller has authenticated root and
-// throughSeq, and ctx bounds the requests. The errors are those of
-// RecordedCommits.
-func CountIntroducers(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64, oids []string, limit int) (int, error) { //nolint:revive // argument-limit: the arguments of RecordedCommits with a limit
+// time, so g must allow concurrent calls. ctx bounds the requests. The errors are
+// those of RecordedCommits.
+func CountIntroducers(ctx context.Context, g objectstore.Getter, t Tree, oids []string, limit int) (int, error) {
 	if len(oids) == 0 {
 		return 0, nil
 	}
@@ -32,7 +30,7 @@ func CountIntroducers(ctx context.Context, g objectstore.Getter, repoID string, 
 		return 0, err
 	}
 	total := 0
-	err = visitPrefixes(ctx, g, repoID, root, throughSeq, prefixes, func(n *Node, prefixes [][]byte) error {
+	err = visitPrefixes(ctx, g, t, prefixes, func(n *Node, prefixes [][]byte) error {
 		if total += n.countPrefixes(prefixes); total > limit {
 			return errCounted
 		}
@@ -44,13 +42,13 @@ func CountIntroducers(ctx context.Context, g objectstore.Getter, repoID string, 
 	return total, nil
 }
 
-// visitPrefixes calls visitLeaf with each leaf that can hold a key with one of
+// visitPrefixes calls visitLeaf with each leaf of t that can hold a key with one of
 // prefixes, which are sorted, and with those of prefixes that apply to it. It calls
 // it for one leaf at a time, in any order, and starts no request after an error. It
 // returns the first error, of visitLeaf or of a read as in RecordedCommits.
-func visitPrefixes(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64, prefixes [][]byte, visitLeaf func(n *Node, prefixes [][]byte) error) error { //nolint:revive // argument-limit: the arguments of Lookup with prefixes and what to do with them
+func visitPrefixes(ctx context.Context, g objectstore.Getter, t Tree, prefixes [][]byte, visitLeaf func(n *Node, prefixes [][]byte) error) error {
 	prefixes = slices.CompactFunc(prefixes, bytes.Equal)
-	n, err := readRoot(ctx, g, repoID, root, throughSeq)
+	n, err := readTree(ctx, g, t)
 	if err != nil {
 		return err
 	}
@@ -88,7 +86,7 @@ func visitPrefixes(ctx context.Context, g objectstore.Getter, repoID string, roo
 				return
 			}
 			visitChild := func() {
-				c, err := n.readChild(ctx, g, i, throughSeq)
+				c, err := n.readChild(ctx, g, i, t.Review.GetThroughSeq())
 				if err != nil {
 					cancel(err)
 					return

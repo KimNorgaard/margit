@@ -122,8 +122,9 @@ func (d Decider) checkApproval(ctx context.Context, access BrowserAccess, by wal
 	if err != nil {
 		return err
 	}
-	reads, review := d.WAL.ReviewReads(), snap.Manifest.GetReview()
-	if err := reviewindex.CheckEligible(ctx, reads, repoID, review.GetRoot(), review.GetThroughSeq(), by.AccountID, r, commits); err != nil {
+	reads := d.WAL.ReviewReads()
+	tree := reviewindex.Tree{RepoID: repoID, ManifestVersion: snap.Manifest.GetSchemaVersion(), Review: snap.Manifest.GetReview()}
+	if err := reviewindex.CheckEligible(ctx, reads, tree, by.AccountID, r, commits); err != nil {
 		return err
 	}
 	key, err := reviewindex.ApprovalKey(r.GetPullRequestId(), r.GetVersionId(), by.AccountID)
