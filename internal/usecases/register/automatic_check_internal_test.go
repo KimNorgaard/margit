@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
@@ -322,7 +323,8 @@ func TestCheckAutomaticRecords(t *testing.T) {
 				s.Add(fake.Rule{Op: fake.OpGet, Fault: tc.fault})
 			}
 			w := wal.NewWriter(s, wal.NewGuard(s, nil), nil, time.Now).WithReviewMarkers(map[string]string{automaticRepo: automaticMarker})
-			got, err := Registrar{WAL: w}.CheckAutomatic(t.Context(), automaticRepo, m, req)
+			r := Registrar{WAL: w}
+			got, err := r.CheckAutomatic(t.Context(), r.WAL.ReviewReads(), automaticRepo, m, req)
 			if err != nil {
 				for _, secret := range []string{"refs/", source, target, other, "alice", l.person.GetAuthorAccountId(), "forge2"} {
 					if strings.Contains(err.Error(), secret) {
@@ -335,6 +337,18 @@ func TestCheckAutomaticRecords(t *testing.T) {
 			}
 			if !errors.Is(err, tc.err) || got != tc.want {
 				t.Errorf("CheckAutomatic = %+v, %v, want %+v, %v", got, err, tc.want, tc.err)
+			}
+
+			// r has no Git and no Cache, so using either for a request that is answered or
+			// refused panics.
+			if tc.err != nil || tc.want.Registered {
+				again, againErr := r.eligibleAutomatic(t.Context(), r.WAL.ReviewReads(), automaticRepo, manifest.Snapshot{Manifest: m}, req)
+				if errors.Is(tc.err, errDamaged) && againErr != nil && !answers(againErr) {
+					againErr = errDamaged
+				}
+				if !errors.Is(againErr, tc.err) || again != tc.want {
+					t.Errorf("eligibleAutomatic = %+v, %v, want %+v, %v", again, againErr, tc.want, tc.err)
+				}
 			}
 		})
 	}
