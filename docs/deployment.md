@@ -273,7 +273,20 @@ Rotate signing keys in two rollouts ([Spec 7 §8](spec/07-signatures.md#8-rotati
 
 One rollout that does both lets a new pod sign entries that old pods don't trust yet, and the old pods reject those entries until they restart.
 
-A compromised key is revoked, not retired ([ADR 0031](adr/0031-signing-key-revocation.md), [Spec 7 §9](spec/07-signatures.md#9-revocation)):
+If you ever initialized the [account directory](#initialize-the-account-directory), the retired pair may have signed `auth/accounts`, its audit intents and its records in the archive bucket:
+
+- Keep both old key IDs in `-trusted-key-ids`, also for `margit-store account` commands.
+  Without them, pods can't confirm the directory and people lose access.
+- Rotation doesn't sign the live directory or its archive records again, and no command signs them again within the epoch.
+  Only later changes get signatures by the new pair.
+  The `account resign` of [ADR 0079](adr/0079-storage-account-directory.md) isn't built.
+- Don't use `margit-store account recover` to retire the old IDs.
+  It signs the first generation of a new epoch with the mounted keys, but it doesn't change older archive records, and it needs every key that signed the current epoch to be trusted.
+
+If you suspect that a key is compromised, don't treat the change as a routine rotation.
+
+A compromised key is revoked, not retired ([ADR 0031](adr/0031-signing-key-revocation.md), [Spec 7 §9](spec/07-signatures.md#9-revocation)).
+If you ever initialized the account directory, read [Compromised keys and the account directory](#compromised-keys-and-the-account-directory) before the first step.
 
 1. Rotate to new keys as above, so no pod signs with the compromised pair.
    Don't run `margit-store signer-keys sign` yet, because it would sign a forged object with the new keys.
@@ -294,6 +307,40 @@ A repository's newest entry ends with `newest entry: pods will refuse the reposi
 Check for those lines before you choose `-before`.
 margit has no way to bring such a repository back yet.
 Point-in-time restore ([#34](https://github.com/KimNorgaard/margit/issues/34)) will commit a state from before the compromise, signed with a trusted key.
+
+#### Compromised keys and the account directory
+
+Revocation has no way to keep account directory signatures valid.
+`key revoke` neither reports nor endorses the signatures on `auth/accounts` and in the archive, and an endorsement of an account's audit intent doesn't cover the directory.
+Once the IDs are in `-revoked-key-ids`, pods and `account recover` refuse a live directory or a record of the current epoch that the pair signed.
+
+On suspicion, before you rotate:
+
+1. Set up the fence in step 1 of [Run the recovery](recovery.md#run-the-recovery), which [closes accounts](#close-accounts) on every pod.
+   Do only that step, and keep the fence.
+   An open pod could accept a directory that the holder of the key forged, and export it to the archive.
+1. Keep `auth/accounts`, the account events under `audit/`, the archive, the pins and the [evidence from outside both buckets](recovery.md#keep-the-evidence-current) unchanged for the investigation.
+   Suspend any job or lifecycle rule that would expire old versions of them.
+1. Revoke the pair with the steps above, with accounts closed in every rollout.
+   Service accounts and anonymous reads keep working, except on the repositories that pods refuse.
+   If you have to [restore the signer keys](recovery.md#restore-the-signer-keys), all Git access stops until the pods start again, because the restore needs every storage pod stopped.
+
+You can reopen accounts only if independent evidence shows that no compromised key signed the live directory, an archive record of the current epoch or one of their audit intents.
+If a recovery started the current epoch, the evidence must also show that it completed before the compromise.
+Signatures in an earlier epoch then don't block reopening, because pods replay the archive from the pinned start of the current one.
+Meet the conditions in [Close accounts](#close-accounts) before you reopen, and keep the compromised IDs in `-revoked-key-ids`.
+The fence revoked the pods' archive credentials, so issue new ones and start the new pods with them in `-archive-credentials-file`.
+
+In every other case, or if the evidence leaves a doubt, leave accounts closed.
+No released command can reopen a directory whose current epoch has signatures by a compromised key, and [`account recover` refuses it](recovery.md#what-the-command-refuses).
+Nobody can then sign in or use a human token until margit has a procedure for this, even if the evidence shows which generations are older than the compromise.
+
+Don't do any of these to restore access:
+
+- Run `account recover` while the pair is still trusted, because it would sign possibly forged data with the new keys.
+- Move a revoked ID back to `-trusted-key-ids`.
+- Run `account init` again, or delete `auth/accounts` or archive records.
+- Remove the account flags, because pods then accept the credentials of suspended people.
 
 ### Token keys
 
