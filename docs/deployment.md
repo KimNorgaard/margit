@@ -1432,17 +1432,37 @@ To reopen, start new pods as in [Change the provisioning mode](#change-the-provi
 ### Roll back account enforcement
 
 An older release or a pod without the account pin can accept credentials that the directory refuses ([ADR 0083](adr/0083-account-suspension.md)).
-Before either change, take these steps.
+It also admits people without an account, whom `restricted` and `disabled` mode refuse ([ADR 0080](adr/0080-account-provisioning.md)).
+Take these steps for either change:
 
-1. [Close accounts](#close-accounts) and keep sign-ins and human traffic fenced throughout the downgrade.
-   Keep the fence outside the pods when the older release can't close accounts.
+1. [Turn sign-in off on the forge](#turn-sign-in-off), together with everything there that needs it.
+   Leave the storage flags for a later step.
+1. [Close accounts](#close-accounts), and fence sign-ins and human traffic outside the pods until the last step.
+   A pod without the pin can't close accounts, and neither can a release from before accounts.
 1. Disable every still-suspended subject at its identity provider.
    A subject revocation alone allows a later sign-in.
 1. Carry forward the revocation cutoffs for every affected subject, including reactivated accounts and all linked identities.
    Run [`margit-store token revoke`](#commands-in-a-pod) with `-subject <issuer-qualified-subject>` for each one.
    Check that the reported cutoff is at least the account's `not_before`.
-1. Verify that the target release enforces the cutoffs on every token and session, including session exchanges.
-   If it can't, keep traffic fenced until all affected credentials expire.
+1. If the mode was `restricted` or `disabled` before you closed accounts, let the identity provider admit only people who have an account, on both the browser and the CLI client of storage.
+   It must also refuse everyone else when the CLI refreshes a login.
+   Without this, anyone the provider accepts gets the permissions of their groups, even if no account is suspended.
+   If the provider can't restrict both clients, keep the fence.
+1. Replace the closed pods with the older release, or with pods without the pin:
+    - Set `-oidc-client-id` to the `browser_client_id` from the pin.
+      Closing accounts replaced it with a placeholder such as `closed`, which these pods accept and then use for browser sign-ins.
+    - Remove these flags together with `-account-pin-file`, because a pod without the pin refuses to start with any of them:
+      `-account-provisioning`, every `-archive-*` flag, `-reviewer-secret-file`, `-previous-reviewer-secret-file` and `-review-forge-url`.
+    - Remove `-oidc-forge-client-id`, `-session-secret-file` and `-previous-session-secret-file`, which turns the session endpoints off.
+      This doesn't end the browser sessions, so one that hasn't expired works again if you put the flags back.
+1. Wait until every closed pod has exited, and until at least 8 hours and 2 minutes have passed since both the exit of the last pod with open accounts and the changes at the identity provider.
+   By then every human access token and browser session from before has expired, and every ID token from before is too old to exchange.
+   ID tokens matter because storage exchanges one that is up to 10 minutes old, even if the provider now refuses the person.
+   Service-account tokens keep working until their own expiry.
+   The 2 minutes allow for clock differences, and larger ones add to the wait.
+1. Lift the fence only when all the steps above are done.
+
+Before you turn sign-in on the forge back on without accounts, restrict the forge's client at the identity provider in the same way.
 
 ### Change the provisioning mode
 
@@ -2040,20 +2060,52 @@ done
 Before enabling sign-in, exclude `sessions/*` from both [backup](recovery.md#backup) and [restore](recovery.md#restore-a-bucket).
 Restoring a session without its logout marker can restore access.
 
+If storage has an [account directory](#initialize-the-account-directory), read `forge_client_id` in its current pin before you change any flag.
+Storage's `-oidc-forge-client-id` must equal that value exactly, or the pod starts with [closed accounts](#close-accounts) and nobody can sign in, including CLI users.
+
+- If the pin names a client ID, use that ID for the forge's OIDC client and on both storage and the forge.
+  Storage pods with open accounts already have it, together with `-session-secret-file`.
+- If the pin has `forge_client_id=""`, don't enable browser sign-in.
+  No command can add a client ID to an existing directory yet.
+  Leave both flags off storage, and don't edit the pin or initialize another directory.
+
+If you plan to enable accounts later, choose the forge's client ID first and pass it to `account init`.
+
 Enable sign-in on storage first.
 
 1. Upgrade every storage pod to a build with `/-/sessions`, and wait until no older pod runs.
    An older pod exits on the new flags and doesn't serve the endpoints.
-1. Register the OIDC client and create the two Secrets.
-1. Add `-oidc-forge-client-id` and `-session-secret-file` to storage, and wait until every pod has them.
+1. Register the OIDC client, with the client ID from the pin if there is one, and create the two Secrets.
+   Keep the session secret that storage already uses.
+1. Add `-oidc-forge-client-id` and `-session-secret-file` to storage if they aren't set, and wait until every pod has them.
+   With accounts on, also wait until every pod logs `account directory confirmed`.
 1. Add the sign-in flags to the forge and roll it out.
    A forge pod fetches the issuer's discovery document at startup, so it can't start while the IdP is unreachable.
 1. Sign in, open a private repository, sign out, and check that the same URL then shows "Not found".
 
 While the forge rolls out, a sign-in that reaches a pod without the flags fails, and the user can start it again.
 
-To turn sign-in off, remove the flags from the forge first and then from storage.
-To go back to a storage build without `/-/sessions`, turn sign-in off first.
+#### Turn sign-in off
+
+Start with the forge.
+[Profiles](#profiles) and the [pull request API](#pull-request-api) need sign-in, so a forge pod that keeps their flags doesn't start without it.
+
+1. If the forge's database role has any [grants to merge](#grants-to-merge), [take them back](#take-back-the-grants-to-merge) while the forge still has all its flags.
+   Don't continue while a merge is pending.
+1. In one rollout of the forge, remove the sign-in flags together with all of these that are set:
+    - `-database-dsn-file` and every `-profile-*` flag
+    - `-reviewer-secret-file`, `-forge-credential-file` and `-recover-merges`
+    - `-browser-pull-requests` and `-storage-public-url`
+1. If the forge registered pull requests, take back the grants to register as in [Register pull requests in storage](#register-pull-requests-in-storage).
+   A request whose registration is still pending can't finish until the flags are back.
+1. Remove `-oidc-forge-client-id` and the session secret flags from storage only if its pods have no account pin.
+   With a pin, keep them, because removing them closes accounts.
+
+The database keeps its profiles and pull requests.
+
+To go back to a storage build without `/-/sessions`, turn sign-in off on the forge first.
+Such a build has no account enforcement either, so with a pin, do the downgrade as part of [Roll back account enforcement](#roll-back-account-enforcement).
+Remove the storage flags that the older build doesn't know in the same rollout that starts it, and leave the pin file and the directory unchanged.
 
 #### Network
 
