@@ -138,8 +138,9 @@ var histories = map[string]func(t *testing.T) *conformance{
 	},
 
 	// r2 and r3 wait while r1 fills the cache with a manifest that is already
-	// old. The lock lets both in together, so both find the cache stale, and each
-	// reads the manifest again.
+	// old. Only the first reader to get the lock after that reads the manifest
+	// again, and the others use its files. That can be r1, because r2 and r3
+	// raised the high-water seq above the snapshot r1 cached.
 	"stale reads queue for the lock": func(t *testing.T) *conformance {
 		t.Helper()
 		h := newConformance(t, false, 1, "b1")
@@ -152,10 +153,16 @@ var histories = map[string]func(t *testing.T) *conformance{
 			time.Sleep(500 * time.Millisecond)
 		}))
 		wg.Wait()
-		for _, r := range []string{"r2", "r3"} {
-			if nth(h.requests, r, opGetManifest, 1) < 0 {
-				h.Errorf("%s didn't read the manifest again", r)
+		gets := 0
+		for _, r := range h.requests {
+			if r.op == opGetManifest && r.actor != "b1" {
+				gets++
 			}
+		}
+
+		// Three targets, r1's first reconcile and the shared one.
+		if gets != 5 {
+			h.Errorf("the reads sent %d manifest GETs, want 5", gets)
 		}
 		return h
 	},
@@ -352,7 +359,7 @@ func lost(rs []histRequest) int {
 func TestConformanceRejects(t *testing.T) {
 	jar := tlcJar(t)
 	recorded := map[string]*conformance{}
-	for _, name := range []string{"resend", "retry on a newer manifest", "compaction", "compaction merges with a push", "compactions conflict", "reads wait for the cache", "a pod dies after its CAS landed", "gc deletes replaced packs", "gc runs for longer than the window"} {
+	for _, name := range []string{"resend", "retry on a newer manifest", "compaction", "compaction merges with a push", "compactions conflict", "reads wait for the cache", "stale reads queue for the lock", "a pod dies after its CAS landed", "gc deletes replaced packs", "gc runs for longer than the window"} {
 		recorded[name] = histories[name](t)
 	}
 	if t.Failed() {
@@ -467,6 +474,21 @@ func TestConformanceRejects(t *testing.T) {
 			},
 			"a read from the cache without a manifest": func(_ []histActor, rs []histRequest) []histRequest {
 				return without(rs, nth(rs, "r3", opGetManifest, 0))
+			},
+		},
+		"stale reads queue for the lock": {
+			"a queued read that reconciles a current cache": func(_ []histActor, rs []histRequest) []histRequest {
+				reader := "r2"
+				if nth(rs, reader, opGetManifest, 1) >= 0 {
+					reader = "r3"
+				}
+				var end time.Duration
+				for _, r := range rs {
+					end = max(end, r.end)
+				}
+				again := rs[nth(rs, reader, opGetManifest, 0)]
+				again.start, again.end = end+time.Millisecond, end+2*time.Millisecond
+				return append(rs, again)
 			},
 		},
 		"a pod dies after its CAS landed": {

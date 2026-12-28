@@ -141,8 +141,8 @@ func New(dir string, g objectstore.Getter, guard *wal.Guard, o Options) *Cache {
 
 // Read runs fn under the repository's shared lock, once the files match
 // target or a newer manifest, and that manifest's seq is at or above the
-// guard's high-water seq. See docs/adr/0045-fetch-store-reads.md and
-// docs/adr/0052-signed-state-hash.md.
+// guard's high-water seq. See docs/adr/0045-fetch-store-reads.md,
+// docs/adr/0052-signed-state-hash.md and docs/adr/0123-queued-cache-reads.md.
 //
 // fn gets a context that cache.Waiting reads.
 func (c *Cache) Read(ctx context.Context, repoID string, target manifest.Snapshot, fn func(ctx context.Context, gitDir string, snap manifest.Snapshot) error) error {
@@ -161,6 +161,13 @@ func (c *Cache) Read(ctx context.Context, repoID string, target manifest.Snapsho
 		if err := r.Lock(ctx); err != nil {
 			return err
 		}
+
+		// Another request may have reconciled while this one waited, or raised
+		// the high-water seq.
+		if r.current(target, c.guard.HighWater(repoID)) {
+			r.Unlock()
+			continue
+		}
 		var err error
 		target, err = c.reconcile(ctx, repoID, r)
 		r.Unlock()
@@ -170,19 +177,24 @@ func (c *Cache) Read(ctx context.Context, repoID string, target manifest.Snapsho
 	}
 }
 
-// readIfCurrent runs fn and returns true when the files match target or a
-// newer manifest, at or above highWater. It also returns true with the
-// context's error when ctx ends before it gets the lock.
+// current reports whether the files match target or a newer manifest, at or
+// above highWater. The caller holds r shared or exclusive.
+func (r *repo) current(target manifest.Snapshot, highWater uint64) bool {
+	s := r.snap
+	return s != nil && s.Manifest.GetSeq() >= highWater && (s.Version == target.Version || s.Manifest.GetSeq() > target.Manifest.GetSeq())
+}
+
+// readIfCurrent runs fn and returns true when the files are current. It also
+// returns true with the context's error when ctx ends before it gets the lock.
 func (r *repo) readIfCurrent(ctx context.Context, target manifest.Snapshot, highWater uint64, gitDir string, fn func(context.Context, string, manifest.Snapshot) error) (bool, error) {
 	if err := r.RLock(ctx); err != nil {
 		return true, err
 	}
 	defer r.RUnlock()
-	s := r.snap
-	if s == nil || s.Manifest.GetSeq() < highWater || (s.Version != target.Version && s.Manifest.GetSeq() <= target.Manifest.GetSeq()) {
+	if !r.current(target, highWater) {
 		return false, nil
 	}
-	return true, fn(context.WithValue(ctx, waitingKey{}, r.Waiting()), gitDir, *s)
+	return true, fn(context.WithValue(ctx, waitingKey{}, r.Waiting()), gitDir, *r.snap)
 }
 
 // Write reconciles the repository and runs fn under its exclusive lock. fn

@@ -175,6 +175,8 @@ The cache is disposable, and a pod deletes it at startup because a crash can lea
 - A per-repository lock keeps files stable while git reads them.
   Fetches share it, and pushes and reconciles hold it alone.
   A request stops waiting for it when the request ends ([ADR 0065](adr/0065-cache-lock-waits.md)).
+- A fetch that waited to reconcile first checks whether another request made the cache current meanwhile.
+  If so, it reads no manifest and goes back to the shared lock, so fetches that queue behind a push can share one reconcile ([ADR 0123](adr/0123-queued-cache-reads.md)).
 - A size budget, when set, evicts whole repositories, and never one in use ([ADR 0037](adr/0037-cache-eviction.md)).
 - A background check compares cached files with the manifest, because git doesn't hash objects when it reads them ([ADR 0061](adr/0061-cache-checks.md)).
 

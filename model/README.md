@@ -47,6 +47,9 @@ It needs Java and the servers that `just up` starts, and CI runs it in the `e2e`
 - A history has its own clock, and one tick is a third of GC's window.
   The recorder gives GC that clock, and puts the tick of each upload in the listings as `LastModified`.
 - `TestConformanceRejects` alters one step of a recorded history at a time, and the model has to reject each result.
+- A read that waited for the cache's lock may read the manifest again only if the cache still isn't current for it ([ADR 0123](../docs/adr/0123-queued-cache-reads.md)).
+  The history "stale reads queue for the lock" covers this, and an altered copy with one more manifest read has to be rejected.
+  `broken.txt` has no variant for it, because an extra reconcile violates no safety property.
 
 The check has these limits:
 
