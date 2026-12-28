@@ -222,11 +222,12 @@
 
 {{define "file"}}{{template "head" .}}
 {{template "path" .}}
-{{template "latest" .}}<p class="notice muted">{{.Size}}{{if .SourceURL}} · <a href="{{.SourceURL}}">Source</a>{{end}}{{if .FormattedURL}} · <a href="{{.FormattedURL}}">Formatted</a>{{end}}{{if .Raw}} · <a href="{{.Raw}}">Raw</a> · <a href="{{.Download}}">Download</a>{{end}}{{if and .Text (not .Markdown) (not .Image)}} <button type="button" class="copy" data-copy title="Copy the content of the file" hidden>{{template "icon" "Copy"}} Copy</button>{{end}}{{if .Permalink}} <button type="button" class="copy" data-copy="{{.Permalink}}" title="Copy a link to this version of the file and the selected lines" hidden>{{template "icon" "Copy"}} Permalink</button>{{end}}</p>
+{{template "latest" .}}<p class="notice muted">{{.Size}}{{if .SourceURL}} · <a href="{{.SourceURL}}">Source</a>{{end}}{{if .FormattedURL}} · <a href="{{.FormattedURL}}">Formatted</a>{{end}}{{if .Raw}} · <a href="{{.Raw}}">Raw</a> · <a href="{{.Download}}">Download</a>{{end}}{{if .WrapURL}} · <a href="{{.WrapURL}}">{{if .Wrap}}Don't wrap lines{{else}}Wrap lines{{end}}</a>{{end}}{{if and .Text (not .Markdown) (not .Image)}} <button type="button" class="copy" data-copy title="Copy the content of the file" hidden>{{template "icon" "Copy"}} Copy</button>{{end}}{{if .Permalink}} <button type="button" class="copy" data-copy="{{.Permalink}}" title="Copy a link to this version of the file and the selected lines" hidden>{{template "icon" "Copy"}} Permalink</button>{{end}}</p>
 <p class="unseen" role="status" id="copy-status"></p>
 {{if .Image}}<p class="picture"><img src="{{.Image.URL}}" alt="{{.Image.Name}}"></p>
 {{else if .Message}}<p>{{.Message}}</p>
 {{else if .Markdown}}<section class="md" dir="auto">{{.Markdown}}</section>
+{{else if .Wrapped}}<div class="code"><i class="mark" hidden></i><pre class="wrapped{{if .Wide}} wide{{end}}" tabindex="0" role="region" aria-label="File content"><code>{{.Wrapped}}</code></pre></div>
 {{else if .Text}}<div class="code"><pre aria-hidden="true">{{.Lines}}</pre><i class="mark" hidden></i><pre tabindex="0" role="region" aria-label="File content"><code>{{if .Code}}{{.Code}}{{else}}{{.Text}}{{end}}</code></pre></div>
 {{else}}<p>This file is empty.</p>
 {{end}}{{template "foot" .}}{{end}}

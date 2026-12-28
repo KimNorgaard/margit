@@ -2647,6 +2647,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   The preview replaces bidirectional control characters with U+FFFD and warns the reader.
   The forge reads nothing of a file whose declared length is over the limit, and never more than the limit plus one byte.
 - The line numbers are one block of text beside the file, not markup for each line, so the page of a file is at most about 8 MiB of HTML without colors.
+  With long lines wrapped, each line has an element of its own, which makes that at most about 14 MiB.
   Characters other than LF that can break a line in a browser are shown as symbols, so the numbers match git's.
 - A history page shows 30 commits of a ref, or of those that change one literal path.
   The link to older commits carries only storage's opaque cursor, which holds the commit the history starts at, so a push doesn't move commits between pages.

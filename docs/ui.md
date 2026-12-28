@@ -76,6 +76,8 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 - A click on a line number of a file marks the line and puts it in the address, as in `#L3`, and a click with shift marks a range, as in `#L3-L7`.
   Permalink copies the address of the file at the commit that the page shows, with the marked lines, so later pushes don't change what the link shows.
   Both need JavaScript, and copying needs HTTPS.
+- The page of a text file has a link to wrap long lines, as diffs do.
+  The line numbers and links to lines work in both views.
 - A file page links to the raw file, as plain text or as a download, and has a button that copies the text as shown ([ADR 0116](adr/0116-raw-files.md)).
   The links work for files up to 5 MiB.
   A raw file that isn't UTF-8 text is always a download, and a link from another site opens the file page.
