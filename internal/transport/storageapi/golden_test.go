@@ -91,6 +91,7 @@ func TestGolden(t *testing.T) {
 	check("update_repo", http.StatusOK, e.do("PATCH", "/-/api/v1/repos/acme/app", "acmeadmin", `{"default_branch":"refs/heads/dev","visibility":"public"}`))
 	check("list_repos", http.StatusOK, e.do("GET", "/-/api/v1/orgs/acme/repos", "reader", ""))
 	check("list_refs", http.StatusOK, e.do("GET", "/-/api/v1/repos/acme/app/refs", "reader", ""))
+	check("list_branches", http.StatusOK, e.do("GET", "/-/api/v1/repos/acme/app/branches", "reader", ""))
 	check("get_ref", http.StatusOK, e.do("GET", "/-/api/v1/repos/acme/app/refs/heads/main", "reader", ""))
 	check("get_root_tree", http.StatusOK, e.do("GET", "/-/api/v1/repos/acme/app/tree?ref=refs/heads/main", "reader", ""))
 	check("get_tree", http.StatusOK, e.do("GET", "/-/api/v1/repos/acme/app/tree/docs?ref=refs/heads/main", "reader", ""))

@@ -185,6 +185,18 @@ func TestMethods(t *testing.T) {
 			want: &storageapiv1.Commit{Oid: "a1", Parents: []string{}, Message: "m", Signature: &storageapiv1.SignatureResult{State: "unknown_key", Fingerprint: ptr("SHA256:x")}},
 		},
 		{
+			name: "ListBranches page", method: "GET",
+			path: "/-/api/v1/repos/acme/app/branches?cursor=refs%2Fheads%2Fa%26%FF&limit=100&prefix=refs%2Fheads%2F",
+			resp: `{"branches":[{"name":"refs/heads/b","name_raw":"cmVmcy9oZWFkcy9i","oid":"a1"}],"commits":[{"oid":"a1","parents":[],"author":{},"committer":{},"message":"m"}]}`,
+			call: func(c *Client) (any, error) {
+				return c.ListBranches(ctx, "acme", "app", RefQuery{Prefix: "refs/heads/", Cursor: "refs/heads/a&\xff"})
+			},
+			want: &BranchPage{
+				Branches: []storageapiv1.Ref{{Name: "refs/heads/b", NameRaw: []byte("refs/heads/b"), Oid: "a1"}},
+				Commits:  map[string]storageapiv1.Commit{"a1": {Oid: "a1", Parents: []string{}, Message: "m"}},
+			},
+		},
+		{
 			name: "ListTags page", method: "GET",
 			path: "/-/api/v1/repos/acme/app/tags?cursor=refs%2Ftags%2Fa%26%FF&limit=100&prefix=refs%2Ftags%2F",
 			resp: `{"tags":[{"name":"refs/tags/b","name_raw":"cmVmcy90YWdzL2I=","oid":"a1","target_oid":"c3","signature":{"state":"none"}}]}`,

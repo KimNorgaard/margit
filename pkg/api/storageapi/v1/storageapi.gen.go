@@ -399,6 +399,14 @@ type AuditTokenRevoked struct {
 	TokenId string     `json:"token_id"`
 }
 
+// BranchList One page of branches, in byte order of their names, with the commits at their tips.
+type BranchList struct {
+	Branches []Ref `json:"branches"`
+
+	// Commits Each commit that a branch names, once. Those past the server's bound are missing.
+	Commits []Commit `json:"commits"`
+}
+
 // Caller Who sent the request.
 type Caller struct {
 	// AccountId The ID of the account bound to a human. Null for a human without one, when accounts are disabled, and for a service account.
@@ -1294,6 +1302,18 @@ type GetBlobParams struct {
 type HeadBlobParams struct {
 	// Ref A full ref name or a 40-character lowercase hex object ID. Absent or empty means the default branch.
 	Ref *Revision `form:"ref,omitempty" json:"ref,omitempty"`
+}
+
+// ListBranchesParams defines parameters for ListBranches.
+type ListBranchesParams struct {
+	// Prefix Keep only the names that start with it.
+	Prefix *string `form:"prefix,omitempty" json:"prefix,omitempty"`
+
+	// Limit Items per page.
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor Opaque. Take it from the Link header, never build it.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
 // ListCommitsParams defines parameters for ListCommits.
