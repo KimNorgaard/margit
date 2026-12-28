@@ -205,6 +205,31 @@ A 401, 403 or 429 from storage on the registration itself is a 503 here.
 It can follow the commit, and a 403 can mean that storage refused the forge's credential.
 A comparison near the client's size limit can be 422 only because it also carries the marker, and the server doesn't then fall back to opening without registration.
 
+### 5.3. Requesting an automatic version
+
+A push moves the source branch, and until somebody refreshes the pull request nobody can review the new commits.
+A forge can ask storage for a version by itself then, without a person ([ADR 0112](../adr/0112-automatic-pull-request-versions.md)).
+Several pods can see the same move, and a pod can stop before it learns what storage did.
+So the forge first records the whole request in its database, and every pod sends that one.
+
+Storage reports the move as the `seq` of the last update of the source branch.
+That number only grows, so a report stays true for as long as its version is the current one.
+A move of only the target branch leads to no request.
+
+- A forge MUST check, in the same atomic step that records a request, that the pull request is open, that the version in storage's report is the current one, that it was registered with the marker in the report and that the repository's name is known, because a close, a merge or a refresh could otherwise come in between.
+- It MUST commit the new version ID, the previous version ID, the `seq` of the move, the repository ID and name, the marker and its client ID before it sends them, and MUST NOT change them afterwards, because storage gives its first answer again only to the same request from the same client.
+- It MUST NOT record a second request for the same move of a pull request, whatever became of the first, because two pods could otherwise ask for two versions.
+- It MUST NOT let a request block a close, a merge or a refresh, because no person asked for it.
+
+The name only finds the repository.
+It can lead to another one by the time of a send, so the request carries the repository ID too, which alone says where the pull request belongs.
+
+A move keeps its first request even if the current version is another one by then.
+That happens when a person's version, which storage registered before the move, is published after the request was recorded.
+
+How a forge polls storage, sends a request and publishes the answer is not specified yet.
+No forge records a request yet either, because nothing starts one.
+
 ## 6. Pull requests
 
 | Method and path | Caller needs | Success |
