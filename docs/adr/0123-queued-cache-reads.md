@@ -1,6 +1,6 @@
 # 0123. Recheck the cache after waiting for the exclusive lock
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-28
 - Feature: none, performance upkeep in [#1254](https://github.com/KimNorgaard/margit/issues/1254)
 - Supersedes: step 3 of `Read` in [0016](0016-local-cache.md), which [0045](0045-fetch-store-reads.md) kept
