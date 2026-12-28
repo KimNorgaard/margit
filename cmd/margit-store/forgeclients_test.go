@@ -60,6 +60,9 @@ func TestServeBadForgeClients(t *testing.T) {
 		"missing":   {filepath.Join(t.TempDir(), "missing"), "read -forge-clients-file"},
 		"directory": {t.TempDir(), "cannot read -forge-clients-file"},
 		"too large": {writeFile(t, "clients", good+strings.Repeat(" ", maxForgeClients)), "over 1048576 bytes"},
+		// No release can give a client the routes for automatic versions yet.
+		"automatic versions": {writeFile(t, "clients", strings.Replace(good, `"id"`, `"automatic_versions": ["01JF0000000000000000000001"], "id"`, 1)), forgeclient.ErrConfig.Error()},
+
 		"malformed": {writeFile(t, "clients", `{"`+secret+`": "`+secret+`"}`), forgeclient.ErrConfig.Error()},
 	} {
 		err := run(t.Context(), append([]string{"serve", "-admin-listen=127.0.0.1:0", "-forge-clients-file=" + tc.path}, oidcArgs(t, srv.URL)...), io.Discard, io.Discard)

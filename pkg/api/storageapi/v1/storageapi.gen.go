@@ -660,6 +660,51 @@ type MergeTicketRequest struct {
 	Deadline time.Time `json:"deadline"`
 }
 
+// MovedVersion Whether the branches of a version have moved since its registration. It names no branch, commit or person.
+type MovedVersion struct {
+	// PullRequestId The ULID of the pull request.
+	PullRequestId string `json:"pull_request_id"`
+
+	// SourceMoved Whether the source branch was updated or deleted after the version was registered, also if it is back at the same commit.
+	SourceMoved bool `json:"source_moved"`
+
+	// SourceSeq The sequence number of the commit that last updated or deleted the source branch, or that enabled review if there has been none since.
+	SourceSeq uint64 `json:"source_seq"`
+
+	// TargetMoved Whether the target branch was updated or deleted after the version was registered, also if it is back at the same commit.
+	TargetMoved bool `json:"target_moved"`
+
+	// TargetSeq The sequence number of the commit that last updated or deleted the target branch, or that enabled review if there has been none since.
+	TargetSeq uint64 `json:"target_seq"`
+
+	// VersionId The ULID of the version.
+	VersionId string `json:"version_id"`
+}
+
+// MovedVersions Whether the branches of the requested versions have moved.
+type MovedVersions struct {
+	// Marker The review marker of the repository.
+	Marker string `json:"marker"`
+
+	// RepositoryId The ULID of the repository.
+	RepositoryId string `json:"repository_id"`
+
+	// Versions One entry for each version in the request, in its order.
+	Versions []MovedVersion `json:"versions"`
+}
+
+// MovedVersionsRequest Registered versions of one repository.
+type MovedVersionsRequest struct {
+	// Marker The review marker that the forge expects the repository to have.
+	Marker string `json:"marker"`
+
+	// RepositoryId The ULID of the repository that the forge means. It must be that of the repository in the path.
+	RepositoryId string `json:"repository_id"`
+
+	// Versions The versions to answer for.
+	Versions []RegisteredVersion `json:"versions"`
+}
+
 // Organization An organization.
 type Organization struct {
 	// Id The ULID set at create.
@@ -747,6 +792,15 @@ type RegisterVersionRequest struct {
 	TargetOid string `json:"target_oid"`
 
 	// VersionId The ULID of the version, which the client chose.
+	VersionId string `json:"version_id"`
+}
+
+// RegisteredVersion Names a registered version.
+type RegisteredVersion struct {
+	// PullRequestId The ULID of the pull request.
+	PullRequestId string `json:"pull_request_id"`
+
+	// VersionId The ULID of the version.
 	VersionId string `json:"version_id"`
 }
 
@@ -1406,6 +1460,9 @@ type IssueMergeTicketJSONRequestBody = MergeTicketRequest
 
 // MergePullRequestJSONRequestBody defines body for MergePullRequest for application/json ContentType.
 type MergePullRequestJSONRequestBody = MergeBinding
+
+// GetMovedVersionsJSONRequestBody defines body for GetMovedVersions for application/json ContentType.
+type GetMovedVersionsJSONRequestBody = MovedVersionsRequest
 
 // RegisterPullRequestJSONRequestBody defines body for RegisterPullRequest for application/json ContentType.
 type RegisterPullRequestJSONRequestBody = RegisterPullRequestRequest

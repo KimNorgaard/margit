@@ -11,6 +11,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/admission"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz"
+	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
@@ -107,17 +108,33 @@ func (h *handler) admitForge(w http.ResponseWriter, r *http.Request, c *call) bo
 	if errors.Is(err, objectstore.ErrNotFound) {
 		repoID = ""
 	} else if err != nil {
-		h.fail(w, r, err)
+		h.fail(w, r, lookupFailure(err))
 		return false
 	}
 	client, err := h.forgeClient(r, repoID)
-	if err != nil || repoID == "" {
+	allowed := err == nil && repoID != ""
+	if allowed && c.route.caller == automaticForge {
+		allowed = h.AutomaticVersions != nil && h.AutomaticVersions(client, repoID)
+	}
+	if !allowed {
 		h.refusals.Unauthenticated(r.Context(), r.Pattern, errForgeAccess)
 		h.error(w, r, http.StatusForbidden, "forbidden")
 		return false
 	}
 	c.forgeClient, c.repoID = client, repoID
 	return c.route.caller == forgeOnly || h.forgeManifest(w, r, c)
+}
+
+// lookupFailure returns an error with a fixed text for a failed lookup of a name. err can
+// hold the name and the key of its object, and a route that takes only the forge
+// credential logs no value of the request, except the repository ID.
+func lookupFailure(err error) error {
+	for _, fixed := range []error{names.ErrSchemaVersion, names.ErrRepoID, context.DeadlineExceeded, context.Canceled} {
+		if errors.Is(err, fixed) {
+			return fmt.Errorf("look up the repository name: %w", fixed)
+		}
+	}
+	return errors.New("look up the repository name: the name claim can't be read or decoded")
 }
 
 // forgeClient returns the client whose credential is in r, if it may act on the

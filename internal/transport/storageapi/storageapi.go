@@ -172,6 +172,10 @@ type Config struct {
 	// ForgeClients verifies the credential that the review routes require from
 	// the forge. nil refuses every request to them.
 	ForgeClients forgeClients
+	// AutomaticVersions reports whether the forge client with ID clientID, which
+	// ForgeClients has authenticated, may use the routes for automatic versions of the
+	// repository with ID repoID. nil refuses every client.
+	AutomaticVersions func(clientID, repoID string) bool
 	// SealMergeTicket returns the ticket for a merge in the browser. It fails with an
 	// error that wraps ErrInvalid if the deadline has passed or is too far ahead. nil
 	// means browser merges are off, and the route answers 501.
@@ -248,11 +252,14 @@ const (
 	// forge credential, and a malformed query is refused only after the credentials. See
 	// docs/adr/0108-merge-receipt-credentials.md.
 	receiptReader
+	// automaticForge is ticketIssuer for the routes for automatic versions, which also need
+	// Config.AutomaticVersions. See docs/adr/0112-automatic-pull-request-versions.md.
+	automaticForge
 )
 
 // byForge reports whether the route takes only the credential of a forge.
 func (c caller) byForge() bool {
-	return c == forgeOnly || c == ticketIssuer || c == receiptReader
+	return c == forgeOnly || c == ticketIssuer || c == receiptReader || c == automaticForge
 }
 
 // call is what the wrapper learned about a request before the handler runs.
@@ -314,6 +321,7 @@ var routes = []route{
 	{"POST /-/api/v1/repos/{org}/{repo}/review/pull-requests", authz.Write, repository, (*handler).registerPullRequest, signedIn},
 	{"POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions", authz.Write, repository, (*handler).registerVersion, signedIn},
 	{"GET /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}", authz.Read, repository, (*handler).getRegistration, signedIn},
+	{"POST /-/api/v1/repos/{org}/{repo}/review/moved-versions", 0, repository, (*handler).getMovedVersions, automaticForge},
 	// The body says whose approval is withdrawn. withdraw then checks Write for the
 	// caller's own, and Admin for anyone else's.
 	{"POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}/approvals", authz.Write, repository, (*handler).approve, signedIn},

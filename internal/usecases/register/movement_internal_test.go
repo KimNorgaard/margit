@@ -50,6 +50,8 @@ func TestMovementsRecords(t *testing.T) {
 		"after observed":     {sourceSeq: 6, targetSeq: 2, sourceTip: source, targetTip: target, observed: 5, want: Movement{Source: RefMovement{false, 6}, Target: RefMovement{false, 2}}, automaticErr: errAny},
 		"no source record":   {targetSeq: 2, sourceTip: source, targetTip: target, err: errAny},
 		"no target record":   {sourceSeq: 6, sourceTip: source, targetTip: target, err: errAny},
+		"source at 1":        {sourceSeq: 1, targetSeq: 2, sourceTip: source, targetTip: target, observed: 2, err: errAny},
+		"target at 1":        {sourceSeq: 6, targetSeq: 1, sourceTip: source, targetTip: target, err: errAny},
 		"source at version":  {sourceSeq: 7, targetSeq: 2, sourceTip: source, targetTip: target, err: errAny},
 		"target at version":  {sourceSeq: 6, targetSeq: 7, sourceTip: source, targetTip: target, err: errAny},
 		"other source tip":   {sourceSeq: 6, targetSeq: 2, sourceTip: other, targetTip: target, err: errAny},

@@ -20,7 +20,7 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, refs, trees, files, history, compare, tags, registrations, approvals and their withdrawals, merges, their cancellations and the receipts of both, merge tickets, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
+This version covers the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, refs, trees, files, history, compare, tags, registrations, approvals and their withdrawals, merges, their cancellations and the receipts of both, merge tickets, moved versions, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
 Section 17 defines the digest that storage computes for a review request, and section 18 lists what later revisions add.
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md) and [ADR 0038](../adr/0038-storage-api-openapi.md).
 The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route under `/-/api/v1/` and the schema of every body, and the Go types are generated from it.
@@ -79,7 +79,7 @@ A 500 response carries no detail, and the server logs the cause with the request
 A server MUST set `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Content-Security-Policy: sandbox` on every API response, including errors.
 A browser that opens a response directly then runs no script from it.
 A server MUST NOT send `Access-Control-*` headers and MUST NOT reflect `Origin`.
-A 401 response carries `WWW-Authenticate: Bearer realm="margit"`, except from the two routes that read merge receipts and the one that issues merge tickets, which refuse every Bearer token and have a challenge of their own (section 4.7.1).
+A 401 response carries `WWW-Authenticate: Bearer realm="margit"`, except from the two routes that read merge receipts, the one that issues merge tickets and the one for moved versions, which refuse every Bearer token and have a challenge of their own (section 4.7.1).
 
 ### 3.4. Pagination
 
@@ -95,7 +95,7 @@ There are no page numbers and no totals, because counting the items would mean r
 ## 4. Authorization
 
 Every request passes these steps, in this order, before the route does anything.
-The cancellation of a merge, the reads of merge receipts and the request for a merge ticket have no caller, and section 4.7 says what replaces steps 2 to 4 for them.
+The cancellation of a merge, the reads of merge receipts, the request for a merge ticket and the question about moved versions have no caller, and sections 4.5.2 and 4.7 say what replaces steps 2 to 4 for them.
 
 1. Match the route, and check the organization and repository names in the path with the rules of [Spec 6, Names and repository creation](06-names.md).
    An unknown path, method or version, a path that isn't in clean form (with `//`, `.` or `..` segments, or a trailing `/`), or an invalid name, is 404.
@@ -124,7 +124,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 | The repository in the path | Repository get and update, active accounts, registrations, approvals and withdrawals, merges, refs, browse, write-ahead log |
 
 The repository list checks `Read` on each item instead (section 6.1).
-The cancellation of a merge, the reads of merge receipts and the request for a merge ticket have no action, because there is no principal to check it for.
+The cancellation of a merge, the reads of merge receipts, the request for a merge ticket and the question about moved versions have no action, because there is no principal to check it for.
 
 ### 4.1. Caller identity
 
@@ -322,7 +322,7 @@ The server holds only digests of the secret, two while it rotates, and a list of
 - A server without a client file MUST refuse every forge credential.
 - A server MUST NOT take the forge credential for an access token, on this API or for Git.
   It says nothing about a person, so it gives no access through Git and can't replace a person's token where an operation needs one.
-  Without a person's token, it only lets a forge cancel its own merges, read their receipts and ask for merge tickets (section 4.7).
+  Without a person's token, it only lets a forge cancel its own merges, read their receipts and ask for merge tickets (section 4.7), and with a further permission ask about moved versions (section 4.5.2).
 
 ### 4.5. Registrations
 
@@ -473,6 +473,71 @@ It proves nothing about another request for the same IDs that is still running (
   Only the same login can send it again, because the account and the subject are among the values.
 
 Section 14.3 has the same two operations for a person who has a browser session and no token that can write.
+
+#### 4.5.2. Moved versions
+
+A forge can register a version by itself after the source branch of a pull request has moved ([ADR 0112](../adr/0112-automatic-pull-request-versions.md)).
+To find such a move it asks storage, because equal tips don't show that a branch stayed where it was.
+The forge polls without a signed-in person, so this route has no caller.
+It has a check of its own instead, because a forge that may act on a repository for people doesn't need to see how its branches move when nobody asks.
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `POST /-/api/v1/repos/{org}/{repo}/review/moved-versions` | The forge credential of section 4.4 alone, and the permission for automatic versions | 200 and a `MovedVersions` |
+
+The permission belongs to a client and a repository ID.
+No configuration can give it yet, so no forge can use this route.
+
+The body is a `MovedVersionsRequest`, and all its fields are required.
+
+| Field | Content |
+| --- | --- |
+| `repository_id` | The ID of the repository that the forge means |
+| `marker` | The review marker that the forge expects the repository to have |
+| `versions` | 1 to 100 objects, each with the `pull_request_id` and the `version_id` of a registered version |
+
+`MovedVersions` has the same three fields.
+Its `versions` has one object for each version in the request, in the same order, also if the request repeats one.
+
+| Field | Content |
+| --- | --- |
+| `pull_request_id`, `version_id` | The IDs from the request |
+| `source_moved`, `target_moved` | Whether the branch was updated or deleted after the version was registered, also if it is back at the same commit |
+| `source_seq`, `target_seq` | The `seq` of the last update or deletion of the branch, or the one at which review was enabled if there has been none since, and never below 2 |
+
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.4, says how a server finds these values and when it has to refuse the request.
+That section also lists what the answer must not hold, such as a ref name or a commit ID.
+The request writes nothing, so a forge that loses the answer asks again.
+
+- A server MUST check the credentials of this route as for a cancellation (section 4.7), with the same statuses, before it reads the manifest or the body.
+- A server MUST answer a client without the permission for this repository ID as it answers for a missing repository, and before it reads the manifest or the body.
+  A client could otherwise find out which repositories exist, or that one can't be read.
+- A server without a source for the permission MUST refuse every client.
+- A server MUST send exactly one challenge with a 401 from this route, the `Margit-Forge-Client` challenge of section 4.7.1, and no Bearer challenge.
+- A server MUST read and verify the manifest once, after these checks and before it reads the body, and answer the whole request from it.
+- A server MUST bound the time of that read and that of the reads of the index.
+  margit gives each of them 30 seconds, and answers 500 when the first runs out and 503 when the second does, as for a receipt.
+- A server MUST refuse a request with no version or with more than 100.
+  Each version can need reads of its own from the index, and one request for many could run out of time on a slow object store.
+- A server MUST answer a body with 400 and the same fixed message if it is malformed, isn't an object, has an unknown or repeated field, or has a value of the wrong type other than null.
+  The text of a JSON decoder can repeat what the body holds.
+- A server MUST take null for a field, or for an object in `versions`, as a missing value and answer 422.
+  The 400 is for a body that can't be decoded ([ADR 0112](../adr/0112-automatic-pull-request-versions.md#storage-routes)), and null decodes to an empty value, which then fails the check of its field.
+  A body that is only null is 400, because it isn't an object.
+- An error or a log line about these requests MUST NOT hold the client ID or a value of the request, except the repository ID.
+
+| Outcome | Status | Code |
+| --- | --- | --- |
+| The answer for every version | 200 | |
+| The body is malformed JSON, isn't an object, has an unknown or repeated field, or has a value of the wrong type other than null | 400 | |
+| The repository doesn't exist, isn't in the client's list, or the client has no permission for automatic versions there | 403 | |
+| At least one version isn't registered under its pull request | 404 | `not_registered` |
+| The repository has another ID, or takes no review request with this marker | 409 | |
+| A value is missing or null, an ID isn't a ULID, the marker is empty, or `versions` doesn't have 1 to 100 objects | 422 | |
+| The reads of the index take longer than the server's bound | 503 | |
+| The manifest or the index can't be read or verified, or the read of the manifest takes longer than the server's bound | 500 | |
+
+A server of an older version answers 404 without the code.
 
 ### 4.6. Approvals and withdrawals
 
@@ -1771,6 +1836,12 @@ This table covers the routes under `/-/api/v1/`.
 | A registration doesn't fit the repository, names an ID with other values, loses to other writes or finds no room in the manifest (section 4.5.1) | 409 |
 | A registration gets no read slot in time (section 4.5.1) | 429 |
 | A registration runs past a time limit before its compare-and-swap (section 4.5.1) | 503 |
+| A question about moved versions has an `Authorization` header or no valid forge credential (section 4.5.2) | 401 |
+| The repository of a question about moved versions doesn't exist, or the forge client may not act on it or has no permission for automatic versions there (section 4.5.2) | 403 |
+| A field of a question about moved versions fails its check (section 4.5.2) | 422 |
+| A version in a question about moved versions isn't registered (section 4.5.2) | 404 |
+| The repository has another ID than a question about moved versions names, or takes no review request with its marker (section 4.5.2) | 409 |
+| A question about moved versions runs past the server's bound for the index (section 4.5.2) | 503 |
 | A caller who approves or withdraws has no human account, or isn't an admin and withdraws someone else's approval, or an approval comes with a token whose ID isn't a ULID (section 4.6) | 403 |
 | An ID, the marker, a ref, a commit or `latest_withdrawal_seq` of an approval or a withdrawal is missing or fails its check (section 4.6) | 422 |
 | The version of a withdrawal isn't registered (section 4.6) | 404 |
@@ -1819,7 +1890,7 @@ A retry after the first create succeeded gets 409, and the read tells the two ca
 
 ## 16. Security considerations
 
-Every route under `/-/api/v1/` passes the single check of section 4, with the forge credential in place of a principal for a cancellation, a read of merge receipts and a merge ticket, and each route declares its action and target in one place, so no route can skip the check.
+Every route under `/-/api/v1/` passes the single check of section 4, with the forge credential in place of a principal for a cancellation, a read of merge receipts, a merge ticket and a question about moved versions, and each route declares its action and target in one place, so no route can skip the check.
 Responses never depend on whether a repository exists unless the caller may read it, including the `Link` header of a list.
 The caller route tells a caller only about itself, so it can't be used to find out who else has an account.
 The active accounts route does tell whether a known account ID is active, so it needs the forge's secret as well as a writer's token.
@@ -1834,6 +1905,7 @@ It does cancel merges of its own client, and a cancelled merge changes no branch
 It also reads the receipts of its own client, and never those of another client.
 With browser merges on, it gets a ticket for any merge of its own client, also for one that it never reserved.
 The ticket alone merges nothing, because a person still has to confirm the merge on storage's page.
+With the permission for automatic versions, a stolen credential tells whether and when the branches of a version have moved, if the thief knows the IDs and the marker.
 A receipt names a person, but that of a cancelled merge doesn't show that this person asked for it.
 Storage may never have received the merge, and the forge alone supplied the name ([ADR 0101](../adr/0101-forge-cancellation-actor.md#signed-entry)).
 The suspension routes tell whether a subject has an account and whether it is suspended, so only a host admin reaches them.

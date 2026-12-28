@@ -87,6 +87,8 @@ func movement(ctx context.Context, reads *wal.ReviewReads, repoID string, m *mar
 		return RefMovement{}, err
 	case !found:
 		return RefMovement{}, errors.New("the index has no record of the branch")
+	case rec.Seq < 2:
+		return RefMovement{}, errors.New("the index has the branch moving in the commit that created the repository")
 	case rec.Seq == versionSeq:
 		return RefMovement{}, errors.New("the index has the branch moving in the commit that registered the version")
 	case rec.Seq < versionSeq && tip(m, ref) != oid:

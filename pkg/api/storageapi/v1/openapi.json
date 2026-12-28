@@ -2518,6 +2518,138 @@
         ]
       }
     },
+    "/-/api/v1/repos/{org}/{repo}/review/moved-versions": {
+      "post": {
+        "operationId": "getMovedVersions",
+        "summary": "Find out whether the branches of registered versions have moved. Needs only the forge's client credential.",
+        "description": "The request must have no Authorization header, and the client needs a permission of its own for automatic versions, which no release can give yet. All answers come from one manifest. A version that can't be answered for refuses the whole request. The request changes nothing.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MovedVersionsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The movement of each version, in the order of the request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MovedVersions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "The request has an Authorization header, or its Margit-Forge-Client header is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Margit-Forge-Client realm=\"margit\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The repository doesn't exist, or the client may not act on it or has no permission for automatic versions there.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "With the code not_registered, at least one of the versions is not registered. Without a code, the path has an invalid name, or the server doesn't know the route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The repository in the path has another ID than the request names, or review is unavailable or not under this marker.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "An ID isn't a ULID, the marker is empty, or versions has no entry or more than 100. A null field or entry counts as missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "The reads of the review index took too long. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "forgeClient": []
+          }
+        ]
+      }
+    },
     "/-/api/v1/repos/{org}/{repo}/review/merges": {
       "get": {
         "operationId": "listMerges",
@@ -3787,6 +3919,122 @@
         },
         "required": [
           "ticket"
+        ]
+      },
+      "MovedVersionsRequest": {
+        "type": "object",
+        "description": "Registered versions of one repository.",
+        "additionalProperties": false,
+        "properties": {
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository that the forge means. It must be that of the repository in the path."
+          },
+          "marker": {
+            "type": "string",
+            "description": "The review marker that the forge expects the repository to have."
+          },
+          "versions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "description": "The versions to answer for.",
+            "items": {
+              "$ref": "#/components/schemas/RegisteredVersion"
+            }
+          }
+        },
+        "required": [
+          "repository_id",
+          "marker",
+          "versions"
+        ]
+      },
+      "RegisteredVersion": {
+        "type": "object",
+        "description": "Names a registered version.",
+        "additionalProperties": false,
+        "properties": {
+          "pull_request_id": {
+            "type": "string",
+            "description": "The ULID of the pull request."
+          },
+          "version_id": {
+            "type": "string",
+            "description": "The ULID of the version."
+          }
+        },
+        "required": [
+          "pull_request_id",
+          "version_id"
+        ]
+      },
+      "MovedVersions": {
+        "type": "object",
+        "description": "Whether the branches of the requested versions have moved.",
+        "properties": {
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository."
+          },
+          "marker": {
+            "type": "string",
+            "description": "The review marker of the repository."
+          },
+          "versions": {
+            "type": "array",
+            "description": "One entry for each version in the request, in its order.",
+            "items": {
+              "$ref": "#/components/schemas/MovedVersion"
+            }
+          }
+        },
+        "required": [
+          "repository_id",
+          "marker",
+          "versions"
+        ]
+      },
+      "MovedVersion": {
+        "type": "object",
+        "description": "Whether the branches of a version have moved since its registration. It names no branch, commit or person.",
+        "properties": {
+          "pull_request_id": {
+            "type": "string",
+            "description": "The ULID of the pull request."
+          },
+          "version_id": {
+            "type": "string",
+            "description": "The ULID of the version."
+          },
+          "source_moved": {
+            "type": "boolean",
+            "description": "Whether the source branch was updated or deleted after the version was registered, also if it is back at the same commit."
+          },
+          "source_seq": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 2,
+            "description": "The sequence number of the commit that last updated or deleted the source branch, or that enabled review if there has been none since."
+          },
+          "target_moved": {
+            "type": "boolean",
+            "description": "Whether the target branch was updated or deleted after the version was registered, also if it is back at the same commit."
+          },
+          "target_seq": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 2,
+            "description": "The sequence number of the commit that last updated or deleted the target branch, or that enabled review if there has been none since."
+          }
+        },
+        "required": [
+          "pull_request_id",
+          "version_id",
+          "source_moved",
+          "source_seq",
+          "target_moved",
+          "target_seq"
         ]
       },
       "MergeReceipt": {
