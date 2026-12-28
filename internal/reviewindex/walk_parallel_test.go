@@ -28,11 +28,11 @@ const (
 // walkParallel returns the keys that WalkParallel passes on, and fails the test
 // if two calls of visit overlap. visit has no lock, so that the race detector
 // also finds calls that aren't ordered.
-func walkParallel(tb testing.TB, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, through uint64) ([]string, error) {
+func walkParallel(tb testing.TB, g objectstore.Getter, tr reviewindex.Tree) ([]string, error) {
 	tb.Helper()
 	var keys []string
 	var busy atomic.Bool
-	err := reviewindex.WalkParallel(tb.Context(), g, repoID, root, through, func(key string) error {
+	err := reviewindex.WalkParallel(tb.Context(), g, tr, func(key string) error {
 		if !busy.CompareAndSwap(false, true) {
 			tb.Error("two calls of visit at a time")
 		}
@@ -77,7 +77,7 @@ func TestWalkParallel(t *testing.T) {
 	putNode(t, s, leaf(refRecord(refKey1)))
 
 	l := &keyLog{Getter: s}
-	keys, err := walkParallel(t, l, idA, root, 1)
+	keys, err := walkParallel(t, l, tree(root, 1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestWalkParallel(t *testing.T) {
 	}
 
 	empty := putNode(t, s, leaf())
-	if keys, err := walkParallel(t, s, idA, empty, 1); err != nil || !slices.Equal(keys, []string{empty.GetKey()}) {
+	if keys, err := walkParallel(t, s, tree(empty, 1)); err != nil || !slices.Equal(keys, []string{empty.GetKey()}) {
 		t.Errorf("root leaf: got %v, %v", keys, err)
 	}
 }
@@ -115,7 +115,7 @@ func TestWalkParallelBounds(t *testing.T) {
 		openBranches := 0
 		done := make(chan error, 1)
 		go func() {
-			done <- reviewindex.WalkParallel(t.Context(), g, idA, root, 1, func(key string) error {
+			done <- reviewindex.WalkParallel(t.Context(), g, tree(root, 1), func(key string) error {
 				switch parent := parents[key]; parent {
 				case "":
 				case root.GetKey():
@@ -188,7 +188,7 @@ func TestWalkParallelEndsReads(t *testing.T) {
 				visits := 0
 				done := make(chan error, 1)
 				go func() {
-					done <- reviewindex.WalkParallel(ctx, g, idA, path[0], treeThrough, func(string) error {
+					done <- reviewindex.WalkParallel(ctx, g, tree(path[0], treeThrough), func(string) error {
 						visits++
 						return nil
 					})
@@ -265,7 +265,7 @@ func TestWalkParallelLateWorker(t *testing.T) {
 				f.key = last
 			}
 			g := &lateReads{Getter: f}
-			err := reviewindex.WalkParallel(t.Context(), g, idA, root, 1, func(key string) error {
+			err := reviewindex.WalkParallel(t.Context(), g, tree(root, 1), func(key string) error {
 				if key == last {
 					return errVisit
 				}
@@ -284,7 +284,7 @@ func TestWalkParallelStops(t *testing.T) {
 	errVisit := errors.New("visit failed")
 	for _, stop := range []int{1, 2, 3, 40, treeNodes} {
 		visits := 0
-		err := reviewindex.WalkParallel(t.Context(), s, idA, root, treeThrough, func(string) error {
+		err := reviewindex.WalkParallel(t.Context(), s, tree(root, treeThrough), func(string) error {
 			if visits++; visits >= stop {
 				return errVisit
 			}
@@ -309,8 +309,8 @@ func BenchmarkWalk(b *testing.B) {
 	root, _ := putWideTree(b, s)
 	visit := func(string) error { return nil }
 	for name, walk := range map[string]func() error{
-		"serial":   func() error { return reviewindex.Walk(b.Context(), slow{s}, idA, root, 1, visit) },
-		"parallel": func() error { return reviewindex.WalkParallel(b.Context(), slow{s}, idA, root, 1, visit) },
+		"serial":   func() error { return reviewindex.Walk(b.Context(), slow{s}, tree(root, 1), visit) },
+		"parallel": func() error { return reviewindex.WalkParallel(b.Context(), slow{s}, tree(root, 1), visit) },
 	} {
 		b.Run(fmt.Sprintf("%s/nodes=%d", name, wideNodes), func(b *testing.B) {
 			b.ReportAllocs()

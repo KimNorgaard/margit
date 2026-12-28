@@ -218,16 +218,21 @@ func (g *GC) unreferenced(ctx context.Context, id string, seen *observation, r n
 	if current == nil {
 		return nil, errors.New("the current review state isn't usable")
 	}
-	if current.GetThroughSeq() < seen.review.GetThroughSeq() {
-		return nil, fmt.Errorf("the current review state ends at seq %d, before observation %s", current.GetThroughSeq(), seen.id)
+	if through := current.GetReview().GetThroughSeq(); through < seen.review.GetThroughSeq() {
+		return nil, fmt.Errorf("the current review state ends at seq %d, before observation %s", through, seen.id)
 	}
 
 	dead, err := g.rangeCandidates(ctx, id, seen.before(), r)
 	if err != nil {
 		return nil, err
 	}
-	for _, tree := range []*margitv1.ReviewState{current, seen.review} {
-		err := reviewindex.WalkParallel(ctx, g.s, id, tree.GetRoot(), tree.GetThroughSeq(), func(key string) error {
+
+	// An observation doesn't have the version of its manifest. The current one
+	// allows every record that the observed tree can have, because a manifest that
+	// reached version 5 keeps it.
+	for _, review := range []*margitv1.ReviewState{current.GetReview(), seen.review} {
+		tree := reviewindex.Tree{RepoID: id, ManifestVersion: current.GetSchemaVersion(), Review: review}
+		err := reviewindex.WalkParallel(ctx, g.s, tree, func(key string) error {
 			// WalkParallel refuses a reference whose key doesn't end in a ULID.
 			delete(dead, [26]byte([]byte(strings.TrimPrefix(key, nodePrefix(id)))))
 			return nil

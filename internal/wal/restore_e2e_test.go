@@ -209,7 +209,7 @@ func TestRestoreGapS3(t *testing.T) {
 						t.Fatalf("%s: ref policy %v with signed hash %q, want %v with %q", step, m.GetRefPolicy(), hash, wantPolicy, wantHash)
 					}
 					if r != nil {
-						if err := reviewindex.Walk(t.Context(), s, repo, r.GetRoot(), r.GetThroughSeq(), func(string) error { return nil }); err != nil {
+						if err := reviewindex.Walk(t.Context(), s, reviewindex.Tree{RepoID: repo, ManifestVersion: m.GetSchemaVersion(), Review: r}, func(string) error { return nil }); err != nil {
 							t.Fatalf("%s: %v", step, err)
 						}
 					}

@@ -161,7 +161,7 @@ func indexRecords(ctx context.Context, s objectstore.Getter, m *margitv1.Manifes
 	}
 
 	// Walk checks every node against its reference, which the decoders don't.
-	if err := reviewindex.Walk(ctx, s, reviewRepo, root, through, func(string) error { return nil }); err != nil {
+	if err := reviewindex.Walk(ctx, s, reviewindex.Tree{RepoID: reviewRepo, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}, func(string) error { return nil }); err != nil {
 		return nil, fmt.Errorf("review index: %w", err)
 	}
 

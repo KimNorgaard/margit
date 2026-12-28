@@ -22,6 +22,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
+	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
@@ -160,7 +161,7 @@ func (r *reviewPerf) checkIndex(introducers, pullRequests int) {
 	if through := m.GetReview().GetThroughSeq(); through != m.GetSeq() {
 		r.t.Fatalf("the index is complete through seq %d of %d", through, m.GetSeq())
 	}
-	gotIntroducers, gotPullRequests := countReviewRecords(r.t, r.store, r.seed.repoID, m.GetReview())
+	gotIntroducers, gotPullRequests := countReviewRecords(r.t, r.store, r.seed.repoID, m)
 	if gotIntroducers != introducers || gotPullRequests != pullRequests {
 		r.t.Fatalf("the index has %d introducer records and %d pull requests, want %d and %d", gotIntroducers, gotPullRequests, introducers, pullRequests)
 	}
@@ -169,13 +170,13 @@ func (r *reviewPerf) checkIndex(introducers, pullRequests int) {
 
 // countReviewRecords reads the whole index of repoID and counts its introducer
 // records and its pull requests.
-func countReviewRecords(t *testing.T, g objectstore.Getter, repoID string, s *margitv1.ReviewState) (introducers, pullRequests int) {
+func countReviewRecords(t *testing.T, g objectstore.Getter, repoID string, m *margitv1.Manifest) (introducers, pullRequests int) {
 	t.Helper()
 	pullRequest, err := reviewindex.PullRequestKey(perfID(0))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reviewindex.Walk(t.Context(), g, repoID, s.GetRoot(), s.GetThroughSeq(), func(key string) error {
+	if err := reviewindex.Walk(t.Context(), g, reviewindex.Tree{RepoID: repoID, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}, func(key string) error {
 		var n margitv1.ReviewNode
 		if err := proto.Unmarshal(getObject(t, g, key), &n); err != nil {
 			return err
@@ -245,7 +246,7 @@ func TestCountReviewRecords(t *testing.T) {
 	if len(nodes) < 3 {
 		t.Fatalf("%d nodes, want a root and several leaves", len(nodes))
 	}
-	if i, p := countReviewRecords(t, s, markerRepo, &margitv1.ReviewState{ThroughSeq: 2, Root: root}); i != introducers || p != pullRequests {
+	if i, p := countReviewRecords(t, s, markerRepo, &margitv1.Manifest{SchemaVersion: manifest.ReviewSchemaVersion, Review: &margitv1.ReviewState{ThroughSeq: 2, Root: root}}); i != introducers || p != pullRequests {
 		t.Errorf("counted %d introducer records and %d pull requests, want %d and %d", i, p, introducers, pullRequests)
 	}
 }

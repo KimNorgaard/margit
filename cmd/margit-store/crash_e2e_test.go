@@ -203,8 +203,8 @@ func (s *crashSeed) review(t *testing.T) *crashSeed {
 		t.Fatal(err)
 	}
 	live := map[string]bool{}
-	state := snap.Manifest.GetReview()
-	if err := reviewindex.Walk(t.Context(), store, s.repoID, state.GetRoot(), state.GetThroughSeq(), func(key string) error {
+	state := reviewindex.Tree{RepoID: s.repoID, ManifestVersion: snap.Manifest.GetSchemaVersion(), Review: snap.Manifest.GetReview()}
+	if err := reviewindex.Walk(t.Context(), store, state, func(key string) error {
 		live[key] = true
 		return nil
 	}); err != nil {
@@ -865,7 +865,7 @@ func (e *crashEnv) checkIndex(m *margitv1.Manifest, refs []*margitv1.ObjectRef, 
 	}
 
 	// Walk checks every node against its reference, which the decoders don't.
-	if err := reviewindex.Walk(e.Context(), e.store, e.seed.repoID, r.GetRoot(), r.GetThroughSeq(), func(string) error { return nil }); err != nil {
+	if err := reviewindex.Walk(e.Context(), e.store, reviewindex.Tree{RepoID: e.seed.repoID, ManifestVersion: m.GetSchemaVersion(), Review: r}, func(string) error { return nil }); err != nil {
 		e.Fatalf("review index: %v", err)
 	}
 	got, records := map[string]uint64{}, map[string]reviewindex.Record{}

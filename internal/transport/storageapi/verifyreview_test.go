@@ -110,6 +110,7 @@ func newReviewVerify(t *testing.T, through uint64, fold bool) *reviewVerify {
 		}
 		v.m.Review = review
 	}
+	v.m.SchemaVersion = manifest.ReviewSchemaVersion
 	return v
 }
 
@@ -320,6 +321,63 @@ func TestVerifyReviewNode(t *testing.T) {
 	}
 }
 
+// TestVerifyReviewManifestVersion checks an index that has the source move of a
+// pull request. Only version 5 allows it, and no stored manifest can have that
+// version yet.
+func TestVerifyReviewManifestVersion(t *testing.T) {
+	v := newReviewVerify(t, 8, false)
+	move, err := reviewindex.SourceMoveRecord("01JF000000000000000000000Q", 8, &margitv1.ReviewSourceMove{SourceSeq: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(id string, n *margitv1.ReviewNode) *margitv1.ObjectRef {
+		t.Helper()
+		b, err := proto.Marshal(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha512.Sum384(b)
+		ref := &margitv1.ObjectRef{Key: "repos/" + v.id + "/review/" + id, Size: uint64(len(b)), Sha384: sum[:]}
+		if _, err := v.s.Put(t.Context(), ref.GetKey(), bytes.NewReader(b), int64(len(b)), objectstore.CreateOnly()); err != nil {
+			t.Fatal(err)
+		}
+		return ref
+	}
+	refs, err := reviewindex.RefKey([]byte("refs/heads/main"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := put("01JF000000000000000000000F", &margitv1.ReviewNode{SchemaVersion: 1, RepoId: v.id, Records: []*margitv1.ReviewRecord{
+		{Key: refs, Seq: 8}, {Key: move.Key, Seq: move.Seq, Value: move.UncheckedValue},
+	}})
+	root := put("01JF000000000000000000000G", &margitv1.ReviewNode{SchemaVersion: 1, RepoId: v.id, Level: 1, Children: []*margitv1.ReviewChild{
+		{FirstKey: refs, Node: first},
+	}})
+	v.m.Review.Root = root
+	hash, err := wal.ReviewHash(v.id, v.m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.resign(t, 0, func(e *margitv1.Entry) { e.ReviewSha384 = hash })
+
+	both := []string{first.GetKey(), root.GetKey()}
+	for version, want := range map[uint32]struct{ nodes, problems []string }{
+		3: {both, []string{first.GetKey()}},
+		4: {both, []string{first.GetKey()}},
+		5: {both, nil},
+		6: {[]string{root.GetKey()}, []string{root.GetKey()}},
+	} {
+		v.m.SchemaVersion = version
+		nodes, _, entries, problems, err := v.chain(t)
+		if got := problemKeys(problems); err != nil || entries != 8 || !slices.Equal(got, want.problems) {
+			t.Errorf("version %d: %d entries, problems %v, error %v, want 8 and problems %q", version, entries, problems, err, want.problems)
+		}
+		if !slices.Equal(nodes, want.nodes) {
+			t.Errorf("version %d: read nodes %q, want each of %q once", version, nodes, want.nodes)
+		}
+	}
+}
+
 // TestVerifyWithoutReview sends one GET for each entry and checkpoint when the
 // manifest has no review state.
 func TestVerifyWithoutReview(t *testing.T) {
@@ -344,10 +402,8 @@ func TestVerifyStoredReview(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := newReviewVerify(t, 8, false)
-			if tc.review {
-				v.m.SchemaVersion = manifest.ReviewSchemaVersion
-			} else {
-				v.m.Review = nil
+			if !tc.review {
+				v.m.SchemaVersion, v.m.Review = manifest.SchemaVersion, nil
 				v.resign(t, 0, func(e *margitv1.Entry) { e.ReviewSha384 = nil })
 			}
 			v.putManifest(t, v.m)

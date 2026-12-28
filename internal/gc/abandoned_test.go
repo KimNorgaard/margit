@@ -45,7 +45,7 @@ func (x *indexed) enable(n int) []string {
 		x.t.Fatal(err)
 	}
 	root := x.put(x.node(), parts[0].Bytes)
-	x.m = &margitv1.Manifest{Seq: 6, Review: &margitv1.ReviewState{Marker: obsMarker, ThroughSeq: 6, Root: root}}
+	x.m = &margitv1.Manifest{SchemaVersion: manifest.ReviewSchemaVersion, Seq: 6, Review: &margitv1.ReviewState{Marker: obsMarker, ThroughSeq: 6, Root: root}}
 	return append(x.commit(n), root.GetKey())
 }
 
