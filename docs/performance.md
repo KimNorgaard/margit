@@ -99,6 +99,41 @@ Pushes of 1,000 commits into full leaves, which [ADR 0089](adr/0089-review-index
 This test doesn't control how full the leaves are that a push changes, so its results don't cover that case.
 The [performance gate](review-workflow.md#production-rollout) (R2) stays open until every workload it lists has been measured.
 
+### Branch movement lookups
+
+`just perf '^TestPerfMovements$'` measures how storage looks up whether the branches of registered versions have moved ([Spec 5](spec/05-wal.md#344-reading-branch-movement)).
+The results are input for the list limit of `moved-versions` in [ADR 0112](adr/0112-automatic-pull-request-versions.md).
+[Results](#branch-movement-lookup-cost) has one run of it.
+The test needs no servers, because it calls the lookup in its own process on an in-memory store.
+
+The test builds the manifest's refs and the [review index](adr/0089-review-index.md) itself, as this history leaves them:
+
+1. One push to a new repository creates 1,000 source branches and one target branch, `refs/heads/main`.
+1. Review is enabled, which writes no introducer records.
+1. 100 pushes bring 1,000 commits each to the target, which is the most that one push can introduce.
+1. A person registers a first version of 1,000 pull requests, each with its own source branch.
+1. One push moves the target and every second source by one commit each, and those 500 pull requests get an automatic version.
+1. A last push moves every fourth source by another commit.
+
+This gives 100,751 introducer records.
+They add leaves and branches to the tree, but its root is at level 2 with or without them.
+Nodes are about half full, as a split leaves them.
+The refs are in the order that [Spec 4](spec/04-formats.md#3-manifest) requires, so the target comes after all 1,000 sources, and a lookup that needs its tip compares every name.
+
+It looks up the current version of every pull request, in order of pull request ID, with 1, 10, 25, 50, 100, 250, 500 and 1,000 versions per request.
+The requests run one after the other, and none keeps nodes for the next.
+Each row of the table is one such pass, and the test fails if any answer is wrong.
+
+- "Node GETs" counts the reads of index nodes.
+  It is the same in every run.
+- "Store wait" is simulated.
+  Every GET advances a simulated clock by the store delay, 20 ms unless `MARGIT_PERF_STORE_DELAY` sets another, and nothing else does.
+- "Processing" is the measured time of one more pass without the delay, so it depends on the machine.
+
+The test doesn't cover the rest of a request, such as reading the manifest and authenticating the forge, which every request repeats.
+It also doesn't cover the forge's polling loop, concurrent requests or the comparison on a page, so ADR 0112 still needs measurements of the loop and the comparison before the interval and the limit are set.
+Pull requests whose IDs are far apart share fewer nodes, so a request for them can need more GETs than the table shows.
+
 ## Results
 
 ### Pushes on one repository
@@ -339,6 +374,26 @@ A push, an approval and a merge of 1,000 commits, each 10 times per run:
 
 The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
 The burst misses its criterion, and pushes into full leaves and the gate's other workloads haven't been measured.
+
+### Branch movement lookup cost
+
+`TestPerfMovements`, one run on 2026-12-28 with the default delay ([what it measures](#branch-movement-lookups)).
+The index was in an in-memory store, and the 20 ms per GET were simulated, so no time here comes from a network or a real object store.
+It had 104,752 records in 971 nodes, with its root at level 2.
+Go 1.27.5 on macOS, Apple M3 Pro, with other programs running.
+
+Each row looks up all 1,000 versions once:
+
+| Versions per request | Requests | Node GETs | Node GETs per request, max | Store wait ms, simulated | Store wait per request, max ms, simulated | Processing ms, measured |
+|---|---|---|---|---|---|---|
+| 1 | 1000 | 7847 | 8 | 156940 | 160 | 408 |
+| 10 | 100 | 1229 | 15 | 24580 | 300 | 435 |
+| 25 | 40 | 578 | 16 | 11560 | 320 | 375 |
+| 50 | 20 | 321 | 17 | 6420 | 340 | 353 |
+| 100 | 10 | 193 | 20 | 3860 | 400 | 364 |
+| 250 | 4 | 116 | 30 | 2320 | 600 | 400 |
+| 500 | 2 | 90 | 45 | 1800 | 900 | 390 |
+| 1000 | 1 | 76 | 76 | 1520 | 1520 | 399 |
 
 ### Many repositories
 
