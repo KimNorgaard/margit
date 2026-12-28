@@ -1357,8 +1357,9 @@ Version 12 adds `merge_operations`, `merge_operation_id` to `idempotency_keys`, 
 No route that a build serves reaches either yet, and `serve -recover-merges` reaches only `SettleMerge`.
 Version 13 adds `automatic_version_requests`, `org` and `repo` to `pull_requests`, and `automatic_source_seq` to `pull_request_versions`, for [automatic versions](adr/0112-automatic-pull-request-versions.md#forge).
 It also lets the author of an automatic version be null.
-Publishing a registration writes `org` and `repo`, and nothing writes the rest yet.
-Reading a version uses `automatic_source_seq`, and nothing reads the rest.
+Publishing a registration writes `org` and `repo`.
+`pulls.ReserveAutomaticVersion` reads them and writes `automatic_version_requests`, but nothing that a build runs calls it yet.
+Reading a version uses `automatic_source_seq`, and nothing writes it yet.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -1492,12 +1493,14 @@ Reading a version uses `automatic_source_seq`, and nothing reads the rest.
   To stop merging but not recovery, the operator takes back [only `INSERT` and `SELECT` of `merge_operation_id`](deployment.md#keep-only-the-grants-to-recover-merges).
   Without `INSERT` the role can reserve nothing, but still settles what is pending.
   Its `UPDATE` of `state` on `pull_requests` also covers `merging` and `merged`.
-- The role needs no privilege on `automatic_version_requests`, because nothing uses it yet, or on `org` and `repo` of `pull_requests` unless it registers.
+- The role needs no privilege on `automatic_version_requests`, because nothing that a build runs uses it yet, or on `org` and `repo` of `pull_requests` unless it registers.
   Reading or merging an automatic version doesn't use that table either, so a role that only does this never sees the forge client in it.
   Without `INSERT` on `automatic_source_seq` it can't add an automatic version, even for a pending request, and the grants to register don't include it.
   A role from before version 13 has `INSERT` on the whole table, which the operator [takes back](deployment.md#take-back-insert-on-whole-versions).
+- `pulls.ReserveAutomaticVersion` needs `SELECT` and `INSERT` on that table and `SELECT` of `org` and `repo`, besides the grants to register.
+  A build that calls it must document those grants for the forge that has automatic versions turned on, and for no other role.
 - Registering needs more privileges, which come with the flag for the forge's credential.
-  They include `INSERT` and `UPDATE` of `org` and `repo`, but not `SELECT`, because nothing reads the name yet.
+  They include `INSERT` and `UPDATE` of `org` and `repo`, but not `SELECT`, because nothing that a build runs reads the name yet.
   `UPDATE` on `idempotency_keys` must not be one of them.
   Publication doesn't need it, and with it the role could make a retry return another pull request.
 - A listing and an assignment name the reviewer by account ID, with a foreign key to `profiles`, so a listed or assigned person always has a handle and a changed handle changes neither.
@@ -1744,6 +1747,27 @@ Refreshing adds a version, with these rules:
   It never reads the deadline, and a missing receipt, a refusal or a timeout has no way in, so the operation stays pending.
 - It needs no person, idempotency key or intent value, and sends nothing to storage.
   Its caller gets the receipt with `GetMergeReceipt` or `CancelMerge`, which also check its form.
+
+`pulls.ReserveAutomaticVersion` records the request for an automatic version after storage reported that the source branch has moved ([ADR 0112](adr/0112-automatic-pull-request-versions.md#forge)), with these rules:
+
+- One transaction locks the row of the pull request and inserts a pending request with a new version ID.
+  It does so only if the pull request is open, the reported version is current and registered, the reported marker is that of the registration, and the repository's name is known.
+  The current version can be a person's or an automatic one, whose marker is that of the opening, as for a merge.
+- The name only finds the repository in storage's paths.
+  The request also holds the repository ID, which alone says where the pull request belongs.
+- All reservations for a pull request wait for the same lock, so pods that saw the same move get the same request.
+- If the move has a request, it returns that one unchanged, even if the current version or the repository's name is another one by now.
+  This happens when a person's version that storage registered before the move is published after the request.
+- It returns no request that has ended or was published, and none with another marker or of another forge client.
+  Storage gives its first answer again only to the client that sent the request, so another client could never finish it.
+  Such a request stays as it is, and the next move of the source gets a new one.
+- It never changes the pull request, so a close, a merge or a refresh only waits for the short transaction.
+  While a merge is pending it returns nothing, and after a cancellation it returns the same request again.
+- It sends nothing to storage and reads neither `next_send_at` nor a credential.
+  Its caller gets the report from storage first, with the name and version that the pull request holds, and passes on only a move of the source.
+  Before each send, the caller must check again that the pull request is open and that the request is pending and due.
+
+No code polls storage, sends a request or publishes an automatic version yet.
 
 `pulls.PendingMerges` lists the pending operations that recovery has to finish, with these rules:
 
