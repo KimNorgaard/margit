@@ -46,6 +46,14 @@ type PullRequest struct {
 	SourceRef, TargetRef string
 }
 
+// WaitingPull is an open pull request that waits for the visitor's review. RepositoryID
+// says where it is, because the name of the repository can change.
+type WaitingPull struct {
+	RepositoryID, ID, Title string
+
+	CreatedAt time.Time
+}
+
 // PullDetails is a pull request with the commits of its current version and
 // comments on that version.
 type PullDetails struct {
@@ -434,18 +442,22 @@ func (v *view) page(first, cursor, next string) {
 }
 
 func (v *view) pullRow(repo *storageapiv1.Repository, pr PullRequest) pullRow {
-	row := pullRow{
-		Title:  v.plain(pr.Title),
+	return pullRow{
+		Title:  v.title(pr.Title),
 		URL:    pullURL(repo, pr.ID),
 		State:  stateLabel(pr.State),
 		Date:   date(pr.CreatedAt.Unix(), ""),
 		Source: v.branch(pr.SourceRef),
 		Target: v.branch(pr.TargetRef),
 	}
-	if !visible(row.Title) {
-		row.Title = "(no visible title)"
+}
+
+// title returns the title of a pull request as text that a link can show.
+func (v *view) title(s string) string {
+	if t := v.plain(s); visible(t) {
+		return t
 	}
-	return row
+	return "(no visible title)"
 }
 
 // stateLabel never guesses, because a page that calls a pending merge closed or

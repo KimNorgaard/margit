@@ -2038,6 +2038,10 @@ Releases don't include it, so build it with `just build`.
 - The front page needs storage with the `/-/api/v1/repos` route, and otherwise asks for the name of an organization.
   A `list repositories` line in the log means that it did so because storage or a limit refused the list, or because the list took more than 10 seconds.
   A pod makes at most 4 front pages at once, so they can't block the other pages.
+- With `-browser-pull-requests`, the front page of a signed-in person makes one more storage call and one database query.
+  The query reads the whole `reviewer_assignments` table.
+  A `list waiting pull requests` line in the log means that storage or the database failed or took more than 2 seconds.
+  The page then says so and still lists the repositories.
 - Use `GET /-/assets/style.css` as a probe, because it answers without calling storage.
   Don't use `GET /`, which makes storage read every repository's state for each probe.
 
@@ -3301,7 +3305,7 @@ They approve on the [approval page](#approval-page) of storage, which the forge 
 
 | Flag of `margit-forge serve` | Default | Meaning |
 |---|---|---|
-| `-browser-pull-requests` | `false` | Turns on the forms to comment, reply, close and edit the description, the reviewer listing page and the reviewers page, and with `-forge-credential-file` the forms to open and refresh. Needs [sign-in](#sign-in) and `-reviewer-secret-file` |
+| `-browser-pull-requests` | `false` | Turns on the forms to comment, reply, close and edit the description, the reviewer listing page, the reviewers page and the list of waiting pull requests on the front page, and with `-forge-credential-file` the forms to open and refresh. Needs [sign-in](#sign-in) and `-reviewer-secret-file` |
 
 Before you turn the flag on, upgrade every storage pod to a build with `/-/sessions/write-access` and `/-/sessions/active-accounts`, and wait until no older pod runs.
 With the flag on, a sign-in, the reviewer listing page, the reviewers page or a form that reaches an older pod is 503.

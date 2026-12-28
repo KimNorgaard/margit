@@ -288,6 +288,10 @@ func pullStorage(t *testing.T, p *fakeIdP) *httptest.Server {
 		switch r.Header.Get("Authorization") + " " + r.URL.Path {
 		case "Bearer " + registerToken + " /-/api/v1/repos/acme/app":
 			writeJSON(w, map[string]string{"id": otherAccount, "org": "acme", "name": "app", "visibility": "private", "default_branch": "refs/heads/main"})
+		case "Bearer " + registerToken + " /-/api/v1/repos":
+			writeJSON(w, map[string]any{"incomplete": false, "repositories": []any{
+				map[string]string{"id": otherAccount, "org": "acme", "name": "app", "visibility": "private", "default_branch": "refs/heads/main"},
+			}})
 		case "Bearer " + registerToken + " /-/api/v1/repos/acme/app/refs":
 			writeJSON(w, map[string]any{"refs": []any{
 				map[string]any{"name": "refs/heads/main", "name_raw": []byte("refs/heads/main"), "oid": oid("2")},

@@ -1448,7 +1448,7 @@ It checks a rename against the whole change too, because git can pair two files 
 Verify can check a repository with git too ([ADR 0073](adr/0073-git-check-in-verify.md)).
 It downloads the packs to a directory of its own, because a compromised `git` can write to the cache.
 An OpenAPI document describes the Storage API, and its Go types are generated from it ([ADR 0038](adr/0038-storage-api-openapi.md)).
-The CLI and the web UI's repository pages use only the public APIs, and the web UI also uses the session routes.
+The CLI and the web UI's repository pages use only the public APIs, except the reviewer listing page and the pull requests on the front page, and the web UI also uses the session routes.
 The web UI's [pull request pages](#web-ui) run the Forge API's code in the same process.
 
 ## Forge database migrations
@@ -2599,6 +2599,12 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   At most 4 front pages hold one of the 16 turns for pages.
   Without a turn, without an answer or with an incomplete list, it asks for the name of an organization, and is still a 200.
   That includes a session that storage can't check, so the 503 above is only for the other pages.
+- With `-browser-pull-requests`, the front page of a signed-in person also shows the pull requests that wait for them ([ADR 0120](adr/0120-pull-requests-waiting.md)).
+  `reviewers.Waiting` asks storage who the visitor is and reads the oldest 101 from the database, within 2 of the 10 seconds.
+  It covers all repositories and checks no access.
+  The page then reads storage's list of repositories, and shows only pull requests whose repository ID is in it.
+  So a repository that turned private during the query, or that another one replaced, shows nothing.
+  If the first part fails, the page has a message in place of the section and still lists the repositories, unless storage refused the session.
 - One small script filters the lists of repositories and the names in the menu of branches and tags, finds files, copies the clone URL, commit IDs, files and links to them, marks lines, and switches the theme without a new page.
   It builds no HTML of its own, and takes the files from the page that the search form opens without it ([ADR 0117](adr/0117-page-updates.md)).
   Only copying, the filter of the menu and marking lines need it.

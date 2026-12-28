@@ -1055,6 +1055,8 @@ When storage or the database fails during the search, the answer is the error, w
 
 A writer can see who is assigned to a pull request as a reviewer ([ADR 0095](../adr/0095-browser-reviewer-assignment.md#reading-assignments)).
 Readers can't, because an assignment is visible only to the writers of the repository, also when the repository is public.
+The one exception is a person's own assignments, which the front page of the web UI shows them while they can read the repository ([ADR 0120](../adr/0120-pull-requests-waiting.md)).
+No route of this API returns those.
 
 `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/reviewers` needs an account and write access, with the checks of section 4.
 It changes nothing, and it answers for a pull request in every state.

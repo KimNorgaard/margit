@@ -112,6 +112,9 @@ button:hover{background:var(--soft)}
 .popover dl{margin:12px 0}
 
 .home{margin-bottom:24px}
+.waiting{margin-bottom:32px}
+.waiting>p:where(:not(.md *)){margin-bottom:12px}
+.waiting summary:where(:not(.md *)){padding:8px;color:var(--muted);cursor:pointer}
 .overview h2 a:where(:not(.md *)){color:var(--text)}
 .overview form+p:where(:not(.md *)){margin-top:16px}
 .repos{padding:0;list-style:none;border-top:1px solid var(--line)}

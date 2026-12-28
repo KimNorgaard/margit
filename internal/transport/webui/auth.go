@@ -122,6 +122,14 @@ type Auth struct {
 	ListPulls func(ctx context.Context, c *client.Client, org, repo, cursor string) (prs []PullRequest, next string, err error)
 	ReadPull  func(ctx context.Context, c *client.Client, org, repo, id, cursor string) (pr *PullDetails, next string, err error)
 
+	// WaitingPulls returns at most limit of the open pull requests that wait for the
+	// visitor's review, oldest first, and none for a visitor without an account. It is
+	// set or nil together with AddComment, because a comment takes one off the list. The
+	// rules for c and errors are those of ListPulls, but it doesn't check access to the
+	// repositories. The caller has to do that after it. See
+	// docs/adr/0120-pull-requests-waiting.md.
+	WaitingPulls func(ctx context.Context, c *client.Client, limit int) ([]WaitingPull, error)
+
 	// ReadVersion reads one recorded version of a pull request, which need not be
 	// the current one, with the comments on it, and ListVersions a page of the
 	// versions. They are set or nil together, and set only together with ReadPull,

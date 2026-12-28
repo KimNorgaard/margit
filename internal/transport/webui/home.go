@@ -20,12 +20,48 @@ const maxHomes = 4
 // lower it.
 var homeWait = 10 * time.Second
 
+// maxWaiting is the number of waiting pull requests that the front page checks, and
+// firstWaiting the number that it shows before the visitor asks for the rest.
+const (
+	maxWaiting   = 100
+	firstWaiting = 5
+)
+
+// waitingWait bounds the time to find the pull requests that wait. It is part of
+// homeWait.
+var waitingWait = 2 * time.Second
+
 // homePage is what the front page has besides its list.
 type homePage struct {
 	// ByName shows the form that asks for the name of an organization, and Note says
 	// why the list doesn't do.
 	ByName bool
 	Note   string
+
+	// Waiting is nil if there is nothing to say about pull requests.
+	Waiting *waitingList
+}
+
+// waitingList is the section with the pull requests that wait for the visitor.
+type waitingList struct {
+	First, Rest []waitingRow
+
+	// Failed means that the pull requests couldn't be read, and Missing that there can
+	// be more than the rows.
+	Failed, Missing bool
+}
+
+// Len is the number of rows.
+func (l *waitingList) Len() int { return len(l.First) + len(l.Rest) }
+
+type waitingRow struct{ Title, URL, Repo, Date, Age string }
+
+// homeData is what the front page reads. The pull requests are those of the visitor in
+// all repositories, also in ones that they can't read.
+type homeData struct {
+	list       *storageapiv1.HostRepositoryList
+	waiting    []WaitingPull
+	waitingErr error
 }
 
 // repoList is the list of repositories on the front page and on the page of an
@@ -71,10 +107,12 @@ func (h *handler) home(w http.ResponseWriter, r *http.Request) {
 
 	release, ok := h.homeSlot()
 	defer release()
-	var list *storageapiv1.HostRepositoryList
+	var data homeData
 	err := errBusy
 	if ok {
-		list, err = h.allRepos(r)
+		data, err = h.readHome(r)
+	} else if s, _ := h.session(r); s != nil && h.auth.WaitingPulls != nil {
+		data.waitingErr = errBusy
 	}
 	switch {
 	case r.Context().Err() != nil:
@@ -88,12 +126,17 @@ func (h *handler) home(w http.ResponseWriter, r *http.Request) {
 		h.log.WarnContext(r.Context(), "list repositories", "route", r.Pattern, "error", err)
 		v.Home.Note = "The list of repositories can't be shown right now. Enter the name of an organization, or try again later."
 	default:
+		list := data.list
 		v.Home = &homePage{ByName: list.Incomplete}
 		if list.Incomplete {
 			v.Home.Note = "This list is incomplete. Enter the name of an organization to see its repositories."
 		}
 		v.Listed = newRepoList(list.Repositories, v.Search, func(r storageapiv1.Repository) string { return r.Org + "/" + r.Name })
 	}
+	if data.waitingErr != nil {
+		h.log.WarnContext(r.Context(), "list waiting pull requests", "route", r.Pattern, "error", data.waitingErr)
+	}
+	v.Home.Waiting = v.waiting(data)
 	h.render(w, r, http.StatusOK, v)
 }
 
@@ -113,20 +156,68 @@ func (h *handler) homeSlot() (release func(), ok bool) {
 	}
 }
 
-// allRepos reads the list as the visitor. It returns errSession if storage refuses the
-// session, and never the list for anonymous visitors in its place.
-func (h *handler) allRepos(r *http.Request) (*storageapiv1.HostRepositoryList, error) {
+// readHome reads the front page as the visitor. It returns errSession if storage refuses
+// the session, and never the list for anonymous visitors in its place.
+//
+// The repositories come last, because they are also the check that the visitor may read
+// those of the pull requests.
+func (h *handler) readHome(r *http.Request) (homeData, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), homeWait)
 	defer cancel()
 	visitor, err := h.authenticate(ctx, r)
 	if err != nil {
-		return nil, err
+		return homeData{}, err
 	}
-	list, err := visitor.client.ListAllRepos(ctx)
-	if visitor != h && statusCode(err) == http.StatusUnauthorized {
-		return nil, errSession
+	var data homeData
+	if visitor.signedIn && h.auth.WaitingPulls != nil {
+		waitCtx, cancel := context.WithTimeout(ctx, waitingWait)
+		data.waiting, data.waitingErr = h.auth.WaitingPulls(waitCtx, visitor.client, maxWaiting+1)
+		cancel()
+		if statusCode(data.waitingErr) == http.StatusUnauthorized {
+			return homeData{}, errSession
+		}
 	}
-	return list, err
+	data.list, err = visitor.client.ListAllRepos(ctx)
+	if visitor.signedIn && statusCode(err) == http.StatusUnauthorized {
+		return homeData{}, errSession
+	}
+	return data, err
+}
+
+// waiting returns the section with the pull requests in data whose repository is in its
+// list, and nil for no section.
+func (v *view) waiting(data homeData) *waitingList {
+	switch {
+	case data.waitingErr != nil:
+		return &waitingList{Failed: true}
+	case len(data.waiting) == 0:
+		return nil
+	case data.list == nil:
+		return &waitingList{Failed: true}
+	}
+	repos := make(map[string]*storageapiv1.Repository, len(data.list.Repositories))
+	for i := range data.list.Repositories {
+		repos[data.list.Repositories[i].Id] = &data.list.Repositories[i]
+	}
+	l := &waitingList{Missing: data.list.Incomplete || len(data.waiting) > maxWaiting}
+	now := time.Now()
+	for _, pr := range data.waiting[:min(len(data.waiting), maxWaiting)] {
+		repo := repos[pr.RepositoryID]
+		if repo == nil {
+			continue
+		}
+		opened := pr.CreatedAt.Unix()
+		row := waitingRow{Title: v.title(pr.Title), URL: pullURL(repo, pr.ID), Repo: repo.Org + "/" + repo.Name, Date: date(opened, ""), Age: age(now, opened)}
+		if len(l.First) < firstWaiting {
+			l.First = append(l.First, row)
+		} else {
+			l.Rest = append(l.Rest, row)
+		}
+	}
+	if l.Len() == 0 && !l.Missing {
+		return nil
+	}
+	return l
 }
 
 // newRepoList groups repos by organization, and hides those without search in the text

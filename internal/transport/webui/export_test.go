@@ -12,3 +12,10 @@ func SetHomeWait(d time.Duration) (restore func()) {
 	homeWait = d
 	return func() { homeWait = old }
 }
+
+// SetWaitingWait does the same for the pull requests that wait for the visitor.
+func SetWaitingWait(d time.Duration) (restore func()) {
+	old := waitingWait
+	waitingWait = d
+	return func() { waitingWait = old }
+}
