@@ -678,6 +678,9 @@ func TestMergeReceiptsErrors(t *testing.T) {
 			if call.name != "get" {
 				code = "" // The list has no codes, and the others have their own.
 			}
+			if call.name == "moved" && tt.name == "code of another route" {
+				code = CodeNotRegistered
+			}
 			if e, ok := errors.AsType[*Error](err); !ok || e.StatusCode != tt.status || e.Code != code {
 				t.Errorf("%s, %s: err %v (%+v), want status %d with code %q", call.name, tt.name, err, e, tt.status, code)
 			}

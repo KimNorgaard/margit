@@ -356,6 +356,46 @@ func TestClientIssueMergeTicket(t *testing.T) {
 	})
 }
 
+// The client asks about moved versions without its token, which the route refuses, and
+// takes the route's own answer.
+func TestClientGetMovedVersions(t *testing.T) {
+	m := newMergeEnv(t)
+	e := m.moving(nil)
+	c := clientOf(t, e, 0, "")
+	req := storageapiv1.MovedVersionsRequest{RepositoryId: m.repoID, Marker: reviewMarker, Versions: []storageapiv1.RegisteredVersion{
+		{PullRequestId: pullRequestID, VersionId: secondVersionID}, {PullRequestId: pullRequestID, VersionId: firstVersionID},
+	}}
+	pushed := m.enabledSeq + 3
+	want := storageapiv1.MovedVersions{RepositoryId: m.repoID, Marker: reviewMarker, Versions: []storageapiv1.MovedVersion{
+		{PullRequestId: pullRequestID, VersionId: secondVersionID, SourceSeq: pushed, TargetSeq: m.enabledSeq},
+		{PullRequestId: pullRequestID, VersionId: firstVersionID, SourceMoved: true, SourceSeq: pushed, TargetSeq: m.enabledSeq},
+	}}
+	refused := func(name string, c *client.Client, credential string, req storageapiv1.MovedVersionsRequest, status int, code string) {
+		t.Helper()
+		got, err := c.GetMovedVersions(t.Context(), "acme", "app", credential, req)
+		if e, ok := errors.AsType[*client.Error](err); !ok || got != nil || e.StatusCode != status || e.Code != code {
+			t.Errorf("%s: got %+v, %v, want status %d with code %q", name, got, err, status, code)
+		}
+	}
+	m.unchanged("moved versions", func() {
+		refused("lost reply", clientOf(t, e, http.StatusBadGateway, ""), mergeCredential, req, http.StatusBadGateway, "")
+		got, err := c.GetMovedVersions(t.Context(), "acme", "app", mergeCredential, req)
+		if err != nil || fmt.Sprintf("%+v", *got) != fmt.Sprintf("%+v", want) {
+			t.Errorf("got %+v, %v, want %+v", got, err, want)
+		}
+
+		refused("wrong secret", c, mergeClient+":"+secret(3), req, http.StatusUnauthorized, "")
+		refused("no permission", clientOf(t, m.merging(nil), 0, ""), mergeCredential, req, http.StatusForbidden, "")
+		unknown := req
+		unknown.Versions = []storageapiv1.RegisteredVersion{req.Versions[0], {PullRequestId: pullRequestID, VersionId: unknownID}}
+		refused("unregistered version", c, mergeCredential, unknown, http.StatusNotFound, client.CodeNotRegistered)
+		restored := m.moving(func(c *storageapi.Config) {
+			c.WAL = c.WAL.WithReviewMarkers(map[string]string{m.repoID: restoredMarker})
+		})
+		refused("restored", clientOf(t, restored, 0, ""), mergeCredential, req, http.StatusConflict, "")
+	})
+}
+
 // The client takes storage's own refusals as proof that nothing was registered.
 func TestClientRegistrationRefused(t *testing.T) {
 	r := newRegistrationEnv(t)
