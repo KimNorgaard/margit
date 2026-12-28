@@ -568,6 +568,16 @@ Only `internal/usecases/register` calls it, and no release can enable review.
 - It makes one attempt and checks neither the branch tips, the merge base nor the limits of a version, which `internal/usecases/register` does.
 - `(*Writer).ReviewReads` returns a reader for one request, which keeps up to 16 MiB of index nodes, and up to 1 MiB more from the caller's lookups, so that the commit doesn't read them again.
 
+`(*Writer).EnableReview` in `internal/wal` turns on review storage for a repository, with a new index that has a record for each ref ([Spec 4](spec/04-formats.md#47-enablereview)).
+Only `margit-store review enable` calls it, which no release has yet.
+
+- The nodes, the signed entry and the manifest go up in that order, and one CAS makes them live.
+- It makes one attempt.
+  GC deletes the nodes of an attempt that didn't commit.
+- The command takes the marker from the pods' marker file.
+  It refuses a repository that already has review state, and then loads the account directory as `account add` does, which can export a missing archive record.
+  It can't check the flags of the pods.
+
 `internal/usecases/register` registers a pull request with its first version and each later version, and reads a registration back by its IDs ([ADR 0087](adr/0087-review-storage.md#operations)).
 It has three routes, which all need the forge credential for the repository.
 

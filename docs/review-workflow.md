@@ -9,23 +9,23 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 
 - Pull requests can be opened, listed, read, refreshed, described, closed and commented on through the Forge API, which also lists their versions.
   The browser shows them and their earlier versions, can post comments and replies, and can close them and edit their descriptions.
-  It also has forms to open and refresh them, but only with registration, so they work in no repository before S9.
+  It also has forms to open and refresh them, but only with registration, so they work only in a repository with review enabled.
 - Nothing protects a branch, and there is no check.
   Storage has routes that register a pull request and its versions and read a registration, for a forge with its client credential.
   They take the person's access token, or their browser session to register.
   `margit-forge` calls them only if it has `-forge-credential-file`, with the access token for the Forge API and the session for its forms.
   Two more routes approve a version and withdraw an approval, with the person's access token only.
   A route for merges takes the person's token and the forge's client credential, and one that cancels a merge takes the client credential alone.
-  They all work only in a repository with review enabled, so none can use them yet.
+  They all work only in a repository with review enabled, which only a build of `main` can do before release N+1 (R5).
 - The Forge API has a merge route, which `margit-forge` serves only with `-api-merges`.
   The flag is off by default and needs `-recover-merges`, with which every forge pod settles pending merges.
-  It must stay off until every storage pod enforces required checks, which `v0.1.0-rc.2` is the first release to do (R8), and it can merge nothing before S9.
+  It must stay off until every storage pod enforces required checks, which `v0.1.0-rc.2` is the first release to do (R8), and it can merge only in a repository with review enabled.
 - Storage can serve a page on which a person approves a version in the browser, and the forge can link to it.
   Each has its own flag, `-review-forge-url` and `-storage-public-url`, and both are off by default.
-  They need review enabled too, so nobody can approve this way yet.
+  They need review enabled too.
 - The code that maintains the review index and the GC of its nodes are merged, and production code reads and writes manifests with review state.
-  Nothing can enable review before S9, so no repository can use the index.
-  `serve` turns on that GC for repositories in its marker file, but until S9 is done it can delete only the nodes of an abandoned enable.
+  `margit-store review enable` turns review on for one repository, and no release has the command before R5.
+  `serve` turns on that GC for repositories in its marker file.
 - Pushes check the ref policy, and production code reads and writes manifests with a policy, also one with required checks.
   No route sets one before P3, so no repository can have a policy.
 - Storage can load forge clients and verify their credential.
@@ -61,13 +61,13 @@ These items can proceed at the same time.
 
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
-| Review storage | S9 | R3 and R4 after P3 | Policy, in `internal/manifest` and `internal/wal` |
+| Review storage | R2 | R3 and R4 after P3 | Policy, in `internal/manifest` and `internal/wal` |
 | Browser review and merge | B4 | B6 after B4 | None |
 | Ref policy | P3 and C2 | C5 after P3 | Review storage, in `internal/manifest` and `internal/wal` |
 | Reviewers | D1 | B9 | None |
 
 B9 can start when the server API of D1 is merged, before D1 is checked.
-R2 can start too, and has to finish before release N+1.
+R2 has to finish before release N+1.
 
 Releases N (R1) and M (R8) are both `v0.1.0-rc.2`.
 The release after it is the first that may turn on review, set a policy or accept checks, and R5 and R7 list what it needs.
@@ -97,7 +97,7 @@ The release after it is the first that may turn on review, set a policy or accep
 
 ## First working workflow
 
-Production code can enable review only after S9 and set a policy only after P3.
+Production code can enable review since S9 and set a policy only after P3.
 Items that don't need S9 or P3 test with fixtures that write the review state or the policy directly.
 
 ### Review storage
@@ -173,11 +173,17 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
 
       `just e2e` runs `TestCrash` in `cmd/margit-store` and `TestRestoreGapS3`.
       R3 owns the other failure tests of these ADRs, and R4 the rehearsal of the whole restore.
-- [ ] **S9. Enable command.** `margit-store review enable` commits `EnableReview` with an `initial-` marker and a ref record for every live ref.
-  ADRs [0087] and [0089].
-    - Needs S8, S10 and R1.
-    - Done when it refuses a `restored-` marker, a repository that already has `review`, accounts that are off and a missing `-confirm-never-restored`.
-      The ADR 0094 tests of an abandoned enable, and of one that commits during a GC run, also pass with the command.
+- [x] **S9. Enable command.** `margit-store review enable` commits `EnableReview` with an `initial-` marker and a ref record for every live ref.
+  ADRs [0087], [0089] and [0094].
+    - Evidence: the tests in this pull request, against the fake store.
+        - Refusals: `TestReviewEnableRefused` and `TestReviewEnableUsage` in `cmd/margit-store` cover a `restored-` marker, accounts that are off and a missing `-confirm-never-restored`, and expect no write to the repository.
+          `TestReviewEnable` covers a repository that already has `review`, and `TestWriterEnableReviewRefused` in `internal/wal` the marker and `review` below the command.
+        - Commit: `TestWriterEnableReview`, `TestWriterEnableReviewNoRefs`, `TestWriterEnableReviewLostReply` and `TestWriterEnableReviewRace` in `internal/wal`, `TestCreate` in `internal/reviewindex`, and `TestReviewEnableUnknownOutcome` in `cmd/margit-store`.
+          `TestWriterEnableReviewCrash` in `internal/wal` stops the writer before and after each write.
+          `TestWriterEnableReviewLinearizable` runs two enables and three pushers at once, with lost replies and late requests, and checks the history and the index.
+        - ADR 0094, with the command and the GC of a pod: `TestReviewEnableAbandoned` and `TestReviewEnableCommitsDuringGC` in `cmd/margit-store`.
+
+      R3 owns the kill and lost reply tests of the command against a real store.
 - [x] **S10. Review messages.** Add entry bodies 20 to 25, `Push.merge`, the record values, `MergeBinding` and `ReviewOperation`.
   ADRs [0087], [0089], [0100](adr/0100-review-request-digest.md) and [0101](adr/0101-forge-cancellation-actor.md).
     - Evidence: PRs 924, 937, 944, 946, 955, 957, 959 and 980.

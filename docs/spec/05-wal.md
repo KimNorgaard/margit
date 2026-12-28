@@ -129,6 +129,7 @@ At the HTTP layer, a push that changes no ref, such as deleting only refs that d
 For a `SetDefaultBranch` entry, the target branch MUST exist in `Manifest.refs`, unless it is already `Manifest.default_branch`, in which case nothing is written ([Spec 6, Names and repository creation](06-names.md)).
 For a `SetVisibility` entry, the writer MUST accept only private (1) or public (2), treat an unset stored value as private, and write nothing when the value does not change.
 An unknown stored value differs from both, so setting private over it writes an entry.
+For an `EnableReview` entry, the writer checks its marker and that the manifest has no `review`, and builds every node of the new index ([Spec 4, Data formats](04-formats.md), section 4.7).
 
 For commits after creation, the writer MUST refuse a snapshot that carries no object-store version.
 Before uploading anything, the writer MUST also validate the constructed next manifest, checking ref names, OID form, and ref name prefixes.
@@ -143,14 +144,14 @@ Because those earlier uploads are unreferenced, a failed commit leaves the visib
 A writer MUST construct the next manifest from the decoded snapshot while preserving any unknown protobuf fields ([Spec 4, Data formats](04-formats.md)).
 The next manifest carries:
 
-- `schema_version` set to that of a version 3, 4 or 5 snapshot and to 2 otherwise, and the checksum that [Spec 4, Data formats](04-formats.md), section 3.4 requires.
+- `schema_version` set to that of a version 3, 4 or 5 snapshot and to 2 otherwise, except for an `EnableReview` entry ([Spec 4, Data formats](04-formats.md), section 4.7), and the checksum that [Spec 4, Data formats](04-formats.md), section 3.4 requires.
 - A fresh 16-byte random `writer_token`.
 - `seq` set to `snapshot.seq + 1`.
 - The updated `refs`, sorted by ref name with no duplicates.
 - The existing `packs`, with the new `Pack` (data and index `ObjectRef`s) appended if the commit adds objects.
 - The existing `entries`, with the new signed entry's `ObjectRef` appended at the end.
 - The updated `default_branch`, if the entry changes it.
-- The existing `review`, if the snapshot has one, changed as [Spec 4, Data formats](04-formats.md), section 3.5.6 requires.
+- The existing `review`, if the snapshot has one, changed as [Spec 4, Data formats](04-formats.md), section 3.5.6 requires, or the new one of an `EnableReview` entry (section 4.7 there).
 - The existing `ref_policy`, if the snapshot has one, unchanged.
 
 The writer computes each `ObjectRef`'s byte `size` and `sha384` digest from the bytes it uploads.

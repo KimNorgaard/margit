@@ -84,10 +84,33 @@ func Update(ctx context.Context, g objectstore.Getter, t Tree, records []Record)
 		return nil, nil, err
 	}
 
-	// A split root needs a new one above it, which can be too large itself.
+	return n.addRoot(parts, nodes)
+}
+
+// Create prepares the first index of repoID, which holds records. It returns what
+// Update returns, and uploads nothing. Without records, the root is an empty leaf.
+//
+// Any error means no nodes. ErrNode is for an invalid record, one without a
+// sequence, two with the same key, or an index that would need a level over
+// maxLevel.
+func Create(repoID string, records []Record) (*margitv1.ObjectRef, []NewNode, error) {
+	n := NewRoot(repoID)
+	n.Records = slices.SortedFunc(slices.Values(records), compareRecords)
+	parts, nodes, err := n.packNew()
+	if err != nil {
+		return nil, nil, err
+	}
+	return n.addRoot(parts, nodes)
+}
+
+// addRoot returns the root above parts, which n, the old root, was split into, and
+// nodes with the new nodes for it at the end. A single part is the root itself.
+func (n *Node) addRoot(parts []*margitv1.ReviewChild, nodes []NewNode) (*margitv1.ObjectRef, []NewNode, error) {
+	// A new root can be too large itself.
 	for level := n.Level + 1; len(parts) > 1; level++ {
-		top := &Node{Level: level, Children: parts, repoID: t.RepoID, lastKind: n.lastKind}
+		top := &Node{Level: level, Children: parts, repoID: n.repoID, lastKind: n.lastKind}
 		var added []NewNode
+		var err error
 		if parts, added, err = top.packNew(); err != nil {
 			return nil, nil, err
 		}

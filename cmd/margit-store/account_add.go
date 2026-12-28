@@ -137,6 +137,17 @@ func readSubject(path string) (string, error) {
 // can hide that it had already found a later record.
 const investigateAdvice = "don't run account add again until you have checked both buckets against evidence kept outside them, because another run can hide a lost record or a rollback"
 
+// directory returns the version 2 directory that b.config pins, without a request.
+func (b accountBootstrap) directory() (*accounts.Repository, error) {
+	archive, err := accounts.NewArchiveStoreV2(accounts.ArchiveOptions{Store: b.archive, Verifier: b.verifier, Config: b.config})
+	if err != nil {
+		return nil, err
+	}
+	return accounts.NewV2(accounts.Options{
+		Store: b.live, Signer: b.signer, Verifier: b.verifier, Archive: archive, Config: b.config, Now: time.Now,
+	})
+}
+
 // add prints the ID of the account that subject has in the directory that
 // b.config pins, and binds subject first if it has none and mode allows it. It
 // also prints the evidence of the live generation, as publishRecovery does. The
@@ -147,13 +158,7 @@ func (b accountBootstrap) add(ctx context.Context, mode accounts.Mode, subject s
 	if err := b.preflightRecovery(ctx); err != nil {
 		return fmt.Errorf("account add stopped before it accessed the account directory: %w", err)
 	}
-	archive, err := accounts.NewArchiveStoreV2(accounts.ArchiveOptions{Store: b.archive, Verifier: b.verifier, Config: b.config})
-	if err != nil {
-		return err
-	}
-	repo, err := accounts.NewV2(accounts.Options{
-		Store: b.live, Signer: b.signer, Verifier: b.verifier, Archive: archive, Config: b.config, Now: time.Now,
-	})
+	repo, err := b.directory()
 	if err != nil {
 		return err
 	}
