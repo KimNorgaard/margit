@@ -80,7 +80,11 @@ func ReadPull(ctx context.Context, db *sql.DB, storage *client.Client, r PageReq
 		return PullView{}, err
 	}
 	c := call{client: storage, org: r.Org, repo: r.Repo}
-	pr, outdated, err := c.current(ctx, db, r.ID)
+	pr, err := c.current(ctx, db, r.ID)
+	if err != nil {
+		return PullView{}, err
+	}
+	outdated, err := c.outdated(ctx, pr.Version)
 	if err != nil {
 		return PullView{}, err
 	}
@@ -227,25 +231,18 @@ func (c call) list(ctx context.Context, db *sql.DB, before string, limit int) ([
 	return prs, more, nil
 }
 
-// current returns a pull request with its current version, and whether that is
-// outdated. The caller must call checkRead before it sends any of it, because
-// neither a list of branches nor a comparison says which repository it read,
-// and compareOutdated takes a repository that is gone for a deleted branch.
-func (c call) current(ctx context.Context, db *sql.DB, id string) (pr PullRequest, outdated bool, err error) {
+// current returns a pull request with its current version, after the first access
+// check. The caller must call checkRead before it sends any of it, after movement
+// or outdated, because neither a list of branches nor a comparison says which
+// repository it read, and both take a repository that is gone for a deleted branch.
+func (c call) current(ctx context.Context, db *sql.DB, id string) (PullRequest, error) {
 	_, repo, err := c.access(ctx)
 	if err != nil {
-		return PullRequest{}, false, err
+		return PullRequest{}, err
 	}
 	if !ulid.MatchString(id) {
-		return PullRequest{}, false, databaseError(ErrNotFound)
+		return PullRequest{}, databaseError(ErrNotFound)
 	}
-	pr, err = Get(ctx, db, repo.Id, id)
-	if err != nil {
-		return PullRequest{}, false, databaseError(err)
-	}
-	outdated, err = c.outdated(ctx, pr.Version)
-	if err != nil {
-		return PullRequest{}, false, err
-	}
-	return pr, outdated, nil
+	pr, err := Get(ctx, db, repo.Id, id)
+	return pr, databaseError(err)
 }

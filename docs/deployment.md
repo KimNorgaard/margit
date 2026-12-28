@@ -2411,12 +2411,13 @@ A 409 with `the description has changed` means that somebody edited it since, fo
   Terminate TLS in front of the forge, protect the hop behind the ingress, and keep `Authorization` headers out of its logs.
 - Opening or refreshing a pull request makes up to six Storage API calls, or up to nine if it is [registered](#register-pull-requests-in-storage), and closing one, commenting or editing a description makes four.
   Getting an intent value makes three.
-  Reading a pull request makes four, or five if the first 100 branches of the repository don't show whether its version is outdated.
+  Reading a pull request makes four, or five if its version is outdated and both branches exist, or if the first 100 branches of the repository don't show whether it is outdated.
   Reading a diff and each kind of list of pull requests or comments make three.
   Opening and refreshing a pull request, reading a diff and that fifth call each compare commits, which takes one of storage's read slots.
   A pod runs 16 of these requests at once, and 16 more of the reviewer routes, and answers 503 to more.
 - The log has a `forge api` line with the failed step for every 503 from storage or the database, without the caller's identity.
   `storage refused the reviewer secret` means that the two sides have different secrets.
+  The warning `forge api: fast_forward unknown` means that reading a pull request succeeded, but storage gave no valid comparison of its branches in time, or too little time was left to ask for one.
 - Remove the flag from every forge pod before you restore the database, the bucket or one manifest, and follow [Restore with the pull request API](recovery.md#restore-with-the-pull-request-api).
   Follow those steps also if the API was on earlier and is off now.
 

@@ -287,15 +287,22 @@ func (h *handler) listPulls(r *http.Request, c call) (int, any, error) {
 
 func (h *handler) getPull(r *http.Request, c call) (int, any, error) {
 	ctx := r.Context()
-	pr, outdated, err := c.current(ctx, h.db, r.PathValue("id"))
+	pr, err := c.current(ctx, h.db, r.PathValue("id"))
+	if err != nil {
+		return 0, nil, err
+	}
+	m, compareErr, err := c.movement(ctx, pr.Version)
 	if err != nil {
 		return 0, nil, err
 	}
 	if err := c.checkRead(ctx, pr.RepositoryID); err != nil {
 		return 0, nil, err
 	}
+	if compareErr != nil {
+		h.log.WarnContext(ctx, "forge api: fast_forward unknown", "route", r.Pattern, "error", compareErr)
+	}
 	b := body(pr)
-	b.Version.Outdated = &outdated
+	b.Version.movementBody = &movementBody{m.Outdated, m.SourceMoved, m.TargetMoved, m.FastForward, m.Reason}
 	return http.StatusOK, b, nil
 }
 
@@ -740,66 +747,66 @@ func (c call) compare(ctx context.Context, req *OpenRequest, register bool) (mar
 	return marker, nil
 }
 
-// outdated reports whether a branch of v no longer points at its recorded
-// commit. The first page of branches usually answers that without git. Storage
-// lets a branch point only at a commit, so its OID needs no peeling.
+// outdated is the field Outdated of movement. It compares the branches only if the
+// first page of them doesn't have the answer.
 func (c call) outdated(ctx context.Context, v Version) (bool, error) {
+	source, target, err := c.tips(ctx, v)
+	if err != nil {
+		return false, err
+	}
+	m := newMovement(v, source, target)
+	if !m.Outdated && (!source.known || !target.known) {
+		m, err = c.compareMovement(ctx, v)
+	}
+	return m.Outdated, err
+}
+
+// validOID reports whether oid is a full object ID. The one with only zeros names no
+// object.
+func validOID(oid string) bool {
+	return commitID.MatchString(oid) && strings.Trim(oid, "0") != ""
+}
+
+// tips returns where the first page of branches has those of v, which takes no git.
+// Storage lets a branch point only at a commit, so its OID needs no peeling.
+//
+// A branch that isn't known can be on a later page, which could be of another
+// manifest. A comparison has both tips from one.
+func (c call) tips(ctx context.Context, v Version) (source, target tip, err error) {
 	const prefix = "refs/heads/"
 	page, err := c.client.ListRefs(ctx, c.org, c.repo, client.RefQuery{Prefix: prefix})
 	if status(err) == http.StatusNotFound {
-		return false, &refusal{http.StatusNotFound, "repository not found"}
+		return tip{}, tip{}, &refusal{http.StatusNotFound, "repository not found"}
 	}
 	if err != nil {
-		return false, storageError("branches", err)
+		return tip{}, tip{}, storageError("branches", err)
 	}
 
 	// A malformed page could hide a branch, which would then look deleted.
 	malformed := errors.New("pulls: storage sent a malformed list of branches")
 	if page.Refs == nil || len(page.Refs) > maxLimit {
-		return false, malformed
+		return tip{}, tip{}, malformed
 	}
-	source, target, last := "", "", prefix
+	last := prefix
 	for _, ref := range page.Refs {
 		name := string(ref.NameRaw)
-		if !strings.HasPrefix(name, prefix) || name <= last || !commitID.MatchString(ref.Oid) || strings.Trim(ref.Oid, "0") == "" {
-			return false, malformed
+		if !strings.HasPrefix(name, prefix) || name <= last || !validOID(ref.Oid) {
+			return tip{}, tip{}, malformed
 		}
 		switch name {
 		case v.SourceRef:
-			source = ref.Oid
+			source.oid = ref.Oid
 		case v.TargetRef:
-			target = ref.Oid
+			target.oid = ref.Oid
 		}
 		last = name
 	}
 
-	switch {
-	case source != "" && source != v.SourceOID, target != "" && target != v.TargetOID:
-		return true, nil
-	case source != "" && target != "":
-		return false, nil
-	case page.Next == "", source == "" && v.SourceRef < last, target == "" && v.TargetRef < last:
-		// A branch is gone, because later pages have only names after last.
-		return true, nil
-	}
-
-	// A missing branch can be on a later page, which could be of another manifest.
-	// A comparison has both tips from one, so nothing of this page is used.
-	return c.compareOutdated(ctx, v)
-}
-
-// compareOutdated is outdated with a comparison of the branches.
-func (c call) compareOutdated(ctx context.Context, v Version) (bool, error) {
-	cmp, err := c.client.Compare(ctx, c.org, c.repo, v.TargetRef, v.SourceRef)
-	switch {
-	case status(err) == http.StatusNotFound, errors.Is(err, client.ErrTooLarge):
-		// The recorded commits have a merge base and a comparison that fits, so
-		// a branch is gone or points elsewhere.
-		return true, nil
-	case err != nil:
-		return false, storageError("comparison", err)
-	}
-	return cmp.HeadOid != v.SourceOID || cmp.BaseOid != v.TargetOID, nil
+	// A missing branch is gone unless its name comes after last, because later pages
+	// have only such names.
+	source.known = source.oid != "" || page.Next == "" || v.SourceRef < last
+	target.known = target.oid != "" || page.Next == "" || v.TargetRef < last
+	return source, target, nil
 }
 
 // readPost reads the JSON body of a POST into the struct that in points to, and
@@ -1106,9 +1113,20 @@ type versionBody struct {
 	MergeBaseOID string    `json:"merge_base_oid"`
 	CreatedAt    time.Time `json:"created_at"`
 
-	// Outdated is nil in a list, which compares no branches, and in the response
-	// to a POST, because a retry repeats the first response.
-	Outdated *bool `json:"outdated,omitzero"`
+	// It is nil in a list, which compares no branches, and in the response to a
+	// POST, because a retry repeats the first response. Its fields are then left out.
+	*movementBody
+}
+
+// movementBody is a movement. A null member is unknown, except that a null
+// FastForwardReason means that FastForward is known.
+type movementBody struct {
+	Outdated    bool    `json:"outdated"`
+	SourceMoved *bool   `json:"source_moved"`
+	TargetMoved *bool   `json:"target_moved"`
+	FastForward *string `json:"fast_forward"`
+
+	FastForwardReason *string `json:"fast_forward_reason"`
 }
 
 // body leaves out who opened the pull request, because a response never holds

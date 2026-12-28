@@ -1464,6 +1464,13 @@ To open a pull request, the handler makes these calls to storage with the caller
   The version is outdated if either tip in the page differs from the recorded one, or if a branch is missing and either there are no more pages or its name sorts before the last one in the page.
   If the page doesn't decide it, the handler compares the branches and uses only the tips of that comparison, so both always come from one manifest.
   The version is then also outdated if storage finds no branch or no merge base, or if the comparison is too large.
+- The API's answer also says which branch has moved and whether the target can fast-forward to the source ([ADR 0112](adr/0112-automatic-pull-request-versions.md), [Spec 14](spec/14-forge-api.md#62-reading)).
+  A tip that differs from the recorded one, or is gone, means moved, and an equal one means unknown, because a branch can move away and back.
+  For an outdated version whose branches both exist, the handler therefore compares the branches even if the page decides the rest, and then uses only the comparison.
+  If that comparison gives no answer, the rest comes from the page, `fast_forward` is null and `fast_forward_reason` says why.
+  A comparison that failed also puts a warning in the log.
+  That comparison ends at least 10 seconds before the request does, so that the last access check has time to run.
+  The web UI's page doesn't show these fields yet and doesn't make that comparison.
 - Listing pull requests makes the first two calls and one database query.
   A page is a range of the primary key, newest first, and its cursor is the last pull request ID.
   It compares no branches, so it holds only the recorded state and doesn't say whether a version is outdated.
