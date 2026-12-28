@@ -46,6 +46,9 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
   A cookie keeps the choice in that browser for a year, also for visitors who aren't signed in.
   Images with a dark and a light version follow it.
   Without JavaScript the page loads again, which loses a comment that isn't sent.
+- A click on a line number of a file marks the line and puts it in the address, as in `#L3`, and a click with shift marks a range, as in `#L3-L7`.
+  Permalink copies the address of the file at the last commit that changed it, with the marked lines, so later pushes don't change what the link shows.
+  Both need JavaScript, and copying needs HTTPS.
 - An organization page marks private repositories.
 - A repository the visitor can't read gives the same page as a missing one.
 - The session cookie expires with the session after 8 hours, and the user then browses anonymously.

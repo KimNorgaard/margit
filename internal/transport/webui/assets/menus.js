@@ -1,7 +1,7 @@
 // Closes the menus, filters the branches and tags while the visitor types, copies the
-// clone URL and commit IDs, and changes the theme without a new page, which would lose a comment that
-// isn't sent. The server rendered every name and link, and the script only hides or
-// shows them.
+// clone URL, commit IDs and links to a file, marks the lines in the address, and changes
+// the theme without a new page, which would lose a comment that isn't sent. The server
+// rendered every name and link, and the script only hides or shows them.
 "use strict";
 for (const menu of document.querySelectorAll(".menu")) {
   const input = menu.querySelector("input:not([type=hidden])");
@@ -24,7 +24,8 @@ if (navigator.clipboard) for (const button of document.querySelectorAll("[data-c
   button.addEventListener("click", async () => {
     let result = "Copied";
     try {
-      await navigator.clipboard.writeText(button.dataset.copy);
+      const text = button.dataset.copy;
+      await navigator.clipboard.writeText(text.startsWith("/") ? location.origin + text + location.hash : text);
     } catch {
       result = "Can't copy";
     }
@@ -35,6 +36,41 @@ if (navigator.clipboard) for (const button of document.querySelectorAll("[data-c
       status.textContent = "";
     }, 2000);
   });
+}
+
+for (const code of document.querySelectorAll(".code:has(.mark)")) lines(code);
+
+// Marks the lines that the address names, as in #L3 or #L3-L7. A click on a number names
+// that line, and one with shift extends it to a range.
+function lines(code) {
+  const numbers = code.firstElementChild;
+  const mark = code.querySelector(".mark");
+  const last = numbers.textContent.split("\n").length - 1;
+  const style = getComputedStyle(numbers);
+  const height = parseFloat(style.lineHeight);
+  const top = parseFloat(style.paddingTop);
+  let first = 0;
+  const show = () => {
+    const found = /^#L(\d+)(?:-L(\d+))?$/.exec(location.hash);
+    const [from, to] = found ? [+found[1], +(found[2] ?? found[1])].sort((a, b) => a - b) : [0, 0];
+    mark.hidden = from < 1 || from > last;
+    if (mark.hidden) return;
+    first ||= from;
+    mark.style.top = `${top + (from - 1) * height}px`;
+    mark.style.height = `${(Math.min(to, last) - from + 1) * height}px`;
+  };
+  const jump = () => { if (!mark.hidden) mark.scrollIntoView({ block: mark.offsetHeight < innerHeight ? "center" : "start" }); };
+  numbers.style.cursor = "pointer";
+  numbers.addEventListener("click", (e) => {
+    const y = e.clientY - numbers.getBoundingClientRect().top - top;
+    const line = Math.min(Math.max(Math.floor(y / height) + 1, 1), last);
+    if (!e.shiftKey || !first) first = line;
+    history.replaceState(null, "", line === first ? `#L${line}` : `#L${Math.min(first, line)}-L${Math.max(first, line)}`);
+    show();
+  });
+  addEventListener("hashchange", () => { first = 0; show(); jump(); });
+  show();
+  jump();
 }
 
 function theme(menu) {

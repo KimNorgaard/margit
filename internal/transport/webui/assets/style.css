@@ -12,6 +12,7 @@
   --plus:light-dark(#1a6b3c,#7ddba0);
   --add:light-dark(#d9f2e0,#143d26);
   --del:light-dark(#fce0e3,#4d1f2a);
+  --mark:light-dark(#fff3c4,#3f3a1c);
 }
 :root[data-theme=light]{color-scheme:light}
 :root[data-theme=dark]{color-scheme:dark}
@@ -253,11 +254,12 @@ main>.summary{max-width:none}
 .select .current>a{font-weight:600}
 .select span a{flex:none}
 
-.code{display:flex;border:1px solid var(--line);border-radius:6px;font:12px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.code{position:relative;isolation:isolate;display:flex;border:1px solid var(--line);border-radius:6px;font:12px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .code pre{margin:0;padding:8px 12px;font:inherit}
 .code pre:first-child{flex:none;text-align:right;color:var(--muted);border-right:1px solid var(--line);user-select:none;-webkit-user-select:none}
 .code pre:last-child{flex:1;min-width:0;overflow-x:auto;tab-size:4}
 .code code{font:inherit}
+.code .mark{position:absolute;z-index:-1;inset-inline:0;background:var(--mark)}
 
 @media(max-width:1100px){
   .review{grid-template-columns:minmax(0,1fr)}

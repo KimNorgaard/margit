@@ -2507,8 +2507,8 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - Logout is a POST that needs a form token and a same-origin request.
   The forge clears the cookie only after storage confirms the logout, and leaves the identity provider's own session alone.
 - A private repository the visitor can't read and a missing one give the same page.
-- One small script filters the names in the menu of branches and tags, copies the clone URL and commit IDs, and switches the theme without a new page.
-  It creates no HTML, and only copying and the filter need it.
+- One small script filters the names in the menu of branches and tags, copies the clone URL, commit IDs and links to a file, marks lines, and switches the theme without a new page.
+  It creates no HTML, and only copying, the filter and marking lines need it.
   A content security policy on every response blocks inline scripts, inline styles and other origins.
 - `POST /-/theme` keeps the choice of light or dark in the cookie `__Host-margit-forge-theme`, and the page follows the browser without one.
   It refuses requests that the browser marks as coming from another site, and leads back only to a path on the forge.
