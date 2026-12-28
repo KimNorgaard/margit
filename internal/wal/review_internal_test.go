@@ -1736,6 +1736,67 @@ func TestAttemptReviewUploadFails(t *testing.T) {
 	})
 }
 
+// The lookup of held commits reads the index by the version of the manifest that the
+// commit replaces.
+func TestUnknownIntroducersManifestVersion(t *testing.T) {
+	recorded := introducer(t, 3, oldOID, bob)
+	automatic := automaticRecord(t)
+	held := []IntroducedCommit{{OID: oldOID, Held: true}, {OID: newOID, Held: true}}
+	e := &margitv1.Entry{RepoId: reviewRepo, Seq: 8, ActorAccountId: alice}
+	want := introducer(t, 8, newOID, reviewindex.Unattributed)
+
+	for name, tc := range map[string]struct {
+		version uint32
+		records []reviewindex.Record
+		want    error
+	}{
+		"version 3":            {version: 3, records: []reviewindex.Record{recorded}},
+		"version 4":            {version: 4, records: []reviewindex.Record{recorded}},
+		"version 5":            {version: 5, records: []reviewindex.Record{recorded}},
+		"version 5, automatic": {version: 5, records: []reviewindex.Record{recorded, automatic}},
+		"version 3, automatic": {version: 3, records: []reviewindex.Record{recorded, automatic}, want: reviewindex.ErrNode},
+		"version 4, automatic": {version: 4, records: []reviewindex.Record{recorded, automatic}, want: reviewindex.ErrNode},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(time.Now)
+			m := putLeaf(t, s, tc.version, tc.records...)
+			got, err := unknownIntroducers(t.Context(), s, reviewTree(reviewRepo, m), e, held)
+			if tc.want != nil {
+				if got != nil || !errors.Is(err, tc.want) {
+					t.Errorf("got %v, %v, want only the error %v", got, err, tc.want)
+				}
+				return
+			}
+			if err != nil || len(got) != 1 || !bytes.Equal(got[0].Key, want.Key) || got[0].Seq != want.Seq {
+				t.Errorf("got %v, %v, want %v", got, err, want)
+			}
+		})
+	}
+}
+
+// prepareReview passes on the version of the manifest it got, so a version that can't
+// have an index stops a push with a held commit.
+func TestPrepareReviewManifestVersion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, w, snap := indexedSnapshot(t)
+		updates := []*margitv1.RefUpdate{moveRef(1)}
+		next, err := apply(snap.Manifest, updates)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := pushEntry(updates...)
+		e.Seq, e.RepoId, e.ActorAccountId = next.GetSeq(), reviewRepo, alice
+		b := &reviewBatch{introduced: []IntroducedCommit{{OID: newOID, Held: true}}}
+		for version, want := range map[uint32]error{2: reviewindex.ErrNode, 3: nil, 4: nil, 5: nil} {
+			cur := proto.CloneOf(snap.Manifest)
+			cur.SchemaVersion = version
+			if _, err := w.prepareReview(t.Context(), cur, proto.CloneOf(next), e, b); !errors.Is(err, want) {
+				t.Errorf("version %d: %v, want %v", version, err, want)
+			}
+		}
+	})
+}
+
 // countedGets counts the Gets of each key.
 type countedGets struct {
 	objectstore.Getter

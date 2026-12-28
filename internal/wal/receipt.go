@@ -64,8 +64,7 @@ func (r *ReviewReads) MergeReceipts(ctx context.Context, repoID string, m *margi
 	if err := checkReadable(repoID, m); err != nil {
 		return nil, false, err
 	}
-	review := m.GetReview()
-	records, more, err := reviewindex.ForgeOperations(ctx, r, repoID, review.GetRoot(), review.GetThroughSeq(), clientID, after, limit)
+	records, more, err := reviewindex.ForgeOperations(ctx, r, reviewTree(repoID, m), clientID, after, limit)
 	if err != nil {
 		return nil, false, fmt.Errorf("wal: list the receipts: %w", err)
 	}

@@ -69,7 +69,7 @@ func TestRecordedCommitsBoundaries(t *testing.T) {
 
 		l := &keyLog{Getter: s}
 		input := slices.Clone(all)
-		got, err := reviewindex.RecordedCommits(t.Context(), l, idA, root, 1, input)
+		got, err := reviewindex.RecordedCommits(t.Context(), l, tree(root, 1), input)
 		if err != nil || !maps.Equal(got, want) {
 			t.Errorf("cuts %b: got %v, %v", cuts, got, err)
 		}
@@ -80,7 +80,7 @@ func TestRecordedCommitsBoundaries(t *testing.T) {
 
 		for _, oid := range all {
 			l := &keyLog{Getter: s}
-			got, err := reviewindex.RecordedCommits(t.Context(), l, idA, root, 1, []string{oid})
+			got, err := reviewindex.RecordedCommits(t.Context(), l, tree(root, 1), []string{oid})
 			if err != nil || got[oid] != want[oid] || len(got) > 1 {
 				t.Errorf("cuts %b, commit %s: got %v, %v", cuts, oid, got, err)
 			}
@@ -151,7 +151,7 @@ func TestRecordedCommitsSharedPaths(t *testing.T) {
 	}
 
 	l := &keyLog{Getter: s}
-	got, err := reviewindex.RecordedCommits(t.Context(), l, idA, root, 1, manyCommits())
+	got, err := reviewindex.RecordedCommits(t.Context(), l, tree(root, 1), manyCommits())
 	if err != nil || !maps.Equal(got, want) {
 		t.Errorf("got %v, %v, want %v", got, err, want)
 	}
@@ -165,7 +165,7 @@ func TestRecordedCommitsSharedPaths(t *testing.T) {
 	// Ten leaves have a record of this commit, and one is enough.
 	l = &keyLog{Getter: s}
 	shared := commit(leafCommit(sharedFirst))
-	got, err = reviewindex.RecordedCommits(t.Context(), l, idA, root, 1, []string{shared})
+	got, err = reviewindex.RecordedCommits(t.Context(), l, tree(root, 1), []string{shared})
 	if err != nil || !got[shared] || checkReads(t, l) != 3 {
 		t.Errorf("shared commit: got %v, %v after %d requests, want 3", got, err, len(l.keys))
 	}
@@ -197,7 +197,7 @@ func TestRecordedCommitsAfterUpdate(t *testing.T) {
 	upload(t, s, nodes)
 
 	l := &keyLog{Getter: s}
-	got, err := reviewindex.RecordedCommits(t.Context(), l, idA, root, 2, oids)
+	got, err := reviewindex.RecordedCommits(t.Context(), l, tree(root, 2), oids)
 	if err != nil || !maps.Equal(got, want) {
 		t.Errorf("got %d commits, %v, want %d", len(got), err, len(want))
 	}
@@ -217,7 +217,7 @@ func TestRecordedCommitsRootLeaf(t *testing.T) {
 		"other kind":  {leaf(refRecord(refKey1)), nil},
 		"one of each": {leaf(introducer(t, 2, idA), refRecord(refKey1)), map[string]bool{commit(2): true}},
 	} {
-		got, err := reviewindex.RecordedCommits(t.Context(), s, idA, putNode(t, s, tt.root), 1, oids)
+		got, err := reviewindex.RecordedCommits(t.Context(), s, tree(putNode(t, s, tt.root), 1), oids)
 		if err != nil || !maps.Equal(got, tt.want) {
 			t.Errorf("%s: got %v, %v, want %v", name, got, err, tt.want)
 		}
@@ -246,7 +246,9 @@ func TestRecordedCommitsInvalidInput(t *testing.T) {
 		"zero OID":         {idA, good, 1, []string{commit(0)}, reviewindex.ErrKey},
 	} {
 		l := &keyLog{Getter: s}
-		got, err := reviewindex.RecordedCommits(t.Context(), l, tt.repo, tt.root, tt.through, tt.oids)
+		tr := tree(tt.root, tt.through)
+		tr.RepoID = tt.repo
+		got, err := reviewindex.RecordedCommits(t.Context(), l, tr, tt.oids)
 		if got != nil || !errors.Is(err, tt.want) || len(l.keys) != 0 {
 			t.Errorf("%s: got %v, %v after %d requests, want %v and none", name, got, err, len(l.keys), tt.want)
 		}
@@ -270,7 +272,7 @@ func TestRecordedCommitsDamagedNode(t *testing.T) {
 		root, branches, leaves := putCommits(t, s)
 		for _, ref := range []*margitv1.ObjectRef{root, branches[1], leaves[0], leaves[59]} {
 			s.Add(fake.Rule{Op: fake.OpGet, Key: ref.GetKey(), Times: 1, Fault: tt.fault})
-			got, err := reviewindex.RecordedCommits(t.Context(), s, idA, root, 1, manyCommits())
+			got, err := reviewindex.RecordedCommits(t.Context(), s, tree(root, 1), manyCommits())
 			if got != nil || !errors.Is(err, tt.want) {
 				t.Errorf("%s: got %v, %v, want %v", name, got, err, tt.want)
 			}
@@ -295,7 +297,7 @@ func TestRecordedCommitsDamagedNode(t *testing.T) {
 		"seq too high":             over(leaf(first, late)),
 		"seq too high in root":     putNode(t, s, leaf(first, late)),
 	} {
-		got, err := reviewindex.RecordedCommits(t.Context(), s, idA, root, 1, []string{commit(2)})
+		got, err := reviewindex.RecordedCommits(t.Context(), s, tree(root, 1), []string{commit(2)})
 		if got != nil || !errors.Is(err, reviewindex.ErrNode) {
 			t.Errorf("%s: got %v, %v, want ErrNode", name, got, err)
 		}
@@ -311,7 +313,7 @@ func startRecorded(ctx context.Context, t *testing.T) (*gate, <-chan error) {
 	g := &gate{Getter: s}
 	done := make(chan error, 1)
 	go func() {
-		got, err := reviewindex.RecordedCommits(ctx, g, idA, root, 1, manyCommits())
+		got, err := reviewindex.RecordedCommits(ctx, g, tree(root, 1), manyCommits())
 		if err != nil && got != nil {
 			t.Errorf("got %v with error %v", got, err)
 		}
@@ -375,4 +377,59 @@ func TestRecordedCommitsCanceled(t *testing.T) {
 			t.Errorf("got %v, want context.Canceled", err)
 		}
 	})
+}
+
+// The manifest's version decides whether a commit can be looked up in nodes that
+// also hold automatic versions.
+func TestRecordedCommitsManifestVersion(t *testing.T) {
+	s := fake.New(nil)
+	ver, move := record(automaticVersionRecord(nil).Key, 7, "x"), record(sourceMoveRecord(nil).Key, 7, "x")
+	above := func(leaves ...*margitv1.ReviewNode) *margitv1.ObjectRef {
+		n := branch(1)
+		for _, l := range leaves {
+			n.Children = append(n.Children, &margitv1.ReviewChild{FirstKey: l.GetRecords()[0].GetKey(), Node: putNode(t, s, l)})
+		}
+		return putNode(t, s, n)
+	}
+	two, four := introducer(t, 2, idA), introducer(t, 4, idB)
+	want := map[string]bool{commit(2): true, commit(4): true}
+
+	for name, tt := range map[string]struct {
+		root *margitv1.ObjectRef
+		gets int
+
+		// Whether versions 3 and 4 allow the tree.
+		older bool
+	}{
+		"root leaf":      {putNode(t, s, leaf(two, four, ver, move)), 1, false},
+		"first key":      {above(leaf(two, four), leaf(ver), leaf(move)), 2, false},
+		"leaf below":     {above(leaf(two), leaf(four, ver, move)), 3, false},
+		"no new records": {above(leaf(two), leaf(four, refRecord(refKey1))), 3, true},
+	} {
+		for _, version := range []uint32{0, 1, 2, 3, 4, 5, 6} {
+			tr := tree(tt.root, 7)
+			tr.ManifestVersion = version
+			l := &keyLog{Getter: s}
+			got, err := reviewindex.RecordedCommits(t.Context(), l, tr, []string{commit(4), commit(3), commit(2), commit(5)})
+			if version != 5 && (!tt.older || version != 3 && version != 4) {
+				if got != nil || !errors.Is(err, reviewindex.ErrNode) {
+					t.Errorf("%s in version %d: got %v, %v, want ErrNode", name, version, got, err)
+				}
+				continue
+			}
+			if err != nil || !maps.Equal(got, want) {
+				t.Errorf("%s in version %d: got %v, %v, want %v", name, version, got, err, want)
+			}
+			if n := checkReads(t, l); n != tt.gets {
+				t.Errorf("%s in version %d: %d requests, want %d", name, version, n, tt.gets)
+			}
+		}
+	}
+
+	// The new records follow the sequence rule too.
+	tr := tree(putNode(t, s, leaf(two, ver)), 6)
+	tr.ManifestVersion = 5
+	if got, err := reviewindex.RecordedCommits(t.Context(), s, tr, []string{commit(2)}); got != nil || !errors.Is(err, reviewindex.ErrNode) {
+		t.Errorf("seq past the end: got %v, %v, want ErrNode", got, err)
+	}
 }

@@ -1227,8 +1227,11 @@ Nothing registers such a version, and no manifest version for it exists.
   In versions 3 and 4 it looks only for the one that a person registered, so it reads no more than before.
 - Only a withdrawal finds its version with `LookupVersion`, through `(*ReviewReads).LookupVersion` in `internal/wal`.
   Registrations, approvals, merges and compare still look only for versions that a person registered.
-- Updates and the reads of many records at once, such as those for approvals and merges, refuse both records.
-  No pod reads a version 5 manifest yet, so GC, `verify` and withdrawals refuse them too.
+- `ForgeOperations` and `RecordedCommits` take the tree with its version as well.
+  `internal/wal` gets it from the manifest that a page of receipts or a push reads, so both can read an index with either record in version 5 and still refuse one in versions 3 and 4.
+- Updates, the count of introducers and the checks of an approval or a merge don't know the version, and refuse both records.
+  A push therefore still fails at the update of a node that has one.
+- No pod reads a version 5 manifest yet, so GC, `verify`, withdrawals and pages of receipts refuse such an index too.
 - A `RegisterAutomaticVersion` entry holds both IDs and the value of the first record.
   Its actor is the forge client, and it names no token or account.
 - Writers sign no such entry and readers refuse every one, even a valid one, because every manifest version that a pod reads can also be read by a release that doesn't know the entry.

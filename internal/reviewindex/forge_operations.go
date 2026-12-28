@@ -12,19 +12,17 @@ import (
 )
 
 // ForgeOperations returns the first operation records of the forge client clientID in
-// the index of repoID, in the byte order of their operation IDs, and whether more
-// follow. There are at most limit, which must be at least 1. after is the operation ID
+// t, in the byte order of their operation IDs, and whether more follow. There are at most limit, which must be at least 1. after is the operation ID
 // to continue behind, which needs no record, or empty to start at the first.
 //
 // It reads one node at a time, and only the path to the first record and the nodes up
 // to the one that holds the record after the last. The number of nodes therefore depends
-// on limit and not on how many records the index has. The caller has authenticated root
-// and throughSeq, and ctx bounds the requests.
+// on limit and not on how many records the index has. ctx bounds the requests.
 //
 // Any error means no result. ErrKey is for an invalid clientID or after, and a node that
 // can't be read gives the same errors as in Lookup. The values of the records are
 // unchecked, as in Lookup.
-func ForgeOperations(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64, clientID, after string, limit int) (records []Record, more bool, err error) { //nolint:revive // argument-limit: the arguments of Lookup with a page for the key
+func ForgeOperations(ctx context.Context, g objectstore.Getter, t Tree, clientID, after string, limit int) (records []Record, more bool, err error) { //nolint:revive // argument-limit: the arguments of Lookup with a page for the key
 	if !ValidClientID(clientID) {
 		return nil, false, fmt.Errorf("%w: forge client ID", ErrKey)
 	}
@@ -40,7 +38,7 @@ func ForgeOperations(ctx context.Context, g objectstore.Getter, repoID string, r
 	prefix := append([]byte{kindForgeOperation}, clientID+"\x00"...)
 	start := append(bytes.Clone(prefix), after...)
 
-	n, err := readRoot(ctx, g, repoID, root, throughSeq)
+	n, err := readTree(ctx, g, t)
 	if err != nil {
 		return nil, false, err
 	}
@@ -75,7 +73,7 @@ func ForgeOperations(ctx context.Context, g objectstore.Getter, repoID string, r
 			if key := n.Children[i].GetFirstKey(); bytes.Compare(key, start) > 0 && !bytes.HasPrefix(key, prefix) {
 				return true, nil
 			}
-			c, err := n.readChild(ctx, g, i, throughSeq)
+			c, err := n.readChild(ctx, g, i, t.Review.GetThroughSeq())
 			if err != nil {
 				return false, err
 			}
