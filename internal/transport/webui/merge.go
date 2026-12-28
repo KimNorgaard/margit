@@ -20,9 +20,11 @@ const (
 	// routeMerge is the last segment of the path that a merge form posts to.
 	routeMerge = "merge"
 
-	// mergeLinkTimeout leaves time to check access after a lookup that hangs, so that
-	// an outage of the database costs only the link.
+	// mergeLinkTimeout bounds the lookup of a pending merge. mergeLinkReserve is the part
+	// of the page's time that the lookup leaves to the check of access after it, so that
+	// an outage of the database costs only the link, also on a page that is already slow.
 	mergeLinkTimeout = 10 * time.Second
+	mergeLinkReserve = 10 * time.Second
 
 	noteMergeLink = "This page can't tell right now whether you can confirm the pending merge."
 	noteReload    = " Reload the page to try again."
@@ -60,13 +62,20 @@ func (a *Auth) browserMerge() bool {
 // but a session that storage refuses costs the page, as in offerForms.
 //
 // Access can end during the lookup, so whatever that returns, the page also needs a new
-// check that the visitor can read the repository.
+// check that the visitor can read the repository. Without time for both, there is no lookup.
 func (h *handler) offerMerge(ctx context.Context, v *view, pr *PullDetails, writeAccess func(context.Context) (string, error)) error {
-	linkCtx, cancel := context.WithTimeout(ctx, mergeLinkTimeout)
+	limit := time.Now().Add(mergeLinkTimeout)
+	if end, ok := ctx.Deadline(); ok && end.Add(-mergeLinkReserve).Before(limit) {
+		limit = end.Add(-mergeLinkReserve)
+	}
+	linkCtx, cancel := context.WithDeadline(ctx, limit)
 	defer cancel()
-	continuation, err := h.auth.MergeLink(linkCtx, h.client, MergeContinuation{
-		Org: v.Org, Repo: v.Repo, PullRequestID: pr.ID, VersionID: pr.VersionID, CSRFKey: h.auth.CSRFKey, WriteAccess: writeAccess,
-	})
+	continuation, err := "", linkCtx.Err()
+	if err == nil {
+		continuation, err = h.auth.MergeLink(linkCtx, h.client, MergeContinuation{
+			Org: v.Org, Repo: v.Repo, PullRequestID: pr.ID, VersionID: pr.VersionID, CSRFKey: h.auth.CSRFKey, WriteAccess: writeAccess,
+		})
+	}
 	if readErr := h.checkRead(ctx, v.Org, v.Repo, pr.RepositoryID); readErr != nil {
 		return readErr
 	}

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/transport/webui"
@@ -619,6 +620,75 @@ func TestConfirmMergeLinkLosesAccess(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The lookup leaves the last check of access its time, however much of the page's 40
+// seconds is gone, and the page depends on that check also without a lookup.
+func TestConfirmMergeLinkLeavesTime(t *testing.T) {
+	const (
+		repoPath = "/-/api/v1/repos/acme/secret"
+		hang     = time.Hour
+	)
+	type outcome struct {
+		lookups, status int
+		link            bool
+		took            time.Duration
+	}
+	for name, tt := range map[string]struct {
+		spent, lookup, check time.Duration // The time before the lookup, and that of each step.
+		denied               bool          // The last check refuses the visitor.
+		want                 outcome
+	}{
+		"fast page, lookup hangs":   {lookup: hang, want: outcome{1, 200, false, 10 * time.Second}},
+		"slow page, lookup in time": {spent: 25 * time.Second, lookup: 4 * time.Second, check: 9 * time.Second, want: outcome{1, 200, true, 38 * time.Second}},
+		"slow page, lookup hangs":   {spent: 25 * time.Second, lookup: hang, check: 9 * time.Second, want: outcome{1, 200, false, 39 * time.Second}},
+		"no time left":              {spent: 30 * time.Second, check: 9 * time.Second, want: outcome{0, 200, false, 39 * time.Second}},
+		"less than no time left":    {spent: 35 * time.Second, check: 4 * time.Second, want: outcome{0, 200, false, 39 * time.Second}},
+
+		"lookup hangs, check refuses": {spent: 25 * time.Second, lookup: hang, denied: true, want: outcome{1, 404, false, 30 * time.Second}},
+		"lookup hangs, check hangs":   {spent: 25 * time.Second, lookup: hang, check: hang, want: outcome{1, 503, false, 40 * time.Second}},
+		"no lookup, check refuses":    {spent: 35 * time.Second, denied: true, want: outcome{0, 404, false, 35 * time.Second}},
+		"no lookup, check hangs":      {spent: 35 * time.Second, check: hang, want: outcome{0, 503, false, 40 * time.Second}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newContinueEnv(t)
+			e.pulls.details.State = "merging"
+			synctest.Test(t, func(t *testing.T) {
+				const storageURL = "https://git.example.com"
+				delays := map[string]time.Duration{}
+				hc := &http.Client{Transport: slowTransport{e.store, delays}}
+				e.api = client.New(storageURL, nil, hc)
+				e.auth.Sessions = client.NewSessions(storageURL, forgeSecret, hc)
+				lookups := 0
+				e.auth.MergeLink = func(ctx context.Context, _ *client.Client, _ webui.MergeContinuation) (string, error) {
+					lookups++
+					return continuation, stall(ctx, tt.lookup)
+				}
+				e.store.writeAccess = func(w http.ResponseWriter, _ *http.Request) {
+					time.Sleep(tt.spent)
+
+					// Only the last check reads the repository after this.
+					delays[repoPath] = tt.check
+					if tt.denied {
+						e.store.private.status = http.StatusNotFound
+					}
+					e.store.public.write(w, map[string]string{"repository_id": testRepository})
+				}
+				pod := e.pullPod(e.pulls)
+
+				start := time.Now()
+				w, body := e.b.get(t, pod, secretPull)
+				got := outcome{lookups, w.Code, strings.Contains(body, continueURL), time.Since(start)}
+				if got != tt.want {
+					t.Errorf("got %+v, want %+v", got, tt.want)
+				}
+				shown := w.Code == http.StatusOK
+				if strings.Contains(body, "Merging") != shown || strings.Contains(body, "whether you can confirm the pending merge") != (shown && !got.link) {
+					t.Errorf("status %d with the wrong page:\n%s", w.Code, body)
+				}
+			})
+		})
 	}
 }
 
