@@ -131,8 +131,100 @@ Each row of the table is one such pass, and the test fails if any answer is wron
 - "Processing" is the measured time of one more pass without the delay, so it depends on the machine.
 
 The test doesn't cover the rest of a request, such as reading the manifest and authenticating the forge, which every request repeats.
-It also doesn't cover the forge's polling loop, concurrent requests or the comparison on a page, so ADR 0112 still needs measurements of the loop and the comparison before the interval and the limit are set.
+It also doesn't cover concurrent requests or the comparison on a page.
+[Source poll rounds](#source-poll-rounds) has a test of the forge's polling loop.
+ADR 0112 needs results for the loop and the comparison before the interval and the limit are set.
 Pull requests whose IDs are far apart share fewer nodes, so a request for them can need more GETs than the table shows.
+
+### Source poll rounds
+
+`just perf '^TestPerfAutomaticRound$'` measures full rounds of the forge's source poll ([ADR 0112](adr/0112-automatic-pull-request-versions.md#forge)) over 1,000 open pull requests of one repository.
+It needs `MARGIT_TEST_POSTGRES_DSN`, as in [CONTRIBUTING.md](../CONTRIBUTING.md), and is skipped without it.
+It needs no other server, so `just up` isn't necessary.
+
+What is real and what isn't:
+
+- PostgreSQL is real.
+  The test creates a database of its own there and drops it at the end.
+- The forge's part of a round is the real code, with its reads and writes in PostgreSQL.
+- The answers about moved branches come from the real lookups on the index of [Branch movement lookups](#branch-movement-lookups), in the test's own process and on an in-memory store.
+- No request goes over HTTP, and nothing authenticates the forge or reads a manifest.
+  A real round repeats all of that for every question.
+
+The index has 1,334 pull requests, because its history moves every fourth source again after the current version.
+Those 334 are closed in PostgreSQL, so no source of the 1,000 open ones has moved.
+The current version of 333 of the open ones is automatic.
+The test writes these rows itself, with the IDs from the index, and then runs `ANALYZE`.
+
+The rounds without a change have 10, 25, 50, 100, 250, 500 and 1,000 versions per page.
+Each size gets one round that isn't measured and 10 that are, one after the other.
+
+- "Questions" and "Node GETs" count the questions to storage and the reads of index nodes in one round.
+  They are the same in every round of a row.
+- "Round" is the measured time of the whole round.
+- "Branch lookups" is the part of it spent answering the questions, without any store latency.
+- "PostgreSQL and forge" is the rest, which is mostly the reads of the pages.
+  Every size divides 1,000, so each round also reads an empty last page, and then an empty page of pending requests.
+- "Store wait per round" is calculated, not measured.
+  It is the number of GETs times `MARGIT_PERF_STORE_DELAY` (default 20 ms), because a round makes them one after the other.
+  A round has no time limit of its own, so this number alone doesn't show whether its questions succeed.
+- "Store wait per question, max" is the same calculation for the question with the most GETs.
+- "Questions over their time limit" counts the questions whose calculated store wait reaches the time limit that the forge gave them.
+  Those questions would fail, so don't choose a page size from a row where this isn't 0.
+  Its store wait per round is only the number of GETs times the delay, not the time of a round that can succeed.
+  A 0 doesn't show that every question succeeds, because the calculation leaves out HTTP, authentication, the read of the manifest, processing and any shorter limit in storage.
+
+`go test -count=1 -tags e2e,perf -run '^TestRoundStoreWait$' ./cmd/margit-store/` checks this calculation without PostgreSQL.
+It asks the same questions on a simulated clock with delays of 20 ms and 1 s, and fails unless exactly the questions counted as over a limit of 90 seconds time out.
+
+The last row of that table is one round with 100 versions per page after 10 of the closed pull requests, whose sources have moved, are opened again.
+Its registrations are synthetic, because a function in the test answers with fixed commits and registers nothing.
+The row covers the forge's writes and the two further questions for each request, but no commit in storage.
+It is a single run, so don't compare its times closely with the other rows.
+
+A second table has the time that a round without a change waits for storage that never answers.
+It is calculated from the time limit that each question gets, and leaves out the time in PostgreSQL.
+The test doesn't wait for those limits.
+
+The test fails if:
+
+- a round without a change doesn't ask about each open version exactly once, in the expected order, or gets a wrong answer,
+- the round with moves doesn't ask about each moved version exactly three times (in its page, before the send and before the publication) and about each other open version once, or gets a wrong answer,
+- a round without a change records or sends a request,
+- the round with moves doesn't publish exactly 10 versions,
+- a round in which every question runs out of time doesn't still ask about each open version exactly once, in the expected order, or doesn't report the failures,
+- a round that is canceled during a question starts anything more or records a request.
+
+It doesn't cover several pods or repositories, other work in PostgreSQL, a long history of requests or a network between the forge and PostgreSQL.
+
+#### Round results
+
+One run on 2026-12-28 with PostgreSQL 17.12 on the same machine.
+Race tests ran at the same time, so the round times include their load and small differences between rows mean nothing.
+
+Rounds without a change, 10 measured per row:
+
+| Versions per page | Questions | Node GETs per round | Round p50 ms, measured | Node GETs per question, max | Store wait per question at 1 s per GET, max s, calculated |
+|---|---|---|---|---|---|
+| 10 | 100 | 1427 | 1576 | 17 | 17 |
+| 25 | 40 | 721 | 929 | 20 | 20 |
+| 50 | 20 | 414 | 727 | 22 | 22 |
+| 100 | 10 | 251 | 640 | 26 | 26 |
+| 250 | 4 | 154 | 690 | 40 | 40 |
+| 500 | 2 | 120 | 576 | 61 | 61 |
+| 1000 | 1 | 101 | 527 | 101 | 101 |
+
+The single round with 10 moves and synthetic registrations, at 100 versions per page, asked 31 questions with 443 node GETs and took 2,138 ms.
+
+The forge gives each question 90 seconds.
+At 1 second per GET, the slowest question waits 26 seconds with 100 versions per page and 101 seconds with 1,000, which is over that limit.
+Larger pages need fewer GETs per round, but more in their slowest question.
+These counts are the reason for an initial list limit of 100, with a target of 30 seconds for storage's own read deadline.
+At 1 second per GET that leaves 4 seconds for everything the calculation leaves out, so it doesn't guarantee that a question succeeds in production.
+The results don't choose an interval between rounds.
+
+Storage that never answers is a different case, because then every question uses its whole time limit.
+With 100 versions per page, a round without a change waits for 10 timeouts of 90 seconds one after the other, which is 900 seconds (calculated).
 
 ## Results
 
