@@ -134,6 +134,11 @@ h1 code:where(:not(.md *)){font-size:16px;font-weight:500}
 .commits li{display:flex;flex-wrap:wrap;align-items:center;gap:0 16px;padding:8px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .commits li:hover{background:var(--soft)}
 .commits a{flex:1 1 320px;min-width:0}
+.commits li:has(.last)>a:first-child{flex:0 1 auto}
+.commits .last{display:flex;flex:0 0 55%;gap:16px;margin-left:auto}
+.commits .last>a{color:var(--muted);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.commits .last>span{flex:none}
+.commits .last>a+span{width:112px;text-align:right}
 .commits li>span:has(+form){flex:1}
 .commits .tag:first-child{min-width:64px;text-align:center}
 .commits span{min-width:0;font-variant-numeric:tabular-nums}
@@ -284,6 +289,7 @@ main>.summary{max-width:none}
   h1:not(.unseen)+.links{margin-left:0}
   .menu,.menu summary,.menu>div{width:100%;max-width:none}
   .files th.age{width:116px}
+  .commits .last{flex-basis:100%}
 }
 
 .theme{position:relative;width:auto;margin-left:auto}

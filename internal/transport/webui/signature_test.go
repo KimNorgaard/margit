@@ -108,7 +108,7 @@ func TestTagsWithoutSignatures(t *testing.T) {
 		e := newAuthEnv(t)
 		e.store.public.tagsStatus = status
 		w, body := get(t, e.pod(e.auth), "/acme/app/tags/")
-		if logged := strings.Contains(e.logs.String(), "read signatures of tags"); w.Code != http.StatusOK || labels(t, body) != "" || logged != (status != http.StatusNotFound) {
+		if logged := strings.Contains(e.logs.String(), "read refs with their details"); w.Code != http.StatusOK || labels(t, body) != "" || logged != (status != http.StatusNotFound) {
 			t.Errorf("tags answered with %d: page has status %d, logged: %v", status, w.Code, logged)
 		}
 		contains(t, body, "<bdi>v1</bdi>")
