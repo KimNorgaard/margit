@@ -3,7 +3,7 @@
   "info": {
     "title": "margit Storage API",
     "version": "v1",
-    "description": "The Storage API serves the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, ref policies, refs, browse, compare, registrations, approvals, merges, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
+    "description": "The Storage API serves the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, ref policies, refs, browse, compare, registrations, approvals, check results, merges, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -2354,6 +2354,250 @@
           },
           "503": {
             "description": "With the code outcome_unknown, the withdrawal can exist or still appear, and only the same request finds out. Without a code, a time limit ended the request before it could commit anything.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/review/checks": {
+      "post": {
+        "operationId": "reportCheck",
+        "summary": "Report the result of a check for a commit. Needs a service account with the scope check.",
+        "description": "The reporter is the caller, and no field names one. The report replaces the result that after names. The same request returns the recorded result for as long as that is the current one, also with a renewed token. After a lost reply, outcome_unknown or manifest_too_large, send the same request again. After any other 409, stop, because a newer run may have reported. Never send an old result with a newer after.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckReport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The recorded result, from this request or an earlier one with the same values. Its seq is the after of the next report.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The caller was denied or isn't a service account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "With one of these codes, this request recorded nothing. The code is check_conflict if the current result isn't the one that after names, or has the id of the report and other values, or if other writes kept changing the repository. It is check_refused if the repository has another ID, review is unavailable or has another marker, or the commit has 100 results of checks that no rule requires. It is manifest_too_large if the repository's manifest has no room, and the same request can then be sent again. An earlier copy of the request can still commit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "A field is missing, null or malformed, or the repository has no such commit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "With the code outcome_unknown, the report can be recorded or still appear, and only the same request finds out. The server sends no code if a time limit ended the request before it could commit anything, but a proxy can also have replaced the answer. The outcome is therefore unknown without a code too, and the client sends the same request again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/review/checks/{commit}": {
+      "get": {
+        "operationId": "listChecks",
+        "summary": "List the current check results of a commit, and the marker that a report has to name. Needs a signed-in caller with Read.",
+        "description": "A commit that the repository doesn't have has no results. The order of the results has no meaning. All pages come from one state of the repository, so a cursor is refused with the code list_changed once anything has been committed since the first page. The route needs no body, and refuses one that has any field.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "commit",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The full ID of the commit. Lowercase hex."
+          },
+          {
+            "name": "repository_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the repository that the client means. It must be that of the repository in the path."
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of results. The client has all of them once a page has no Link header.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckResultList"
+                }
+              }
+            },
+            "headers": {
+              "Link": {
+                "$ref": "#/components/headers/Link"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "With the code list_changed, the repository changed since the first page, and the client starts again without a cursor. Without a code, the repository has another ID, or review is unavailable in it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "The commit is malformed, repository_id isn't given exactly once as a ULID, or limit or cursor is invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "Reading the review index took too long.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5488,6 +5732,149 @@
           "version_id",
           "reviewer_account_id",
           "seq"
+        ]
+      },
+      "CheckState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "success",
+          "failure",
+          "error",
+          "skipped"
+        ],
+        "x-enum-varnames": [
+          "CheckStatePending",
+          "CheckStateSuccess",
+          "CheckStateFailure",
+          "CheckStateError",
+          "CheckStateSkipped"
+        ],
+        "description": "What a check found. Only success passes a required check."
+      },
+      "CheckReport": {
+        "type": "object",
+        "description": "The body of a request to report the result of a check. No value can be null.",
+        "additionalProperties": false,
+        "properties": {
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository that the client means. It must be that of the repository in the path."
+          },
+          "marker": {
+            "type": "string",
+            "description": "The review marker that the client read with the results of the commit."
+          },
+          "commit": {
+            "type": "string",
+            "description": "The full ID of a commit that the repository has. Lowercase hex."
+          },
+          "context": {
+            "type": "string",
+            "description": "The name of the check, 1 to 255 bytes without control characters. It is compared byte for byte."
+          },
+          "state": {
+            "$ref": "#/components/schemas/CheckState"
+          },
+          "id": {
+            "type": "string",
+            "description": "A ULID that the client chose for this report and stored before it sent it."
+          },
+          "after": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "x-go-type": "*uint64",
+            "description": "The seq of the result that the report replaces, or 0 to state that there is none."
+          },
+          "description": {
+            "type": "string",
+            "description": "A short text for people, at most 255 bytes."
+          },
+          "target_url": {
+            "type": "string",
+            "description": "A link to the run, with http or https, at most 1024 bytes and without credentials."
+          }
+        },
+        "required": [
+          "repository_id",
+          "marker",
+          "commit",
+          "context",
+          "state",
+          "id",
+          "after"
+        ]
+      },
+      "CheckResult": {
+        "type": "object",
+        "description": "The current result of a check for a commit from one reporter.",
+        "properties": {
+          "context": {
+            "type": "string",
+            "description": "The name of the check."
+          },
+          "reporter": {
+            "type": "string",
+            "description": "The service account that reported it, serviceaccount:<name>."
+          },
+          "state": {
+            "$ref": "#/components/schemas/CheckState"
+          },
+          "id": {
+            "type": "string",
+            "description": "The ULID that the reporter chose for the report."
+          },
+          "after": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "The seq of the result that the report replaced, or 0 if there was none."
+          },
+          "seq": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "The sequence number of the commit that recorded it. The next report names it in after."
+          },
+          "description": {
+            "type": "string",
+            "description": "The reporter's text, or empty."
+          },
+          "target_url": {
+            "type": "string",
+            "description": "The reporter's link, or empty."
+          }
+        },
+        "required": [
+          "context",
+          "reporter",
+          "state",
+          "id",
+          "after",
+          "seq",
+          "description",
+          "target_url"
+        ]
+      },
+      "CheckResultList": {
+        "type": "object",
+        "description": "One page of the current check results of a commit.",
+        "properties": {
+          "marker": {
+            "type": "string",
+            "description": "The review marker that a report has to name."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckResult"
+            }
+          }
+        },
+        "required": [
+          "marker",
+          "results"
         ]
       },
       "WALEntry": {

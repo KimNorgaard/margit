@@ -1537,13 +1537,14 @@ After a cancellation the pull request can be merged again, but the new merge nee
 
 Storage refuses a check report that would grow the repository's manifest past 2 MiB, also for a required check ([ADR 0119](adr/0119-check-and-policy-manifest-cap.md#earlier-success)).
 If the refused report is the `pending` of a new run, an earlier `success` stays current, and the commit can merge on it at any time.
-No route accepts reports yet, so this can't happen in production, and these steps are untested.
+It can happen only in a repository with review enabled, which no release can do yet.
+`TestReportCheckManifestTooLarge` in `internal/transport/storageapi` covers the refusal, making room and sending the same report again, and the steps as a whole are untested.
 
 If CI starts its work only after its `pending` has committed, a refused run fails visibly, and it is enough to make room and send the same report again.
 To also stop merges on the earlier success meanwhile:
 
 1. Shut out everyone else, including the forge, replace all storage pods and wait until the old ones have exited.
-1. Read the current result for each refused `pending` that CI lists.
+1. Read the [current results](spec/13-storage-api.md#492-listing) for the commit of each refused `pending` that CI lists.
    Clear only a `success` whose `seq` is the `after` of that `pending`, because any other result is from a newer report.
 1. Make room as for [a ref policy](#make-room-for-a-ref-policy).
    Each report needs about 150 bytes.

@@ -1213,7 +1213,7 @@ The built-in authorizer allows reads of public repositories and decides everythi
 A scope grants `read`, `write`, `admin` or `check` on one repository or on all repositories of one organization.
 `check` lets a service account report status checks and grants nothing else, and no other scope includes it ([ADR 0098](adr/0098-required-status-checks.md#reporter-and-report)).
 The authorizer refuses the action to every other caller, the scope map of the identity provider's groups can't grant it, and a browser session can't have it.
-No route asks for it yet.
+Only the route that [reports a check](#check-reports) asks for it.
 The separate scope `host:admin` covers host actions, such as creating an organization or issuing a token.
 Every signed-in caller may read its own identity, whatever its scopes, through the action `ReadSelf`.
 Only the caller route uses it alone, and the access check of an approval in the browser asks for it together with `Read` and `Write`.
@@ -1282,7 +1282,7 @@ Nothing can set a rule with required checks yet ([planned design](planned-design
 
 A check result records what a service account reported about one commit ([ADR 0098](adr/0098-required-status-checks.md)).
 The record format in the [review index](adr/0089-review-index.md) and the WAL entry that records a report exist with their validation (`internal/reviewindex`, `internal/wal`), and a merge looks up the results that its target branch requires.
-[Check reports](#check-reports) has the code that commits a report, which no route calls yet ([planned design](planned-design.md#ref-policy)).
+[Check reports](#check-reports) has the code that commits a report.
 
 - The index holds one result for each commit, check name and reporter, so two reporters that use one name can't replace each other's result.
 - The key holds the commit and a digest of the name and the reporter, and the value holds both in full.
@@ -1304,7 +1304,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
 ### Check reports
 
 `(decide.Decider).ReportCheck` in `internal/usecases/decide` makes a report the current result of its check, and `(decide.Decider).Checks` reads the current results of a commit ([Spec 5](spec/05-wal.md#39-check-reports), [ADR 0098](adr/0098-required-status-checks.md#order-and-replay)).
-No route calls them yet.
+The Storage API has a route for each, `reportCheck` and `listChecks` in `internal/transport/storageapi/checks.go` ([Spec 13](spec/13-storage-api.md#49-check-results)).
 
 - A report needs a service account that the action `Check` allows.
   Each attempt asks for it before it reads the manifest and again before the commit, as for an approval.
@@ -1329,6 +1329,8 @@ No route calls them yet.
   `Checks` therefore returns `wal.CheckPages`, which reads up to 100 results at a time, all from that one manifest.
   A caller has every result only once `Next` says that no more follow.
   A damaged node or record fails its page, which is never skipped.
+- `listChecks` answers one page per request, and `Resume` starts it behind the last key of the page before.
+  Its cursor holds that key and the manifest's `seq`, and another `seq` gives a 409, so all pages come from one manifest.
 - The count of optional results stops at the 100th.
   A policy requires at most 100 checks, so a report reads at most 200 results, however many the commit has.
 
@@ -1424,7 +1426,7 @@ Nothing registers such a version or raises a manifest to version 5.
 | API | Covers |
 |---|---|
 | Smart HTTP | Clone, fetch, push |
-| Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, approvals and withdrawals, merges, their cancellations, receipts and tickets, WAL read, audit log, tokens, verify, usage |
+| Storage API | Caller identity, active accounts, account suspension, organizations, repositories, refs, browse, compare, registrations, approvals and withdrawals, check results, merges, their cancellations, receipts and tickets, WAL read, audit log, tokens, verify, usage |
 | Session routes, `/-/sessions` | Creating, exchanging and ending browser sessions, checking their write access and finding active accounts for them, for the forge only and off by default |
 | Approval page, `/-/review/` | Signing in to approve one version, showing it and taking the approval, for people in a browser and off by default |
 

@@ -25,6 +25,33 @@ func (e CallerKind) Valid() bool {
 	}
 }
 
+// Defines values for CheckState.
+const (
+	CheckStateError   CheckState = "error"
+	CheckStateFailure CheckState = "failure"
+	CheckStatePending CheckState = "pending"
+	CheckStateSkipped CheckState = "skipped"
+	CheckStateSuccess CheckState = "success"
+)
+
+// Valid indicates whether the value is a known member of the CheckState enum.
+func (e CheckState) Valid() bool {
+	switch e {
+	case CheckStateError:
+		return true
+	case CheckStateFailure:
+		return true
+	case CheckStatePending:
+		return true
+	case CheckStateSkipped:
+		return true
+	case CheckStateSuccess:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for FileChangeStatus.
 const (
 	Added       FileChangeStatus = "added"
@@ -421,6 +448,73 @@ type Caller struct {
 
 // CallerKind human or service. A later server can add kinds, and a client treats an unknown one as not human.
 type CallerKind string
+
+// CheckReport The body of a request to report the result of a check. No value can be null.
+type CheckReport struct {
+	// After The seq of the result that the report replaces, or 0 to state that there is none.
+	After *uint64 `json:"after"`
+
+	// Commit The full ID of a commit that the repository has. Lowercase hex.
+	Commit string `json:"commit"`
+
+	// Context The name of the check, 1 to 255 bytes without control characters. It is compared byte for byte.
+	Context string `json:"context"`
+
+	// Description A short text for people, at most 255 bytes.
+	Description *string `json:"description,omitempty"`
+
+	// Id A ULID that the client chose for this report and stored before it sent it.
+	Id string `json:"id"`
+
+	// Marker The review marker that the client read with the results of the commit.
+	Marker string `json:"marker"`
+
+	// RepositoryId The ULID of the repository that the client means. It must be that of the repository in the path.
+	RepositoryId string `json:"repository_id"`
+
+	// State What a check found. Only success passes a required check.
+	State CheckState `json:"state"`
+
+	// TargetUrl A link to the run, with http or https, at most 1024 bytes and without credentials.
+	TargetUrl *string `json:"target_url,omitempty"`
+}
+
+// CheckResult The current result of a check for a commit from one reporter.
+type CheckResult struct {
+	// After The seq of the result that the report replaced, or 0 if there was none.
+	After uint64 `json:"after"`
+
+	// Context The name of the check.
+	Context string `json:"context"`
+
+	// Description The reporter's text, or empty.
+	Description string `json:"description"`
+
+	// Id The ULID that the reporter chose for the report.
+	Id string `json:"id"`
+
+	// Reporter The service account that reported it, serviceaccount:<name>.
+	Reporter string `json:"reporter"`
+
+	// Seq The sequence number of the commit that recorded it. The next report names it in after.
+	Seq uint64 `json:"seq"`
+
+	// State What a check found. Only success passes a required check.
+	State CheckState `json:"state"`
+
+	// TargetUrl The reporter's link, or empty.
+	TargetUrl string `json:"target_url"`
+}
+
+// CheckResultList One page of the current check results of a commit.
+type CheckResultList struct {
+	// Marker The review marker that a report has to name.
+	Marker  string        `json:"marker"`
+	Results []CheckResult `json:"results"`
+}
+
+// CheckState What a check found. Only success passes a required check.
+type CheckState string
 
 // Commit A commit.
 type Commit struct {
@@ -1449,6 +1543,18 @@ type ListRefsParams struct {
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
+// ListChecksParams defines parameters for ListChecks.
+type ListChecksParams struct {
+	// RepositoryId The ULID of the repository that the client means. It must be that of the repository in the path.
+	RepositoryId string `form:"repository_id" json:"repository_id"`
+
+	// Limit Items per page.
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor Opaque. Take it from the Link header, never build it.
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
 // ListMergesParams defines parameters for ListMerges.
 type ListMergesParams struct {
 	// RepositoryId The ULID of the repository that the forge means. It must be that of the repository in the path.
@@ -1535,6 +1641,9 @@ type GetActiveAccountsJSONRequestBody = ActiveAccountsRequest
 
 // SetRefPolicyJSONRequestBody defines body for SetRefPolicy for application/json ContentType.
 type SetRefPolicyJSONRequestBody = RefPolicy
+
+// ReportCheckJSONRequestBody defines body for ReportCheck for application/json ContentType.
+type ReportCheckJSONRequestBody = CheckReport
 
 // CancelMergeJSONRequestBody defines body for CancelMerge for application/json ContentType.
 type CancelMergeJSONRequestBody = MergeBinding

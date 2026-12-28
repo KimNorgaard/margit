@@ -828,7 +828,7 @@ The scope map gives each group's members those scopes:
 
 A scope is `<org>/<repo>:<action>` or `<org>/*:<action>`, where the action is `read`, `write`, `admin` or `check`, or `host:admin` for the host.
 `admin` implies `write`, and `write` implies `read`.
-`check` is for service accounts that will report status checks, but no route accepts a report yet.
+`check` is for service accounts that [report status checks](spec/13-storage-api.md#49-check-results).
 No other scope implies it, it implies nothing, and `margit-store` doesn't start if the scope map grants it.
 Only an `<org>/*:admin` scope grants admin on the organization, which creating a repository needs.
 `host:admin` grants organization creation, token issue and revoke, account suspension, the audit log, verify and usage, and no repository access of its own.
