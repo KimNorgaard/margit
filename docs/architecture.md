@@ -1240,6 +1240,7 @@ Nothing registers such a version, and no manifest version for it exists.
   The client never sends an automatic version as a registration.
 - `CheckEligible`, `CheckMergeVersion` and `EvaluateMerge` take the tree with its version too, and follow the same rules for the two kinds.
   They read both keys in the descent that reads the pull request and its two branches, which in version 5 adds at most one path.
+  An automatic version that the pull request names as its first gives `ErrRecord`, as for a withdrawal, because the index is damaged.
   Independence, attribution, staleness and the limits are the same for both kinds, and the forge client excludes nobody.
 - `CountIntroducers` takes the tree with its version, and an automatic version in it changes no count.
 - `ForgeOperations` and `RecordedCommits` take the tree with its version as well.

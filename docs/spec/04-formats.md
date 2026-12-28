@@ -1208,6 +1208,12 @@ If it took the two answers from different manifests, a commit between them could
   One record that was found doesn't make up for a path that can't be read, because that path could hold the second record.
   No commit registers an ID as both kinds, so an index that has both is corrupt, and nothing says which one is right.
 
+A person registers the first version of a pull request, in one commit with the pull request, and an automatic version always follows another one.
+An index in which `first_version_id` (Section 3.5.8) names an automatic version is therefore corrupt, even if each record is valid by itself.
+
+- A reader that checks an automatic version for a registration, an approval, a withdrawal or a merge MUST fail if the pull request record names it as the first version.
+  It treats this like an invalid record, because an answer that the version is stale, differs or isn't registered would hide the damage.
+
 The index of a version `3` or `4` manifest can't hold an automatic version, so there a reader looks up only the version record.
 
 Sections 3.5.13 and 3.5.14 apply to an automatic version too, and what they say about the version record then holds for the automatic version record.

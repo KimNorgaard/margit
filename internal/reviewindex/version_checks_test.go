@@ -14,27 +14,45 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// automate makes the version in c one that a forge client registered in the same
-// commit, in the index of a version 5 manifest.
+// automate makes the version in c one that a forge client registered in the index of a
+// version 5 manifest. A person registers the first version, idA, at 3, a push moves the
+// source at 4, and the forge client registers idB at 5. The rest of the history follows.
 func (c *approvalCase) automate() {
 	c.tb.Helper()
 	c.manifestVersion = 5
-	key := c.key(reviewindex.VersionKey(idC, idB))
-	for _, records := range c.history {
-		for i, r := range records {
-			if bytes.Equal(r.Key, key) {
-				records[i] = c.automatic(idB, r.Seq, nil)
-				return
-			}
-		}
+	rest := c.history[2:]
+	c.history = nil
+	c.push([]string{"refs/heads/main", "refs/heads/topic"}, pusher, commit(1))
+	first := version()
+	first.SourceOid = commit(1)
+	c.register(idC, idA, first)
+	c.push([]string{"refs/heads/topic"}, pusher, oid)
+	c.add(c.automatic(idB, 5, nil), c.sourceMove(5))
+	for _, records := range rest {
+		c.add(records...)
 	}
-	c.tb.Fatal("no version to replace")
 }
 
+// automaticFirst damages the index, whose pull request then names the automatic version
+// idB as its first.
+func (c *approvalCase) automaticFirst() {
+	c.tb.Helper()
+	c.drop(c.key(reviewindex.PullRequestKey(idC)))
+	c.history[1] = append(c.history[1], c.must(reviewindex.PullRequestRecord(idC, pullRequest())))
+}
+
+// sourceMove returns the record that the commit seq writes with an automatic version for
+// the source move at 4.
+func (c *approvalCase) sourceMove(seq uint64) reviewindex.Record {
+	c.tb.Helper()
+	return c.must(reviewindex.SourceMoveRecord(idC, seq, &margitv1.ReviewSourceMove{SourceSeq: 4}))
+}
+
+// automatic returns a version for the source move at 4.
 func (c *approvalCase) automatic(versionID string, seq uint64, edit func(v *margitv1.ReviewAutomaticVersion)) reviewindex.Record {
 	c.tb.Helper()
 	v := automaticVersion()
-	v.SourceSeq = 2
+	v.SourceSeq = 4
 	if edit != nil {
 		edit(v)
 	}
@@ -63,13 +81,13 @@ func (c *mergeCase) versionChecks() map[string]versionCheck {
 // index of a manifest that can hold it.
 func TestVersionChecksKinds(t *testing.T) {
 	refused := errors.New("the refusal of the check")
-	automaticKey := func(c *mergeCase) []byte { return c.automatic(idB, 3, nil).Key }
+	automaticKey := func(c *mergeCase) []byte { return c.automatic(idB, 5, nil).Key }
 
 	// replace puts another automatic version in place of the valid one.
 	replace := func(edit func(v *margitv1.ReviewAutomaticVersion)) func(c *mergeCase) {
 		return func(c *mergeCase) {
 			c.drop(automaticKey(c))
-			c.history[1] = append(c.history[1], c.automatic(idB, 3, edit))
+			c.history[3] = append(c.history[3], c.automatic(idB, 5, edit))
 		}
 	}
 	for name, tt := range map[string]struct {
@@ -102,6 +120,13 @@ func TestVersionChecksKinds(t *testing.T) {
 			c.drop(key)
 			c.add(reviewindex.Record{Key: key, UncheckedValue: []byte("x")})
 		}, reviewindex.ErrRecord, "", false},
+		"automatic first": {func(c *mergeCase) { c.automaticFirst() }, reviewindex.ErrRecord, "first version", false},
+
+		// A refusal would hide the damage.
+		"automatic first, other source OID": {func(c *mergeCase) {
+			c.automaticFirst()
+			replace(func(v *margitv1.ReviewAutomaticVersion) { v.SourceOid = commit(1) })(c)
+		}, reviewindex.ErrRecord, "first version", false},
 
 		// The rules that hold for a person's version too.
 		"neither kind": {func(c *mergeCase) { c.drop(automaticKey(c)) }, refused, "isn't registered", false},
@@ -174,9 +199,9 @@ func TestAutomaticVersionAfterTargetMove(t *testing.T) {
 	checkAll("stale")
 
 	seq := c.add(c.automatic(idA, 6, func(v *margitv1.ReviewAutomaticVersion) {
-		v.PreviousVersionId, v.SourceSeq = idB, 4
+		v.PreviousVersionId = idB
 		v.SourceOid, v.TargetOid = commit(2), commit(3)
-	}))
+	}), c.sourceMove(6))
 	if seq != 6 {
 		t.Fatalf("registered at %d, want 6", seq)
 	}
