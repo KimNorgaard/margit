@@ -106,6 +106,8 @@ func TestGolden(t *testing.T) {
 	check("get_wal", http.StatusOK, e.do("GET", "/-/api/v1/repos/acme/app/wal/2", "reader", ""))
 	check("verify", http.StatusOK, e.do("POST", "/-/api/v1/repos/acme/app/verify", "admin", ""))
 	check("usage", http.StatusOK, e.do("GET", "/-/api/v1/repos/acme/app/usage", "admin", ""))
+	check("get_ref_policy_none", http.StatusOK, e.do("GET", policyPath, "reader", ""))
+	check("set_ref_policy", http.StatusOK, e.do("PUT", policyPath, "acmeadmin", policyBody("", rule("refs/heads/main", 1), rule("refs/heads/a\xff", 0))))
 	check("issue_token", http.StatusCreated, e.do("POST", "/-/api/v1/tokens", "admin", `{"name":"ci","scopes":["acme/*:read"],"ttl_seconds":3600}`))
 	check("revoke_token", http.StatusOK, e.do("POST", "/-/api/v1/revocations", "admin", `{"token_id":"01JF0000000000000000000005"}`))
 	check("revoke_subject", http.StatusOK, e.do("POST", "/-/api/v1/revocations", "admin", `{"subject":"serviceaccount:ci"}`))

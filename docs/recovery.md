@@ -16,14 +16,15 @@ The examples use the buckets `margit` and `margit-backup`, the organization `acm
 | The cache directory is deleted under a running pod | Restart the pod. |
 | A file in the cache is damaged | Nothing. Each pod checks its cache once an hour and downloads damaged files again. |
 | `verify` reports a pack, index, WAL entry, checkpoint or review index node, except as in the next two rows | [Restore the object](#restore-a-write-once-object) |
-| `verify` reports `the entry signs review state, and the manifest has none`, `the entry signs no review state, and the manifest has some` or `the entry signs other review state` for a WAL entry | Don't restore the WAL entry, because it is intact. The review state in the manifest isn't what the entry signs, and pods refuse the manifest. Keep a copy of the manifest and find out who changed it. No release can enable review yet, and this page has no tested procedure for restoring a manifest with review state ([ADR 0087](adr/0087-review-storage.md)). |
-| `verify` reports `the entry signs a ref policy, and the manifest has none`, `the entry signs no ref policy, and the manifest has one` or `the entry signs another ref policy` for a WAL entry | Don't restore the WAL entry, because it is intact. The ref policy in the manifest isn't what the entry signs, and pods refuse the manifest. Keep a copy of the manifest and find out who changed it. No release can set a ref policy yet, and this page has no tested procedure for restoring a manifest with one ([ADR 0093](adr/0093-ref-policy.md)). |
+| `verify` reports `the entry signs review state, and the manifest has none`, `the entry signs no review state, and the manifest has some` or `the entry signs other review state` for a WAL entry | Don't restore the WAL entry, because it is intact. The review state in the manifest isn't what the entry signs, and pods refuse the manifest. Keep a copy of the manifest and find out who changed it. If you then [restore an older manifest](#restore-a-manifest), review ends in the repository for good, and that procedure was [not rehearsed as a whole](#what-is-tested). |
+| `verify` reports `the entry signs a ref policy, and the manifest has none`, `the entry signs no ref policy, and the manifest has one` or `the entry signs another ref policy` for a WAL entry | Don't restore the WAL entry, because it is intact. The ref policy in the manifest isn't what the entry signs, and pods refuse the manifest. Keep a copy of the manifest and find out who changed it. To go back to an older manifest, follow [Restore a manifest](#restore-a-manifest). |
 | A manifest is damaged, or a repository must go back | [Restore the manifest](#restore-a-manifest) |
 | Clones of a repository fail with missing or corrupt objects after a push | [Restore the manifest](#restore-a-manifest) from before that push, before GC deletes the packs that compaction replaced ([ADR 0068](adr/0068-compromised-git-during-a-push.md)). `verify` doesn't detect this yet ([#652](https://github.com/KimNorgaard/margit/issues/652)). |
 | A name claim is damaged | [Repair the claim](#repair-a-name-claim) |
 | The bucket is lost | [Restore the bucket](#restore-a-bucket) |
 | The account directory must move to a new epoch or to version 2 | [Recover the account directory](#recover-the-account-directory), which needs an intact live directory |
 | A pull request stays `merging` and the forge logs `code manifest_too_large` | Nothing to restore. [Make room in the manifest](#finish-a-merge-at-the-manifest-cap). |
+| Setting a ref policy gives a 409 with the code `manifest_too_large` | Nothing to restore. [Make room in the manifest](#make-room-for-a-ref-policy). |
 | `auth/signer-keys` is lost, damaged, or may have been written with a stolen signing key | [Restore the signer keys](#restore-the-signer-keys) |
 
 ## Prepare
@@ -169,7 +170,8 @@ Packs, indexes, WAL entries, checkpoints and review index nodes are written once
 It names only the first bad node of a review index, so run it again after each restored node.
 If it reports a missing review index node, run it again before you restore anything.
 GC deletes a node at the earliest about 7 days after a commit replaced it, so a run that takes longer than that can miss one.
-No release can enable review yet, so for now GC deletes only nodes that an abandoned enable left, which no manifest names.
+No release can enable review yet, but a build of `main` can.
+Where review isn't enabled, GC deletes only nodes that an abandoned enable left, which no manifest names.
 It does so once they are older than 7 days, in a repository with an `initial-` [marker](deployment.md#review-markers).
 The new run checks the index that the manifest names now.
 If it reports a missing node too, that is the one to restore.
@@ -202,7 +204,7 @@ Create a new repository and push to it from a clone.
 
 ### Give up a review index
 
-No release can enable review yet, so this applies only once one can.
+This applies only to a repository with review enabled, which no release can do yet, but a build of `main` can.
 
 Clones and fetches don't read the review index, but a push fails if it needs the lost node.
 If neither the bucket nor any backup has an intact version of the node, a new `restored-` marker keeps the repository usable for Git ([ADR 0087](adr/0087-review-storage.md)).
@@ -214,7 +216,6 @@ If neither the bucket nor any backup has an intact version of the node, a new `r
 - Storage refuses every registration, approval, withdrawal, merge and cancel, and earlier approvals no longer count.
   The forge can still read the receipts of earlier merges, unless the lost node is on the path to them.
 - A branch whose rule requires approvals or checks can't move until an admin lowers the number to 0 and removes the checks ([ADR 0093](adr/0093-ref-policy.md#restore), [ADR 0098](adr/0098-required-status-checks.md#consequences)).
-  No release can set a ref policy yet.
 - `verify` keeps reporting the node, because the marker repairs nothing.
 
 1. Stop collaboration writes in the forge for this repository, and let the running ones finish.
@@ -227,13 +228,14 @@ If neither the bucket nor any backup has an intact version of the node, a new `r
    A merge sent before the stop can still commit after it, so a missing receipt doesn't prove that the merge failed.
 
 These steps restore nothing.
-If you also restore the manifest, the bucket or the forge database, follow the [restore steps in ADR 0087](adr/0087-review-storage.md#restore) instead, which also need the store provider's confirmation that no earlier write can still land.
+If you also restore the manifest, the bucket or the forge database, follow the steps for that restore instead, which also need the store provider's confirmation that no earlier write can still land.
 
 ## Restore a manifest
 
 This takes the repository back to the push that wrote the old manifest.
 Later pushes are lost, default branch and visibility changes included, so tell its users to push again.
 If the forge's [pull request API](deployment.md#pull-request-api) was ever on, even if it is off now, follow [Restore with the pull request API](#restore-with-the-pull-request-api), which includes the steps below.
+The steps follow the [order of a restore](#order-of-a-restore).
 
 A manifest can be restored for about 7 days after it was replaced.
 After that, GC may have deleted packs that only it names.
@@ -245,6 +247,14 @@ After that, GC may have deleted packs that only it names.
    aws s3api list-object-versions --bucket margit --prefix "repos/$id/manifest" \
      --query 'Versions[].[VersionId,LastModified,IsLatest]' --output text
    ```
+
+   Without versioning, pick a backup.
+
+1. [Close storage](#close-storage-for-a-restore) to everyone but an admin, and go on only when its check passes.
+   The old manifest brings back older branch rules, or none, so a writer could otherwise push to a branch that was protected.
+
+1. [Stop storage](#stop-storage-for-a-restore), and go on only with the provider's confirmation and a new `restored-` marker for every affected repository.
+   A push that was sent earlier could otherwise still commit on top of the restored manifest.
 
 1. Copy the whole repository as it is now:
 
@@ -269,18 +279,12 @@ After that, GC may have deleted packs that only it names.
    aws s3 cp "s3://margit-backup/<backup>/repos/$id/manifest" "s3://margit/repos/$id/manifest"
    ```
 
-1. Restart every pod:
-
-   ```sh
-   kubectl rollout restart deploy/margit && kubectl rollout status deploy/margit
-   ```
-
-   A running pod refuses the older manifest, because it has seen a newer one ([ADR 0052](adr/0052-signed-state-hash.md)).
-   Until its restart the repository is unavailable on that pod, and other repositories are not affected.
+1. [Start storage closed](#start-storage-closed).
 
 1. Run `margit admin verify --git acme/widgets`.
    If it reports missing objects, the version is too old.
-   Pick a newer one, or restore the missing objects from a backup.
+   Restore the missing objects from a backup, or pick a newer version.
+   The pods are running again, so before you copy another manifest, repeat the check of [closed storage](#close-storage-for-a-restore) and [stop storage](#stop-storage-for-a-restore) again, with a new confirmation and another new marker.
 
 1. If webhooks are on, and only once `verify` reports no problem, delete the repository's cursor:
 
@@ -293,7 +297,13 @@ After that, GC may have deleted packs that only it names.
    Without a cursor, margit sends events for the pushes of the last hour, some of them perhaps again.
    Do this within an hour of the rollout, or events of the first pushes after it are lost.
 
-To undo the restore, copy `before-restore/$id` back, the manifest last, and restart every pod again.
+1. [Renew the ref policy](#renew-the-ref-policy), and only then [open storage](#open-storage-after-a-restore).
+
+Undoing the restore is a restore too.
+[Close storage](#close-storage-for-a-restore) if it is open again, and repeat the check in any case.
+Then [stop it](#stop-storage-for-a-restore) with a new confirmation from the provider and another new `restored-` marker for every repository that the undo affects.
+Never put the marker from before the restore back, because undoing the restore doesn't bring review back.
+Then copy `before-restore/$id` back, the manifest last, [start storage closed](#start-storage-closed) and [renew the ref policy](#renew-the-ref-policy) before you open storage.
 Leave out `review-observations/` here too, for the reason given under [Backup](#backup).
 
 ```sh
@@ -305,6 +315,191 @@ aws s3 cp "s3://margit-backup/before-restore/$id/manifest" "s3://margit/repos/$i
 Event IDs repeat after a restore, because they come from the repository ID, the sequence number and the ref.
 A receiver that drops IDs it has already seen can therefore drop events of new pushes.
 Clear its list of seen IDs, or start its work by hand.
+
+### Order of a restore
+
+Every real restore of a manifest, the bucket or the forge database takes these steps in this order ([ADR 0087](adr/0087-review-storage.md#restore), [ADR 0093](adr/0093-ref-policy.md#restore)).
+If the [pull request API](deployment.md#pull-request-api) was ever on, a failover to a standby that lacks commits counts as a restore of only the database ([ADR 0097](adr/0097-reviewer-consent-after-restore.md#restore)).
+A restore of only the database brings back no ref policy, so it needs no closed storage and skips the steps marked below.
+A drill on a separate server needs none of them.
+
+1. Choose the manifest version, the backup or the dump.
+   The choice decides which repositories need a new marker, so make it before you stop anything.
+1. Stop the forge's collaboration writes.
+   If the [pull request API](deployment.md#pull-request-api) was ever on, take the first step of [Restore with the pull request API](#restore-with-the-pull-request-api).
+   Otherwise, before a restore of the database or the bucket, remove `-profile-assign-handles`, where set, from every forge pod, and wait until the old pods have stopped.
+1. [Close storage](#close-storage-for-a-restore), and check that it is closed.
+   Skip this step if you restore only the database.
+1. [Stop storage](#stop-storage-for-a-restore), get the provider's confirmation and deploy the new markers.
+1. Restore everything you want to restore, while every storage pod stays stopped.
+1. [Start storage closed](#start-storage-closed).
+   After a restore of only the database, start every storage pod with the current marker file instead, and skip the next two steps.
+1. [Renew the ref policy](#renew-the-ref-policy) of every restored repository.
+1. [Open storage](#open-storage-after-a-restore).
+
+### Close storage for a restore
+
+Until the ref policy of every restored repository is renewed, only the admin who does it may reach storage ([ADR 0093](adr/0093-ref-policy.md#restore)).
+margit has no switch for this, so close it on the network, for all repositories.
+
+Close it and check it **before you stop storage**.
+Once no pod runs, every request fails whatever the network allows, so a check then proves nothing.
+
+1. Check that at least one storage pod is Ready.
+   Pods stay Ready during an outage of the store, so this usually holds even if the bucket is lost.
+   If none is Ready, don't start a storage pod for the check.
+   Run a stand-in pod in its place, which is a small HTTP server that answers every request on port 8080 with a fixed text.
+
+    - Give it the namespace and all labels of the storage Deployment's pod template, so that the same Service and NetworkPolicies select it.
+    - Give it no credentials, keys or volumes of storage, and don't let it log request headers, because clients may send it tokens.
+    - Check that the pod is Ready and that the EndpointSlices of storage's Service list its address.
+
+1. Remove storage from the ingress or gateway, and remove every rule that lets clients in the cluster reach port 8080, such as the forge and Flux ([Networking](deployment.md#networking)).
+   Leave the rules for probes.
+   Make sure that nothing puts them back before you open storage, such as a GitOps controller.
+1. Forward a port from the admin's machine to the Ready pod, and check that `http://localhost:8080` answers:
+
+   ```sh
+   kubectl port-forward pod/<pod> 8080:8080
+   ```
+
+   Whether your NetworkPolicy lets this through depends on the network plugin.
+   If it doesn't, allow it for the admin only, because the steps after the restore need it.
+1. While that pod still answers, send new requests from outside the cluster, from the forge's namespace and from every other namespace that had a rule.
+   None may get an answer from the pod.
+   An error from storage, such as a 401 or 503, is an answer too, but an error from the ingress itself isn't.
+   If one gets through, correct the network and repeat the check.
+   **Don't go on until the check passes.**
+1. Stop the forward.
+   If you ran a stand-in, delete it and wait until it is gone, because the Service would also send requests to it later.
+
+The forward needs a running pod, and so do [commands in a pod](deployment.md#commands-in-a-pod).
+Neither works between the stop and the start of storage.
+A step in between that needs a `margit-store` command runs it in a pod that doesn't serve.
+
+### Stop storage for a restore
+
+Closing storage stops new requests, but not a write that a pod has already sent.
+Such a write can land after its pod has exited.
+It names the ETag of the manifest it replaces, and on S3 a restored manifest with the same bytes has the same ETag.
+The write then succeeds and moves a ref after the restore, and renewing the ref policy keeps that change.
+[ADR 0087](adr/0087-review-storage.md#restore) therefore requires these steps before every restore of a manifest or bucket, also if review was never enabled and the forge's pull request API was never on.
+It requires them before every restore of only the forge database too, even if no repository has review enabled, because such a restore leaves the manifest that an earlier write expects.
+
+Unless you restore only the database, [close storage](#close-storage-for-a-restore) and pass its check first.
+
+1. Note the number of replicas, and stop every storage pod:
+
+   ```sh
+   kubectl get deploy/margit -o jsonpath='{.spec.replicas}{"\n"}'
+   kubectl scale deploy/margit --replicas=0
+   ```
+
+   Make sure that nothing starts them again, such as an autoscaler or a GitOps controller.
+   Do this also if storage is down, because a pod that keeps restarting can come up during the restore.
+1. Stop every other writer to the bucket, such as `margit-store` commands and replication jobs.
+1. Wait until all pods and writers have exited.
+1. Get confirmation from the object store's provider, or from whoever runs the store, that no write sent before then can still land.
+   Exited pods, elapsed time, an unchanged manifest and revoked credentials don't prove it.
+   **Without the confirmation, don't restore**, and keep every storage pod stopped.
+1. Give every affected repository a new `restored-` marker in the [marker file](deployment.md#review-markers), and deploy the file and `-review-markers-file` while the number of replicas stays 0.
+   Pods read the file only at startup.
+
+    - A restore of one manifest affects that repository.
+    - A restore of the bucket affects every ID under `repos/` in the backup you restore, also where review was never enabled.
+    - A restore of the forge database affects every repository with review enabled, even if it already has a `restored-` marker.
+      No release can enable it yet, but a build of `main` can.
+      If you restore only the database and no repository has it enabled, no marker changes, but every other step here still applies.
+
+   If you restore more than one of these together, every repository that at least one of them affects needs a new marker.
+   For example, the database and the manifest of `acme/widgets` together affect `acme/widgets` and every repository with review enabled.
+   Make one list of their IDs, and check that they all [fit in the file](deployment.md#size-of-the-marker-file).
+
+   Every restore needs a new marker for each affected repository, also a second attempt.
+   An undo is a restore of everything that it puts back, so make its list by the same rules.
+   Never use a marker again or go back to an earlier one.
+
+Don't edit the restored manifest, not even to change its marker.
+Clones, fetches and pushes work under a `restored-` marker, but it ends review in the repository [for good](#give-up-a-review-index).
+Where review was never enabled, it can't be enabled afterwards.
+
+### Start storage closed
+
+Start storage only after the restore is complete, and only if the check of [closed storage](#close-storage-for-a-restore) passed before the stop.
+
+1. Check that the routes and rules you removed are still gone, and that no stand-in pod is left.
+1. Start the pods, all with the current marker file and with the number of replicas from before:
+
+   ```sh
+   kubectl scale deploy/margit --replicas=<number> && kubectl rollout status deploy/margit
+   ```
+
+1. Start the forward again, now to a storage pod, and start it once more whenever its pod exits:
+
+   ```sh
+   kubectl port-forward deploy/margit 8080:8080
+   ```
+
+1. Issue the tokens for the next steps with [a command in a pod](deployment.md#commands-in-a-pod), because a login needs the ingress.
+   Tokens from before the restore are invalid if you replaced the token keys.
+   For the `margit` commands, set `MARGIT_HOST=http://localhost:8080` and `MARGIT_TOKEN`.
+
+If you give up the restore after you deployed new markers, start storage in the same way and keep those markers.
+
+### Open storage after a restore
+
+Put the routes and rules back only when the [ref policy](#renew-the-ref-policy) of every restored repository is renewed.
+
+### Renew the ref policy
+
+A restored manifest brings back its older [ref policy](architecture.md#ref-policy) and revision, or none.
+A request to set a policy from before the restore can then still succeed and undo a newer change.
+Set the policy of every restored repository once, also if its rules are already right or you want none ([ADR 0093](adr/0093-ref-policy.md#restore)).
+Keep [storage closed](#close-storage-for-a-restore) until the last step has succeeded for every one of them, because until then the restored rules apply to pushes too.
+The restore [ended review](#stop-storage-for-a-restore), so a branch whose rule requires approvals or checks can't move until you remove both requirements.
+
+The file `auth-header` holds a token with `acme/widgets:admin` as `Authorization: Bearer <token>`.
+
+1. Read the policy and note its revision, which is empty if there is none:
+
+   ```sh
+   url=http://localhost:8080/-/api/v1/repos/acme/widgets/ref-policy
+   curl --fail-with-body -H @auth-header "$url" > policy.json
+   jq . policy.json
+   ```
+
+1. Edit the rules in `policy.json` if they aren't the ones you want, keep the `revision`, and send the file:
+
+   ```sh
+   curl --fail-with-body -X PUT -H @auth-header -H 'Content-Type: application/json' \
+     -d @policy.json "$url"
+   ```
+
+   Without a reply, or after a 503, send the same file again.
+   After a 409 with the code `manifest_too_large`, [make room](#make-room-for-a-ref-policy) and start again from the first step, because an older request can use that room first.
+   After any other 409, start again from the first step too.
+
+1. Read the policy again.
+   The repository is done only if it has the rules you want and another revision than the one you noted.
+   Otherwise start again from the first step.
+
+A `PUT` from before the restore can't change the rules after that.
+The repository now has a policy, even if it is empty, so it [can't go back](deployment.md#roll-back-storage-after-review-or-merging) to a release before `v0.1.0-rc.2`.
+
+### Make room for a ref policy
+
+Storage refuses a change of the ref policy that would grow the repository's manifest past 2 MiB, also one with equal rules, because each change adds an entry ([ADR 0119](adr/0119-check-and-policy-manifest-cap.md)).
+The stored rules still apply.
+Above the cap, only a change that doesn't make the manifest larger goes through, such as one that removes long rules.
+
+1. Read the size of the manifest and check whether compaction is due, as in [Finish a merge at the manifest cap](#finish-a-merge-at-the-manifest-cap).
+   If it is due, wait for it, and fix it if it fails.
+1. If that doesn't make enough room, [delete unused, unprotected refs](#delete-refs-to-make-room).
+   Free at least the size of the manifest minus 2,097,152, plus 150 bytes for the entry of the deletion and 150 for each write that follows, plus the bytes that the new rules add.
+
+**After a restore, keep storage closed until there is room and the policy is renewed.**
+An admin deletes the refs then, because nobody else can push.
+Outside a restore, you can send the refused request again unchanged, with the revision it had.
 
 ## Repair a name claim
 
@@ -341,15 +536,25 @@ Restore to a new, empty bucket, so nothing of the old state mixes in.
 If the forge's [pull request API](deployment.md#pull-request-api) was ever on, even if it is off now, follow [Restore with the pull request API](#restore-with-the-pull-request-api), which includes the steps below.
 If you ever initialized accounts, a copy of `auth/accounts` can verify even when it lacks a binding or suspension.
 Use the account steps below even if you intend to restore both buckets to the same point ([ADR 0079](adr/0079-storage-account-directory.md)).
+The steps follow the [order of a restore](#order-of-a-restore), which also says what to turn off in the forge first.
+
+1. Pick a backup, and list the IDs of its repositories, which all need a new marker:
+
+   ```sh
+   at=20261217T120000Z
+   aws s3 ls "s3://margit-backup/$at/repos/"
+   ```
 
 1. If you initialized accounts, [fence account writers](#run-the-recovery) and set `-account-provisioning=disabled` before restoring either bucket.
    Drain sign-ins, stop account commands and replication jobs, revoke old archive credentials and rule out delayed writes to either bucket.
    Keep the fence through account recovery.
-1. Stop all pods.
-1. Pick a backup and copy it:
+1. [Close storage](#close-storage-for-a-restore) to everyone but an admin, and go on only when its check passes.
+   The restored manifests bring back older branch rules, or none, so a writer could otherwise push to a branch that was protected.
+1. [Stop storage](#stop-storage-for-a-restore), and go on only with the provider's confirmation and a new `restored-` marker for every affected repository.
+   If you initialized accounts, the confirmation must cover the bucket of the account archive too.
+1. Copy the backup:
 
    ```sh
-   at=20261217T120000Z
    aws s3 sync s3://margit-backup/objects s3://margit-restored \
      --exclude 'sessions/*' --exclude 'repos/*/review-observations/*' --exclude 'auth/signer-keys'
    aws s3 cp --recursive "s3://margit-backup/$at/repos/" s3://margit-restored/repos/
@@ -361,9 +566,10 @@ Use the account steps below even if you intend to restore both buckets to the sa
 1. Replace the token keys, which makes every access token invalid.
    `auth/revocations` is as old as the last backup, so a token revoked after it would work again.
    If you know every token revoked since then, you can keep the keys and revoke those tokens with `margit-store token revoke` on the new bucket, before any pod serves it.
-1. Point `-bucket` at the new bucket and keep the signing keys and trust settings.
-   If you never initialized accounts, start the pods.
-   Otherwise, before starting them, [recover the account directory](#recover-the-account-directory) on the new bucket.
+   Run the command in a pod that doesn't serve, because no storage pod runs now.
+1. Point `-bucket` at the new bucket and keep the signing keys, the trust settings and the new marker file.
+   Start no pod yet.
+1. If you initialized accounts, [recover the account directory](#recover-the-account-directory) on the new bucket, up to the step that starts new pods.
 
     - Reconcile the restored directory and its signed audit intent with the archive and the [last generation proved outside both buckets](#before-you-start).
       Review any suspension intent without a matching generation.
@@ -371,12 +577,21 @@ Use the account steps below even if you intend to restore both buckets to the sa
       Never run `account init` or omit the account flags to reopen access.
     - Save the new pin outside both buckets before you let `account recover` publish a fresh epoch.
       Once the command confirms the first archive record, save the new evidence outside both buckets.
-      Restart every pod with the new pin and wait for every pod to confirm the new generation before reopening traffic or provisioning.
+      Give the new pin to every pod.
 
+1. [Start storage closed](#start-storage-closed).
+   After an account recovery, wait for every pod to confirm the new generation, and then end the fence.
+   No closed pods are left to serve service accounts, and the step that sends traffic to the new pods waits until you open storage.
 1. If you use [signer keys](deployment.md#signer-keys), [restore them](#restore-the-signer-keys) from the same backup.
    Until then pods treat every signer key as unavailable, and nothing else depends on them.
-   The step above leaves the object out, because a plain copy brings back every key that was removed since the backup.
+   The copy above leaves the object out, because a plain copy brings back every key that was removed since the backup.
+   That procedure stops and starts the pods once more.
+   Keep storage closed meanwhile, and start the forward again afterwards.
+   It restores no manifest, so it needs no other marker.
 1. Verify every repository, as in [Check the bucket](#check-the-bucket).
+1. [Renew the ref policy](#renew-the-ref-policy) of every repository in the bucket, also of those that never had one.
+   Compare your list of repositories with the names under `names/` in the bucket, so that you miss none.
+1. [Open storage](#open-storage-after-a-restore) only when all of them are done, and after an account recovery only when its steps allow traffic too.
 1. Set up [versioning](#versioning), where the store allows it, and the backup for the new bucket.
 
 Pushes after the backup are lost, and their event IDs repeat, as in [Restore a manifest](#restore-a-manifest).
@@ -711,6 +926,8 @@ margit-forge database check -database-dsn-file /run/secrets/forge-db &&
 
 Run these steps on the drill server on a schedule, and with the first backup after each migration.
 For a real restore, if the [pull request API](deployment.md#pull-request-api) was ever on, even if it is off now, follow [Restore with the pull request API](#restore-with-the-pull-request-api), which includes the steps below.
+Otherwise, before a real restore, follow the [order of a restore](#order-of-a-restore) up to the stop of storage, its confirmation included.
+This applies also if no repository has review enabled.
 For any real restore, stop all `margit-forge database` jobs and point the `forge-restore` services and DSN file at a new database on the production server.
 Restore only dumps you made, because a dump can run any SQL as the restoring role.
 
@@ -920,7 +1137,8 @@ Restore only dumps you made, because a dump can run any SQL as the restoring rol
     1. Check `PUBLIC` privileges including `CONNECT` and `TEMPORARY`.
 
 1. After a drill, verify the recorded server and database name and drop only the copy created for that drill.
-   After a real restore, [delete all reviewer listings](#delete-reviewer-listings) in the new database.
+   After a real restore of only the database, start every storage pod again with the current marker file, unless you follow [Restore with the pull request API](#restore-with-the-pull-request-api), which has its own step for this.
+   Then [delete all reviewer listings](#delete-reviewer-listings) in the new database.
    Disable handle assignment and the [pull request API](#reconcile-with-storage) on all pods and [restore missing handles](#restore-missing-handles) before cutover.
    Point the production DSN files, including the one of `margit-forge serve`, and the `forge` service at the new database.
    Restart every forge pod, because `serve` reads its DSN file only at startup, and take a new backup.
@@ -986,6 +1204,7 @@ Do it after a failover even if no migration was needed, because the standby has 
 
 A dump and a [bucket backup](#backup) represent different points in time.
 If you never turned on [handle assignment](deployment.md#profiles) or the [pull request API](deployment.md#pull-request-api), you can restore either one alone, because the forge then has no record that refers to storage.
+The [order of a restore](#order-of-a-restore) still applies.
 With handle assignment, a profile names a storage account.
 A restored database then also needs the steps in [Restore missing handles](#restore-missing-handles).
 Turn assignment off before you restore the bucket too, and leave it off until the storage accounts are reconciled and production uses the restored bucket.
@@ -1023,19 +1242,17 @@ A request to open, refresh, comment, close, merge, edit a description, or assign
 The forge refuses such a request only if its CSRF key was replaced, because the intent value or the consent value in the request depends on that key.
 The forge can't detect a restore or an old CSRF key, so don't skip a step.
 
+The steps follow the [order of a restore](#order-of-a-restore).
+Choose the manifest version, the backup or the dump before the first one.
+
 1. Remove `-reviewer-secret-file`, `-forge-credential-file`, `-recover-merges`, `-api-merges`, `-browser-pull-requests`, `-storage-public-url` and `-profile-assign-handles`, where set, from every forge pod, and wait until the old pods have stopped.
    Remove them in one rollout, because the forge refuses to start if it has one of the others, except `-profile-assign-handles`, but not `-reviewer-secret-file`.
    Sign-in and the repository browser keep working, but a sign-in creates no profile.
    With assignment on, a sign-in could give a handle that the restored database or the promoted server lacks to another account, for good ([ADR 0082](adr/0082-forge-profiles.md)).
-1. Stop every storage pod and every other writer to the bucket, such as `margit-store` commands, and wait until all have exited.
-   Do this even if you restore only the database.
-1. Get confirmation from the object store's provider, or from whoever runs the store, that no write sent before then can still land.
-   Exited pods, elapsed time, an unchanged manifest and revoked credentials don't prove it.
-   **Without the confirmation, don't restore**, and keep every storage pod stopped.
-1. Give every affected repository a new `restored-` marker in the [marker file](deployment.md#markers-in-a-restore), even if review was never enabled there.
-   A restore of the bucket affects every repository in it.
-   A restore of only the database affects the repositories with review enabled, and no release can enable it yet.
-1. Restore:
+1. If you restore the bucket or a manifest, [close storage](#close-storage-for-a-restore), and go on only when its check passes.
+   If you restore the bucket and ever initialized accounts, [fence account writers](#restore-a-bucket) first.
+1. [Stop storage](#stop-storage-for-a-restore), even if you restore only the database or fail over, and go on only with the provider's confirmation and a new `restored-` marker for every affected repository.
+1. Restore, and if you restore more than one of these, do the database first:
 
     - For the database, follow [Restore the database](#restore-the-database) up to and including the step that migrates it and sets the grants.
     - After a failover, there is nothing to restore.
@@ -1045,10 +1262,12 @@ The forge can't detect a restore or an old CSRF key, so don't skip a step.
     - For the bucket, follow [Restore a bucket](#restore-a-bucket).
     - For one manifest, follow [Restore a manifest](#restore-a-manifest).
 
-   Don't edit a restored manifest.
-   Where those sections start or restart storage pods, start all of them with the new marker file, and never use a rolling restart.
+   The steps in those sections that choose a backup, close storage and stop it are already done.
+   Repeat the check and the stop, with a new confirmation and new markers, only if you started a storage pod since the confirmation.
+   The sections for the bucket and one manifest also start storage closed, renew the ref policies and open it.
+   Until then the forge is shut out too.
 
-1. If only the database was restored, start the storage pods again, all with the new marker file if you changed it.
+1. If you restored only the database or failed over, start every storage pod again with the current marker file.
 1. [Delete every reviewer listing](#delete-reviewer-listings) in the database that the forge pods will use, also if you failed over or restored only the bucket or one manifest.
 1. If you restored the database or failed over, [restore the missing handles](#restore-missing-handles) in that database, up to the cutover.
    If you can't, continue with assignment off and leave it off.
@@ -1177,7 +1396,7 @@ If the history has a gap, or you can't tell whether it has one, keep assignment 
 
 Storage refuses a merge and its cancellation if either would grow the repository's manifest past 2 MiB ([ADR 0107](adr/0107-merge-manifest-cap.md)).
 The pull request then stays `merging`, and nobody can close, refresh or merge it until storage has room for one receipt.
-No release can enable review, so this can't happen in production yet.
+This needs a repository with review enabled, which no release can do yet, but a build of `main` can.
 
 With [`-recover-merges`](deployment.md#recover-merges), each forge pod logs a JSON line like this one for every refused try:
 
@@ -1240,6 +1459,9 @@ It ends the merge in its database only when it has a valid receipt with the whol
 1. [Check the outcome in the forge](#check-the-outcome-in-the-forge).
 
 ### Delete refs to make room
+
+These steps are written for a pending merge.
+To [make room for a ref policy](#make-room-for-a-ref-policy), skip what they say about the merge and its receipt, and free the number of bytes given there.
 
 A deletion can't be undone from storage alone, so someone with `Write` who knows the repository does it by hand.
 If no ref can safely be deleted, stop here.
@@ -1312,13 +1534,18 @@ After a cancellation the pull request can be merged again, but the new merge nee
 
 ## What is tested
 
-`TestRecovery` in `cmd/margit-store` runs the manifest, claim and bucket restores against real pods.
+`TestRecovery` in `cmd/margit-store` runs the manifest, claim and bucket restores against real pods, but without a marker file.
 `TestRestoredManifest` in `internal/eventbridge` shows that deleting the cursor brings webhook events back.
 It also shows that margit refuses a backup in the wrong order and a manifest that is too old.
 `TestCorruptBucket` covers the repair of every kind of object, and `TestCrash` a pod that dies during a push.
 `TestRestoreGapS3` in `internal/wal` restores the manifest of a repository with review state, and its bucket, and shows that no later write or compaction closes the gap in the review index.
 It does the same with a ref policy, and shows that the restored rules and revision stay as they were in the backup.
-It replaces only the storage writers, and doesn't rehearse stopping pods or the provider's confirmation.
+`TestRefPolicyRestore` in `internal/transport/storageapi` runs the steps of [Renew the ref policy](#renew-the-ref-policy) with a lost reply, and delivers an older request before, between and after them.
+`TestRefPolicyRestoreManifestTooLarge` there restores a full manifest, expects both requests to be refused, makes room and renews the policy.
+Both run in one process against an in-memory bucket.
+The `curl` commands, [closing storage](#close-storage-for-a-restore) on a real network, its check with a storage pod or a stand-in, and [stopping it](#stop-storage-for-a-restore) with a provider's confirmation and a new marker file were not run.
+The [order of a restore](#order-of-a-restore) was not rehearsed as a whole on any path.
+`TestRestoreGapS3` replaces only the storage writers, and doesn't rehearse stopping pods or the provider's confirmation.
 The `policy decide restore` cases of `TestCrash` stop two pods, restore a manifest with review state and start them with a `restored-` marker.
 Git then works, and no pod takes a registration, an approval or a withdrawal, but these cases don't rehearse the provider's confirmation either.
 

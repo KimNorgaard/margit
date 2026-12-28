@@ -1877,7 +1877,8 @@ A policy that makes the manifest unreadable fails the request before this check 
 
 A push that loses its compare-and-swap keeps the answer only while the policy has the same `revision` ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 6.1).
 
-No operation sets a policy yet, so a push or a merge meets a rule only if the stored manifest already has one.
+An admin sets the policy through the Storage API ([Spec 13, Storage API](13-storage-api.md), section 6.3), and a new policy applies from the next commit.
+It doesn't judge what a branch already holds.
 
 ### 9.2. Ref policy on a merge
 

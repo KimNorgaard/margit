@@ -109,6 +109,19 @@ func TestCommitsKeepVersion5(t *testing.T) {
 					snap = next
 				}
 
+				// The first policy and a later one keep the version too.
+				rules := []*margitv1.RefPolicyRule{{Ref: refName(9), RequiredApprovals: 2}}
+				set, err := w.SetRefPolicy(t.Context(), alicia, reviewRepo, snap, snap.Manifest.GetRefPolicy().GetRevision(), rules)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkStoredVersion(t, s, set, manifest.AutomaticSchemaVersion)
+				checkSigned(t, s, snap, set.Manifest)
+				if m := set.Manifest; m.GetReview().GetThroughSeq() != m.GetSeq() || m.GetRefPolicy().GetRules()[0].GetRequiredApprovals() != 2 {
+					t.Errorf("review state %v and ref policy %v at seq %d", m.GetReview(), m.GetRefPolicy(), m.GetSeq())
+				}
+				snap = set
+
 				// Under a restored marker the commit leaves the index as it is.
 				w = w.WithReviewMarkers(podMarkers("restored-01ARYZ6S41TSV4RRFFQ69G5FAV"))
 				got, err := w.SetVisibility(t.Context(), alicia, reviewRepo, snap, margitv1.Visibility_VISIBILITY_PRIVATE)

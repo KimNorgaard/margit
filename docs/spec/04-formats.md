@@ -567,15 +567,17 @@ An index is useful only while it is complete, so a commit can extend it only if 
 - If `through_seq` equals the `seq` of the manifest that a commit replaces and the writer holds no `restored-` marker for the repository, the writer MUST refuse the commit unless the marker it holds equals `marker` in `review`.
   This includes a writer that holds no marker or a malformed one.
   It can't tell whether a restore dropped records, and a commit that left `review` as it is would end review in the repository for good.
-  The rule covers `SetDefaultBranch`, `SetVisibility`, `RegisterPullRequest`, `RegisterVersion`, `Approve`, `Withdraw` and `CancelMerge` entries as well as pushes.
+  The rule covers `SetDefaultBranch`, `SetVisibility`, `SetRefPolicy`, `RegisterPullRequest`, `RegisterVersion`, `Approve`, `Withdraw` and `CancelMerge` entries as well as pushes.
 - A writer that changes `review` MUST set `through_seq` to the `seq` of its own commit, which MUST be one more than the `seq` of the manifest that the commit replaces.
   If a number were skipped, `through_seq` would vouch for a commit whose records nobody checked.
 - A writer that raises `through_seq` for a push MUST write a ref record for every ref in `Push.updates`, deleted ones included, and MUST refuse a push without updates.
   A version is stale once either of its refs has moved, and a movement without a record would hide that.
-- A writer that raises `through_seq` for a `SetDefaultBranch` or `SetVisibility` entry MUST keep `root` as it is.
+- A writer that raises `through_seq` for a `SetDefaultBranch`, `SetVisibility` or `SetRefPolicy` entry MUST keep `root` as it is.
   These entries move no ref and introduce no commit, so they have no records.
   They still raise `through_seq`, because the next commit would otherwise find a gap.
   The writer needs no node for this, so a missing or damaged node doesn't stop such a commit.
+  After a gap or under a `restored-` marker, these entries still commit and leave `review` as it is, as a push does.
+  An admin can therefore set a lost rule again after a restore ([ADR 0093](../adr/0093-ref-policy.md#restore)).
 - A writer that raises `through_seq` for a `RegisterPullRequest` entry MUST write the pull request record and the record of the first version in the same commit, and for a `RegisterVersion` entry MUST write the version record.
   These entries move no ref and introduce no commit, so they have no other records.
 - A writer MUST refuse to commit either entry if it may not raise `through_seq` under the rules above.
@@ -1229,8 +1231,8 @@ The forge client is no account, so it excludes nobody, and the opener and the in
 
 A ref policy protects branches of one repository ([ADR 0093](../adr/0093-ref-policy.md)).
 It is a list of rules, and each rule names one branch, how many approvals a merge to it needs and which checks must succeed first.
-No operation sets a policy yet.
-Readers accept and enforce one first, because the release that sets it has to be a later one (Section 6.2).
+An admin sets it through the Storage API ([Spec 13, Storage API](13-storage-api.md), section 6.3).
+The API refuses `required_checks` for now, because a policy with checks belongs to a later release than the first one that enforces them ([ADR 0098](../adr/0098-required-status-checks.md)).
 
 `Manifest.ref_policy` holds the policy, and only a version `4` or `5` manifest can have it.
 An older pod keeps the field as an unknown one but would push without checking the rules, so it has to refuse the whole manifest.
@@ -1244,7 +1246,10 @@ A version `4` manifest follows these rules.
 - It has `review` only if review is enabled in the repository, and that `review` follows the rules of Section 3.5.
 - It ends with the checksum of Section 3.4, and its other fields follow the rules of Section 3.
 
-A push, a settings change and a compaction keep the policy as it is.
+Only a commit of a `SetRefPolicy` entry (Section 4.10) changes the policy.
+It gives a manifest of version `1`, `2` or `3` version `4`, and one of version `5` stays at `5`.
+An admin can empty a policy but not remove it, so the version never goes back.
+Every other commit and a compaction keep the policy as it is.
 
 - A writer that replaces a version `4` manifest MUST write version `4` with `ref_policy`, also when the policy has no rules.
 - A writer that replaces a version `4` manifest with `review` MUST write `review` too.
@@ -1786,7 +1791,7 @@ A server commits either only in a repository with review enabled (Section 4.7).
 `SetRefPolicy` records a change to `Manifest.ref_policy` ([ADR 0093](../adr/0093-ref-policy.md)).
 It holds both policies in full, so the log shows which rules applied before and after each change.
 The manifest that results has version `4` (Section 3.6), or still `5` if it replaces one of that version.
-No writer commits this entry yet.
+In a repository with review enabled, Section 3.5.6 says when the commit raises `through_seq`, when it leaves `review` as it is and when the writer refuses it.
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -2501,8 +2506,8 @@ message ReviewState {
   ObjectRef root = 3;
 }
 
-// RefPolicy is the ref policy of one repository. No operation sets one yet.
-// Readers refuse unknown fields anywhere in it. See docs/adr/0093-ref-policy.md.
+// RefPolicy is the ref policy of one repository. Readers refuse unknown fields
+// anywhere in it. See docs/adr/0093-ref-policy.md.
 message RefPolicy {
   // A ULID, new on every policy write.
   string revision = 1;
@@ -2750,9 +2755,9 @@ message CancelMerge {
   MergeBinding merge = 1;
 }
 
-// SetRefPolicy replaces the ref policy of the repository. Nothing writes one
-// yet. Readers refuse unknown fields anywhere in it, and an entry whose
-// ref_policy_sha384 isn't the hash of new. See docs/adr/0093-ref-policy.md.
+// SetRefPolicy replaces the ref policy of the repository. Readers refuse unknown
+// fields anywhere in it, and an entry whose ref_policy_sha384 isn't the hash of
+// new. See docs/adr/0093-ref-policy.md.
 message SetRefPolicy {
   // Unset if the repository had no policy.
   RefPolicy old = 1;

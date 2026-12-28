@@ -3,7 +3,7 @@
   "info": {
     "title": "margit Storage API",
     "version": "v1",
-    "description": "The Storage API serves the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, refs, browse, compare, registrations, approvals, merges, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
+    "description": "The Storage API serves the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, ref policies, refs, browse, compare, registrations, approvals, merges, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -1490,6 +1490,150 @@
             "$ref": "#/components/responses/Unavailable"
           }
         }
+      }
+    },
+    "/-/api/v1/repos/{org}/{repo}/ref-policy": {
+      "get": {
+        "operationId": "getRefPolicy",
+        "summary": "Get the ref policy of a repository.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ref policy. revision is empty and rules has no items if none was ever set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefPolicy"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "put": {
+        "operationId": "setRefPolicy",
+        "summary": "Replace all rules of the ref policy. After a lost reply, send the same request again.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefPolicy"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored ref policy. If the request named the current revision, its rules were written under a new one. If it named another revision, the stored rules already equaled those in the request, and nothing was written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefPolicy"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This request wrote nothing. With the code manifest_too_large, the change would grow the repository's manifest past 2 MiB, and the same request can be sent again once there is room. Without a code, the stored policy has another revision and other rules, or another write to the repository came first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "A field is missing or null, a rule is invalid, the rules are over a limit, or a rule has required_checks, which this server doesn't accept yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "The outcome is unknown. Send the same request again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ]
       }
     },
     "/-/api/v1/repos/{org}/{repo}/refs": {
@@ -4556,6 +4700,83 @@
           "entries",
           "commits",
           "truncated"
+        ]
+      },
+      "RefPolicy": {
+        "type": "object",
+        "description": "The rules that protect branches of a repository. The result of a GET is a valid PUT if no rule has required_checks.",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "string",
+            "x-go-type": "*string",
+            "description": "A ULID that is new on every write, or empty if no policy was ever set. A PUT names the revision that it expects."
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefPolicyRule"
+            },
+            "description": "At most 100 rules, one per branch, and at most 60 KiB as JSON. A response has them in byte order of ref_raw, and a request can have any order."
+          }
+        },
+        "required": [
+          "revision",
+          "rules"
+        ]
+      },
+      "RefPolicyRule": {
+        "type": "object",
+        "description": "A rule that protects one branch.",
+        "additionalProperties": false,
+        "properties": {
+          "ref": {
+            "type": "string",
+            "description": "The full name of the branch, with each run of bytes that aren't UTF-8 replaced by one U+FFFD. Every response has it. A request can leave it out, and otherwise it must match ref_raw."
+          },
+          "ref_raw": {
+            "type": "string",
+            "format": "byte",
+            "description": "The exact name, which starts with refs/heads/. Standard base64."
+          },
+          "required_approvals": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "maximum": 100,
+            "x-go-type": "*uint64",
+            "description": "The number of approvals that a merge needs. With 1 or more, the branch moves only through a merge."
+          },
+          "required_checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RequiredCheck"
+            },
+            "description": "The checks that must succeed before a merge. Absent if there are none. A PUT with any is refused with 422."
+          }
+        },
+        "required": [
+          "ref_raw",
+          "required_approvals"
+        ]
+      },
+      "RequiredCheck": {
+        "type": "object",
+        "description": "A check that a rule requires.",
+        "additionalProperties": false,
+        "properties": {
+          "context": {
+            "type": "string",
+            "description": "The name of the check."
+          },
+          "reporter": {
+            "type": "string",
+            "description": "The only service account whose result counts, serviceaccount:<name>."
+          }
+        },
+        "required": [
+          "context",
+          "reporter"
         ]
       },
       "Ref": {

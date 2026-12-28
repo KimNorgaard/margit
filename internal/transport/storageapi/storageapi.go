@@ -305,6 +305,8 @@ var routes = []route{
 	{"POST /-/api/v1/orgs/{org}/repos", authz.Admin, organization, (*handler).createRepo, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}", authz.Read, repository, (*handler).getRepo, anyone},
 	{"PATCH /-/api/v1/repos/{org}/{repo}", authz.Admin, repository, (*handler).updateRepo, anyone},
+	{"GET /-/api/v1/repos/{org}/{repo}/ref-policy", authz.Read, repository, (*handler).getRefPolicy, anyone},
+	{"PUT /-/api/v1/repos/{org}/{repo}/ref-policy", authz.Admin, repository, (*handler).setRefPolicy, anyone},
 	{"POST /-/api/v1/repos/{org}/{repo}/active-accounts", authz.Write, repository, (*handler).getActiveAccounts, signedIn},
 	{"GET /-/api/v1/repos/{org}/{repo}/refs", authz.Read, repository, (*handler).listRefs, anyone},
 	{"GET /-/api/v1/repos/{org}/{repo}/refs/{ref...}", authz.Read, repository, (*handler).getRef, anyone},

@@ -1834,7 +1834,13 @@ A revocation reaches every pod within 10 seconds plus one bucket GET.
 
 ### Storage API routes
 
-Clients that don't use the CLI call the Storage API directly, with a `host:admin` token for these routes:
+Clients that don't use the CLI call the Storage API directly.
+An admin of a repository reads and replaces its [ref policy](spec/13-storage-api.md#63-ref-policy) with `GET` and `PUT` on `/-/api/v1/repos/<org>/<repo>/ref-policy`.
+A rule protects its branch from force pushes and deletion.
+Create a branch before you set a rule that requires approvals, because the rule refuses every push to it, and leave the number at 0 until the repository can use approvals.
+If a `PUT` gives a 409 with the code `manifest_too_large`, [make room in the manifest](recovery.md#make-room-for-a-ref-policy).
+
+These routes need a `host:admin` token:
 
 | Task | Route |
 |---|---|
@@ -2978,7 +2984,8 @@ Check every repository in the bucket, because one is enough to rule the rollback
 | An automatic version | The first that reads manifest version 5 | [ADR 0112](adr/0112-automatic-pull-request-versions.md#consequences) |
 
 Releases N and M are both `v0.1.0-rc.2`, which is also the first release that reads manifest version 5.
-No release can enable review, set a policy or register an automatic version yet.
+The release after it is the first that can set a policy, so every storage pod must run `v0.1.0-rc.2` or later before an admin sets one.
+No release can enable review or register an automatic version yet.
 
 If the table allows the rollback, do these before you roll storage back:
 
@@ -3532,7 +3539,8 @@ Webhooks that match the same repository write its cursor one after another, so e
 `-review-markers-file` names a JSON file that gives repositories a marker ([ADR 0087](adr/0087-review-storage.md#marker)).
 Pull request reviews will use the marker to detect that a repository was restored from an older copy.
 The flag is optional, and it doesn't enable review.
-No release can enable review yet, so no deployment needs the file.
+You need the file for every [restore of a manifest or the bucket](recovery.md#stop-storage-for-a-restore), also if review was never enabled.
+No release can enable review yet, but a build of `main` can, and [enabling it](#enable-review-in-a-repository) needs the file too.
 With an `initial-` marker, hourly [GC](#maintenance) already checks the repository for review index nodes that an abandoned enable left.
 
 | Flag | Default | Meaning |

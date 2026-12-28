@@ -129,11 +129,7 @@ Policy data comes from three places:
 ### Ref policy
 
 [ADR 0093](adr/0093-ref-policy.md) is the accepted design for protecting branches.
-[architecture.md](architecture.md#ref-policy) covers what exists, which is the format, the check on every push and the check in the code that merges.
-Setting a policy is not built yet.
-
-- An admin reads and replaces the policy through the Storage API, and no role bypasses it.
-- Setting a policy waits for the release after the first one that enforces it, because older pods refuse the new manifest version.
+[architecture.md](architecture.md#ref-policy) covers it, because all of it is built.
 
 [ADR 0098](adr/0098-required-status-checks.md) is the accepted design for required checks.
 [architecture.md](architecture.md#check-result-format) covers what exists, which is the format of a result in the review index and the WAL entry that records a report.
@@ -189,7 +185,7 @@ Most of the work is trust-root management: which keys are valid for which identi
 
 ## APIs and CLI
 
-The Storage API gains rename, transfer, provenance, ref policy, getting and listing merges, status checks and membership, one API is added and the [Forge API](spec/14-forge-api.md) grows:
+The Storage API gains rename, transfer, provenance, getting and listing merges, status checks and membership, one API is added and the [Forge API](spec/14-forge-api.md) grows:
 
 | API | Served by | Covers |
 |---|---|---|

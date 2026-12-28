@@ -755,10 +755,58 @@ func TestServeAPI(t *testing.T) {
 	if out, err := git(t, t.TempDir(), "clone", "-q", url, "clone"); err != nil {
 		t.Fatalf("anonymous clone: %v\n%s", err, out)
 	}
+	checkSetPolicy(t, call, "http://x:"+acme+"@"+addr+"/acme/widgets.git", acme, admin)
 	out := adminGet(t, adminAddr, "/metrics")
 	if strings.Contains(out, "margit_cache_evictions_total 0\n") || !strings.Contains(out, "margit_cache_evictions_total ") ||
 		strings.Contains(out, "margit_cache_evicted_bytes_total 0\n") || !strings.Contains(out, "margit_cache_evicted_bytes_total ") {
 		t.Errorf("metrics lack an eviction:\n%s", out)
+	}
+}
+
+// checkSetPolicy protects main of acme/widgets through the API and expects git pushes
+// to follow the rule until an admin lifts it. url has the credentials of acme.
+func checkSetPolicy(t *testing.T, call func(method, path, tok, body string, want int) []byte, url, acme, admin string) {
+	t.Helper()
+	const path = "/-/api/v1/repos/acme/widgets/ref-policy"
+	dir := t.TempDir()
+	push := func(want bool, refspec string) {
+		t.Helper()
+		if out, err := git(t, dir, "push", "-q", url, refspec); (err == nil) != want || !want && !strings.Contains(string(out), "the ref policy refuses the push") {
+			t.Fatalf("push of %s: %v, want success %t\n%s", refspec, err, want, out)
+		}
+	}
+	commit := func() {
+		t.Helper()
+		if out, err := git(t, dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "c"); err != nil {
+			t.Fatalf("commit: %v\n%s", err, out)
+		}
+	}
+	set := func(revision string, approvals int) string {
+		t.Helper()
+		var p storageapiv1.RefPolicy
+		body := fmt.Sprintf(`{"revision": %q, "rules": [{"ref_raw": "cmVmcy9oZWFkcy9tYWlu", "required_approvals": %d}]}`, revision, approvals)
+		if err := json.Unmarshal(call("PUT", path, acme, body, http.StatusOK), &p); err != nil || p.Revision == nil {
+			t.Fatalf("policy %v, %v", p, err)
+		}
+		return *p.Revision
+	}
+	if out, err := git(t, dir, "init", "-q", "-b", "main"); err != nil {
+		t.Fatalf("init: %v\n%s", err, out)
+	}
+	commit()
+	push(true, "main")
+
+	revision := set("", 1)
+	commit()
+	push(false, "main")
+	push(true, "main:dev")
+	set(revision, 0)
+	push(true, "main")
+	push(false, "+main~1:main")
+
+	var rep storageapiv1.VerifyReport
+	if err := json.Unmarshal(call("POST", "/-/api/v1/repos/acme/widgets/verify", admin, "", http.StatusOK), &rep); err != nil || len(rep.Problems) != 0 {
+		t.Errorf("verify: %v, %v", rep.Problems, err)
 	}
 }
 

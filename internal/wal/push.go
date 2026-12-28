@@ -67,10 +67,11 @@ const (
 )
 
 // MaxManifestSize is the largest encoded manifest that a push, a registration, an
-// approval, a merge or a merge cancellation may write if it makes the manifest larger, because
-// every pod reads the whole manifest on each request. See
+// approval, a merge, a merge cancellation or a ref policy change may write if it makes
+// the manifest larger, because every pod reads the whole manifest on each request. See
 // docs/adr/0050-read-and-request-limits.md, docs/adr/0102-registration-manifest-cap.md,
-// docs/adr/0106-approval-manifest-cap.md and docs/adr/0107-merge-manifest-cap.md.
+// docs/adr/0106-approval-manifest-cap.md, docs/adr/0107-merge-manifest-cap.md and
+// docs/adr/0119-check-and-policy-manifest-cap.md.
 const MaxManifestSize = 2 << 20
 
 var (
@@ -90,11 +91,11 @@ var (
 	// Alone, it means no CAS was sent.
 	ErrCommitDelay = errors.New("wal: commit point later than MaxCommitDelay")
 
-	// ErrManifestTooLarge means the push, registration, approval, merge or merge
-	// cancellation would grow the manifest past MaxManifestSize. It is returned
-	// unwrapped and before the attempt's first CAS, so this call didn't commit, and
-	// fetching won't help. It says nothing about another call for the same
-	// registration, approval or merge.
+	// ErrManifestTooLarge means the push, registration, approval, merge, merge
+	// cancellation or ref policy change would grow the manifest past MaxManifestSize.
+	// It is returned unwrapped and before the attempt's first CAS, so this call didn't
+	// commit, and fetching won't help. It says nothing about another call for the same
+	// registration, approval, merge or ref policy.
 	ErrManifestTooLarge = errors.New("wal: manifest would grow past MaxManifestSize")
 )
 
@@ -374,6 +375,42 @@ func (w *Writer) SetVisibility(ctx context.Context, a Actor, repoID string, snap
 	}, nil)
 }
 
+// SetRefPolicy commits rules as the ref policy on top of snap, under a fresh
+// revision, also if they equal the stored ones. rules are sorted as
+// manifest.CheckRefPolicy requires, or it returns manifest.ErrRefPolicy before any
+// write. expected is the revision that the caller has seen, or "" if it saw no
+// policy. If snap has another one, SetRefPolicy writes nothing, and returns snap if
+// its rules equal rules and ErrConflict if they don't. A change that would grow the
+// manifest past MaxManifestSize gives ErrManifestTooLarge and uploads nothing. See
+// docs/adr/0093-ref-policy.md and docs/adr/0119-check-and-policy-manifest-cap.md.
+func (w *Writer) SetRefPolicy(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, expected string, rules []*margitv1.RefPolicyRule) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as SetVisibility, ADR 0093 adds the expected revision.
+	now := w.now()
+	policy := &margitv1.RefPolicy{Revision: ulid.New(now), Rules: rules}
+	if err := manifest.CheckRefPolicy(policy); err != nil {
+		return manifest.Snapshot{}, fmt.Errorf("wal: set ref policy of %s: %w", repoID, err)
+	}
+	if err := checkVersion(repoID, snap); err != nil {
+		return manifest.Snapshot{}, err
+	}
+	old := snap.Manifest.GetRefPolicy()
+	if old.GetRevision() != expected {
+		if slices.EqualFunc(old.GetRules(), rules, func(a, b *margitv1.RefPolicyRule) bool { return proto.Equal(a, b) }) {
+			return snap, nil
+		}
+		return manifest.Snapshot{}, fmt.Errorf("%w: %s has another ref policy revision", ErrConflict, repoID)
+	}
+	next, err := nextManifest(snap.Manifest)
+	if err != nil {
+		return manifest.Snapshot{}, err
+	}
+
+	// Older pods refuse this version, so none can skip a rule. Version 5 stays.
+	next.SchemaVersion, next.RefPolicy = max(next.GetSchemaVersion(), manifest.RefPolicySchemaVersion), policy
+	return w.commitEntry(ctx, a, repoID, snap, next, now, &margitv1.Entry{
+		Body: &margitv1.Entry_SetRefPolicy{SetRefPolicy: &margitv1.SetRefPolicy{Old: old, New: policy}},
+	}, nil)
+}
+
 // checkVersion refuses a snapshot without a store version, because commit
 // writes the manifest create-only for one.
 func checkVersion(repoID string, snap manifest.Snapshot) error {
@@ -393,8 +430,8 @@ func (w *Writer) commitEntry(ctx context.Context, a Actor, repoID string, snap m
 }
 
 // commitEntryAt is commitEntry for a caller that needs the entry's key, which is
-// from newEntryKey. Only a registration, an approval, a merge and a merge cancellation are
-// held to MaxManifestSize.
+// from newEntryKey. Only a registration, an approval, a merge, a merge cancellation and
+// a ref policy change are held to MaxManifestSize.
 func (w *Writer) commitEntryAt(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, key string, reads *reviewReads) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as commitEntry, with the key.
 	if err := manifest.Validate(repoID, next); err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
@@ -413,7 +450,8 @@ func (w *Writer) commitEntryAt(ctx context.Context, a Actor, repoID string, snap
 // attempt is commitEntry under the caller's deadline. On ErrConflict it also
 // returns the newer snapshot it read back. firstEntry is passed to publish.
 // capped applies MaxManifestSize after the uploads, for pushes, registrations and
-// approvals. A merge and a merge cancellation are always measured, before them.
+// approvals. A merge, a merge cancellation and a ref policy change are always measured,
+// before them.
 //
 // nodes are the nodes that next's review state needs and that prepareAttempt
 // built. key is the entry's, from newEntryKey, and no other attempt may use it.
@@ -443,9 +481,10 @@ func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manif
 	}
 
 	// Recovery repeats a refused cancellation without a limit, so a refusal must leave
-	// no objects behind. A merge has the same order. See
-	// docs/adr/0107-merge-manifest-cap.md.
-	if mergeBinding(e) != nil {
+	// no objects behind. A merge and a ref policy change have the same order. See
+	// docs/adr/0107-merge-manifest-cap.md and
+	// docs/adr/0119-check-and-policy-manifest-cap.md.
+	if mergeBinding(e) != nil || e.GetSetRefPolicy() != nil {
 		if err := checkEntrySize(snap.Manifest, next, key, eb); err != nil {
 			return manifest.Snapshot{}, manifest.Snapshot{}, err
 		}

@@ -131,6 +131,14 @@ For a `SetVisibility` entry, the writer MUST accept only private (1) or public (
 An unknown stored value differs from both, so setting private over it writes an entry.
 For an `EnableReview` entry, the writer checks its marker and that the manifest has no `review`, and builds every node of the new index ([Spec 4, Data formats](04-formats.md), section 4.7).
 
+A `SetRefPolicy` entry replaces all rules, so the caller names the `revision` it has seen, or an empty one if the repository had no policy.
+
+- For a `SetRefPolicy` entry, the writer MUST set a fresh ULID as the `revision`, also when the rules equal the stored ones.
+  An admin renews the revision after a restore this way, and a delayed request that names the older one can then no longer change the rules ([ADR 0093](../adr/0093-ref-policy.md#restore)).
+- If the snapshot's policy has another `revision` than the caller names, the writer MUST NOT write anything.
+  It succeeds if the stored rules equal the requested ones, because the caller may be repeating a request whose reply was lost, and otherwise reports a conflict.
+- The writer MUST report a conflict when a `SetRefPolicy` entry loses its compare-and-swap, and MUST NOT retry on the newer manifest.
+
 For commits after creation, the writer MUST refuse a snapshot that carries no object-store version.
 Before uploading anything, the writer MUST also validate the constructed next manifest, checking ref names, OID form, and ref name prefixes.
 Those failures are reported as failed before commit rather than stale, and none of them writes any object to the bucket.
@@ -175,7 +183,7 @@ This does not cover the nodes that the new root keeps from the old index, becaus
 The writer picks the entry's key before it uploads the nodes, because a record in them can name that key.
 Uploading the signed entry before the manifest compare-and-swap means every object the writer uploaded for the commit is already durable at the instant the manifest becomes visible.
 
-A commit that adds no objects, such as a ref deletion, a ref update to an existing commit, a default-branch change, a visibility change, a registration, an approval, a withdrawal, a merge, or a merge cancellation, skips steps 1 and 2.
+A commit that adds no objects, such as a ref deletion, a ref update to an existing commit, a default-branch change, a visibility change, a ref policy change, a registration, an approval, a withdrawal, a merge, or a merge cancellation, skips steps 1 and 2.
 A commit that adds no node to the review index skips step 3.
 If step 1, 2, 3, or 4 fails with any error, including precondition failed or unknown outcome from the object store, the writer MUST stop without sending the manifest compare-and-swap and MUST NOT retry the upload.
 Retrying a create-only upload after a lost reply would receive a precondition failure from the writer's own first upload, while failing cleanly lets the caller retry with fresh keys.
@@ -205,6 +213,7 @@ A registration (Section 3.4) moves no ref and puts its records in the review ind
 Someone who keeps refreshing a pull request could therefore grow the manifest without a push while compaction is behind ([ADR 0102](../adr/0102-registration-manifest-cap.md)).
 So could a reviewer who approves the same version again and again (Section 3.5, [ADR 0106](../adr/0106-approval-manifest-cap.md)).
 So could a forge that keeps reserving merges and cancelling them (Sections 3.6 and 3.7, [ADR 0107](../adr/0107-merge-manifest-cap.md)).
+So could an admin who sets the same ref policy again and again (Section 3.1, [ADR 0119](../adr/0119-check-and-policy-manifest-cap.md)).
 
 Before each manifest compare-and-swap of a push that is no merge, including each retry of Section 6.1, the writer MUST refuse the push when the next manifest encodes to more than 2 MiB (2,097,152 bytes) and to more bytes than the manifest it replaces.
 The writer measures the next manifest with its new pack, its new entry's `ObjectRef` and the 50 bytes of its checksum.
@@ -227,12 +236,21 @@ A forge whose cancellation is refused for the size sends it again until it commi
 - In every commit attempt of a merge or a `CancelMerge` entry, the writer MUST refuse the merge or cancellation before it uploads any node or the entry when the next manifest encodes to more than 2 MiB and to more bytes than the manifest it replaces.
   The writer has built the nodes and signed the entry by then, so it knows the entry's `ObjectRef` and measures the exact manifest that the compare-and-swap would write.
 
+A ref policy change has the same limit and the same order as a merge.
+
+- The writer MUST refuse a `SetRefPolicy` entry before it uploads anything when the next manifest encodes to more than 2 MiB and to more bytes than the manifest it replaces.
+  It compares the expected revision first (Section 3.1), so a request whose rules are already stored succeeds at the cap, and one that names an old revision for other rules is a conflict there.
+  Equal rules under the current revision are refused, because they would add an entry as any other rules do.
+  A change that removes more bytes of rules than its entry's `ObjectRef` adds commits, also above the cap.
+
+A renewal after a restore has no exemption, because the writer can't tell that a manifest was restored.
+
 `SetDefaultBranch`, `SetVisibility` and `Withdraw` commits have no such limit.
 No limit may stop a withdrawal ([ADR 0087](../adr/0087-review-storage.md#index)), so one can take the manifest over the cap.
 
-A refused push, registration, approval, merge or cancellation reports manifest too large and sends no further compare-and-swap.
+A refused push, registration, approval, merge, cancellation or ref policy change reports manifest too large and sends no further compare-and-swap.
 For all of them except a push, this says only that this commit attempt committed nothing.
-Another attempt to commit the same registration, approval, merge or cancellation can still land.
+Another attempt to commit the same registration, approval, merge, cancellation or ref policy can still land.
 
 Waiting doesn't always make room, even if maintenance is healthy.
 Compaction goes by the number of entries and packs, never by the size of the manifest in bytes (Section 8.4).
@@ -765,7 +783,7 @@ On any outcome other than committed, the writer MUST NOT delete any object it up
 | Committed | CAS returned success, or read-back found this writer's entry key in `Manifest.entries` | Definitely yes | Acknowledge the change and adopt the returned snapshot |
 | Stale | Push precondition check failed before any upload (no updates, mismatched `old_oid`, or duplicate ref) | Definitely no | Reject the change without retrying |
 | Conflict | Read-back showed a changed version with `seq` unchanged or a different entry at `snapshot.seq + 1`, and the writer didn't retry, or its retries ran out or were refused | Definitely no | Tell the client the repository changed and to fetch and push again |
-| Manifest too large | The next manifest of a push, a registration, an approval, a merge or a merge cancellation was above 2 MiB and larger than the manifest it replaces, before a compare-and-swap (Section 3.3) | Definitely no | Tell the client the push would grow the manifest past 2 MiB. For the others, see Sections 3.4.3 and 3.5 to 3.7 |
+| Manifest too large | The next manifest of a push, a registration, an approval, a merge, a merge cancellation or a ref policy change was above 2 MiB and larger than the manifest it replaces, before a compare-and-swap (Section 3.3) | Definitely no | Tell the client the push would grow the manifest past 2 MiB. For a ref policy, tell the client to make room and send the same request again. For the others, see Sections 3.4.3 and 3.5 to 3.7 |
 | Failed before commit | Any error before the manifest CAS was sent (missing snapshot version, manifest validation, upload error, cancelled request before the CAS, a first CAS rejected locally, or a day passed before the first CAS) | Definitely no | Report failure and let the client retry |
 | Unknown outcome | CAS was sent and read-back hit the commit deadline, an unknown `schema_version`, a refused manifest, 3 unchanged resends, a resend error before sending, a day passed before a resend, or an advanced manifest without `snapshot.seq + 1` | Maybe | Tell the client the change may have succeeded and to fetch to check |
 
@@ -1030,3 +1048,4 @@ This specification depends on BCP 14 for requirement keywords, builds on the com
 - [ADR 0106](../adr/0106-approval-manifest-cap.md).
 - [ADR 0107](../adr/0107-merge-manifest-cap.md).
 - [ADR 0108](../adr/0108-merge-receipt-credentials.md).
+- [ADR 0119](../adr/0119-check-and-policy-manifest-cap.md).

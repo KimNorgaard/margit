@@ -282,6 +282,10 @@ func TestSnapshotWithoutVersion(t *testing.T) {
 			_, err := w.SetVisibility(t.Context(), wal.Actor{}, repo, snap, public)
 			return err
 		},
+		"SetRefPolicy": func(w *wal.Writer, snap manifest.Snapshot) error {
+			_, err := w.SetRefPolicy(t.Context(), wal.Actor{}, repo, snap, "", nil)
+			return err
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := fake.New(nil)
@@ -308,6 +312,10 @@ func TestAdminInvalidManifest(t *testing.T) {
 		},
 		"SetVisibility": func(w *wal.Writer, snap manifest.Snapshot) error {
 			_, err := w.SetVisibility(t.Context(), wal.Actor{}, repo, snap, public)
+			return err
+		},
+		"SetRefPolicy": func(w *wal.Writer, snap manifest.Snapshot) error {
+			_, err := w.SetRefPolicy(t.Context(), wal.Actor{}, repo, snap, "", nil)
 			return err
 		},
 	} {
@@ -456,6 +464,10 @@ func TestActor(t *testing.T) {
 		},
 		"visibility": func(w *wal.Writer, s *fake.Store) error {
 			_, err := w.SetVisibility(t.Context(), a, repo, setup(t, s), public)
+			return err
+		},
+		"ref policy": func(w *wal.Writer, s *fake.Store) error {
+			_, err := w.SetRefPolicy(t.Context(), a, repo, setup(t, s), "", nil)
 			return err
 		},
 	}

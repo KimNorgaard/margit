@@ -289,8 +289,8 @@ func (x *ReviewState) GetRoot() *ObjectRef {
 	return nil
 }
 
-// RefPolicy is the ref policy of one repository. No operation sets one yet.
-// Readers refuse unknown fields anywhere in it. See docs/adr/0093-ref-policy.md.
+// RefPolicy is the ref policy of one repository. Readers refuse unknown fields
+// anywhere in it. See docs/adr/0093-ref-policy.md.
 type RefPolicy struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// A ULID, new on every policy write.

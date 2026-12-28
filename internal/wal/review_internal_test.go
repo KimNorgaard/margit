@@ -947,12 +947,16 @@ func TestAttemptAttributesRetry(t *testing.T) {
 // ref policy.
 func TestSettingsAdvanceReview(t *testing.T) {
 	const restored = "restored-01ARYZ6S41TSV4RRFFQ69G5FAV"
+	newRules := []*margitv1.RefPolicyRule{{Ref: refName(2), RequiredApprovals: 3}}
 	settings := map[string]func(ctx context.Context, w *Writer, snap manifest.Snapshot) (manifest.Snapshot, error){
 		"visibility": func(ctx context.Context, w *Writer, snap manifest.Snapshot) (manifest.Snapshot, error) {
 			return w.SetVisibility(ctx, Actor{AccountID: alice}, reviewRepo, snap, margitv1.Visibility_VISIBILITY_PUBLIC)
 		},
 		"default branch": func(ctx context.Context, w *Writer, snap manifest.Snapshot) (manifest.Snapshot, error) {
 			return w.SetDefaultBranch(ctx, Actor{AccountID: alice}, reviewRepo, snap, refName(1))
+		},
+		"ref policy": func(ctx context.Context, w *Writer, snap manifest.Snapshot) (manifest.Snapshot, error) {
+			return w.SetRefPolicy(ctx, Actor{AccountID: alice}, reviewRepo, snap, snap.Manifest.GetRefPolicy().GetRevision(), newRules)
 		},
 	}
 	for name, tc := range map[string]struct {
@@ -1013,8 +1017,13 @@ func TestSettingsAdvanceReview(t *testing.T) {
 						if !proto.Equal(got.Manifest.GetReview(), want) {
 							t.Errorf("review state = %v, want %v", got.Manifest.GetReview(), want)
 						}
-						if got.Manifest.GetSchemaVersion() != version || !proto.Equal(got.Manifest.GetRefPolicy(), before.GetRefPolicy()) {
-							t.Errorf("version %d with ref policy %v, want %d with %v", got.Manifest.GetSchemaVersion(), got.Manifest.GetRefPolicy(), version, before.GetRefPolicy())
+						wantVersion, wantPolicy := version, before.GetRefPolicy()
+						if setting == "ref policy" {
+							wantVersion = manifest.RefPolicySchemaVersion
+							wantPolicy = &margitv1.RefPolicy{Revision: got.Manifest.GetRefPolicy().GetRevision(), Rules: newRules}
+						}
+						if got.Manifest.GetSchemaVersion() != wantVersion || !proto.Equal(got.Manifest.GetRefPolicy(), wantPolicy) {
+							t.Errorf("version %d with ref policy %v, want %d with %v", got.Manifest.GetSchemaVersion(), got.Manifest.GetRefPolicy(), wantVersion, wantPolicy)
 						}
 						if len(s.puts) != 2 || s.puts[got.Manifest.GetEntries()[1].GetKey()] != 1 || s.puts[manifest.Key(reviewRepo)] != 1 {
 							t.Errorf("sent %v, want only the entry and the manifest", s.puts)
