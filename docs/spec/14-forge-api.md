@@ -1346,7 +1346,7 @@ A 401, 403 or 429 from storage on the merge itself is a 503 too, because it can 
 
 A person can also merge from the browser, and then confirms the merge on a page of storage ([ADR 0092](../adr/0092-browser-merge.md), [ADR 0113](../adr/0113-browser-merge-handoff.md)).
 The forge only reserves it, so a compromised forge can't merge in the name of its visitors.
-margit has the reservation and the request for a ticket, but serves neither yet.
+margit has the form, the link and the request for a ticket, but no release serves them yet.
 
 The form names the version that the page showed, and has a key of its own.
 The forge checks the form token in place of the intent value of section 5.1.
@@ -1358,25 +1358,37 @@ A retry of the form changes nothing.
 It succeeds while the merge is pending and after it is committed, and gets 409 after a cancellation, because only a new key starts another merge.
 Another login of the account can repeat the form, but can't confirm the merge.
 
+Storage merges only a fast-forward, and a version never changes, so the forge can tell from its own record that some versions can never be merged.
+If the recorded merge base isn't the target commit, the target has commits that the source lacks.
+If both commits are the same, there is nothing to merge.
+The form then gets 422 and leaves its key free.
+The API doesn't make this check, and reserves such a merge until recovery cancels it (section 6.23).
+
 - A forge MUST make the checks of section 4 for every submission of this form, retries included, with a read token of the session, and MUST ask storage's session route for write access in place of the active accounts route, because the session's token can't show write access.
 - A forge MUST NOT send the merge to storage or ask storage for a ticket when it handles this form, because a person has to confirm the merge on storage's page first, and a ticket in the answer to a form would leave the forge's origin.
 - A forge MUST store the kind of request with the key of a merge, and MUST refuse with 409 a key that the form used when the API sends it, and the reverse, also after that merge has ended, because the API sends a merge at most once and a confirmation in the browser would be another try.
+- A forge MUST NOT reserve a merge for this form unless the recorded merge base of the version is its target commit and its source commit is another one, because storage refuses every other merge, and the reservation would block the pull request until recovery cancels it.
+  A retry whose key has a reservation skips this, and gets the state of that merge.
 - A forge MUST NOT let a visitor continue a pending merge in the browser unless the form reserved it, its account ID and subject are the visitor's and its deadline hasn't passed, because storage shows the confirmation to no other login and none after the deadline, and a merge that the API reserved can have been refused already.
 
-The link on the page of the pull request is not specified yet.
-Section 6.24.2 specifies where it leads.
+Section 6.24.1 specifies the form, and section 6.24.2 the link that continues to storage.
 
 #### 6.24.1. The merge form
 
 The form sends `POST /{org}/{repo}/pulls/{id}/merge` as `application/x-www-form-urlencoded`, with the fields of the close form (section 6.10).
 The action in `context` is `merge`, so the handle of another form merges nothing, and the handle of a merge does nothing else.
 Section 6.9's requirements for a form apply to this one too.
-No page shows the form yet, except the answer to a submission that can be repeated, and no release serves its route.
+The form is on the page of the pull request, and in the answer to a submission that can be repeated.
+No release serves its route yet.
 
 The other forms accept a request without `Sec-Fetch-Site` if its `Origin` is the forge's own.
 This one doesn't, because the later step that asks storage for a ticket needs the header to tell a link on the forge's page from one on another site.
 Without this rule, a browser that leaves the header out would block the pull request until recovery cancels the merge.
 
+- A forge MUST NOT show the form on the page of the pull request unless the pull request is open, its current version is registered in storage and not `outdated`, the visitor has write access, and the forge also serves the link of section 6.24.2, because the merge would be refused, or would block the pull request until recovery cancels it.
+  The missing form prevents nothing, and the forge checks every submission again.
+  An answer to a submission follows the table below instead, because its form repeats a request that may have reserved a merge already.
+- A forge MUST NOT show the form on the page of the pull request unless a merge of the current version is a fast-forward by the rule of section 6.24, because the forge would refuse the form.
 - A forge MUST refuse this form with 403 before it reads the body unless the request has exactly one `Sec-Fetch-Site` header, with the value `same-origin`, also when `Origin` is the forge's own, because a browser without the header could reserve a merge that it can't confirm.
 - A forge MUST redirect this form only to the page of the pull request on its own origin, because a browser can apply the page's `form-action` policy to every redirect that follows a form, and would then block one to storage.
 - A forge MUST offer the handle again after a 409 because another merge is pending, because the same key can succeed after a cancellation, and MUST NOT offer it after any other 409 or a 422, because the form then has no pending merge to finish, and a person who still wants to merge has to decide again on the page of the pull request.
@@ -1395,7 +1407,7 @@ Every other answer is a page.
 | 409 | Another merge of the pull request is pending | Yes |
 | 409 | The merge of this form was cancelled, the pull request is closed or merged or has another current version, storage doesn't confirm the registration, or the key was used for another request | No |
 | 413 | The form is too large | No |
-| 422 | The version isn't registered in storage, or the values of the merge are too large for storage | No |
+| 422 | The version isn't registered in storage or isn't a fast-forward, or the values of the merge are too large for storage | No |
 | 429, 503 | Storage or the database can't answer, or the forge is busy | Yes |
 
 A 401, 403, 404, 429 or 503 can follow the reservation, and the page says that the merge may be reserved.
@@ -1406,7 +1418,14 @@ Sending the form of that page is a new decision, and the forge then asks storage
 
 The person continues to storage with a link and not with the form, because a browser can block a redirect to another origin that follows a form (section 6.24.1).
 The link leads to `GET /{org}/{repo}/pulls/{id}/merge/{continuation}` on the forge, which asks storage for a ticket ([Spec 13, Storage API](13-storage-api.md), section 4.7.2) and redirects to storage's page with it ([Spec 9, Authentication and authorization](09-auth.md), section 8.9).
-No page shows the link yet, and no release serves the route.
+No release serves the route yet.
+
+While a merge is pending, the page of the pull request has this link for the visitor who can confirm it.
+Everyone else sees only the state `merging`, also when the Forge API reserved the merge.
+If storage or the database can't answer, the page says that it can't tell, and has no link.
+The lookup of the merge is a database query like any other, so the last check of section 4 comes after it, whether it finds a merge, finds none or fails.
+If storage then refuses the visitor, names another repository ID or can't answer, the forge doesn't send the page at all.
+The link stays until recovery has recorded the end of the merge or the deadline has passed, so it can still be there after the person has confirmed.
 
 The continuation names one merge without showing its operation ID.
 It is HMAC-SHA-384 under the CSRF key, as 64 characters of unpadded base64url.
@@ -1414,7 +1433,11 @@ It covers the text `margit-browser-merge-v1`, the visitor's account ID, the repo
 The forge doesn't store it, and a new CSRF key makes old links stale.
 It grants nothing, so the forge checks the visitor and the merge again on every GET.
 
-The forge checks the organization, repository and pull request ID in the path first.
+- A forge MUST NOT show the link unless it finds, with the checks that the GET makes, a pending merge that this visitor can confirm and that is for the version on the page, because the link would otherwise lead to a refusal, show a visitor that somebody else's merge can be continued, or stand next to other commits than those it merges.
+- A forge MUST NOT ask storage for a ticket when it shows the link, because no page may hold a ticket, and most visits to this page don't continue the merge.
+- A forge MUST NOT show the link on the page of a version (section 6.8.2), even of the current one, because that page only reads.
+
+For the GET, the forge checks the organization, repository and pull request ID in the path first.
 If one of them is malformed, it answers 404 whatever `Sec-Fetch-Site` says, and asks storage and the database nothing, because no pull request can have that path.
 
 - A forge MUST refuse a GET whose path has a well-formed organization, repository and pull request ID with 403, before it asks storage or the database anything, unless the request has exactly one `Sec-Fetch-Site` header, with the value `same-origin` or `none`, because the session cookie also comes with a link on another site, and a missing header doesn't show where the link was.

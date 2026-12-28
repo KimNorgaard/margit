@@ -183,7 +183,7 @@ type view struct {
 	// CommentForm is the comment form of a pull request page or of an error page
 	// after sending one, which can be a reply. CloseForm is the form to close an
 	// open pull request on the same pages. FormNote says why a pull request page
-	// has neither.
+	// has neither, or that the link to confirm a merge can't be read.
 	CommentForm *pullFormView
 	CloseForm   *pullFormView
 	FormNote    string
@@ -195,7 +195,8 @@ type view struct {
 	PullList    string
 	RefreshForm *pullFormView
 
-	// MergeForm repeats a merge form, only on an error page after sending one.
+	// MergeForm reserves a merge, on the page of an open pull request or on an error
+	// page after sending it.
 	MergeForm *pullFormView
 
 	// ListForm lists the visitor as a reviewer or renews the listing, and

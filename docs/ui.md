@@ -175,8 +175,18 @@ Storage serves the page, and the forge links to it ([how the links work](deploym
     - `-review-forge-url` on storage turns on the approval routes, even if the forge shows no links to them.
     - `-storage-public-url` on the forge turns on only the links, so set it after the storage flag.
 
-[ADR 0092](adr/0092-browser-merge.md) is the accepted design for merging in the browser, which is not built yet.
+[ADR 0092](adr/0092-browser-merge.md) is the accepted design for merging in the browser, with the handoff to storage from [ADR 0113](adr/0113-browser-merge-handoff.md).
+The form and the link below are built, but no build turns them on yet.
 
+- The page of an open pull request has a Reserve merge button if its current version is registered in storage and no branch has moved, and only for a visitor who can write.
+  There is no button if the target has commits that the source lacks, or if both branches are at the same commit, because storage merges only a fast-forward.
+  It is in the place of the Refresh button, which needs a moved branch.
+- After that the visitor returns to the page, which shows the pull request as Merging and has a Confirm merge link to storage.
+  Only the login that reserved the merge gets the link, and only until the deadline.
+  Everyone else sees only the state, also for a merge that the API reserved.
+  The page shows the link only next to the version that the merge is for.
+- If the forge can't tell whether the visitor can confirm the merge, the page says so, also if it couldn't check write access.
+- The page of a version has neither the button nor the link.
 - The forge reserves the merge, which blocks close, refresh and other merges until storage reports a merge or a cancellation.
 - The person signs in to storage for each merge, and confirms it on a page that storage serves.
   The forge's sessions gain no right to merge.

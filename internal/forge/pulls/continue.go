@@ -15,10 +15,14 @@ import (
 )
 
 // MergeContinuation is a visitor's request to confirm a merge that they reserved with
-// PostMerge. All its strings come from the path of the request. It holds a secret, so
-// never log it.
+// PostMerge. All its strings but VersionID come from the path of the request. It holds a
+// secret, so never log it.
 type MergeContinuation struct {
 	Org, Repo, PullRequestID string
+
+	// VersionID is the version on the page that gets the link. MergeTicket ignores it,
+	// because its continuation names one merge.
+	VersionID string
 
 	// Continuation is the value in the link on the page of the pull request.
 	Continuation string
@@ -43,21 +47,9 @@ type MergeContinuation struct {
 // continuation. 409 means that storage refused the ticket. No error holds the ticket, the
 // operation ID, or text from storage or the database.
 func MergeTicket(ctx context.Context, db *sql.DB, storage *client.Client, credential string, p MergeContinuation) (string, error) {
-	c := call{client: storage, org: p.Org, repo: p.Repo}
-	noForm := func(string, string) error { return nil }
-	actor, repositoryID, err := c.sessionWriter(ctx, noForm, p.WriteAccess)
+	op, err := p.pending(ctx, db, storage)
 	if err != nil {
 		return "", err
-	}
-	if !ulid.MatchString(p.PullRequestID) {
-		return "", errNoContinuation
-	}
-	op, err := PendingBrowserMerge(ctx, db, repositoryID, p.PullRequestID, actor)
-	if errors.Is(err, ErrNotFound) {
-		return "", errNoContinuation
-	}
-	if err != nil {
-		return "", databaseError(err)
 	}
 	if !hmac.Equal([]byte(p.Continuation), []byte(op.continuation(p.CSRFKey))) {
 		return "", errNoContinuation
@@ -67,6 +59,46 @@ func MergeTicket(ctx context.Context, db *sql.DB, storage *client.Client, creden
 		return "", ticketError(err)
 	}
 	return ticket, nil
+}
+
+// MergeLink returns the continuation for the link that leads to MergeTicket. It makes the
+// same checks, ignores p.Continuation, and asks storage for no ticket. Its errors follow the
+// same rules, and status 404 is also the answer for a merge of another version than
+// p.VersionID, which the visitor hasn't seen.
+//
+// Access can end during the lookup. After any result, the caller must check that the
+// visitor can still read the repository before it sends anything about the pull request.
+func MergeLink(ctx context.Context, db *sql.DB, storage *client.Client, p MergeContinuation) (string, error) {
+	op, err := p.pending(ctx, db, storage)
+	if err != nil {
+		return "", err
+	}
+	if op.Binding.VersionId != p.VersionID {
+		return "", errNoContinuation
+	}
+	return op.continuation(p.CSRFKey), nil
+}
+
+// pending returns the merge that the visitor can confirm, after it checked their access. It
+// doesn't look at p.Continuation.
+func (p MergeContinuation) pending(ctx context.Context, db *sql.DB, storage *client.Client) (MergeOperation, error) {
+	c := call{client: storage, org: p.Org, repo: p.Repo}
+	noForm := func(string, string) error { return nil }
+	actor, repositoryID, err := c.sessionWriter(ctx, noForm, p.WriteAccess)
+	if err != nil {
+		return MergeOperation{}, err
+	}
+	if !ulid.MatchString(p.PullRequestID) {
+		return MergeOperation{}, errNoContinuation
+	}
+	op, err := PendingBrowserMerge(ctx, db, repositoryID, p.PullRequestID, actor)
+	if errors.Is(err, ErrNotFound) {
+		return MergeOperation{}, errNoContinuation
+	}
+	if err != nil {
+		return MergeOperation{}, databaseError(err)
+	}
+	return op, nil
 }
 
 var errNoContinuation = &refusal{http.StatusNotFound, "no pending merge that the visitor can confirm with this link"}

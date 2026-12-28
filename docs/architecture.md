@@ -1665,6 +1665,9 @@ Refreshing adds a version, with these rules:
 - It confirms write access with the visitor's session and lets its caller check the form token, and then takes the steps of `call.merge`.
 - It sends no merge and asks for no ticket, whether or not this request made the reservation.
 - It succeeds for a pending and a committed operation, and gives 409 for a cancelled one.
+- For a key without an operation, it gives 422 if the recorded version isn't a fast-forward, before it asks storage for the registration.
+  The check uses only the version's row, and storage still decides about every merge.
+  The API's route doesn't make it.
 - Recovery ends its operations like those of the API, and reads nothing about who reserved them.
 
 `pulls.PendingBrowserMerge` returns the pending operation of a pull request that a visitor can still confirm, and changes nothing.
@@ -1679,6 +1682,11 @@ Its caller has to check write access, and must not show the operation ID.
 - The names, the binding and the deadline of the request come only from the row, and it writes nothing.
 - A refusal of the forge's own credential is an outage and not a refusal of the visitor.
 - Its errors hold neither the ticket nor the operation ID.
+
+`pulls.MergeLink` returns the continuation for the link on the page of the pull request.
+It shares the checks and the lookup with `pulls.MergeTicket`, so the page has a link only for a merge that the visitor can confirm, and it asks for no ticket.
+It refuses a merge of another version than the page shows, because recovery can cancel one merge and the visitor can reserve another while the page loads.
+Its caller has to check read access again after it, whatever it returned.
 
 `pulls.RecoverMerge` makes one attempt to end one pending operation ([ADR 0092](adr/0092-browser-merge.md#recovery)), with these rules:
 
@@ -2152,14 +2160,23 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   `internal/forge/pulls` reports this as `ErrMerging`, and `margit-forge` turns it into `webui.ErrMerging`, because the import rules keep the two packages apart.
   `internal/forge/reviewers` reports the same error, and `ErrMerged` for a merged pull request, which `margit-forge` turns into `webui.ErrMerged`.
 - `postMerge` in `internal/transport/webui/merge.go` handles the [merge form](spec/14-forge-api.md#6241-the-merge-form), and has a route only if `Auth.MergePull` is set ([ADR 0113](adr/0113-browser-merge-handoff.md)).
-  `margit-forge` doesn't set it yet, and no page of a pull request shows the form.
+  `margit-forge` doesn't set it yet.
   `Auth.MergePull` is meant for `pulls.PostMerge`, and must not be set without `-recover-merges`, because nothing else ends a merge that nobody confirms.
   Unlike the other forms, this one is refused without `Sec-Fetch-Site`, also with the forge's own `Origin`.
   It reserves the merge and redirects to the pull request, never to storage.
 - `continueMerge` there handles the GET of the [link to storage](spec/14-forge-api.md#6242-continuing-to-storage), and has a route only if `Auth.MergePull`, `Auth.MergeTicket` and `Auth.StorageOrigin` are set.
-  `margit-forge` doesn't set `Auth.MergeTicket` yet, which is meant for `pulls.MergeTicket`, and no page has the link.
+  `margit-forge` doesn't set `Auth.MergeTicket` yet, which is meant for `pulls.MergeTicket`.
   It needs one `Sec-Fetch-Site` header with `same-origin` or `none`, and refuses a query.
   The ticket goes only into the `Location` header of an answer without a body, so it doesn't use `http.Redirect`, which writes the target into the body.
+- `offerForms` adds the merge form to the page of an open pull request whose current version is registered, a fast-forward and not outdated.
+  While a merge is pending, `offerMerge` in `merge.go` adds the "Confirm merge" link if `Auth.MergeLink` finds a merge that the visitor can confirm.
+  Both need `Auth.MergePull`, `Auth.MergeTicket`, `Auth.MergeLink` and `Auth.StorageOrigin`, because a form without the rest would only block the pull request until recovery cancels the merge.
+  `margit-forge` sets only the last one, so no build shows either.
+  `Auth.MergeLink` is meant for `pulls.MergeLink`, which asks storage for the caller, the repository and write access again, so the page of a pending merge costs a few more requests.
+  An outage there, or in the check of write access before it, costs only the link and the forms, and the page has a note in their place.
+  `offerMerge` gives the lookup 10 seconds, and then asks storage again whether the visitor can read the repository, also after a lookup that found nothing or failed.
+  If that check fails, there is no page.
+  The page of a version has neither the form nor the link.
 - `-browser-pull-requests` also turns on a page per repository on which a writer lists themselves as a reviewer, renews or withdraws ([ADR 0095](adr/0095-browser-reviewer-assignment.md), [Spec 14](spec/14-forge-api.md#615-the-forms-of-the-listing-page)).
   Its forms call `reviewers.PostListing` and `reviewers.PostWithdrawal` in the same process, which make the checks of the API routes with the session's write access route.
   The form token takes the place of the consent value, because both depend on the CSRF key.

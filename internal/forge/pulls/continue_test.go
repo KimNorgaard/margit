@@ -180,6 +180,101 @@ func TestMergeTicketAPIMerge(t *testing.T) {
 	x.sends("both API requests", 1)
 }
 
+// The page gets a link exactly for the merge that the visitor can confirm, and asking for
+// one changes nothing.
+func TestMergeLink(t *testing.T) {
+	db, _ := newDatabase(t)
+	x := newBrowserMerger(t, db)
+	s := &tickets{t: t}
+	version := x.version // of the page
+	link := func(tok string, key [32]byte, pull string) (string, error) {
+		x.a.merges = s
+		defer func() { x.a.merges = x.m }()
+		return pulls.MergeLink(t.Context(), db, x.a.client.WithToken(tok), pulls.MergeContinuation{
+			Org: "acme", Repo: "app", PullRequestID: pull, VersionID: version, CSRFKey: key,
+			WriteAccess: func(context.Context) (string, error) { return repo, nil },
+		})
+	}
+	none := func(name, tok, pull string) {
+		t.Helper()
+		got, err := link(tok, csrfKey, pull)
+		if got != "" {
+			t.Errorf("%s: got a link", name)
+		}
+		wantNothingShown(t, false, err, http.StatusNotFound)
+	}
+	mustLink := func(op pulls.MergeOperation) {
+		t.Helper()
+		before := mergeRows(t, db)
+		for _, key := range [][32]byte{csrfKey, newKey} {
+			got, err := link(aliceToken, key, x.id)
+			if want := continuationOf(key, alice, repo, op.Binding.OperationId); err != nil || got != want {
+				t.Fatalf("got %q, %v, want %q", got, err, want)
+			}
+			if ticket, err := x.continues(&tickets{t: t}, aliceToken, key, x.id, got); err != nil || ticket == "" {
+				t.Errorf("the link gets no ticket: %v", err)
+			}
+		}
+		if after := mergeRows(t, db); after != before {
+			t.Errorf("the rows changed from %s to %s", before, after)
+		}
+	}
+
+	none("no merge", aliceToken, x.id)
+	x.mustPost(aliceToken, "form-1", 1)
+	mustLink(mustPendingOnly(t, db))
+
+	other := request()
+	other.IdempotencyKey = "other"
+	none("another account", "mgt_bob", x.id)
+	none("another login", secondLogin, x.id)
+	none("another pull request", aliceToken, mustOpen(t, db, other).ID)
+	none("malformed pull request", aliceToken, "x")
+
+	x.expire()
+	none("after the deadline", aliceToken, x.id)
+	x.recover()
+	none("canceled", aliceToken, x.id)
+
+	// The page still shows the version of the canceled merge while the same login
+	// reserves one of a new version.
+	x.a.move()
+	x.a.branches[main] = strings.Repeat("3", 40)
+	x.a.want(x.a.refresh(aliceToken, "refresh", x.id, x.version), http.StatusCreated)
+	x.version = mustGet(t, db, x.id).Version.ID
+	if err := x.post(aliceToken, mergePost(x.id, x.version, "form-2")); err != nil {
+		t.Fatal(err)
+	}
+	op := mustPendingOnly(t, db)
+	none("page of the earlier version", aliceToken, x.id)
+	version = ""
+	none("no version", aliceToken, x.id)
+	version = x.version
+	mustLink(op)
+	mustSettle(t, db, receipt(op, storageapiv1.Committed))
+	none("committed", aliceToken, x.id)
+	if len(s.issued) != 0 {
+		t.Errorf("asked for %d tickets, want none", len(s.issued))
+	}
+
+	_ = db.Close()
+	got, err := link(aliceToken, csrfKey, x.id)
+	wantNothingShown(t, got != "", err, http.StatusServiceUnavailable)
+}
+
+func TestMergeLinkAPIMerge(t *testing.T) {
+	db, _ := newDatabase(t)
+	x := newBrowserMerger(t, db)
+	x.m.send = refuse(http.StatusConflict, client.CodeMergeRefused)
+	x.answers("API", x.request("key-1"), http.StatusServiceUnavailable, mergePending)
+	mustPendingOnly(t, db)
+	got, err := pulls.MergeLink(t.Context(), db, x.a.client.WithToken(aliceToken), pulls.MergeContinuation{
+		Org: "acme", Repo: "app", PullRequestID: x.id, VersionID: x.version, CSRFKey: csrfKey,
+		WriteAccess: func(context.Context) (string, error) { return repo, nil },
+	})
+	wantNothingShown(t, got != "", err, http.StatusNotFound)
+}
+
 // Nothing here reaches the database, which is nil.
 func TestMergeTicketAccess(t *testing.T) {
 	storageError := func(status int) error { return &client.Error{StatusCode: status, Message: "sentinel"} }
@@ -199,10 +294,13 @@ func TestMergeTicketAccess(t *testing.T) {
 			f, c := newStorage(t)
 			s := &tickets{t: t}
 			f.merges = s
-			got, err := pulls.MergeTicket(t.Context(), nil, c.WithToken(tt.tok), forgeCredential, pulls.MergeContinuation{
+			p := pulls.MergeContinuation{
 				Org: "acme", Repo: "app", PullRequestID: repo, Continuation: continuationOf(csrfKey, alice, repo, repo), CSRFKey: csrfKey,
 				WriteAccess: func(context.Context) (string, error) { return tt.id, tt.write },
-			})
+			}
+			got, err := pulls.MergeTicket(t.Context(), nil, c.WithToken(tt.tok), forgeCredential, p)
+			wantNothingShown(t, got != "", err, tt.status)
+			got, err = pulls.MergeLink(t.Context(), nil, c.WithToken(tt.tok), p)
 			wantNothingShown(t, got != "", err, tt.status)
 			if len(s.issued) != 0 {
 				t.Error("asked for a ticket")
