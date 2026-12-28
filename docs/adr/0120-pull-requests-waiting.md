@@ -1,6 +1,6 @@
 # 0120. Pull requests waiting for you
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-28
 - Feature: Pull requests waiting for you, [#1239](https://github.com/KimNorgaard/margit/issues/1239)
 - Supersedes, once accepted and only for the section below: the rule in [0090](0090-browser-review-actions.md) that repository pages use only public APIs, its rule that pull request pages offer no data that the API lacks, and the rule in [0095](0095-browser-reviewer-assignment.md) that reading an assignment needs write access
