@@ -39,6 +39,26 @@ func FuzzLog(f *testing.F) {
 	})
 }
 
+// FuzzPaths cuts ls-tree -r output at any byte, as the bound on it does. What is left
+// must be whole paths from the start of the list.
+func FuzzPaths(f *testing.F) {
+	rec := "100644 blob 1111111111111111111111111111111111111111\ta/b\x00"
+	f.Add([]byte(rec), 10)
+	f.Add([]byte(rec+rec), len(rec))
+	f.Add([]byte("160000 commit 1111111111111111111111111111111111111111\tsub\x00"+rec), 80)
+	f.Add([]byte("\t\x00"), 0)
+	f.Fuzz(func(t *testing.T, b []byte, at int) {
+		whole, err := parsePaths(b, false)
+		if err != nil {
+			return
+		}
+		cut, err := parsePaths(b[:min(max(at, 0), len(b))], true)
+		if err != nil || !cut.Truncated || len(cut.PathsRaw) > len(whole.PathsRaw) || !slices.EqualFunc(cut.PathsRaw, whole.PathsRaw[:len(cut.PathsRaw)], bytes.Equal) {
+			t.Fatalf("cut at %d gives %q and %v, whole gives %q", at, cut.PathsRaw, err, whole.PathsRaw)
+		}
+	})
+}
+
 // FuzzEntries splits ls-tree output at any byte, as a pipe does. The split
 // must not change the records kept, and no record may panic the parser.
 func FuzzEntries(f *testing.F) {

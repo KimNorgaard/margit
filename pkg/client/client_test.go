@@ -124,6 +124,12 @@ func TestMethods(t *testing.T) {
 			}},
 		},
 		{
+			name: "ListPaths", method: "GET", path: "/-/api/v1/repos/acme/app/paths?ref=refs%2Fheads%2Fx%26y",
+			resp: `{"paths_raw":["YS//"],"truncated":true}`,
+			call: func(c *Client) (any, error) { return c.ListPaths(ctx, "acme", "app", "refs/heads/x&y") },
+			want: &storageapiv1.PathList{PathsRaw: [][]byte{[]byte("a/\xff")}, Truncated: true},
+		},
+		{
 			name: "GetLastCommits", method: "GET",
 			path: "/-/api/v1/repos/acme/app/last-commits/a%20b/%FF?ref=refs%2Fheads%2Fx%26y",
 			resp: `{"oid":"a1","entries":[{"name":"f","name_raw":"Zg==","commit_oid":"c3"}],"commits":[],"truncated":true}`,

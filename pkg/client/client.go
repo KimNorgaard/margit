@@ -33,7 +33,7 @@ var ErrName = errors.New("client: invalid name")
 // the next page of the commit, ref or merge receipt list it came with.
 var ErrLink = errors.New("client: invalid next link")
 
-// ErrTooLarge reports a response with commits or tags that is over commitsLimit, a list
+// ErrTooLarge reports a response with commits, tags or paths that is over commitsLimit, a list
 // of refs over refsLimit, a WAL entry over walEntryLimit, or a patch over PreviewLimit.
 var ErrTooLarge = errors.New("client: response too large")
 
@@ -480,6 +480,19 @@ func (c *Client) GetTree(ctx context.Context, org, repo, ref, path string) (*sto
 		return nil, err
 	}
 	return call[storageapiv1.Tree](ctx, c, http.MethodGet, p, nil)
+}
+
+// ListPaths reads the paths of all files at ref, which is as in GetTree.
+func (c *Client) ListPaths(ctx context.Context, org, repo, ref string) (*storageapiv1.PathList, error) {
+	p, err := browsePath(org, repo, "/paths", ref, "")
+	if err != nil {
+		return nil, err
+	}
+	var list storageapiv1.PathList
+	if _, err := c.getLimited(ctx, p, commitsLimit, &list); err != nil {
+		return nil, err
+	}
+	return &list, nil
 }
 
 // GetLastCommits reads the last commit that changed each entry of the
