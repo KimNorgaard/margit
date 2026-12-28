@@ -21,8 +21,8 @@ import (
 // used the operation ID for a request with other values. The call committed nothing.
 var ErrOperationReused = errors.New("wal: operation ID used for another request")
 
-// ErrNotRegistered means that the index lacks the pull request or the version that a
-// withdrawal names. The call committed nothing.
+// ErrNotRegistered means that the index lacks the version that a withdrawal names. The
+// call committed nothing.
 var ErrNotRegistered = errors.New("wal: pull request version not registered")
 
 // ReviewReceipt is what the review index holds about a committed approval, withdrawal,
@@ -98,7 +98,9 @@ func (w *Writer) ApproveWithReads(ctx context.Context, a Actor, repoID string, s
 //
 // It refuses no withdrawal for a limit, a stale version or a missing approval. A
 // version that isn't registered gives ErrNotRegistered, because a withdrawal of it
-// would refuse the reviewer's first approval once it is.
+// would refuse the reviewer's first approval once it is. A version without its pull
+// request, or one that the pull request names as its first and that is missing or
+// automatic, gives reviewindex.ErrRecord.
 func (w *Writer) Withdraw(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, marker string, r *margitv1.Withdraw) (ReviewReceipt, error) { //nolint:revive // argument-limit: as Approve.
 	return w.WithdrawWithReads(ctx, a, repoID, snap, marker, r, w.ReviewReads())
 }
@@ -259,8 +261,11 @@ func mergeBinding(e *margitv1.Entry) *margitv1.MergeBinding {
 }
 
 // checkRegistered returns nil only if the index of m holds a valid registration of
-// both IDs, and ErrNotRegistered if it lacks one. A forge client can have registered
-// the version.
+// both IDs, and ErrNotRegistered if it lacks the version. A forge client can have
+// registered a later version. One commit writes a pull request and its first version,
+// which a person registers, and a later version needs the pull request. An index that
+// holds a version without its pull request, or versionID as a first version that is
+// missing or automatic, is therefore damaged and gives reviewindex.ErrRecord.
 func checkRegistered(ctx context.Context, reads *ReviewReads, repoID string, m *margitv1.Manifest, pullRequestID, versionID string) error { //nolint:revive // argument-limit: the arguments of Lookup with the IDs for the key.
 	pullRequestKey, err := reviewindex.PullRequestKey(pullRequestID)
 	if err != nil {
@@ -270,17 +275,39 @@ func checkRegistered(ctx context.Context, reads *ReviewReads, repoID string, m *
 	if err != nil {
 		return fmt.Errorf("wal: look up the pull request: %w", err)
 	}
-	_, foundVersion, err := reads.LookupVersion(ctx, repoID, m, pullRequestID, versionID)
+	version, foundVersion, err := reads.LookupVersion(ctx, repoID, m, pullRequestID, versionID)
 	if err != nil {
 		return fmt.Errorf("wal: look up the version: %w", err)
 	}
-	if !foundPullRequest || !foundVersion {
+	if !foundPullRequest {
+		if foundVersion {
+			return fmt.Errorf("%w: version without its pull request", reviewindex.ErrRecord)
+		}
 		return ErrNotRegistered
 	}
 
 	// An invalid registration isn't a registration.
-	_, err = reviewindex.DecodePullRequest(pullRequest)
-	return err
+	p, err := reviewindex.DecodePullRequest(pullRequest)
+	if err != nil {
+		return err
+	}
+	first := p.GetFirstVersionId() == versionID
+	if !foundVersion {
+		if first {
+			return fmt.Errorf("%w: pull request without its first version", reviewindex.ErrRecord)
+		}
+		return ErrNotRegistered
+	}
+	if first {
+		versionKey, err := reviewindex.VersionKey(pullRequestID, versionID)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(version.Key, versionKey) {
+			return fmt.Errorf("%w: first version is an automatic one", reviewindex.ErrRecord)
+		}
+	}
+	return nil
 }
 
 // decide returns the receipt of the request in e, an approval, a withdrawal, a merge or

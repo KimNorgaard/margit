@@ -560,6 +560,10 @@ That is accepted without an approval to withdraw, and its receipt has the `seq` 
 A 409 with one of the codes in the table, or a 404 with `not_registered`, proves that this request recorded nothing.
 It proves nothing about another request with the same operation ID that is still running or whose outcome is unknown ([ADR 0106](../adr/0106-approval-manifest-cap.md#refusal-and-retries)).
 
+- When a server checks the registration for a new withdrawal, it MUST answer 500, and not 404, if the index holds the version without its pull request, or if the pull request names the version as its first and the index lacks it or holds it as an automatic version.
+  One commit registers a pull request with its first version, which a person asks for, and a later version needs the pull request, so such an index is damaged and `not_registered` would hide that.
+  A withdrawal of another version that the index lacks gets `not_registered`, even if the first version is missing too, because the server looks up only the version that the request names.
+  A withdrawal that has a receipt gets its answer before this check ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.5).
 - A server MUST answer `outcome_unknown` for an approval or a withdrawal whenever it has sent a compare-and-swap and can't tell whether it landed, whatever made the read-back fail.
 - A client MUST store the operation ID and the values of an approval or a withdrawal before it sends the request, because after a lost reply only the same request finds the receipt.
 - A client MUST NOT take any other answer, or none, as proof that its approval or withdrawal recorded nothing.

@@ -330,6 +330,52 @@ func TestDecideReplay(t *testing.T) {
 	})
 }
 
+// A withdrawal that has a receipt gets it even if its registration is damaged by now,
+// and a new one is refused.
+func TestWithdrawReplayDamagedRegistration(t *testing.T) {
+	for name, missing := range map[string]string{"no pull request": "pull request", "no first version": "version"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, w, snap := decisionSnapshot(t)
+				withdrawn := mustDecide(t, w, reviewer, snap, withdrawWith(withdrawal(withdrawID)))
+				snap = current(t, s)
+
+				// No commit removes a record, so this builds an index without it.
+				var kept []reviewindex.Record
+				keep := func(record string, key []byte, err error) {
+					t.Helper()
+					rec, found := lookUp(t, s, snap, key, err)
+					if !found {
+						t.Fatalf("no %s", record)
+					}
+					if record != missing {
+						kept = append(kept, rec)
+					}
+				}
+				key, err := reviewindex.PullRequestKey(pullRequestID)
+				keep("pull request", key, err)
+				key, err = reviewindex.VersionKey(pullRequestID, firstVersionID)
+				keep("version", key, err)
+				key, err = reviewindex.AccountOperationKey(bob, withdrawID)
+				keep("receipt", key, err)
+				snap.Manifest.Review.Root = putLeaf(t, s.Store, snap.Manifest.GetSchemaVersion(), kept...).GetReview().GetRoot()
+				s.puts = map[string]int{}
+
+				got := mustDecide(t, w, reviewer, snap, withdrawWith(withdrawal(withdrawID)))
+				if got.Seq != withdrawn.Seq || !proto.Equal(got.Operation, withdrawn.Operation) {
+					t.Errorf("retry: %v, want the first receipt %v", got, withdrawn)
+				}
+				if got, err := withdrawWith(withdrawal(laterID))(t.Context(), w, reviewer, snap, podMarker); !errors.Is(err, reviewindex.ErrRecord) || got.Operation != nil {
+					t.Errorf("new withdrawal: %v, %v, want ErrRecord", got, err)
+				}
+				if len(s.puts) != 0 {
+					t.Errorf("sent %v, want nothing", s.puts)
+				}
+			})
+		})
+	}
+}
+
 // A refusal sends nothing and is definite.
 func TestDecideRefusedBeforeUpload(t *testing.T) {
 	type refusal struct {
@@ -384,6 +430,19 @@ func TestDecideRefusedBeforeUpload(t *testing.T) {
 			OperationId: withdrawID, PullRequestId: otherPullRequestID, VersionId: firstVersionID, ReviewerAccountId: bob,
 		}, want: ErrNotRegistered, only: "withdraw"},
 		"unregistered version": {withdraw: later, want: ErrNotRegistered, only: "withdraw"},
+		"version without its pull request": {
+			edit: func(t *testing.T, s *slowStore, w *Writer, snap *manifest.Snapshot) {
+				t.Helper()
+				rec, err := reviewindex.VersionRecord(otherPullRequestID, laterVersionID, decisionSeq, registeredVersion())
+				if err != nil {
+					t.Fatal(err)
+				}
+				*snap = commitRecords(t, s, w, *snap, rec)
+				s.puts = map[string]int{}
+			},
+			withdraw: &margitv1.Withdraw{OperationId: withdrawID, PullRequestId: otherPullRequestID, VersionId: laterVersionID, ReviewerAccountId: bob},
+			want:     reviewindex.ErrRecord, only: "withdraw",
+		},
 		"damaged version": {
 			edit:     garbage(reviewindex.VersionKey(pullRequestID, laterVersionID)),
 			withdraw: later, want: reviewindex.ErrRecord, only: "withdraw",
