@@ -13,8 +13,10 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/transport/webui"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
@@ -60,8 +62,8 @@ func newMergeEnv(t *testing.T) *mergeEnv {
 	return e
 }
 
-// form returns a merge form for the visitor. No page offers the first one yet, so its
-// token comes from another form of the same session.
+// form returns a merge form for the visitor, also where the page has none. Its token comes
+// from another form of the same session.
 func (e *mergeEnv) form(t *testing.T, key byte) url.Values {
 	t.Helper()
 	k := base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat(string(rune(key)), 32)))
@@ -162,7 +164,7 @@ func TestMerge(t *testing.T) {
 		t.Errorf("reserved %+v", got)
 	}
 
-	// The page has no control for it yet.
+	// Without a way to confirm the merge, the page has no form.
 	if _, body := e.b.get(t, e.pod, secretPull); readMergeForm(t, body) != nil {
 		t.Errorf("a merge form in:\n%s", body)
 	}
@@ -399,5 +401,243 @@ func TestMergeOff(t *testing.T) {
 	}
 	if len(e.merges.reserved) != 0 {
 		t.Error("the form reserved a merge")
+	}
+}
+
+// The page has the form only for a version that storage could merge.
+func TestMergeForm(t *testing.T) {
+	e := newContinueEnv(t)
+	e.pulls.details.Registered = true
+	open := *e.pulls.details
+	page := func() string {
+		w, body := e.b.get(t, e.pod, secretPull)
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("status %d with Cache-Control %q, want 200 and no-store", w.Code, w.Header().Get("Cache-Control"))
+		}
+		if strings.Contains(body, "Confirm merge") {
+			t.Errorf("a link to confirm a merge in:\n%s", body)
+		}
+		return body
+	}
+
+	form := readMergeForm(t, page())
+	if form == nil || form.Get("version_id") != testVersionID {
+		t.Fatalf("got the form %v, want one for the version of the page", form)
+	}
+	e.sendMerge(t, form, http.StatusSeeOther)
+	if len(e.merges.reserved) != 1 || len(e.linked) != 0 {
+		t.Errorf("%d reservations and %d links, want one and none", len(e.merges.reserved), len(e.linked))
+	}
+
+	for name, change := range map[string]func(*webui.PullDetails){
+		"unregistered": func(p *webui.PullDetails) { p.Registered = false },
+		"outdated":     func(p *webui.PullDetails) { p.Outdated = true },
+		"merged":       func(p *webui.PullDetails) { p.State = "merged" },
+		"closed":       func(p *webui.PullDetails) { p.State = "closed" },
+		"later state":  func(p *webui.PullDetails) { p.State = "later" },
+		"diverged":     func(p *webui.PullDetails) { p.MergeBaseOID = oid(2) },
+		"target contains source": func(p *webui.PullDetails) {
+			p.SourceOID, p.MergeBaseOID = oid(2), oid(2)
+		},
+		"equal tips": func(p *webui.PullDetails) { p.SourceOID = p.TargetOID },
+	} {
+		details := open
+		change(&details)
+		e.pulls.details = &details
+		if readMergeForm(t, page()) != nil || len(e.linked) != 0 {
+			t.Errorf("%s: a merge form or a lookup of a merge", name)
+		}
+	}
+	e.pulls.details = &open
+
+	for name, answer := range map[string]http.HandlerFunc{"write denied": writeDenied, "write check fails": callerStatus(503)} {
+		e.store.writeAccess = answer
+		if readMergeForm(t, page()) != nil {
+			t.Errorf("%s: a merge form", name)
+		}
+	}
+}
+
+// The page of a pending merge links the visitor who can confirm it to continueMerge, and
+// shows nobody a form for another merge.
+func TestConfirmMergeLink(t *testing.T) {
+	const label = "Confirm merge"
+	e := newContinueEnv(t)
+	e.pulls.details.Registered = true
+	e.pulls.details.State = "merging"
+	page := func(name string, status int, link bool) string {
+		t.Helper()
+		w, body := e.b.get(t, e.pod, secretPull)
+		if w.Code != status || strings.Contains(body, label) != link || strings.Contains(body, "Reserve merge") {
+			t.Errorf("%s: status %d, want %d, a link %v and no form:\n%s", name, w.Code, status, link, body)
+		}
+		return body
+	}
+
+	body := page("reserved here", http.StatusOK, true)
+	if got := href(t, body, label); got != continueURL {
+		t.Fatalf("the link goes to %q, want %q", got, continueURL)
+	}
+	if got := e.linked[0]; got.Org != "acme" || got.Repo != "secret" || got.PullRequestID != pullID ||
+		got.VersionID != testVersionID || got.Continuation != "" || got.CSRFKey != e.auth.CSRFKey {
+		t.Errorf("asked for a link with %+v", got)
+	}
+	if len(e.asked) != 0 {
+		t.Error("the page asked for a ticket")
+	}
+	e.follow(t, linkRequest(t, href(t, body, label)), http.StatusSeeOther)
+
+	for name, tt := range map[string]struct {
+		err    error
+		status int
+		note   bool
+	}{
+		"no such merge": {refused(404), 200, false},
+		"write denied":  {refused(403), 200, false},
+		"session ended": {refused(401), 401, false},
+		"storage busy":  {refused(429), 200, true},
+		"outage":        {errors.New("step failed"), 200, true},
+	} {
+		e.linkErr = tt.err
+		body := page(name, tt.status, false)
+		if strings.Contains(body, "whether you can confirm the pending merge") != tt.note {
+			t.Errorf("%s: want a note %v:\n%s", name, tt.note, body)
+		}
+		if tt.status == http.StatusOK && !strings.Contains(body, `<span class="tag">Merging</span>`) {
+			t.Errorf("%s: the page doesn't show the pending merge:\n%s", name, body)
+		}
+	}
+
+	e.linkErr = nil
+	calls := len(e.linked)
+	e.store.writeAccess = writeDenied
+	page("reader", http.StatusOK, false)
+	e.store.writeAccess = nil
+	delete(e.b, sessionCookie)
+	page("signed out", http.StatusUnauthorized, false)
+	if len(e.linked) != calls {
+		t.Error("looked for the merge of a visitor who can't write")
+	}
+}
+
+// The visitor loses the repository while the database answers. No result of the lookup may
+// then bring the page, whether it is a link, none or an outage.
+func TestConfirmMergeLinkLosesAccess(t *testing.T) {
+	results := map[string]error{
+		"link": nil, "no such merge": refused(404), "write denied": refused(403), "session ended": refused(401),
+		"storage busy": refused(429), "outage": errors.New("step failed"), "too slow": context.DeadlineExceeded,
+	}
+	for name, tt := range map[string]struct {
+		change func(*sessionStore)
+		status int
+	}{
+		"name gone":        {func(s *sessionStore) { s.private.status = 404 }, 404},
+		"turned private":   {func(s *sessionStore) { s.private.status = 403 }, 404},
+		"token revoked":    {func(s *sessionStore) { s.tokenRevoked = true }, 401},
+		"storage busy":     {func(s *sessionStore) { s.private.status = 429 }, 503},
+		"storage fails":    {func(s *sessionStore) { s.private.status = 500 }, 503},
+		"other repository": {func(s *sessionStore) { s.private.repos = otherSecret() }, 503},
+	} {
+		for result, err := range results {
+			t.Run(name+"/"+result, func(t *testing.T) {
+				e := newContinueEnv(t)
+				e.pulls.details.State, e.linkErr = "merging", err
+				e.during = func(ctx context.Context) {
+					// The check afterwards needs a part of the page's time.
+					if d, ok := ctx.Deadline(); !ok || time.Until(d) > 10*time.Second {
+						t.Errorf("the lookup can take until %v", d)
+					}
+					tt.change(e.store)
+				}
+				w, body := e.b.get(t, e.pod, secretPull)
+				e.check(t, w, body, tt.status)
+				if len(e.linked) != 1 {
+					t.Errorf("%d lookups, want one", len(e.linked))
+				}
+				for _, s := range []string{"Add search", "Really.", "Merging", "Confirm merge", continuation} {
+					if strings.Contains(body+e.logs.String(), s) {
+						t.Errorf("%q in the page or the log:\n%s\n%s", s, body, e.logs.String())
+					}
+				}
+			})
+		}
+	}
+}
+
+// otherSecret is another repository under the name of the private one.
+func otherSecret() []storageapiv1.Repository {
+	r := repo("secret", storageapiv1.Private)
+	r.Id = testRepository[:25] + "9"
+	return []storageapiv1.Repository{r}
+}
+
+// An outage before the lookup hides the link too, so the note says so, but only where the
+// page could have one.
+func TestConfirmMergeLinkCheckFails(t *testing.T) {
+	const note, forms = "whether you can confirm the pending merge", "You can&#39;t comment on or close this pull request right now."
+	for name, change := range map[string]func(*sessionStore){
+		"caller":       func(s *sessionStore) { s.caller = callerStatus(503) },
+		"write access": func(s *sessionStore) { s.writeAccess = callerStatus(503) },
+	} {
+		for state, want := range map[string]bool{"merging": true, "open": false, "merged": false, "closed": false} {
+			e := newContinueEnv(t)
+			e.pulls.details.State = state
+			change(e.store)
+			w, body := e.b.get(t, e.pod, secretPull)
+			if w.Code != http.StatusOK || !strings.Contains(body, forms) || strings.Contains(body, note) != want ||
+				strings.Contains(body, "Confirm merge") || len(e.linked) != 0 {
+				t.Errorf("%s, %s: status %d, want 200 with a note on the merge %v and no lookup:\n%s", name, state, w.Code, want, body)
+			}
+
+			e.auth.MergeLink = nil
+			if _, body := e.b.get(t, e.pullPod(e.pulls), secretPull); !strings.Contains(body, forms) || strings.Contains(body, note) {
+				t.Errorf("%s, %s: a note on the merge without browser merges:\n%s", name, state, body)
+			}
+		}
+	}
+}
+
+// If any part is missing, a person couldn't confirm a merge, so the page offers none.
+func TestMergeControlsOff(t *testing.T) {
+	for name, change := range map[string]func(*webui.Auth){
+		"no form":   func(a *webui.Auth) { a.MergePull = nil },
+		"no ticket": func(a *webui.Auth) { a.MergeTicket = nil },
+		"no link":   func(a *webui.Auth) { a.MergeLink = nil },
+		"no origin": func(a *webui.Auth) { a.StorageOrigin = "" },
+	} {
+		for _, state := range []string{"open", "merging"} {
+			e := newContinueEnv(t)
+			e.pulls.details.Registered, e.pulls.details.State = true, state
+			change(&e.auth)
+			e.pod = e.pullPod(e.pulls)
+			w, body := e.b.get(t, e.pod, secretPull)
+			if w.Code != http.StatusOK || readMergeForm(t, body) != nil || strings.Contains(body, "Confirm merge") || len(e.linked) != 0 {
+				t.Errorf("%s, %s: status %d, want 200 without a form, a link or a lookup:\n%s", name, state, w.Code, body)
+			}
+		}
+	}
+}
+
+// The page of a version only reads, also for the current version of a pending merge.
+func TestMergeVersionPage(t *testing.T) {
+	m := newContinueEnv(t)
+	e, s := newVersionEnv(t)
+	e.pulls.details.MergeBaseOID = e.pulls.details.TargetOID
+	e.auth.MergePull, e.auth.MergeTicket, e.auth.MergeLink = m.auth.MergePull, m.auth.MergeTicket, m.auth.MergeLink
+	e.pod = e.pullPod(e.pulls)
+	if _, body := e.b.get(t, e.pod, secretPull); readMergeForm(t, body) == nil {
+		t.Fatalf("the pull request has no merge form:\n%s", body)
+	}
+	for _, state := range []string{"open", "merging"} {
+		for _, current := range []bool{false, true} {
+			s.version.State, s.version.Current = state, current
+			w, body := e.b.get(t, e.pod, versionPath)
+			if w.Code != http.StatusOK || strings.Count(body, "<form") != 1 || strings.Contains(body, mergePath) || strings.Contains(body, "Confirm merge") {
+				t.Errorf("%s, current %v: status %d, want 200 with only the sign-out form:\n%s", state, current, w.Code, body)
+			}
+		}
+	}
+	if len(m.linked) != 0 {
+		t.Error("the page of a version looked for a merge")
 	}
 }

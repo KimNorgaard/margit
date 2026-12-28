@@ -17,6 +17,8 @@ import (
 // merge and also its cancellation, so nothing was reserved.
 var ErrRegistrationUnconfirmed = errors.New("pulls: storage doesn't confirm the registration of the version")
 
+var errNotFastForward = &refusal{http.StatusUnprocessableEntity, "the version isn't a fast-forward of its target, so it can't be merged"}
+
 // reserveMerge is everything that the merge route of the API does before it sends
 // the merge to storage. fresh is that of MergeRequest.reserve.
 //
@@ -69,6 +71,15 @@ func (c call) merge(ctx context.Context, db *sql.DB, req MergeRequest, credentia
 		_, err = c.reserved(ctx, v.RepositoryID, MergeOperation{}, stateErr)
 		return MergeOperation{}, false, err
 	}
+
+	// Only recovery would end a reservation that storage is sure to refuse. This comes
+	// after the replay, so it never hides a merge that the key already has.
+	if req.browser && !fastForwards(want) {
+		if err := c.checkRead(ctx, v.RepositoryID); err != nil {
+			return MergeOperation{}, false, err
+		}
+		return MergeOperation{}, false, errNotFastForward
+	}
 	if err := c.confirmRegistration(ctx, credential, want); err != nil {
 		if errors.Is(err, ErrRegistrationUnconfirmed) {
 			// The route turns this error into an answer about the version.
@@ -100,6 +111,12 @@ func (c call) reserved(ctx context.Context, repositoryID string, op MergeOperati
 		return MergeOperation{}, databaseError(err)
 	}
 	return op, nil
+}
+
+// fastForwards reports whether a merge of the registered version moves its target
+// forward, by the rule that storage applies.
+func fastForwards(v storageapiv1.Registration) bool {
+	return v.MergeBase == v.TargetOid && v.SourceOid != v.TargetOid
 }
 
 // confirmRegistration returns nil only if storage answers now with every value of

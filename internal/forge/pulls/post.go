@@ -119,7 +119,8 @@ type MergePost struct {
 // It returns nil if the merge is reserved or already committed, for a retry too. A retry
 // through another login of the account gets nil for a merge that only the first login can
 // confirm. The errors follow the rules of PostComment. Status 409 or 422 means that p has
-// no pending merge. A 409 wraps ErrMerging if another merge of the pull
+// no pending merge, and 422 is also the answer for a version that isn't a fast-forward,
+// unless the key already has a merge. A 409 wraps ErrMerging if another merge of the pull
 // request is pending, and sending p again with the same key can then succeed if that one
 // is canceled.
 func PostMerge(ctx context.Context, db *sql.DB, storage *client.Client, credential string, p MergePost) error {

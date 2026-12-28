@@ -3,17 +3,29 @@ package webui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
 const (
+	// stateMerging is the state of a pull request with a pending merge.
+	stateMerging = "merging"
+
 	actionMerge = "merge"
 
 	// routeMerge is the last segment of the path that a merge form posts to.
 	routeMerge = "merge"
+
+	// mergeLinkTimeout leaves time to check access after a lookup that hangs, so that
+	// an outage of the database costs only the link.
+	mergeLinkTimeout = 10 * time.Second
+
+	noteMergeLink = "This page can't tell right now whether you can confirm the pending merge."
+	noteReload    = " Reload the page to try again."
 )
 
 // MergePost is a submitted form to merge. Its strings come from the visitor.
@@ -35,6 +47,58 @@ type MergePost struct {
 // (docs/adr/0113-browser-merge-handoff.md#the-link-and-the-get).
 func (a *Auth) mergeOrigin(r *http.Request) bool {
 	return len(r.Header.Values("Sec-Fetch-Site")) > 0 && a.sameOrigin(r)
+}
+
+// browserMerge reports whether a visitor can reserve a merge here and then confirm it. A
+// form without the rest would only block the pull request until recovery cancels the merge.
+func (a *Auth) browserMerge() bool {
+	return a.MergePull != nil && a.MergeTicket != nil && a.MergeLink != nil && a.StorageOrigin != ""
+}
+
+// offerMerge adds the link that continues the pending merge of pr to v, if the visitor can
+// confirm that merge and it is for the version on the page. An outage costs only the link,
+// but a session that storage refuses costs the page, as in offerForms.
+//
+// Access can end during the lookup, so whatever that returns, the page also needs a new
+// check that the visitor can read the repository.
+func (h *handler) offerMerge(ctx context.Context, v *view, pr *PullDetails, writeAccess func(context.Context) (string, error)) error {
+	linkCtx, cancel := context.WithTimeout(ctx, mergeLinkTimeout)
+	defer cancel()
+	continuation, err := h.auth.MergeLink(linkCtx, h.client, MergeContinuation{
+		Org: v.Org, Repo: v.Repo, PullRequestID: pr.ID, VersionID: pr.VersionID, CSRFKey: h.auth.CSRFKey, WriteAccess: writeAccess,
+	})
+	if readErr := h.checkRead(ctx, v.Org, v.Repo, pr.RepositoryID); readErr != nil {
+		return readErr
+	}
+	switch statusCode(err) {
+	case http.StatusUnauthorized:
+		return err
+	case http.StatusForbidden, http.StatusNotFound:
+		return nil
+	}
+	if err != nil {
+		h.log.WarnContext(ctx, "pull request page without a merge link", "error", err)
+		v.FormNote = noteMergeLink + noteReload
+		return nil
+	}
+	v.Pull.ConfirmMerge = v.Pull.URL + "/" + routeMerge + "/" + continuation
+	return nil
+}
+
+// checkRead asks storage again whether the visitor can read the repository, and that its
+// name still leads to repositoryID. Any other answer than a refusal is an outage, without
+// the text of storage.
+func (h *handler) checkRead(ctx context.Context, org, name, repositoryID string) error {
+	repo, err := h.client.GetRepo(ctx, org, name)
+	switch code := statusCode(err); {
+	case code == http.StatusUnauthorized, code == http.StatusForbidden, code == http.StatusNotFound:
+		return err
+	case err != nil:
+		return fmt.Errorf("%w: no valid answer from storage on the last check of access, status %d", errPulls, code)
+	case repo.Id != repositoryID:
+		return fmt.Errorf("%w: the name of the repository led to two repositories", errPulls)
+	}
+	return nil
 }
 
 // postMerge reserves a merge and returns to the pull request. It never redirects to
@@ -121,7 +185,7 @@ func mergeFailure(status int, err error) *view {
 	case http.StatusConflict:
 		return page("Merge refused", "This form has no pending merge. Either its merge was canceled, the pull request was closed, merged or refreshed after the form was made, storage doesn't confirm the registration of the version, or the key of the form was already used for another request. Open the pull request to see its current state.")
 	case http.StatusUnprocessableEntity:
-		return page("Can't merge this version", "The version isn't registered in storage, or the values of the merge are too large for storage."+nothing)
+		return page("Can't merge this version", "The version isn't registered in storage, it isn't a fast-forward of the target branch, or the values of the merge are too large for storage."+nothing)
 	case http.StatusTooManyRequests:
 		return page("Storage busy", "The storage server is busy. Wait a few seconds."+maybe)
 	}
@@ -129,9 +193,12 @@ func mergeFailure(status int, err error) *view {
 }
 
 // MergeContinuation is a request to confirm a reserved merge on storage's page. Its
-// strings come from the visitor. It holds a secret, so never log it.
+// strings but VersionID come from the visitor. It holds a secret, so never log it.
 type MergeContinuation struct {
 	Org, Repo, PullRequestID string
+
+	// VersionID is the version that the page shows, and only for Auth.MergeLink.
+	VersionID string
 
 	// Continuation is the last segment of the path. It has the right form, but only
 	// Auth.MergeTicket can tell whether it is that of the pending merge.

@@ -213,6 +213,13 @@ type Auth struct {
 	// never hold the ticket or the ID of the operation.
 	MergeTicket func(ctx context.Context, c *client.Client, p MergeContinuation) (ticket string, err error)
 
+	// MergeLink returns the continuation for a link to the merge that MergeTicket would
+	// continue, with the same checks and rules, and asks for no ticket. It ignores
+	// p.Continuation, and status 404 also means that the pending merge is of another
+	// version than p.VersionID. The caller checks read access again after it. The page of a pull request has the merge form and the link only if
+	// MergePull, MergeTicket, MergeLink and StorageOrigin are all set.
+	MergeLink func(ctx context.Context, c *client.Client, p MergeContinuation) (continuation string, err error)
+
 	// ListReviewer lists the visitor as a reviewer in a repository or renews the
 	// listing, and WithdrawReviewer removes it. They are set or nil together with
 	// AddComment, and their rules are the same, except that status 409 means that

@@ -329,6 +329,64 @@ func TestPostMergeNotReserved(t *testing.T) {
 	x.sends("all requests", 0)
 }
 
+// Storage is sure to refuse a merge that isn't a fast-forward, so the form reserves none,
+// keeps its key free and asks storage for no registration. The API still reserves one.
+func TestPostMergeNotFastForward(t *testing.T) {
+	base, other := strings.Repeat("3", 40), strings.Repeat("7", 40)
+	for name, tips := range map[string]struct{ source, target string }{
+		"diverged":               {strings.Repeat("1", 40), other},
+		"target contains source": {base, other},
+		"equal tips":             {base, base},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, _ := newDatabase(t)
+			x := newBrowserMerger(t, db)
+			allowed := x
+			x.a.branches[topic], x.a.branches[main] = tips.source, tips.target
+			x.id, x.version = x.a.openAlice("impossible")
+			x.s.want("open", 0, 1)
+
+			p := mergePost(x.id, x.version, "form-1")
+			for range 2 {
+				x.refusesPost("form", p, http.StatusUnprocessableEntity, 0)
+			}
+
+			// The refusal tells about the pull request, so it needs read access until the end.
+			lost := p
+			lost.WriteAccess = func(context.Context) (string, error) {
+				x.a.mu.Lock()
+				defer x.a.mu.Unlock()
+				x.a.answers["repo"] = refuse(http.StatusNotFound, "")
+				return repo, nil
+			}
+			x.refusesPost("read access lost", lost, http.StatusNotFound, 0)
+			delete(x.a.answers, "repo")
+
+			allowed.mustPost(aliceToken, "form-1", 1)
+
+			x.m.send = refuse(http.StatusConflict, client.CodeMergeRefused)
+			x.answers("API", x.request("api-1"), http.StatusServiceUnavailable, mergePending)
+			x.s.want("API", 1, 0)
+		})
+	}
+}
+
+// A key that has a merge gets the state of that merge, also if the version now looks as if
+// it could never be merged.
+func TestPostMergeReplayNotFastForward(t *testing.T) {
+	db, _ := newDatabase(t)
+	x := newBrowserMerger(t, db)
+	x.mustPost(aliceToken, "form-1", 1)
+	op := mustPendingOnly(t, db)
+	exec(t, db, `UPDATE margit_collaboration.pull_request_versions SET merge_base_oid = repeat('9', 40)`)
+
+	x.mustPost(aliceToken, "form-1", 0)
+	x.refusesPending("another key", mergePost(x.id, x.version, "form-2"))
+	mustSettle(t, db, receipt(op, receiptCanceled))
+	x.refusesPost("canceled", mergePost(x.id, x.version, "form-1"), http.StatusConflict, 0)
+	x.refusesPost("new key", mergePost(x.id, x.version, "form-2"), http.StatusUnprocessableEntity, 0)
+}
+
 // Nothing here reaches the database, which is nil.
 func TestPostMergeRefused(t *testing.T) {
 	storageError := func(status int) error { return &client.Error{StatusCode: status, Message: "sentinel"} }

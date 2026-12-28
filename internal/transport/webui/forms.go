@@ -284,7 +284,8 @@ func newPullFormView(r *http.Request, route string, h retryHandle) *pullFormView
 // offerForms adds a comment form to the page of pr, a reply form to each of its
 // comments, a link to its reviewers, a form for its description if the visitor
 // opened pr and, while pr is open, a close form and, if it is outdated, a refresh
-// form, or a note if the visitor can't write. An outage costs only these, but a
+// form, or a note if the visitor can't write. With browserMerge it also adds a merge form
+// or the link to confirm a pending merge. An outage costs only these, but a
 // session that storage refuses costs the page, so that error is returned. This check
 // spares a visitor from writing a comment in vain, and every submission repeats it.
 func (h *handler) offerForms(ctx context.Context, r *http.Request, v *view, pr *PullDetails) error {
@@ -298,9 +299,12 @@ func (h *handler) offerForms(ctx context.Context, r *http.Request, v *view, pr *
 		v.FormNote = denied
 		return nil
 	}
+	writeAccess := func(ctx context.Context) (string, error) {
+		return h.auth.Sessions.WriteAccess(ctx, s.id, s.digest, v.Org, v.Repo)
+	}
 	repositoryID := ""
 	if err == nil {
-		repositoryID, err = h.auth.Sessions.WriteAccess(ctx, s.id, s.digest, v.Org, v.Repo)
+		repositoryID, err = writeAccess(ctx)
 	}
 	switch {
 	case statusCode(err) == http.StatusUnauthorized:
@@ -311,7 +315,11 @@ func (h *handler) offerForms(ctx context.Context, r *http.Request, v *view, pr *
 		// The text of a caller error can name the subject and the account.
 		h.log.WarnContext(ctx, "pull request page without a comment form", "status", statusCode(err),
 			"no_route", errors.Is(err, client.ErrWriteAccessUnavailable), "timeout", ctx.Err() != nil)
-		v.FormNote = "You can't comment on or close this pull request right now. Reload the page to try again."
+		v.FormNote = "You can't comment on or close this pull request right now."
+		if h.auth.browserMerge() && pr.State == stateMerging {
+			v.FormNote += " " + noteMergeLink
+		}
+		v.FormNote += noteReload
 	default:
 		form := func(route, action string) *pullFormView {
 			use := formUse{*caller.AccountId, repositoryID, action, pr.ID}
@@ -329,6 +337,16 @@ func (h *handler) offerForms(ctx context.Context, r *http.Request, v *view, pr *
 		}
 		if h.auth.RefreshPull != nil && pr.State == stateOpen && pr.Outdated {
 			v.RefreshForm = form(routeVersions, actionRefresh)
+		}
+		if h.auth.browserMerge() {
+			switch {
+			case pr.State == stateOpen && pr.Registered && !pr.Outdated && pr.fastForwards():
+				v.MergeForm = form(routeMerge, actionMerge)
+			case pr.State == stateMerging:
+				if err := h.offerMerge(ctx, v, pr, writeAccess); err != nil {
+					return err
+				}
+			}
 		}
 		if pr.OpenedBy != nil && pr.OpenedBy(*caller.AccountId) {
 			v.Pull.EditForm = newDescriptionForm(r, formUse{accountID: *caller.AccountId, repositoryID: repositoryID, pullRequestID: pr.ID}, pr)

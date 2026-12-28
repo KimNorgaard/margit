@@ -28,12 +28,24 @@ type continueEnv struct {
 	*mergeEnv
 	asked []webui.MergeContinuation
 	err   error
+
+	// linked are the requests for a link that passed the same checks.
+	linked  []webui.MergeContinuation
+	linkErr error
+
+	// during runs while such a request looks for the merge.
+	during func(context.Context)
 }
 
 func newContinueEnv(t *testing.T) *continueEnv {
 	t.Helper()
 	e := &continueEnv{mergeEnv: newMergeEnv(t)}
 	e.auth.StorageOrigin = storageOrigin
+	e.pulls.details.RepositoryID = testRepository
+	e.pulls.details.MergeBaseOID = e.pulls.details.TargetOID // A fast-forward.
+	for i := range e.store.private.repos {
+		e.store.private.repos[i].Id = testRepository
+	}
 	e.auth.MergeTicket = func(ctx context.Context, c *client.Client, p webui.MergeContinuation) (string, error) {
 		noForm := func(string, string) error { return nil }
 		if err := checkForm(ctx, c, testRepository, noForm, p.WriteAccess); err != nil {
@@ -41,6 +53,20 @@ func newContinueEnv(t *testing.T) *continueEnv {
 		}
 		e.asked = append(e.asked, p)
 		return mergeTicket, e.err
+	}
+	e.auth.MergeLink = func(ctx context.Context, c *client.Client, p webui.MergeContinuation) (string, error) {
+		noForm := func(string, string) error { return nil }
+		if err := checkForm(ctx, c, testRepository, noForm, p.WriteAccess); err != nil {
+			return "", err
+		}
+		e.linked = append(e.linked, p)
+		if e.during != nil {
+			e.during(ctx)
+		}
+		if e.linkErr != nil {
+			return "", e.linkErr
+		}
+		return continuation, nil
 	}
 	e.pod = e.pullPod(e.pulls)
 	return e

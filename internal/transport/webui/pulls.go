@@ -18,8 +18,8 @@ import (
 // cursorParam is the query parameter that selects a page of a list.
 const cursorParam = "cursor"
 
-// stateOpen is the only state in which a pull request can be closed or refreshed, or
-// has a link to approve it.
+// stateOpen is the only state in which a pull request can be closed, refreshed or merged,
+// or has a link to approve it.
 const stateOpen = "open"
 
 var (
@@ -75,6 +75,12 @@ type PullDetails struct {
 	Comments []PullComment
 }
 
+// fastForwards reports whether a merge of the version moves its target forward. Storage
+// refuses any other merge.
+func (p *PullDetails) fastForwards() bool {
+	return p.MergeBaseOID == p.TargetOID && p.SourceOID != p.TargetOID
+}
+
 // PullComment is a comment. It doesn't say who wrote it, as in the API.
 type PullComment struct {
 	ID        string
@@ -116,6 +122,10 @@ type pullDetails struct {
 	// empty for no link. Storage can refuse a version that has one, and doesn't know
 	// the forge's state of the pull request.
 	Approve string
+
+	// ConfirmMerge is the URL that continues a pending merge at storage, and empty
+	// unless the visitor reserved that merge here and can still confirm it.
+	ConfirmMerge string
 
 	// Versions is the URL of the list of versions, and empty if there is none.
 	// Version is the one that the page of a version shows, and nil on the page of the
@@ -367,7 +377,7 @@ func stateLabel(state string) string {
 	switch state {
 	case stateOpen:
 		return "Open"
-	case "merging":
+	case stateMerging:
 		return "Merging"
 	case "merged":
 		return "Merged"
