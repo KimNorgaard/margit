@@ -111,6 +111,9 @@ button:hover{background:var(--soft)}
 .popover{position-area:bottom span-right;position-try:flip-block,flip-inline;inset:auto;width:min(400px,calc(100vw - 32px));margin:4px 0;padding:12px;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:6px;box-shadow:0 4px 16px #0003;overflow-wrap:anywhere}
 .popover dl{margin:12px 0}
 
+.home{margin-bottom:24px}
+.overview h2 a:where(:not(.md *)){color:var(--text)}
+.overview form+p:where(:not(.md *)){margin-top:16px}
 .repos{padding:0;list-style:none;border-top:1px solid var(--line)}
 .repos li{border-bottom:1px solid var(--line)}
 .repos a{display:block;padding:8px;overflow-wrap:anywhere}

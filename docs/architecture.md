@@ -2547,9 +2547,14 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - Logout is a POST that needs a form token and a same-origin request.
   The forge clears the cookie only after storage confirms the logout, and leaves the identity provider's own session alone.
 - A private repository the visitor can't read and a missing one give the same page.
-- One small script filters the names in the menu of branches and tags, finds files, copies the clone URL, commit IDs, files and links to them, marks lines, and switches the theme without a new page.
+- The front page lists the repositories of all organizations that the visitor may read ([ADR 0118](adr/0118-repository-list.md)).
+  It waits up to 10 seconds for storage's list.
+  At most 4 front pages hold one of the 16 turns for pages.
+  Without a turn, without an answer or with an incomplete list, it asks for the name of an organization, and is still a 200.
+  That includes a session that storage can't check, so the 503 above is only for the other pages.
+- One small script filters the lists of repositories and the names in the menu of branches and tags, finds files, copies the clone URL, commit IDs, files and links to them, marks lines, and switches the theme without a new page.
   It builds no HTML of its own, and takes the files from the page that the search form opens without it ([ADR 0117](adr/0117-page-updates.md)).
-  Only copying, the filter and marking lines need it.
+  Only copying, the filter of the menu and marking lines need it.
   A content security policy on every response blocks inline scripts, inline styles and other origins.
 - `POST /-/theme` keeps the choice of light or dark in the cookie `__Host-margit-forge-theme`, and the page follows the browser without one.
   It refuses requests that the browser marks as coming from another site, and leads back only to a path on the forge.

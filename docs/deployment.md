@@ -1984,7 +1984,7 @@ COMMIT;
 ## Web UI
 
 `margit-forge serve` is an optional process that shows repositories in a browser ([ADR 0074](adr/0074-web-ui-architecture.md)).
-A visitor enters an organization name, picks a repository and browses its branches, tags, directories, text files, commit history and commit diffs.
+A visitor picks a repository on the front page and browses its branches, tags, directories, text files, commit history and commit diffs.
 Anyone can browse public repositories.
 With [sign-in](#sign-in) turned on, users can also browse the private repositories they can read.
 With the [pull request API](#pull-request-api) turned on too, signed-in users can read [pull requests](#pull-request-pages).
@@ -2008,6 +2008,7 @@ Releases don't include it, so build it with `just build`.
   A search for files makes two, each time the visitor stops typing, and needs storage with the `paths` route.
   A tag page makes one more if storage can't answer with the signatures, and a branch page if it can't answer with the commits.
   An organization page makes one for every 30 repositories.
+  The front page makes one, for which storage reads up to 500 repositories from the bucket, and three times as many objects or more in a pod that has started since.
   Each of these pages makes one more call when the visitor is signed in, which reads two objects from the bucket.
   The [profile page](#profile-page) makes two and reads the forge database.
   A list of pull requests makes four, the session's included, or six with the [form to open one](#forms-to-open-and-refresh), and reads the forge database.
@@ -2028,7 +2029,11 @@ Releases don't include it, so build it with `just build`.
   Without that room the kernel can stop the whole container.
 - A `render text` line in the log means that a page shows some text unformatted, and gives the reason and the route.
   `all children are busy` on many pages means that slow files keep both processes occupied.
-- `GET /` answers without calling storage, so it works as a probe.
+- The front page needs storage with the `/-/api/v1/repos` route, and otherwise asks for the name of an organization.
+  A `list repositories` line in the log means that it did so because storage or a limit refused the list, or because the list took more than 10 seconds.
+  A pod makes at most 4 front pages at once, so they can't block the other pages.
+- Use `GET /-/assets/style.css` as a probe, because it answers without calling storage.
+  Don't use `GET /`, which makes storage read every repository's state for each probe.
 
 To try it locally without sign-in, point the forge at the HTTPS origin of your store and open <http://localhost:8090>.
 

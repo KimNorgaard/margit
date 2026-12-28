@@ -10,6 +10,8 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 - Check your public repositories before you upgrade, and make those private whose names shouldn't be known.
   `margit-store` now lists the names of all public repositories, and of their organizations, to anyone who can reach it ([ADR 0118](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0118-repository-list.md)).
   Before, a visitor had to know the name of an organization.
+- Change a probe of `margit-forge` that requests `/` to `/-/assets/style.css`.
+  The front page now lists the repositories, so each request for it makes storage read up to 500 of them.
 - Update log queries and alerts that match the message `image failed` of `margit-forge`.
   It is now `file failed`, and also covers raw files ([ADR 0116](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0116-raw-files.md)).
 
