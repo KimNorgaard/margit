@@ -342,6 +342,37 @@ func TestPublishUnregisteredPullRequest(t *testing.T) {
 	}
 }
 
+// Two published openings contradict each other, so neither storage's answer nor the
+// marker, the same or not, tells which one is right.
+func TestPublishTwoOpenings(t *testing.T) {
+	db, _ := newDatabase(t)
+	pr := mustOpenRegistered(t, db)
+	r := refreshing(pr)
+	a := refreshes(t, db, r)
+	reg := a.mustStart(t)
+	x := newDispatch(t, reg, func(d pulls.Dispatcher) (pulls.PullRequest, error) { return d.Refresh(t.Context(), db, r) })
+
+	addOpening(t, db, pr.Version.ID)
+	refused := func(name string) {
+		t.Helper()
+		if got, err := a.publish(answer(reg)); !errors.Is(err, pulls.ErrInconsistent) {
+			t.Errorf("%s: got %+v, %v, want ErrInconsistent", name, got, err)
+		}
+		x.fails(t, name, pulls.ErrInconsistent)
+		x.want(name, 0, 0, 0)
+		wantSends(t, db, name, reg, "pending 0")
+		if got := mustGet(t, db, pr.ID); got != pr {
+			t.Errorf("%s: got %+v, want the unchanged %+v", name, got, pr)
+		}
+	}
+	refused("other marker")
+	exec(t, db, `UPDATE margit_collaboration.pull_request_registrations SET marker = $1`, marker)
+	refused("same marker")
+
+	exec(t, db, `DELETE FROM margit_collaboration.pull_request_registrations WHERE version_id NOT IN ($1, $2)`, pr.Version.ID, reg.Version.ID)
+	wantPublished(t, db, mustPublish(t, a, answer(reg)), reg)
+}
+
 // Even if storage has the same wrong refs, a refresh can't retarget.
 func TestPublishRefusesOtherRefs(t *testing.T) {
 	db, _ := newDatabase(t)

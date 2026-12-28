@@ -167,8 +167,9 @@ func (req AutomaticRequest) over(ctx context.Context, tx *sql.Tx, e AutomaticEvi
 
 // selectCoveringAutomatic returns the first automatic version for a later move than $4,
 // whose request and opening both have marker $3. Sequences under different markers can't
-// be compared, because a restore can rewind them. A version that also has a registration
-// by a person, in any state, shows nothing, because scan refuses it too.
+// be compared, because a restore can rewind them. As for selectOpeningMarker, several
+// published openings show nothing, even with the same marker. Neither does a version that
+// also has a registration by a person, in any state, because scan refuses it too.
 //
 // The order lets the scan of automatic_version_requests_move_key start after $4 and stop
 // at the first match. Without a match it reads every later request of the pull request.
@@ -178,11 +179,12 @@ FROM margit_collaboration.automatic_version_requests r
 JOIN margit_collaboration.pull_request_versions v
 	ON v.repository_id = r.repository_id AND v.pull_request_id = r.pull_request_id
 		AND v.id = r.version_id AND v.automatic_source_seq = r.source_seq
-JOIN margit_collaboration.pull_request_registrations o
-	ON o.repository_id = r.repository_id AND o.pull_request_id = r.pull_request_id
-		AND o.expected_version_id IS NULL AND o.state = 'published'
 WHERE r.repository_id = $1 AND r.pull_request_id = $2 AND r.source_seq > $4::text::numeric
-	AND r.state = 'published' AND r.marker = $3 AND o.marker = $3
+	AND r.state = 'published' AND r.marker = $3
+	AND $3 = (
+		SELECT min(o.marker) FROM margit_collaboration.pull_request_registrations o
+		WHERE o.repository_id = $1 AND o.pull_request_id = $2 AND o.expected_version_id IS NULL AND o.state = 'published'
+		HAVING count(*) = 1)
 	AND NOT EXISTS (
 		SELECT FROM margit_collaboration.pull_request_registrations p
 		WHERE p.repository_id = v.repository_id AND p.pull_request_id = v.pull_request_id AND p.version_id = v.id)

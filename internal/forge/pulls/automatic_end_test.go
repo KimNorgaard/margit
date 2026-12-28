@@ -146,7 +146,8 @@ func TestEndAutomaticRequestCoveredByAutomatic(t *testing.T) {
 
 // Storage registers the version for move 7, but its reply is lost. The version for move 9
 // is published, and the source branch is deleted before the next report. The published
-// version alone ends the first request then, unless it has another marker.
+// version alone ends the first request then, unless it has another marker or the pull
+// request has two openings.
 func TestEndAutomaticRequestBranchDeleted(t *testing.T) {
 	const otherMarker = "initial-01JM0000000000000000000001"
 	db, _ := newDatabase(t)
@@ -175,6 +176,12 @@ func TestEndAutomaticRequestBranchDeleted(t *testing.T) {
 	exec(t, db, setOpeningMarker, otherMarker)
 	wantUnpublished(t, db, "opening with another marker", end, pulls.ErrStillPending)
 	exec(t, db, setOpeningMarker, marker)
+
+	addOpening(t, db, pr.Version.ID)
+	wantUnpublished(t, db, "two openings", end, pulls.ErrStillPending)
+	exec(t, db, setOpeningMarker, marker)
+	wantUnpublished(t, db, "two openings with one marker", end, pulls.ErrStillPending)
+	exec(t, db, `DELETE FROM margit_collaboration.pull_request_registrations WHERE version_id <> $1`, pr.Version.ID)
 
 	exec(t, db, setRequestMarker, otherMarker, req.VersionID)
 	stale := req

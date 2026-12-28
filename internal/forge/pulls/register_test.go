@@ -291,6 +291,36 @@ func TestHandlerRegisters(t *testing.T) {
 	})
 }
 
+// A refresh of a pull request with two openings starts nothing. In particular, it
+// doesn't go on without registration, as for a pull request that has none.
+func TestHandlerRefreshTwoOpenings(t *testing.T) {
+	db, _ := newDatabase(t)
+	a, s := newRegistering(t, db)
+	id, version := a.openAlice("setup")
+	s.want("setup", 0, 1)
+	a.move()
+	clear(a.calls)
+
+	addOpening(t, db, version)
+	refused := func(name string) {
+		t.Helper()
+		a.want(a.refresh(aliceToken, "refresh", id, version), http.StatusServiceUnavailable)
+		s.want(name, 0, 0)
+		if a.calls["compare"] != 0 {
+			t.Errorf("%s: %d comparisons, want none", name, a.calls["compare"])
+		}
+		wantVersions(t, db, 1)
+		wantKeys(t, db, 1)
+	}
+	refused("other marker")
+	exec(t, db, `UPDATE margit_collaboration.pull_request_registrations SET marker = $1`, marker)
+	refused("same marker")
+
+	exec(t, db, `DELETE FROM margit_collaboration.pull_request_registrations WHERE version_id <> $1`, version)
+	a.want(a.refresh(aliceToken, "refresh", id, version), http.StatusCreated)
+	s.want("one opening", 0, 1)
+}
+
 // wantEligible checks independent_review_eligible in the response got.
 func (a *api) wantEligible(name string, got map[string]any, want bool) {
 	a.t.Helper()
@@ -645,6 +675,53 @@ func TestHandlerRegisterSupersededBeforeRetry(t *testing.T) {
 	s.want("retries", 0, 0)
 	if got := mustGet(t, db, id); got.Version.ID != version || got.State != "closed" {
 		t.Errorf("got %+v, want the closed pull request at version %s", got, version)
+	}
+}
+
+// Two published openings keep a pending refresh from being sent or published. Once the
+// pull request is closed, the answer is final, so every retry gets 409 and not 503.
+func TestHandlerRegisterSupersededTwoOpenings(t *testing.T) {
+	for name, tt := range map[string]struct {
+		answer   func(*reviews) http.HandlerFunc
+		attempts string
+	}{
+		"conflict": {
+			func(*reviews) http.HandlerFunc {
+				return refuse(http.StatusConflict, client.CodeRegistrationConflict)
+			},
+			"pending 0, published 0",
+		},
+		"lost answer": {func(s *reviews) http.HandlerFunc { return s.commitLost }, "pending 1, published 0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, _ := newDatabase(t)
+			a, s := newRegistering(t, db)
+			id, version := a.openAlice("open")
+			s.want("open", 0, 1)
+			s.answers = []http.HandlerFunc{tt.answer(s)}
+			a.want(a.refresh(aliceToken, "refresh", id, version), http.StatusServiceUnavailable)
+			s.want("first try", 0, 1)
+
+			retry := func(name string, status int) {
+				t.Helper()
+				for _, tok := range []string{aliceToken, secondLogin} {
+					a.want(a.refresh(tok, "refresh", id, version), status)
+				}
+				s.want(name, 0, 0)
+				route{before: version}.wantAttempts(t, db, name, tt.attempts)
+				wantVersions(t, db, 1)
+			}
+			addOpening(t, db, version)
+			retry("open", http.StatusServiceUnavailable)
+
+			a.want(a.close(aliceToken, "close", id, version), http.StatusOK)
+			retry("closed", http.StatusConflict)
+			exec(t, db, `UPDATE margit_collaboration.pull_request_registrations SET marker = $1`, marker)
+			retry("closed, same marker", http.StatusConflict)
+			if got := mustGet(t, db, id); got.Version.ID != version || got.State != "closed" {
+				t.Errorf("got %+v, want the closed pull request at version %s", got, version)
+			}
+		})
 	}
 }
 
