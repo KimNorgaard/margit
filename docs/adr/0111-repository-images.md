@@ -1,6 +1,6 @@
 # 0111. Images from the repository in rendered Markdown
 
-- Status: accepted
+- Status: accepted, the rule that a page only links to the image route from a tag that the filter wrote, only for the page of an image file, and the limit of 8 images at once, only because raw files share its turns, superseded by [0116](0116-raw-files.md)
 - Date: 2026-12-27
 - Feature: [Rendered Markdown and code highlighting #1003](https://github.com/KimNorgaard/margit/issues/1003) and [Web UI #53](https://github.com/KimNorgaard/margit/issues/53)
 - Supersedes, only for the image route and the tags below:
