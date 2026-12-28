@@ -68,6 +68,11 @@ type storage struct {
 	tips           map[string]storageapiv1.Commit
 	branchesStatus int
 
+	// paths maps "<org>/<repo> <ref>" to the files at the ref. cutPaths says that some
+	// are missing.
+	paths    map[string][]string
+	cutPaths bool
+
 	// link, when set, is the Link header of every history and list of refs.
 	link string
 
@@ -151,6 +156,22 @@ func (s *storage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.listRefs(w, r)
+	})
+	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/paths", func(w http.ResponseWriter, r *http.Request) {
+		repo := s.public(w, r)
+		if repo == nil {
+			return
+		}
+		paths, ok := s.paths[repo.Org+"/"+repo.Name+" "+r.URL.Query().Get("ref")]
+		if !ok {
+			s.error(w, http.StatusNotFound)
+			return
+		}
+		list := storageapiv1.PathList{PathsRaw: make([][]byte, len(paths)), Truncated: s.cutPaths}
+		for i, p := range paths {
+			list.PathsRaw[i] = []byte(p)
+		}
+		s.write(w, list)
 	})
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/branches", func(w http.ResponseWriter, r *http.Request) {
 		if s.branchesStatus != 0 {
@@ -756,7 +777,7 @@ func TestFileExpansion(t *testing.T) {
 		if w.Code != http.StatusOK || len(body) > 8*client.PreviewLimit {
 			t.Errorf("%s: status %d, %d bytes of HTML", name, w.Code, len(body))
 		}
-		if n := strings.Count(body, "<"); n > 160 {
+		if n := strings.Count(body, "<"); n > 200 {
 			t.Errorf("%s: %d tags", name, n)
 		}
 	}

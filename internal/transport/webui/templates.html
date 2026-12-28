@@ -38,7 +38,7 @@
 </form></details>{{end}}
 
 {{define "tabs"}}{{if and .Repo .PullsLink (ne .Template "error")}}<nav class="tabs" aria-label="Repository">
-  <a href="{{template "files-url" .}}"{{if eq .Template "repo" "file"}} aria-current="page"{{else if eq .Template "history" "commit" "refs"}} aria-current="true"{{end}}>Files</a>
+  <a href="{{template "files-url" .}}"{{if eq .Template "repo" "file"}} aria-current="page"{{else if eq .Template "history" "commit" "refs" "find"}} aria-current="true"{{end}}>Files</a>
   <a href="/{{.Org}}/{{.Repo}}/pulls"{{if eq .Template "pulls" "pull" "versions" "changes" "reviewers" "listing"}} aria-current="page"{{end}}>Pull requests</a>
 </nav>
 {{end}}{{end}}
@@ -53,6 +53,7 @@
 {{- else if eq . "Commit"}}<circle cx="8" cy="8" r="2.5"/><path d="M1 8h4.5M10.5 8H15"/>
 {{- else if eq . "Clone"}}<path d="M8 2v7.5M5 6.7l3 3 3-3M2.5 11v3h11v-3"/>
 {{- else if eq . "Copy"}}<path d="M5.5 5.5h8v8h-8Z"/><path d="M10.5 5.5v-3h-8v8h3"/>
+{{- else if eq . "Search"}}<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/>
 {{- else if eq . "Files"}}<path d="M1 3h5l2 2h7v9H1Z"/>
 {{- else if eq . "Theme"}}<circle cx="8" cy="8" r="6"/><path d="M8 2a6 6 0 0 1 0 12Z" fill="currentColor"/>
 {{- else if eq . "History"}}<path d="M2.5 3v3h3M2.8 6A5.7 5.7 0 1 1 2.3 8.5M8 5v3.3l2.3 1.4"/>
@@ -86,6 +87,14 @@
   {{if .Menu}}{{template "menu" .}}{{else if .Ref}}{{template "ref" .}}{{end}}
   <h1{{if and (eq .Template "repo") (eq (len .Crumbs) 1)}} class="unseen"{{end}}>{{if eq .Template "history"}}History of {{end}}{{range $i, $c := .Crumbs}}{{if $i}} <span class="muted">/</span> {{end}}{{if $c.URL}}<a href="{{$c.URL}}"><bdi>{{$c.Name}}</bdi></a>{{else}}<bdi>{{$c.Name}}</bdi>{{end}}{{end}}</h1>
   <span class="links"><a href="{{.Branches}}">{{template "icon" "Branch"}} {{or .BranchCount "Branches"}}</a> <a href="{{.Tags}}">{{template "icon" "Tag"}} {{or .TagCount "Tags"}}</a></span>
+{{- if and .Find (not .Unborn)}}
+  <details class="menu goto">
+<summary title="Press t to open">{{template "icon" "Search"}} Go to file</summary>
+<div>{{template "find-form" .}}
+  <p class="muted" role="status"></p>
+  <div></div></div>
+</details>
+{{- end}}
 {{- if .CloneURL}}
   {{template "clone" .}}
 {{- end}}
@@ -126,6 +135,22 @@
   {{if .Fingerprint}}<dl>{{if .Handle}}<dt>Signed by</dt><dd>{{.Handle}}</dd>{{end}}<dt>Key</dt><dd><code>{{.Fingerprint}}</code></dd><dt>Type</dt><dd>{{.Algorithm}}</dd></dl>
   {{end}}<p class="muted">{{if eq .Kind "tag"}}The tagger{{else}}The author{{end}} isn't checked, because a signer can write any name there.</p>
 </div>{{end}}{{end}}{{end}}
+
+{{define "find-form"}}<form action="{{.Find.URL}}" method="get">
+  <input type="hidden" name="ref" value="{{.Find.Ref}}">
+  <input type="search" name="q" value="{{.Search}}" aria-label="Part of the path" placeholder="Part of the path" required autocapitalize="none" autocomplete="off" spellcheck="false">
+  <button type="submit">Find files</button>
+</form>{{end}}
+
+{{define "find"}}{{template "head" .}}
+<div class="bar"><h1>Go to file</h1>{{template "ref" .}}</div>
+{{template "bidi" .}}<section class="goto">{{template "find-form" .}}
+{{with .Find}}{{if .Count}}<p class="notice" id="found-count">{{if not .Total}}No path contains this text.{{else}}{{.Count}}{{if lt (len .Files) .Total}}, and {{len .Files}} are listed{{end}}.{{end}}{{if .Partial}} This repository has too many files to search them all, so some may be missing.{{end}}</p>
+{{end}}{{if .Files}}<ul class="repos" id="found" aria-label="Files">
+{{range .Files}}  <li><a href="{{.URL}}"><bdi>{{.Path}}</bdi>{{if .Quoted}} <code>{{.Quoted}}</code>{{end}}</a></li>
+{{end}}</ul>
+{{end}}{{end}}</section>
+{{template "foot" .}}{{end}}
 
 {{define "refs"}}{{template "head" .}}
 <div class="bar"><h1>{{.Heading}}</h1><span class="links">{{if eq .Heading "Tags"}}<a href="{{.Branches}}">{{template "icon" "Branch"}} Branches</a>{{else}}<a href="{{.Tags}}">{{template "icon" "Tag"}} Tags</a>{{end}}</span></div>

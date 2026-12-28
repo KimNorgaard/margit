@@ -536,7 +536,7 @@ margit rules:
 ## Lessons for the web UI
 
 This review covers selected fixes and advisories from Gitea, templ and htmx for the [repository browser](https://github.com/KimNorgaard/margit/issues/53).
-templ and htmx 4 are candidates, and an ADR still has to choose the stack.
+The web UI uses neither templ ([dependencies](dependencies.md#rejected-templ)) nor htmx ([ADR 0117](adr/0117-page-updates.md)).
 Verdicts and line references are for commit 15321e6.
 
 ### Template contexts
@@ -552,8 +552,6 @@ margit rules:
   Validate URL schemes separately from HTML escaping.
 - Keep repository data out of inline scripts, event handlers and raw HTML helpers.
 - If templ is chosen, pin its generator and runtime to the same version, regenerate on every upgrade, and fail CI on stale output.
-- If htmx is chosen, pin and checksum the distributed script and any extensions separately.
-  Include them in the [dependency review](dependencies.md#adding-a-dependency) even when vendored.
 
 **Partly covered.**
 The login page uses `html/template` (`internal/authn/oidc/browser.go:27`), but no UI templates exist.
@@ -569,13 +567,12 @@ margit rules:
   Show repository content as escaped text, or as HTML that `internal/markup` filtered ([ADR 0103](adr/0103-rendered-repository-text.md)).
 - Build fragment URLs from trusted routes.
   Authorize every fragment request, even when the parent page already checked access.
-- Never emit untrusted htmx attributes.
-  [`hx-ignore`](https://four.htmx.org/docs/#security) around untrusted content is defense in depth and doesn't replace escaping.
 
 **Partly covered.**
 Raw files are plain text or attachments (`internal/transport/storageapi/tree.go:129`) with `nosniff` and a CSP sandbox (`internal/transport/storageapi/storageapi.go:257-259`).
 Those headers apply to the raw response.
 A script that inserts the response into another page loses that protection.
+The one script that inserts content, the search for files, takes it only from a full page that the templates rendered and the forge authorized (`internal/transport/webui/assets/menus.js` `find`).
 The forge puts repository content into a page as HTML in one place, `internal/transport/webui/format.go`, and only the HTML that `internal/markup` returned.
 
 ### Session lifecycle
@@ -604,7 +601,7 @@ Keep private fragments out of persistent client-side history caches.
 
 **Not applicable yet.**
 The only browser script on a page (`internal/transport/webui/assets/menus.js`) leaves history alone, and the login page's CSP blocks scripts (`internal/authn/oidc/browser.go:150`).
-The rule applies once the UI uses htmx or its own history code.
+The rule applies once the UI has its own history code.
 
 ## Lessons for pull requests and reviews
 

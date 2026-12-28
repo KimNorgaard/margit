@@ -1,7 +1,8 @@
-// Closes the menus, filters the branches and tags while the visitor types, copies the
-// clone URL, commit IDs, files and links to them, marks the lines in the address, and changes
-// the theme without a new page, which would lose a comment that isn't sent. The server
-// rendered every name and link, and the script only hides or shows them.
+// Closes the menus, filters the branches and tags, finds files while the visitor types,
+// copies the clone URL, commit IDs, files and links to them, marks the lines in the
+// address, and changes the theme without a new page, which would lose a comment that isn't
+// sent. The server rendered every name and link, and the script only hides or shows them,
+// or takes them from the page that the form for files opens.
 "use strict";
 for (const menu of document.querySelectorAll(".menu")) {
   const input = menu.querySelector("input:not([type=hidden])");
@@ -13,6 +14,7 @@ for (const menu of document.querySelectorAll(".menu")) {
   });
   document.addEventListener("click", (e) => { if (!menu.contains(e.target)) menu.open = false; });
   if (!input) theme(menu);
+  else if (menu.matches(".goto")) find(menu, input);
   else if (input.type === "search") filter(menu, input);
   else copy(menu, input);
 }
@@ -98,6 +100,61 @@ function theme(menu) {
     for (const b of form.querySelectorAll("button")) b.setAttribute("aria-pressed", b === button);
     menu.open = false;
     menu.querySelector("summary").focus();
+  });
+}
+
+// Shows the results of the page that the form opens. The t key opens the menu, Enter opens
+// the first file, and the button opens the page. See docs/adr/0117-page-updates.md.
+function find(menu, input) {
+  const form = menu.querySelector("form");
+  const list = menu.querySelector("div > div");
+  const status = menu.querySelector("[role=status]");
+  let timer, request, shown = "";
+  const load = async (open) => {
+    const { signal } = request = new AbortController();
+    const text = input.value;
+    let page;
+    let failure = "The search didn't work. Use Find files to try again.";
+    try {
+      const answer = await fetch(`${form.action}?${new URLSearchParams(new FormData(form))}`, { signal });
+      if (answer.status === 401) failure = "Your session has ended. Use Find files to sign in again.";
+      if (answer.ok) page = new DOMParser().parseFromString(await answer.text(), "text/html");
+    } catch {}
+    if (signal.aborted) return;
+    list.replaceChildren(...(page?.querySelectorAll("#found") ?? []));
+    status.textContent = page?.getElementById("found-count")?.textContent ?? failure;
+    shown = text;
+    if (open) list.querySelector("a")?.click();
+  };
+  const cancel = () => {
+    clearTimeout(timer);
+    request?.abort();
+  };
+  menu.addEventListener("toggle", () => { if (!menu.open) cancel(); });
+  input.addEventListener("input", () => {
+    cancel();
+    if (input.value) timer = setTimeout(load, 200, false);
+    else {
+      list.replaceChildren();
+      status.textContent = shown = "";
+    }
+  });
+  input.addEventListener("keydown", (e) => {
+    // Safari reports the Enter that ends an input method's text only by its code, 229.
+    if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || !input.value) return;
+    if (e.repeat) return e.preventDefault();
+    const first = list.querySelector("a");
+    if (shown === input.value && !first) return;
+    e.preventDefault();
+    if (shown === input.value) return first.click();
+    cancel();
+    load(true);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "t" || e.ctrlKey || e.metaKey || e.altKey || e.target.closest("input,textarea,select")) return;
+    e.preventDefault();
+    for (const other of document.querySelectorAll(".menu")) other.open = other === menu;
+    input.focus();
   });
 }
 

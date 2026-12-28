@@ -2532,8 +2532,9 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - Logout is a POST that needs a form token and a same-origin request.
   The forge clears the cookie only after storage confirms the logout, and leaves the identity provider's own session alone.
 - A private repository the visitor can't read and a missing one give the same page.
-- One small script filters the names in the menu of branches and tags, copies the clone URL, commit IDs, files and links to them, marks lines, and switches the theme without a new page.
-  It creates no HTML, and only copying, the filter and marking lines need it.
+- One small script filters the names in the menu of branches and tags, finds files, copies the clone URL, commit IDs, files and links to them, marks lines, and switches the theme without a new page.
+  It builds no HTML of its own, and takes the files from the page that the search form opens without it ([ADR 0117](adr/0117-page-updates.md)).
+  Only copying, the filter and marking lines need it.
   A content security policy on every response blocks inline scripts, inline styles and other origins.
 - `POST /-/theme` keeps the choice of light or dark in the cookie `__Host-margit-forge-theme`, and the page follows the browser without one.
   It refuses requests that the browser marks as coming from another site, and leads back only to a path on the forge.
@@ -2580,6 +2581,9 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   It holds the first 100 branches, the first 100 tags, the default branch and the current ref, within 256 KiB of names and links.
   Its search opens the page of branches or tags with the names that start with a text, which finds the others.
   If the refs can't be read within 3 seconds, the page has no menu and no numbers.
+- Directory and file pages have a search for files by a part of their path, in any case.
+  It opens the page `/{org}/{repo}/find`, which reads the paths of all files at the ref from storage for each search and shows at most 100 matches within 256 KiB of paths and links.
+  The script asks for that page once the visitor has stopped typing for 200 ms, or at once for Enter.
 - Directory and file pages show the last commit that changed them, which is one more call for a history of one commit.
   If it can't be read within 3 seconds, the page leaves it out.
 - A ref page shows at most 100 refs, marks the default branch and the selected ref, and follows storage's cursor with the same check as a history.
