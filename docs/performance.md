@@ -156,9 +156,9 @@ Each row of the table is one such pass, and the test fails if any answer is wron
 - "Processing" is the measured time of one more pass without the delay, so it depends on the machine.
 
 The test doesn't cover the rest of a request, such as reading the manifest and authenticating the forge, which every request repeats.
-It also doesn't cover concurrent requests or the comparison on a page.
-[Source poll rounds](#source-poll-rounds) has a test of the forge's polling loop.
-ADR 0112 needs results for the loop and the comparison before the interval and the limit are set.
+It also doesn't cover concurrent requests.
+[Source poll rounds](#source-poll-rounds) has a test of the forge's polling loop and of the comparison of each page in it.
+ADR 0112 needs results for both before the interval and the limit are set.
 Pull requests whose IDs are far apart share fewer nodes, so a request for them can need more GETs than the table shows.
 
 ### Source poll rounds
@@ -201,13 +201,27 @@ Each size gets one round that isn't measured and 10 that are, one after the othe
 
 `go test -count=1 -tags e2e,perf -run '^TestRoundStoreWait$' ./cmd/margit-store/` checks this calculation without PostgreSQL.
 It asks the same questions on a simulated clock with delays of 20 ms and 1 s, and fails unless exactly the questions counted as over a limit of 90 seconds time out.
+It also fails unless each page comparison takes its number of node GETs times the delay.
 
 The last row of that table is one round with 100 versions per page after 10 of the closed pull requests, whose sources have moved, are opened again.
 Its registrations are synthetic, because a function in the test answers with fixed commits and registers nothing.
 The row covers the forge's writes and the two further questions for each request, but no commit in storage.
 It is a single run, so don't compare its times closely with the other rows.
 
-A second table has the time that a round without a change waits for storage that never answers.
+A second table has the comparison of each page in the rounds without a change.
+A page comparison is one question to storage, which looks up in the index whether the branches of every version in the page have moved.
+The test times and counts each one separately, in the same rounds as the first table.
+
+- "Page comparisons" is the number of measured ones, which is the questions of one round times 10.
+- "Page comparison p50" and "max" are the measured times over all of them.
+  They include the lookups in memory and the test's conversion of the question and the answer.
+  They leave out store latency, HTTP, authentication, the read of the manifest, and the forge's read of the page from PostgreSQL and its check of the answer.
+- "Node GETs per page, mean" is the node GETs of one round divided by its pages, and "max" is the most that one page needs.
+  Both are the same in every round.
+
+This isn't the comparison of two branches with git that a pull request's own page shows, which the test doesn't run.
+
+A third table has the time that a round without a change waits for storage that never answers.
 It is calculated from the time limit that each question gets, and leaves out the time in PostgreSQL.
 The test doesn't wait for those limits.
 
@@ -231,15 +245,25 @@ Rounds without a change, 10 measured per row:
 
 | Versions per page | Questions | Node GETs per round | Round p50 ms, measured | Node GETs per question, max | Store wait per question at 1 s per GET, max s, calculated |
 |---|---|---|---|---|---|
-| 10 | 100 | 1427 | 1576 | 17 | 17 |
-| 25 | 40 | 721 | 929 | 20 | 20 |
-| 50 | 20 | 414 | 727 | 22 | 22 |
-| 100 | 10 | 251 | 640 | 26 | 26 |
-| 250 | 4 | 154 | 690 | 40 | 40 |
-| 500 | 2 | 120 | 576 | 61 | 61 |
-| 1000 | 1 | 101 | 527 | 101 | 101 |
+| 10 | 100 | 1427 | 1669 | 17 | 17 |
+| 25 | 40 | 721 | 718 | 20 | 20 |
+| 50 | 20 | 414 | 591 | 22 | 22 |
+| 100 | 10 | 251 | 563 | 26 | 26 |
+| 250 | 4 | 154 | 806 | 40 | 40 |
+| 500 | 2 | 120 | 440 | 61 | 61 |
+| 1000 | 1 | 101 | 520 | 101 | 101 |
 
-The single round with 10 moves and synthetic registrations, at 100 versions per page, asked 31 questions with 443 node GETs and took 2,138 ms.
+| Versions per page | Page comparisons | Page comparison p50 ms | Page comparison max ms | Node GETs per page, mean | Node GETs per page, max |
+|---|---|---|---|---|---|
+| 10 | 1000 | 4.8 | 32.4 | 14.3 | 17 |
+| 25 | 400 | 10.6 | 20.4 | 18.0 | 20 |
+| 50 | 200 | 20.7 | 33.2 | 20.7 | 22 |
+| 100 | 100 | 44.3 | 66.4 | 25.1 | 26 |
+| 250 | 40 | 159.3 | 431.1 | 38.5 | 40 |
+| 500 | 20 | 201.5 | 248.2 | 60.0 | 61 |
+| 1000 | 10 | 484.3 | 613.7 | 101.0 | 101 |
+
+The single round with 10 moves and synthetic registrations, at 100 versions per page, asked 31 questions with 443 node GETs and took 2,576 ms.
 
 The forge gives each question 90 seconds.
 At 1 second per GET, the slowest question waits 26 seconds with 100 versions per page and 101 seconds with 1,000, which is over that limit.

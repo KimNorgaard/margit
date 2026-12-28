@@ -30,6 +30,7 @@ const (
 type question struct {
 	gets  int64
 	limit time.Duration // the time that the forge gave it
+	took  time.Duration
 }
 
 // roundPerf answers a source poll from the index of a movementPerf, in this process, and
@@ -41,7 +42,6 @@ type roundPerf struct {
 
 	questions []question
 	asked     []register.Movement // the answers, which name the versions
-	lookups   time.Duration
 	sent      []pulls.AutomaticRequest
 }
 
@@ -59,8 +59,7 @@ func (r *roundPerf) moved(ctx context.Context, scope pulls.MovedScope, versions 
 		return pulls.MovedReport{}, errors.New("a question to storage has no time limit")
 	}
 	defer func() {
-		r.lookups += time.Since(start)
-		r.questions = append(r.questions, question{gets: r.gets.n.Load() - before, limit: deadline.Sub(start)})
+		r.questions = append(r.questions, question{gets: r.gets.n.Load() - before, limit: deadline.Sub(start), took: time.Since(start)})
 	}()
 	if want := (pulls.MovedScope{RepositoryID: markerRepo, Org: "acme", Repo: "app", Marker: movementMarker}); scope != want {
 		return pulls.MovedReport{}, fmt.Errorf("asked about %+v, want %+v", scope, want)
@@ -128,7 +127,7 @@ func (c roundCost) storeWait(delay time.Duration) (total, slowest time.Duration,
 // order, and got the right answers.
 func (r *roundPerf) round(t *testing.T, db *sql.DB, size int, want []register.Movement) roundCost {
 	t.Helper()
-	r.questions, r.asked, r.lookups, r.sent = nil, nil, 0, nil
+	r.questions, r.asked, r.sent = nil, nil, nil
 	start := time.Now()
 	err := r.poll().Round(t.Context(), db, size)
 	took := time.Since(start)
@@ -138,7 +137,11 @@ func (r *roundPerf) round(t *testing.T, db *sql.DB, size int, want []register.Mo
 	if !slices.Equal(r.asked, want) {
 		t.Fatalf("%d versions per page: %d answers in %d questions aren't the %d wanted ones", size, len(r.asked), len(r.questions), len(want))
 	}
-	return roundCost{questions: r.questions, took: took, lookups: r.lookups, other: took - r.lookups}
+	var lookups time.Duration
+	for _, q := range r.questions {
+		lookups += q.took
+	}
+	return roundCost{questions: r.questions, took: took, lookups: lookups, other: took - lookups}
 }
 
 // versionRefs returns the versions that ms are about.
@@ -316,6 +319,26 @@ func logRounds(t *testing.T, kind string, size int, costs []roundCost, delay tim
 		ms(pct(took, 0.5)), ms(took[len(took)-1]), ms(pct(lookups, 0.5)), ms(pct(other, 0.5)), ms(total), ms(slowest), late)
 }
 
+// pageRow is the row of a page size in the table of page comparisons. In a round without a
+// change, each question compares one page. The GETs are those of one round, because
+// logRounds checks that every round has the same.
+func pageRow(size int, costs []roundCost) string {
+	var took []time.Duration
+	for _, c := range costs {
+		for _, q := range c.questions {
+			took = append(took, q.took)
+		}
+	}
+	slices.Sort(took)
+	var most int64
+	for _, q := range costs[0].questions {
+		most = max(most, q.gets)
+	}
+	msec := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+	return fmt.Sprintf("| %d | %d | %.1f | %.1f | %.1f | %d |", size, len(took), msec(pct(took, 0.5)), msec(took[len(took)-1]),
+		float64(costs[0].gets())/float64(len(costs[0].questions)), most)
+}
+
 // The calculated wait must flag exactly the questions that time out. This asks them on a
 // simulated clock that only the store delay advances, so it needs neither PostgreSQL nor
 // the real wait. The time limit is a fixed one here, and that of the forge in a round.
@@ -356,6 +379,11 @@ func TestRoundStoreWait(t *testing.T) {
 			if timedOut := ask(t, tc.delay); late != timedOut || (late > 0) != tc.late {
 				t.Errorf("delay %s, %d versions per page: %d questions calculated as late and %d timed out, want late %t", tc.delay, tc.size, late, timedOut, tc.late)
 			}
+			for _, q := range r.questions {
+				if want := time.Duration(q.gets) * tc.delay; q.took != want {
+					t.Errorf("delay %s, %d versions per page: a page with %d GETs took %s, want %s", tc.delay, tc.size, q.gets, q.took, want)
+				}
+			}
 			t.Logf("delay %s, %d versions per page: calculated wait %s per round and at most %s per question, %d late", tc.delay, tc.size, total, slowest, late)
 			if tc.size < len(still) && tc.delay == time.Second && total <= limit {
 				t.Errorf("the round waits %s, want more than %s to tell it from the wait of a question", total, limit)
@@ -370,8 +398,8 @@ func TestRoundStoreWait(t *testing.T) {
 		questions []question
 		late      int
 	}{
-		{[]question{{59, short}, {61, limit}}, 0},
-		{[]question{{59, limit}, {61, short}}, 1},
+		{[]question{{gets: 59, limit: short}, {gets: 61, limit: limit}}, 0},
+		{[]question{{gets: 59, limit: limit}, {gets: 61, limit: short}}, 1},
 	} {
 		if _, _, late := (roundCost{questions: tc.questions}).storeWait(delay); late != tc.late {
 			t.Errorf("GETs and time limits %v: %d questions calculated as late, want %d", tc.questions, late, tc.late)
@@ -410,7 +438,7 @@ func TestPerfAutomaticRound(t *testing.T) {
 	t.Logf("| Round | Versions per page | Runs | Questions | Node GETs | Round p50 ms | Round max ms | Branch lookups p50 ms | PostgreSQL and forge p50 ms | Store wait per round ms, calculated | Store wait per question, max ms, calculated | Questions over their time limit, calculated |")
 	t.Logf("|---|---|---|---|---|---|---|---|---|---|---|---|")
 	sizes := []int{10, 25, 50, 100, 250, 500, reviewPullRequests}
-	unresponsive := make([]string, 0, len(sizes))
+	pages, unresponsive := make([]string, 0, len(sizes)), make([]string, 0, len(sizes))
 	for _, size := range sizes {
 		questions := (len(still) + size - 1) / size
 
@@ -425,6 +453,7 @@ func TestPerfAutomaticRound(t *testing.T) {
 			costs = append(costs, c)
 		}
 		logRounds(t, kindStill, size, costs, delay)
+		pages = append(pages, pageRow(size, costs))
 		unresponsive = append(unresponsive, fmt.Sprintf("| %d | %s |", size, r.checkUnresponsive(t, db, size, versionRefs(still))))
 		wantRequests(t, db, fmt.Sprintf("%d versions per page, no change", size), recorded)
 	}
@@ -453,6 +482,11 @@ UPDATE margit_collaboration.pull_requests SET state = 'open' WHERE state = 'clos
 	}
 	logRounds(t, kindMoved, changeSize, []roundCost{cost}, delay)
 
+	t.Logf("| Versions per page | Page comparisons | Page comparison p50 ms | Page comparison max ms | Node GETs per page, mean | Node GETs per page, max |")
+	t.Logf("|---|---|---|---|---|---|")
+	for _, row := range pages {
+		t.Log(row)
+	}
 	t.Logf("| Versions per page | Wait for storage that never answers, calculated |")
 	t.Logf("|---|---|")
 	for _, row := range unresponsive {
