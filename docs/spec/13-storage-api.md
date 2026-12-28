@@ -1343,9 +1343,13 @@ The refs come from the manifest that the server reads the commits at, so a branc
 `branches` holds a `Ref` for each branch, in byte order of the names.
 `commits` holds each commit that a branch names once, as in section 8.5, and a client finds a branch's commit by the branch's `oid`.
 
-A response holds at most 8 MiB of commits.
-The commits past that are missing, and their branches are still listed.
-A branch that names an object other than a commit has none either.
+The server reads at most 8 MiB of commits, in the order of `branches`, and counts them before they are escaped as JSON.
+The first commit that passes the bound and all commits after it are missing, and their branches are still listed.
+A client can read a missing commit on its own, unless that commit alone passes the bound (section 8.5).
+A branch that names an object other than a commit, which a push can't create, has no commit with its `oid`.
+A client ignores a commit whose `oid` no branch has.
+
+A server older than this route answers 404, and a client then lists the refs instead.
 
 ## 9. Write-ahead log
 

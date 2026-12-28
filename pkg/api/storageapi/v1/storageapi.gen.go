@@ -403,7 +403,7 @@ type AuditTokenRevoked struct {
 type BranchList struct {
 	Branches []Ref `json:"branches"`
 
-	// Commits Each commit that a branch names, once. Those past the server's bound are missing.
+	// Commits Each commit that a branch names, once, in the order of the branches. The first one that passes the server's bound and all after it are missing.
 	Commits []Commit `json:"commits"`
 }
 

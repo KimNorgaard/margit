@@ -63,6 +63,8 @@ func TestTurnedPrivate(t *testing.T) {
 		{"commit", builtin.New(), "commits/", "", http.StatusUnauthorized},
 		{"compare", builtin.New(), "compare?base=refs/heads/main&head=refs/heads/main", "", http.StatusUnauthorized},
 		{"compare file", builtin.New(), "compare/file?path=README.md", "", http.StatusUnauthorized},
+		{"branches", builtin.New(), "branches", "", http.StatusUnauthorized},
+		{"branches without scope", builtin.New(), "branches", "other", http.StatusForbidden},
 		{"no scope", builtin.New(), "tree", "other", http.StatusForbidden},
 		{"reader", builtin.New(), "tree", "appreader", http.StatusOK},
 		{"authorizer error", failing, "tree", "", http.StatusInternalServerError},

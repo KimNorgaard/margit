@@ -4478,7 +4478,7 @@
             "items": {
               "$ref": "#/components/schemas/Commit"
             },
-            "description": "Each commit that a branch names, once. Those past the server's bound are missing."
+            "description": "Each commit that a branch names, once, in the order of the branches. The first one that passes the server's bound and all after it are missing."
           }
         },
         "required": [
