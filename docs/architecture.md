@@ -1341,18 +1341,22 @@ Version 11 adds `pull_request_registrations`, and `registration_pull_request_id`
 Version 12 adds `merge_operations`, `merge_operation_id` to `idempotency_keys`, and the states `merging` and `merged` to `pull_requests`, for [merge reservations](adr/0092-browser-merge.md#reservation).
 `pulls.ReserveMerge` and `pulls.SettleMerge` write them.
 No route that a build serves reaches either yet, and `serve -recover-merges` reaches only `SettleMerge`.
+Version 13 adds `automatic_version_requests`, `org` and `repo` to `pull_requests`, and `automatic_source_seq` to `pull_request_versions`, for [automatic versions](adr/0112-automatic-pull-request-versions.md#forge).
+It also lets the author of an automatic version be null.
+Nothing writes any of these yet.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
 |---|---|---|
-| `pull_requests` | `repository_id`, `id` | Opener's account ID and subject, `title`, `state`, `current_version_id`, `created_at`, closer's account ID and subject, `description`, `description_revision`, `description_edited_at` |
-| `pull_request_versions` | `repository_id`, `pull_request_id`, `id` | Author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `created_at` |
+| `pull_requests` | `repository_id`, `id` | Opener's account ID and subject, `title`, `state`, `current_version_id`, `created_at`, closer's account ID and subject, `description`, `description_revision`, `description_edited_at`, `org`, `repo` |
+| `pull_request_versions` | `repository_id`, `pull_request_id`, `id` | Author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `created_at`, `automatic_source_seq` |
 | `pull_request_comments` | `repository_id`, `pull_request_id`, `version_id`, `id` | Author's account ID and subject, `body`, `created_at`, `parent_id` |
 | `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id`, `listing_operation`, `listing_expires_at`, `listing_subject`, `assignment_operation`, `assignment_account_id`, `assignment_subject`, `registration_pull_request_id`, `registration_version_id`, `merge_operation_id` |
 | `reviewer_listings` | `repository_id`, `account_id` | `acting_subject`, `expires_at` |
 | `reviewer_assignments` | `repository_id`, `pull_request_id`, `account_id` | Assigner's account ID and subject, `created_at` |
 | `pull_request_registrations` | `repository_id`, `pull_request_id`, `version_id` | `expected_version_id`, `marker`, author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `state`, `unresolved_sends`, `created_at` |
 | `merge_operations` | `repository_id`, `operation_id` | `org`, `repo`, `request_digest`, `marker`, `forge_client_id`, `pull_request_id`, `version_id`, source and target refs, both tip OIDs, `merge_base_oid`, actor's account ID and subject, `deadline`, `state`, `created_at` |
+| `automatic_version_requests` | `repository_id`, `pull_request_id`, `version_id` | `previous_version_id`, `source_seq`, `org`, `repo`, `marker`, `forge_client_id`, `state`, `retry_wait_seconds`, `next_send_at`, `created_at` |
 
 - Foreign keys include the repository ID and the pull request ID, so a version can't belong to a pull request of another repository, and the current version can't be one of another pull request.
   A comment belongs to one version in the same way.
@@ -1425,9 +1429,33 @@ No route that a build serves reaches either yet, and `serve -recover-merges` rea
       Code must set the deadline to 15 minutes ahead, compute the digest and settle only a pending operation.
 - A key with `merge_operation_id` belongs to a merge operation by the same account, and an operation has at most one key.
   As for a registration, the key never changes and has no result of its own, and code must insert both in one transaction.
+- `org` and `repo` of a pull request are the repository's name when a person last opened or refreshed it, for a forge that polls storage without a person.
+  They follow the [name rules of storage](spec/06-names.md#2-name-rules), and are both set or both null.
+  Null means that the name is unknown, as on every pull request from before version 13, and such a pull request waits for its next refresh.
+  Never fill them in from other data.
+- An automatic version has `automatic_source_seq`, the `seq` of the source move that it was made for, and no author.
+  Every other version has an author and a null `automatic_source_seq`.
+    - A foreign key requires a request for the same pull request, version and move.
+      PostgreSQL checks it without the privileges of the role that inserts, so it doesn't stop a role that can't use the requests.
+      Only a role that may add automatic versions can have `INSERT` on `automatic_source_seq`.
+    - A check refuses a decimal point, because the foreign key takes `2.0` for `2` and code parses the text as an unsigned integer.
+    - Code must copy the refs from the previous version, as for a refresh.
+- An automatic version request holds what every send to storage repeats, so all pods send the same request.
+  That includes `org`, `repo` and `forge_client_id`, because storage returns the first answer again only to the same client.
+  It names no person and has no idempotency key.
+    - A pull request has at most one request for each `source_seq`, whatever its state, and `version_id` is unique in the pull request.
+    - `previous_version_id` is a version of the same pull request.
+    - `source_seq` is a whole number from 2 to 2^64 - 1, stored as `numeric` because `bigint` ends at 2^63 - 1.
+      Code must pass and read it as decimal text.
+    - `state` is `pending`, `published` once the version is in `pull_request_versions`, or `ended` if the request ended without one.
+      No constraint ties `published` to the version, so code must change both in one transaction.
+    - `next_send_at` is when the request is due, and `retry_wait_seconds` is the wait after the next send that doesn't end it.
+      The wait starts at 10 and is at most 900.
+      Code must double it, and must not send a request that isn't `pending`.
+    - The table accepts a change to any column, so a role that writes it must get `UPDATE` of only `state`, `retry_wait_seconds` and `next_send_at`.
 - A check refuses a key that mixes the columns of two kinds of operation, and requires a pull request and a version on every key of neither a listing, an assignment, a registration nor a merge.
 - The tables don't stop an `UPDATE` of a version, a comment or a key.
-  The role that writes them must get only `SELECT` and `INSERT` on those tables, and on `idempotency_keys` `SELECT` of only the columns that the code reads.
+  The role that writes them must get only `SELECT` and `INSERT` on those tables, on `pull_request_versions` `INSERT` of every column except `automatic_source_seq`, and on `idempotency_keys` `SELECT` of only the columns that the code reads.
   On `pull_requests` it needs `UPDATE` of `state`, `current_version_id`, the closer columns and the description columns, and of no other column.
   It can't read the closer columns or insert into them or `state`.
   On `pull_request_registrations` it needs only `SELECT` of `repository_id`, `pull_request_id`, `version_id` and `state`.
@@ -1443,6 +1471,9 @@ No route that a build serves reaches either yet, and `serve -recover-merges` rea
   To stop merging but not recovery, the operator takes back [only `INSERT` and `SELECT` of `merge_operation_id`](deployment.md#keep-only-the-grants-to-recover-merges).
   Without `INSERT` the role can reserve nothing, but still settles what is pending.
   Its `UPDATE` of `state` on `pull_requests` also covers `merging` and `merged`.
+- The role needs no privilege on `automatic_version_requests`, or on `org` and `repo` of `pull_requests`, because nothing uses them yet.
+  Without `INSERT` on `automatic_source_seq` it can't add an automatic version, even for a pending request.
+  A role from before version 13 has `INSERT` on the whole table, which the operator [takes back](deployment.md#take-back-insert-on-whole-versions).
 - Registering needs more privileges, which come with the flag for the forge's credential.
   `UPDATE` on `idempotency_keys` must not be one of them.
   Publication doesn't need it, and with it the role could make a retry return another pull request.

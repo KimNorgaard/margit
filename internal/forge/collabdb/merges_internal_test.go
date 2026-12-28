@@ -81,8 +81,8 @@ func TestUpgradeKeepsRegistrations(t *testing.T) {
 
 	const rows = `
 SELECT concat(
-	(SELECT string_agg(p::text, ', ' ORDER BY id) FROM margit_collaboration.pull_requests p),
-	(SELECT string_agg(v::text, ', ' ORDER BY id) FROM margit_collaboration.pull_request_versions v),
+	(SELECT string_agg((to_jsonb(p) - '{org,repo}'::text[])::text, ', ' ORDER BY id) FROM margit_collaboration.pull_requests p),
+	(SELECT string_agg((to_jsonb(v) - 'automatic_source_seq')::text, ', ' ORDER BY id) FROM margit_collaboration.pull_request_versions v),
 	(SELECT string_agg(r::text, ', ' ORDER BY version_id) FROM margit_collaboration.pull_request_registrations r),
 	(SELECT string_agg((to_jsonb(k) - 'merge_operation_id')::text, ', ' ORDER BY idempotency_key)
 	 FROM margit_collaboration.idempotency_keys k))`

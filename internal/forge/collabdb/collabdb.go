@@ -514,6 +514,75 @@ ALTER TABLE margit_collaboration.idempotency_keys
 				AND num_nonnulls(listing_expires_at, listing_subject) = 0
 		END);
 `},
+
+	// See docs/adr/0112-automatic-pull-request-versions.md. A request holds what
+	// every send repeats, with the names in storage's path and the forge client,
+	// because storage gives the first answer again only to the same client. It
+	// names no person. The names on a pull request are null until a person opens or
+	// refreshes one, because nothing recorded them before this step.
+	//
+	// source_seq is a uint64, which bigint can't hold. A numeric with a declared
+	// scale would round a fraction, so the check refuses one. Storage's seq 1
+	// creates the repository and moves no branch.
+	//
+	// An automatic version has a source_seq in place of an author. Its foreign key
+	// requires the request for that version and move, but PostgreSQL checks it
+	// without the privileges of the role that inserts. Only a role without INSERT on
+	// automatic_source_seq can't add a version for a request that is there. The key
+	// also takes 2.0 for 2, so the column refuses a scale itself.
+	{name: "create automatic version requests", sql: `
+ALTER TABLE margit_collaboration.pull_requests
+	ADD COLUMN org text COLLATE "C"
+		CHECK (org ~ '^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$' AND org <> 'api'),
+	ADD COLUMN repo text COLLATE "C"
+		CHECK (repo ~ '^[a-z0-9][a-z0-9._-]{0,99}$' AND right(repo, 4) <> '.git'),
+	ADD CONSTRAINT pull_requests_repository_name_check
+		CHECK ((org IS NULL) = (repo IS NULL));
+CREATE TABLE margit_collaboration.automatic_version_requests (
+	repository_id       text        COLLATE "C" NOT NULL,
+	pull_request_id     text        COLLATE "C" NOT NULL,
+	version_id          text        COLLATE "C" NOT NULL
+		CHECK (version_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	previous_version_id text        COLLATE "C" NOT NULL,
+	source_seq          numeric     NOT NULL
+		CHECK (source_seq BETWEEN 2 AND 18446744073709551615 AND scale(source_seq) = 0),
+	org                 text        COLLATE "C" NOT NULL
+		CHECK (org ~ '^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$' AND org <> 'api'),
+	repo                text        COLLATE "C" NOT NULL
+		CHECK (repo ~ '^[a-z0-9][a-z0-9._-]{0,99}$' AND right(repo, 4) <> '.git'),
+	marker              text        COLLATE "C" NOT NULL
+		CHECK (marker ~ '^initial-[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	forge_client_id     text        COLLATE "C" NOT NULL
+		CHECK (forge_client_id ~ '^[a-z0-9-]{1,64}$'),
+	state               text        COLLATE "C" NOT NULL DEFAULT 'pending'
+		CHECK (state IN ('pending', 'published', 'ended')),
+	retry_wait_seconds  integer     NOT NULL DEFAULT 10
+		CHECK (retry_wait_seconds BETWEEN 10 AND 900),
+	next_send_at        timestamptz NOT NULL DEFAULT now() CHECK (isfinite(next_send_at)),
+	created_at          timestamptz NOT NULL DEFAULT now(),
+	PRIMARY KEY (repository_id, pull_request_id, version_id),
+	CONSTRAINT automatic_version_requests_move_key
+		UNIQUE (repository_id, pull_request_id, source_seq),
+	CONSTRAINT automatic_version_requests_version_key
+		UNIQUE (repository_id, pull_request_id, version_id, source_seq),
+	CONSTRAINT automatic_version_requests_previous_version_fkey
+		FOREIGN KEY (repository_id, pull_request_id, previous_version_id)
+		REFERENCES margit_collaboration.pull_request_versions (repository_id, pull_request_id, id),
+	CONSTRAINT automatic_version_requests_distinct_versions_check CHECK (previous_version_id <> version_id)
+);
+ALTER TABLE margit_collaboration.pull_request_versions
+	ALTER COLUMN author_account_id DROP NOT NULL,
+	ALTER COLUMN author_subject DROP NOT NULL,
+	ADD COLUMN automatic_source_seq numeric
+		CHECK (scale(automatic_source_seq) = 0),
+	ADD CONSTRAINT pull_request_versions_author_check CHECK (
+		num_nulls(author_account_id, author_subject)
+			= CASE WHEN automatic_source_seq IS NULL THEN 0 ELSE 2 END),
+	ADD CONSTRAINT pull_request_versions_automatic_request_fkey
+		FOREIGN KEY (repository_id, pull_request_id, id, automatic_source_seq)
+		REFERENCES margit_collaboration.automatic_version_requests
+			(repository_id, pull_request_id, version_id, source_seq);
+`},
 }
 
 // Bootstrap creates the current schema in a database that has none, in one

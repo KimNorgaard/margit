@@ -15,7 +15,7 @@ func TestUpgradeAddsDescription(t *testing.T) {
 	wantErr(t, "populate", old.run(ctx, db, false, func(tx *sql.Tx) error { return insertPull(t, tx, p, v) }), nil)
 
 	const pulls = `
-SELECT (to_jsonb(p) - 'description' - 'description_revision' - 'description_edited_at')::text
+SELECT (to_jsonb(p) - '{description,description_revision,description_edited_at,org,repo}'::text[])::text
 FROM margit_collaboration.pull_requests p`
 	before := query[string](t, db, pulls)
 	wantErr(t, "Migrate", Migrate(ctx, db), nil)
