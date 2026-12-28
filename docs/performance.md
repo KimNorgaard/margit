@@ -233,6 +233,54 @@ The test has these limits:
 `TestCheckReporter` checks how the client counts and resends reports, with a small HTTP server in the test, `TestCheckWorkload` checks when a run is complete, and `TestUpdateRow` checks the row of an incomplete one.
 None of them needs another server.
 
+### Concurrent check reports
+
+`just perf '^TestPerfConcurrentCheckReports$'` measures check reports that compete with each other for the manifest ([#1249](https://github.com/KimNorgaard/margit/issues/1249)).
+Add `-count=5` after the pattern to repeat it, with new buckets and pods each time.
+[Results](#concurrent-check-report-cost) has three repetitions of it.
+
+The test makes two runs, one with one reporter and then one with four.
+Both start from copies of the same objects in a fresh bucket, set up as for [Check reports](#check-reports), with three new pods.
+The test clones the repository once from each pod before it measures, and nothing pushes meanwhile.
+
+- Every reporter uses the same service account, and all report on the same commit.
+- The commit has 20 checks, each with a name of its own, so the runs plan 40 reports each.
+  A check sends `pending` and, once that is recorded, `success` with the `seq` it got.
+- The checks are split evenly, 20 for the one reporter or 5 for each of the four.
+  A reporter sends one request at a time, without a pause between checks.
+- Each check uses the same pod in both runs.
+- A reporter resends and stops as in [Check reports](#check-reports).
+
+The table has one row per run.
+It counts each report as recorded, refused, unknown or not sent, and the latencies cover only recorded reports, as in [Check reports](#check-reports).
+
+- "HTTP requests" are all requests that the reporters sent, and "Resent requests" are those after the first one of a report.
+  Retries inside storage aren't in either.
+- A proxy between the pods and the store counts the conditional writes of a manifest.
+  "Manifest write attempts" are all that it received, also those that it couldn't forward.
+  "Manifest writes answered 200" and "Manifest precondition failures" count the store's answers, the latter a 409 or 412.
+- A precondition failure is a write that didn't replace the manifest.
+  It isn't a count of retries, because storage doesn't try again after the last one of a report that it refuses.
+- The manifest writes and the store requests include those of the pods' maintenance.
+
+Below the table, the test prints how often each answer without a result came.
+Refused, unknown and unsent reports are part of the result and don't fail the test, and it compares no time with a limit.
+
+After each run, the test lists the results of the commit.
+It fails if:
+
+- A check has another result than its last acknowledged one, or none although one was acknowledged.
+  If a later report of that check is unknown, its result is also accepted, but only with the state, reporter and `after` of that report.
+- A check without an acknowledged result has one, unless its `pending` is unknown.
+- Storage lists a result that isn't from one of the 20 checks, or two for one check.
+- No report was recorded, or an answer wasn't a 200, 409, 429 or 503.
+
+A run is one short burst, so repeat it before you compare the two rows.
+The run with one reporter always comes first.
+
+`TestReportConcurrently` checks how the checks are split, `TestReportPair` which outcome a check has, `TestCheckProblems` what the listing may contain, and `TestCountManifestWrites` which writes and answers count.
+None of them needs another server.
+
 ### Branch movement lookups
 
 `just perf '^TestPerfMovements$'` measures how storage looks up whether the branches of registered versions have moved ([Spec 5](spec/05-wal.md#344-reading-branch-movement)).
@@ -712,6 +760,34 @@ The run has these limits, besides those of [the test](#check-reports):
 - The test counts no compare-and-swap that a report lost inside storage.
 - The pods, the bots and versitygw shared one machine.
   A real object store wasn't measured.
+
+### Concurrent check report cost
+
+`TestPerfConcurrentCheckReports` with `-count=3` on 2026-12-28, for [#1249](https://github.com/KimNorgaard/margit/issues/1249) ([what it measures](#concurrent-check-reports)).
+The store was a fresh, isolated versitygw on the same machine, with 20 ms added before every store request.
+It ran on an Apple M3 Pro with Go 1.27.5 and git 2.98.0.
+
+All three repetitions passed:
+
+| Repetition | Reporters | Reports planned | Recorded | Refused | Unknown | Not sent | HTTP requests | Resent requests | p50 ms | p95 ms | max ms | Manifest write attempts | Manifest writes answered 200 | Manifest precondition failures | Store requests | Store requests per recorded report | Total s |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 1 | 40 | 40 | 0 | 0 | 0 | 40 | 0 | 364 | 404 | 451 | 40 | 40 | 0 | 487 | 12.2 | 14.4 |
+| 1 | 4 | 40 | 29 | 7 | 0 | 4 | 36 | 0 | 556 | 1293 | 1302 | 101 | 29 | 72 | 1194 | 41.2 | 9.3 |
+| 2 | 1 | 40 | 40 | 0 | 0 | 0 | 40 | 0 | 344 | 411 | 413 | 40 | 40 | 0 | 487 | 12.2 | 13.8 |
+| 2 | 4 | 40 | 32 | 5 | 0 | 3 | 37 | 0 | 658 | 1858 | 1907 | 106 | 32 | 74 | 1235 | 38.6 | 10.5 |
+| 3 | 1 | 40 | 40 | 0 | 0 | 0 | 40 | 0 | 329 | 388 | 398 | 40 | 40 | 0 | 487 | 12.2 | 13.4 |
+| 3 | 4 | 40 | 28 | 7 | 0 | 5 | 35 | 0 | 593 | 1283 | 1551 | 93 | 28 | 65 | 1102 | 39.4 | 9.4 |
+
+All 19 refusals were a 409 `check_conflict` with the message "other writes kept changing the repository during the request".
+
+- One reporter had every report recorded, without a failed manifest write.
+- Four reporters had 28 to 32 of 40 reports recorded.
+  The others were refused, or not sent because their `pending` was refused.
+- With four reporters, 65 to 74 manifest writes per run failed their precondition, and total store requests per recorded report, including those of refused reports and maintenance, more than tripled.
+- The runs with four reporters were shorter, but they also recorded fewer reports, so their total times don't show a higher throughput.
+
+These are three short bursts on one machine.
+They show that reports sent at the same time for one repository can refuse each other, not how many reports a server or a real object store can take.
 
 ### Branch movement lookup cost
 
