@@ -650,7 +650,8 @@ No route calls it yet, and nothing commits what it allows.
 - No error or log line holds a value of the request except the repository ID.
   If the lookup of the name fails, `admitForge` logs the kind of failure without the text of the error, which holds the name, on every route that takes only the forge credential.
 
-`GetMovedVersions` in `pkg/client/movedversions.go` asks this route, and no build calls it yet.
+`GetMovedVersions` in `pkg/client/movedversions.go` asks this route.
+Only `pulls.AskMoved` calls it, and no build uses that yet.
 
 - It sends only the forge credential, never the client's token or a cookie, with the same rules for the server, redirects and the transport as `GetMergeReceipt`.
 - It sends the request once and refuses a malformed one, or one without 1 to 100 versions, before it sends anything.
@@ -1976,7 +1977,9 @@ Refreshing adds a version, with these rules:
   The name is part of the group, because it is the path of the question, and two pull requests of one repository can hold different names.
 - The question goes through a function that the caller supplies, which authenticates as the one forge client whose ID the poll puts in every request.
   The poll holds no person's credentials.
-  No such function for storage exists yet.
+  `pulls.AskMoved` makes that function from a storage client and the forge credential, and sends one `GetMovedVersions` for each question.
+  It fills the report from storage's answer and not from the question, and returns the client's errors unchanged.
+  The client ID in the credential has to be that of the poll, which nothing checks yet.
 - It uses a report only if the report has the marker of the question and exactly its versions, each with its repository ID, in the same order, and both `seq` values of every version are at least 2.
   It checks the whole report before the first reservation, so one wrong version discards the report for its group.
 - It reserves a request for each version whose source moved, with the `seq` of the last move, also if the branch is back at the same commit.
@@ -2036,7 +2039,7 @@ Refreshing adds a version, with these rules:
   All progress is in the database, so the next round starts from the beginning in any pod and repeats no publication.
 - It does one step at a time and doesn't wait between rounds, so the caller has to wait, also after an error.
 
-No code that a build runs calls any of these functions, and no function that asks storage for a report or sends it a request exists yet.
+No code that a build runs calls any of these functions, and no function that sends storage a request for an automatic version exists yet.
 
 `pulls.PendingMerges` lists the pending operations that recovery has to finish, with these rules:
 
