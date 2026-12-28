@@ -190,10 +190,13 @@ func FuzzDecodeReview(f *testing.F) {
 		func(m *margitv1.Manifest) { m.ProtoReflect().SetUnknown(unknownField()) },
 
 		func(m *margitv1.Manifest) { m.SchemaVersion, m.Review = 2, nil },
+		func(m *margitv1.Manifest) { m.SchemaVersion = 5 },
+		func(m *margitv1.Manifest) { m.SchemaVersion, m.RefPolicy = 5, protected().GetRefPolicy() },
 
 		// The rest are invalid.
 		func(m *margitv1.Manifest) { m.SchemaVersion = 1 },
 		func(m *margitv1.Manifest) { m.SchemaVersion = 4 },
+		func(m *margitv1.Manifest) { m.SchemaVersion, m.Review = 5, nil },
 		func(m *margitv1.Manifest) { m.Review = nil },
 		func(m *margitv1.Manifest) { m.GetReview().ProtoReflect().SetUnknown(unknownField()) },
 		func(m *margitv1.Manifest) { m.Review.Marker = "initial-" },
@@ -229,7 +232,8 @@ func checkDecode(t *testing.T, b []byte) {
 		return
 	}
 	v, review, policy := m.GetSchemaVersion(), m.GetReview() != nil, m.GetRefPolicy() != nil
-	if policy != (v == RefPolicySchemaVersion) || review != (v == ReviewSchemaVersion) && !policy {
+	needsReview, needsPolicy := v == ReviewSchemaVersion || v == AutomaticSchemaVersion, v == RefPolicySchemaVersion
+	if needsReview && !review || needsPolicy && !policy || review && v < ReviewSchemaVersion || policy && v < RefPolicySchemaVersion {
 		t.Fatalf("version %d with review state %v and ref policy %v", v, m.GetReview(), m.GetRefPolicy())
 	}
 	if policy {

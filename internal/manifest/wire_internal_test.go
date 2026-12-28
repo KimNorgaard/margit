@@ -34,6 +34,7 @@ func codecs() []codec {
 		}, encode, decode},
 		{ReviewSchemaVersion, reviewed, encode, decode},
 		{RefPolicySchemaVersion, protected, encode, decode},
+		{AutomaticSchemaVersion, automatic, encode, decode},
 	}
 }
 

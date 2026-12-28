@@ -24,7 +24,7 @@ import (
 // The writer's exported methods refuse a manifest before any upload if its schema
 // version can't hold its ref policy, or isn't known, or if the policy is invalid.
 func TestWriterRefusesRefPolicy(t *testing.T) {
-	for version, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrCorrupt, 4: manifest.ErrRefPolicy, 5: manifest.ErrSchemaVersion} {
+	for version, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrCorrupt, 4: manifest.ErrRefPolicy, 6: manifest.ErrSchemaVersion} {
 		s, w, snap := reviewSnapshot(t)
 		if version == manifest.ReviewSchemaVersion {
 			// Without valid review state, version 3 would be refused for that.

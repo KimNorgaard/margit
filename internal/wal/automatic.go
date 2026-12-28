@@ -6,6 +6,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 
+	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -72,7 +73,7 @@ func checkStoredAutomatic(b []byte) error {
 // automatic version raises the manifest for good, so such a log is damaged. The error
 // completes a sentence that starts with the entry.
 func CheckAutomaticVersion(m *margitv1.Manifest, e *margitv1.Entry) error {
-	if v := m.GetSchemaVersion(); e.GetRegisterAutomaticVersion() != nil && v < automaticSchemaVersion {
+	if v := m.GetSchemaVersion(); e.GetRegisterAutomaticVersion() != nil && v < manifest.AutomaticSchemaVersion {
 		return fmt.Errorf("registers an automatic version, and manifest version %d can't have one", v)
 	}
 	return nil

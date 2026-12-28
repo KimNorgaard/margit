@@ -422,7 +422,7 @@ func TestAttemptInvalidReview(t *testing.T) {
 // schema version can't hold its review state, needs a ref policy too, or isn't
 // known.
 func TestWriterRefusesReview(t *testing.T) {
-	for version, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 4: manifest.ErrRefPolicy, 5: manifest.ErrSchemaVersion} {
+	for version, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 4: manifest.ErrRefPolicy, 6: manifest.ErrSchemaVersion} {
 		s, w, snap := reviewSnapshot(t)
 		w = w.WithReviewMarkers(podMarkers(podMarker))
 		snap.Manifest = withReview(t, snap.Manifest, 1)
@@ -483,6 +483,15 @@ const (
 // snapshot.
 func storeReview(t *testing.T, s *fake.Store, m *margitv1.Manifest) manifest.Snapshot {
 	t.Helper()
+	return storeHead(t, s, m, &margitv1.Entry{
+		Body: &margitv1.Entry_EnableReview{EnableReview: &margitv1.EnableReview{Marker: m.GetReview().GetMarker()}},
+	})
+}
+
+// storeHead is storeReview with e as the entry. It fills in the sequence, repository
+// and hashes of e.
+func storeHead(t *testing.T, s *fake.Store, m *margitv1.Manifest, e *margitv1.Entry) manifest.Snapshot {
+	t.Helper()
 	m = proto.CloneOf(m)
 
 	// The guard checks only the signed root, so it would accept a broken index.
@@ -504,11 +513,22 @@ func storeReview(t *testing.T, s *fake.Store, m *margitv1.Manifest) manifest.Sna
 			t.Fatal(err)
 		}
 	}
-	eb, err := Encode(&margitv1.Entry{
-		Seq: m.GetSeq(), RepoId: reviewRepo, StateSha384: state, ReviewSha384: review, RefPolicySha384: policy,
-		Body: &margitv1.Entry_EnableReview{EnableReview: &margitv1.EnableReview{Marker: m.GetReview().GetMarker()}},
-	}, signingtest.Signer())
+	e.Seq, e.RepoId, e.StateSha384, e.ReviewSha384, e.RefPolicySha384 = m.GetSeq(), reviewRepo, state, review, policy
+
+	// Encode signs no automatic version, so this signs any entry that Decode accepts.
+	b, err := proto.Marshal(e)
 	if err != nil {
+		t.Fatal(err)
+	}
+	sigs, err := signingtest.Signer().Sign(Message(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eb, err := proto.Marshal(&margitv1.SignedEntry{Entry: b, Signatures: sigs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Decode(eb); err != nil {
 		t.Fatal(err)
 	}
 	w := NewWriter(s, NewGuard(s, nil), nil, time.Now)
@@ -536,13 +556,18 @@ func storeReview(t *testing.T, s *fake.Store, m *margitv1.Manifest) manifest.Sna
 // with a ref policy, and that a pod that starts now accepts it.
 func checkStoredManifest(t *testing.T, s objectstore.Getter, snap manifest.Snapshot) {
 	t.Helper()
-	got, err := NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))).Read(t.Context(), reviewRepo)
-	if err != nil {
-		t.Fatal(err)
-	}
 	version := uint32(manifest.ReviewSchemaVersion)
 	if snap.Manifest.GetRefPolicy() != nil {
 		version = manifest.RefPolicySchemaVersion
+	}
+	checkStoredVersion(t, s, snap, version)
+}
+
+func checkStoredVersion(t *testing.T, s objectstore.Getter, snap manifest.Snapshot, version uint32) {
+	t.Helper()
+	got, err := NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))).Read(t.Context(), reviewRepo)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if got.Version != snap.Version || !proto.Equal(got.Manifest, snap.Manifest) || got.Manifest.GetSchemaVersion() != version {
 		t.Errorf("stored manifest %s = %v, want %s = %v in version %d", got.Version, got.Manifest, snap.Version, snap.Manifest, version)

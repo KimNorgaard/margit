@@ -73,10 +73,10 @@ func TestRoundTrip(t *testing.T) {
 
 func TestSchemaVersion(t *testing.T) {
 	// Spec 4 section 3 fixes the versions.
-	if manifest.SchemaVersion != 2 || manifest.ReviewSchemaVersion != 3 || manifest.RefPolicySchemaVersion != 4 {
-		t.Fatalf("versions %d, %d and %d, want 2, 3 and 4", manifest.SchemaVersion, manifest.ReviewSchemaVersion, manifest.RefPolicySchemaVersion)
+	if manifest.SchemaVersion != 2 || manifest.ReviewSchemaVersion != 3 || manifest.RefPolicySchemaVersion != 4 || manifest.AutomaticSchemaVersion != 5 {
+		t.Fatalf("versions %d, %d, %d and %d, want 2, 3, 4 and 5", manifest.SchemaVersion, manifest.ReviewSchemaVersion, manifest.RefPolicySchemaVersion, manifest.AutomaticSchemaVersion)
 	}
-	for _, v := range []uint32{0, 5} {
+	for _, v := range []uint32{0, 6} {
 		m := valid()
 		m.SchemaVersion = v
 		if _, err := manifest.Encode("r", m); !errors.Is(err, manifest.ErrSchemaVersion) {
@@ -126,13 +126,13 @@ func TestReview(t *testing.T) {
 	}
 }
 
-// A ref policy needs schema version 4. Encode never drops the policy, stores it in
+// A ref policy needs schema version 4 or 5. Encode never drops the policy, stores it in
 // an older version, which a pod without policy checks would accept, or raises the
-// version to fit it. Version 3 also needs the review state that this manifest
-// lacks, and TestReviewRefused has one with it.
+// version to fit it. Versions 3 and 5 also need the review state that this manifest
+// lacks. TestReviewRefused and TestVersion5RoundTrip have it.
 func TestRefPolicy(t *testing.T) {
 	for name, p := range map[string]*margitv1.RefPolicy{"full": policy(rule("refs/heads/main", 1)), "no rules": policy(), "empty": {}} {
-		for v, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrCorrupt, 5: manifest.ErrSchemaVersion} {
+		for v, want := range map[uint32]error{1: manifest.ErrCorrupt, 2: manifest.ErrCorrupt, 3: manifest.ErrCorrupt, 5: manifest.ErrCorrupt, 6: manifest.ErrSchemaVersion} {
 			m := valid()
 			m.SchemaVersion, m.RefPolicy = v, p
 			before := proto.CloneOf(m)

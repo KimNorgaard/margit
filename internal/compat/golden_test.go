@@ -363,7 +363,7 @@ func (g *golden) checkSeen() {
 		// No release writes it before the route that reports checks exists.
 		"margit.v1.ReportCheck": true,
 
-		// No release writes it before manifest version 5 exists (ADR 0112).
+		// The first release that reads it and manifest version 5 writes neither (ADR 0114).
 		"margit.v1.RegisterAutomaticVersion": true,
 	}
 	for _, m := range []proto.Message{&margitv1.Entry{}, &margitv1.AuditEvent{}} {

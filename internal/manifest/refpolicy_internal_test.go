@@ -154,7 +154,7 @@ func TestRefPolicyRefused(t *testing.T) {
 		"version 0":               {func(m *margitv1.Manifest) { m.SchemaVersion = 0 }, ErrSchemaVersion},
 		"version 2":               {func(m *margitv1.Manifest) { m.SchemaVersion, m.Review = 2, nil }, ErrCorrupt},
 		"version 3":               {func(m *margitv1.Manifest) { m.SchemaVersion = 3 }, ErrCorrupt},
-		"version 5":               {func(m *margitv1.Manifest) { m.SchemaVersion = 5 }, ErrSchemaVersion},
+		"version 6":               {func(m *margitv1.Manifest) { m.SchemaVersion = 6 }, ErrSchemaVersion},
 		"no policy":               {func(m *margitv1.Manifest) { m.RefPolicy = nil }, ErrCorrupt},
 		"empty policy":            {func(m *margitv1.Manifest) { m.RefPolicy = &margitv1.RefPolicy{} }, ErrRefPolicy},
 		"unknown field in policy": {func(m *margitv1.Manifest) { m.GetRefPolicy().ProtoReflect().SetUnknown(unknownField()) }, ErrRefPolicy},
@@ -215,7 +215,7 @@ func TestRefPolicyOtherRepo(t *testing.T) {
 }
 
 // Releases before the ref_policy field decode it as an unknown field and keep
-// it. This code knows the field, and only version 4 can hold it.
+// it. This code knows the field, and only versions 4 and 5 can hold it.
 func TestRefPolicyInOlderVersion(t *testing.T) {
 	policy, err := hex.DecodeString(policyField)
 	if err != nil {

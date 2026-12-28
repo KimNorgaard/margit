@@ -92,6 +92,9 @@ func TestCompactKeepsReview(t *testing.T) {
 			"version 4, review enabled": {review: true, policy: true, version: 4},
 			"version 3, gap":            {review: true, gap: true, version: 3},
 			"version 4, gap":            {review: true, policy: true, gap: true, version: 4},
+			"version 5":                 {review: true, version: 5},
+			"version 5, ref policy":     {review: true, policy: true, version: 5},
+			"version 5, gap":            {review: true, policy: true, gap: true, version: 5},
 		} {
 			t.Run(name+"/"+stored, func(t *testing.T) {
 				e := newEnv(t)
@@ -105,6 +108,9 @@ func TestCompactKeepsReview(t *testing.T) {
 					waltest.SetRefPolicy(t, e.s, signingtest.Signer(), repoID, &margitv1.RefPolicy{
 						Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{{Ref: []byte("refs/heads/main"), RequiredApprovals: 1}},
 					})
+				}
+				if tc.version == manifest.AutomaticSchemaVersion {
+					waltest.RaiseVersion(t, e.s, signingtest.Signer(), repoID)
 				}
 				if tc.gap {
 					e.restart(restoredMarker)

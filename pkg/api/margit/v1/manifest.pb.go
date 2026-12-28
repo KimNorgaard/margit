@@ -76,8 +76,9 @@ func (Visibility) EnumDescriptor() ([]byte, []int) {
 // Manifest is the current state of one repository, rewritten by CAS.
 type Manifest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 2, 3 with review state, or 4 with a ref policy. A reader also accepts 1,
-	// which has no sha384, and refuses versions it doesn't know.
+	// 2, 3 with review state, 4 with a ref policy, or 5 once the review index has
+	// had an automatic version. A reader also accepts 1, which has no sha384, and
+	// refuses versions it doesn't know.
 	SchemaVersion uint32 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	// 16 random bytes, new on every write, so manifest versions never repeat.
 	WriterToken []byte `protobuf:"bytes,2,opt,name=writer_token,json=writerToken,proto3" json:"writer_token,omitempty"`
@@ -98,11 +99,11 @@ type Manifest struct {
 	// SHA-384 of every byte before this field, which is the last one in the
 	// object. See docs/adr/0060-corrupt-metadata.md.
 	Sha384 []byte `protobuf:"bytes,10,opt,name=sha384,proto3" json:"sha384,omitempty"`
-	// Schema version 3 requires it, and version 4 can have it. Readers and
+	// Schema versions 3 and 5 require it, and version 4 can have it. Readers and
 	// writers refuse it in versions 1 and 2. See docs/adr/0087-review-storage.md.
 	Review *ReviewState `protobuf:"bytes,11,opt,name=review,proto3" json:"review,omitempty"`
-	// Schema version 4 requires it. Readers and writers refuse it in every other
-	// version. See docs/adr/0093-ref-policy.md.
+	// Schema version 4 requires it, and version 5 can have it. Readers and writers
+	// refuse it in every other version. See docs/adr/0093-ref-policy.md.
 	RefPolicy     *RefPolicy `protobuf:"bytes,12,opt,name=ref_policy,json=refPolicy,proto3" json:"ref_policy,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

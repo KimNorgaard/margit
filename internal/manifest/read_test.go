@@ -49,7 +49,7 @@ func TestReadErrors(t *testing.T) {
 	}
 
 	m := valid()
-	m.SchemaVersion = manifest.RefPolicySchemaVersion + 1
+	m.SchemaVersion = manifest.AutomaticSchemaVersion + 1
 	b, err := proto.Marshal(m)
 	if err != nil {
 		t.Fatal(err)

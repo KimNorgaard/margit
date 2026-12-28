@@ -49,13 +49,13 @@ Contended objects share `schema_version` and `writer_token`, and every pointer t
 
 `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` each carry `uint32 schema_version` as field `1`.
 The non-bucket wire messages `AccessToken`, `LoginState`, `ReviewConfirmation`, `MergeTicket`, `MergeConfirmation`, and `AdmissionRequest` also carry `uint32 schema_version` as field `1` ([Spec 9, Authentication and authorization](09-auth.md)).
-In this specification, `schema_version` is `2`, `3` or `4` for `Manifest` (Sections 3.4 to 3.6), `1`, `2` or `3` for `LoginState`, and `1` for every other message.
+In this specification, `schema_version` is `2`, `3`, `4` or `5` for `Manifest` (Sections 3.4 to 3.7), `1`, `2` or `3` for `LoginState`, and `1` for every other message.
 Version `2` of `LoginState` is for a sign-in that ends in an approval ([Spec 9, Authentication and authorization](09-auth.md), section 7.4).
 The routes that write and accept it are off by default.
 Version `3` is for a sign-in that ends in a merge.
 The routes that write and accept it are off, and no setting turns them on.
 
-A writer MUST set `schema_version` to `4` when encoding a `Manifest` with `ref_policy`, to `3` when encoding one with only `review` or the `LoginState` of a sign-in that ends in a merge, to `2` when encoding any other `Manifest` or the `LoginState` of a sign-in that ends in an approval, and to `1` when encoding any other of these messages.
+A writer MUST set `schema_version` to `5` when replacing a `Manifest` of version `5` (Section 3.7), to `4` when encoding any other `Manifest` with `ref_policy`, to `3` when encoding any other one with only `review` or the `LoginState` of a sign-in that ends in a merge, to `2` when encoding any other `Manifest` or the `LoginState` of a sign-in that ends in an approval, and to `1` when encoding any other of these messages.
 A reader MUST refuse a message whose `schema_version` is `0` or any value it does not recognize.
 When a pod refuses a repository's manifest for an unknown schema version, it MUST refuse to serve that repository.
 
@@ -108,7 +108,7 @@ Repository rename and transfer are not specified yet (the planned design records
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
-| 1 | `schema_version` | `uint32` | Format version, `4` with `ref_policy`, `3` with only `review` and `2` without either. |
+| 1 | `schema_version` | `uint32` | Format version, `5` once the repository has had an automatic version (Section 3.7), and otherwise `4` with `ref_policy`, `3` with only `review` and `2` without either. |
 | 2 | `writer_token` | `bytes` | 16 random bytes, new on every write. |
 | 3 | `seq` | `uint64` | Sequence number of the newest committed WAL entry. |
 | 4 | `refs` | `repeated Ref` | Live Git refs, sorted in ascending byte order by `name`, with no duplicates. |
@@ -118,8 +118,8 @@ Repository rename and transfer are not specified yet (the planned design records
 | 8 | `visibility` | `Visibility` | Repository visibility, unset for a new repository, which is private. |
 | 9 | `checkpoint` | `ObjectRef` | The latest checkpoint (Section 3.3), unset before the first. |
 | 10 | `sha384` | `bytes` | Checksum of the stored bytes before this field (Section 3.4). |
-| 11 | `review` | `ReviewState` | Review state (Section 3.5), required in version `3`, optional in version `4` and refused in versions `1` and `2`. |
-| 12 | `ref_policy` | `RefPolicy` | Ref policy (Section 3.6), required in version `4` and refused in every other version. |
+| 11 | `review` | `ReviewState` | Review state (Section 3.5), required in versions `3` and `5`, optional in version `4` and refused in versions `1` and `2`. |
+| 12 | `ref_policy` | `RefPolicy` | Ref policy (Section 3.6), required in version `4`, optional in version `5` and refused in every other version. |
 
 A reader MUST enforce these validation rules when decoding a `Manifest`:
 
@@ -132,6 +132,8 @@ A reader MUST enforce these validation rules when decoding a `Manifest`:
 - It MUST refuse a manifest with `schema_version` `1`, `2` or `3` that has `ref_policy`, even an empty one.
 - It MUST refuse a manifest with `schema_version` `4` whose `ref_policy` is missing or breaks a rule of Section 3.6.
 - It MUST refuse a manifest with `schema_version` `4` that has a `review` that breaks a rule of Section 3.5.
+- It MUST refuse a manifest with `schema_version` `5` whose `review` is missing or breaks a rule of Section 3.5.
+- It MUST refuse a manifest with `schema_version` `5` that has a `ref_policy` that breaks a rule of Section 3.6, even an empty one.
 - It MUST refuse a manifest where a field in the table above has a wire type other than that of its type.
   Protobuf decoders treat such a field as an unknown one, so the other rules would miss it.
 - It MUST refuse `refs` that are not sorted in ascending byte order by `name` or that contain duplicate `name` values.
@@ -223,7 +225,7 @@ A reader checks the bytes it fetched, because encoding the decoded message again
 
 | `schema_version` | Reader |
 | --- | --- |
-| `2`, `3` or `4` | Refuses the manifest as corrupt unless its last 50 bytes are the field described above and the digest matches. |
+| `2`, `3`, `4` or `5` | Refuses the manifest as corrupt unless its last 50 bytes are the field described above and the digest matches. |
 | `1` | Accepts a manifest without `sha384`, and refuses one with it as corrupt, even if the field is empty. |
 
 Version `1` is the format from before the checksum.
@@ -234,7 +236,7 @@ The checksum finds damage, not forgery.
 A bucket writer can compute it, and the signed state hash covers that case ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1).
 
 - A writer MUST store `sha384` as the last 50 bytes of every `Manifest`, computed over all the bytes before it.
-- A reader MUST refuse a version `2`, `3` or `4` manifest whose last 50 bytes are not a `sha384` field that matches the bytes before it.
+- A reader MUST refuse a version `2`, `3`, `4` or `5` manifest whose last 50 bytes are not a `sha384` field that matches the bytes before it.
 - A reader MUST refuse a version `1` manifest that has a `sha384` field, even an empty one.
 - A writer MUST NOT carry the `sha384` of a manifest it read into the one it writes.
 
@@ -251,6 +253,7 @@ A repository with review enabled will record who introduced each commit in an in
 
 A version `3` manifest always has `review`.
 A version `4` manifest, for a repository with a ref policy (Section 3.6), has it only if review is enabled.
+A version `5` manifest (Section 3.7) always has it.
 A pod from before version `3` keeps unknown fields but would push without updating the index, so it has to refuse the whole manifest.
 A version `1` or `2` manifest with `review` is therefore corrupt.
 
@@ -1130,7 +1133,7 @@ Only the index of a version `5` manifest can hold either record.
 A pod that knows only version records would take the ID of an automatic version for an unused one and could register it again.
 Only a manifest version that such a pod refuses may therefore name an index with these records.
 Section 4.2 defines the hash of its review state.
-The rest of version `5` is not specified yet, and no reader accepts such a manifest.
+Section 3.7 defines the rest of version `5`.
 This section defines the two records and the nodes that hold them, so that a release can read them before any release writes them (Section 6.2).
 
 A node doesn't say which manifest version its index belongs to.
@@ -1229,7 +1232,7 @@ It is a list of rules, and each rule names one branch, how many approvals a merg
 No operation sets a policy yet.
 Readers accept and enforce one first, because the release that sets it has to be a later one (Section 6.2).
 
-`Manifest.ref_policy` holds the policy, and only a version `4` manifest can have it.
+`Manifest.ref_policy` holds the policy, and only a version `4` or `5` manifest can have it.
 An older pod keeps the field as an unknown one but would push without checking the rules, so it has to refuse the whole manifest.
 A manifest of any earlier version with `ref_policy` is therefore corrupt.
 
@@ -1343,6 +1346,26 @@ The hash covers the decoded fields and not the stored bytes, because protobuf ca
 Each entry signs this hash in `ref_policy_sha384` (Section 4.2).
 A `SetRefPolicy` entry records each change of the policy (Section 4.10).
 [Spec 9, Authentication and authorization](09-auth.md), section 9.1, defines the check on a push, and section 9.2 the one on a merge.
+
+### 3.7. Version 5
+
+The first automatic version raises the manifest to version `5` for good ([ADR 0112](../adr/0112-automatic-pull-request-versions.md#formats)).
+A pod that doesn't know automatic versions refuses that version, so it can't miss one and register its ID again.
+
+A version `5` manifest follows these rules.
+
+- It has valid `review` (Section 3.5), whose index can hold the records of Section 3.5.15.
+- It has a valid `ref_policy` (Section 3.6) or none.
+- It ends with the checksum of Section 3.4, and its other fields follow the rules of Section 3.
+
+Every commit and every compaction keeps the version, whatever it changes.
+The entry of a commit signs the review hash of version `5` (Section 4.2), also when the commit leaves the index unchanged.
+If a writer lowered the version, older pods would accept the manifest again.
+
+- A writer that replaces a version `5` manifest MUST write version `5` with `review`, and with `ref_policy` if the manifest has one.
+- A writer MUST NOT write version `5` over a manifest of another version, or as the first manifest of a repository.
+
+The commit that raises a manifest belongs to a later release (Section 6.2) and is not specified yet.
 
 ## 4. Entries
 
@@ -1539,10 +1562,10 @@ A writer that finds an invalid `ref_policy` stops before it uploads the entry.
 
 A manifest's `review` matches the entry at its `seq` in two cases.
 It has no `review` and the entry has an empty `review_sha384`, or it has valid `review` (Section 3.5) whose hash equals `review_sha384`.
-The entry of a version `3` manifest therefore has a `review_sha384`, and that of a version `1` or `2` manifest has none.
+The entry of a version `3` or `5` manifest therefore has a `review_sha384`, and that of a version `1` or `2` manifest has none.
 The same two cases apply to `ref_policy` and `ref_policy_sha384`, with the rules of Section 3.6.
 The entry of a version `4` manifest therefore has a `ref_policy_sha384`, and that of a version `1`, `2` or `3` manifest has none.
-The entry of a version `4` manifest with `review` has both hashes.
+The entry of a version `4` manifest with `review`, or of a version `5` manifest with `ref_policy`, has both hashes.
 A pod refuses a manifest unless both match ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1), and verify reports each mismatch ([Spec 13, Storage API](13-storage-api.md), section 12).
 
 When a reader decodes an `Entry` whose `body` carries a field number it does not recognize, the message decodes with no body set.
@@ -1747,7 +1770,7 @@ A server commits either only in a repository with review enabled, and no operati
 
 `SetRefPolicy` records a change to `Manifest.ref_policy` ([ADR 0093](../adr/0093-ref-policy.md)).
 It holds both policies in full, so the log shows which rules applied before and after each change.
-The manifest that results has version `4` (Section 3.6).
+The manifest that results has version `4` (Section 3.6), or still `5` if it replaces one of that version.
 No writer commits this entry yet.
 
 | Field | Name | Type | Description |
@@ -1914,7 +1937,7 @@ Every reader that finds the entry through a manifest therefore compares it with 
 - Webhook delivery stops below the entry ([Spec 10, Webhooks](10-webhooks.md), section 5.1).
 - The tool that revokes a key pair stops ([Spec 7, Signatures](07-signatures.md), section 9).
 
-No reader accepts a version `5` manifest yet, so for now every such entry is damage.
+No release writes a version `5` manifest or signs such an entry yet.
 
 ## 5. NameClaim, Organization, KeySet, Revocations, Lease, Cursor, and Endorsement
 
@@ -2363,6 +2386,11 @@ Every new format, field, or entry body type MUST follow a two-release rollout.
 Release N adds support for reading the new format, and release N+1 is the earliest release that MAY write it.
 Because pods on release N already read the new format or preserve unknown fields through rewrites, release N and release N+1 can share a bucket during a rolling upgrade.
 
+Manifest version `5` is the one exception ([ADR 0114](../adr/0114-version-five-review-hash.md#rolling-upgrade)).
+After N+1 raises a repository to version `5`, a push to that repository can still reach a pod on N, and refusing it would stop pushes until the upgrade ends.
+Release N therefore MAY commit to and compact a manifest that already has version `5`, but it never introduces that version (Section 3.7).
+Every pod has to run N before the first one runs N+1.
+
 ### 6.3. Formats not specified yet
 
 Post-push events and SSH keys for logging in are not specified yet.
@@ -2415,8 +2443,9 @@ option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
 
 // Manifest is the current state of one repository, rewritten by CAS.
 message Manifest {
-  // 2, 3 with review state, or 4 with a ref policy. A reader also accepts 1,
-  // which has no sha384, and refuses versions it doesn't know.
+  // 2, 3 with review state, 4 with a ref policy, or 5 once the review index has
+  // had an automatic version. A reader also accepts 1, which has no sha384, and
+  // refuses versions it doesn't know.
   uint32 schema_version = 1;
   // 16 random bytes, new on every write, so manifest versions never repeat.
   bytes writer_token = 2;
@@ -2437,11 +2466,11 @@ message Manifest {
   // SHA-384 of every byte before this field, which is the last one in the
   // object. See docs/adr/0060-corrupt-metadata.md.
   bytes sha384 = 10;
-  // Schema version 3 requires it, and version 4 can have it. Readers and
+  // Schema versions 3 and 5 require it, and version 4 can have it. Readers and
   // writers refuse it in versions 1 and 2. See docs/adr/0087-review-storage.md.
   ReviewState review = 11;
-  // Schema version 4 requires it. Readers and writers refuse it in every other
-  // version. See docs/adr/0093-ref-policy.md.
+  // Schema version 4 requires it, and version 5 can have it. Readers and writers
+  // refuse it in every other version. See docs/adr/0093-ref-policy.md.
   RefPolicy ref_policy = 12;
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha512"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -84,7 +85,7 @@ func TestMaintainerAbandonedEnable(t *testing.T) {
 		}},
 		"unknown manifest version": {marker: initial, issue: true, age: gc.Retention + time.Second, change: func(t *testing.T, s *fake.Store, m *margitv1.Manifest) {
 			t.Helper()
-			m.SchemaVersion = manifest.RefPolicySchemaVersion + 1
+			m.SchemaVersion = manifest.AutomaticSchemaVersion + 1
 			b, err := proto.Marshal(m)
 			if err != nil {
 				t.Fatal(err)
@@ -150,16 +151,20 @@ func TestMaintainerAbandonedEnable(t *testing.T) {
 }
 
 // TestMaintainerReviewNodes checks that the maintenance of serve records the
-// review state of a stored version 3 or 4 manifest, and a window later deletes the
-// nodes that a push replaced and no others.
+// review state of a stored version 3, 4 or 5 manifest, and a window later deletes
+// the nodes that a push replaced and no others. While the manifest is stored under a
+// version whose review hash has the other prefix, it deletes and records nothing.
 func TestMaintainerReviewNodes(t *testing.T) {
-	t.Run("version 3", func(t *testing.T) { maintainReviewNodes(t, nil) })
-	t.Run("version 4", func(t *testing.T) {
-		maintainReviewNodes(t, &margitv1.RefPolicy{Revision: markerULID})
-	})
+	policy := &margitv1.RefPolicy{Revision: markerULID}
+	t.Run("version 3", func(t *testing.T) { maintainReviewNodes(t, nil, 3, 5) })
+	t.Run("version 4", func(t *testing.T) { maintainReviewNodes(t, policy, 4, 5) })
+	t.Run("version 5", func(t *testing.T) { maintainReviewNodes(t, nil, 5, 3) })
+	t.Run("version 5 with a ref policy", func(t *testing.T) { maintainReviewNodes(t, policy, 5, 4) })
 }
 
-func maintainReviewNodes(t *testing.T, policy *margitv1.RefPolicy) {
+// maintainReviewNodes stores a manifest of the given version, and for one run a copy
+// of it as version copied.
+func maintainReviewNodes(t *testing.T, policy *margitv1.RefPolicy, version, copied uint32) {
 	t.Helper()
 	const marker = "initial-" + markerULID
 	c := reviewGCConfig(t, marker, "-token-issue-key-id="+tokenKeyID(t))
@@ -200,6 +205,9 @@ func maintainReviewNodes(t *testing.T, policy *margitv1.RefPolicy) {
 		if policy != nil {
 			snap = waltest.SetRefPolicy(t, s, signer, markerRepo, policy)
 		}
+		if version == manifest.AutomaticSchemaVersion {
+			snap = waltest.RaiseVersion(t, s, signer, markerRepo)
+		}
 		snap, err = w.PushReview(t.Context(), wal.Actor{}, markerRepo, snap, []*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), NewOid: strings.Repeat("1", 40)}}, nil, nil, wal.Review{
 			Introduced: func(context.Context, *margitv1.Manifest, []*margitv1.RefUpdate) ([]wal.IntroducedCommit, error) {
 				return nil, nil
@@ -207,6 +215,9 @@ func maintainReviewNodes(t *testing.T, policy *margitv1.RefPolicy) {
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if got := snap.Manifest.GetSchemaVersion(); got != version {
+			t.Fatalf("stored version %d, want %d", got, version)
 		}
 		live := snap.Manifest.GetReview().GetRoot().GetKey()
 		stored := list("review")
@@ -229,6 +240,38 @@ func maintainReviewNodes(t *testing.T, policy *margitv1.RefPolicy) {
 			t.Fatalf("observations %q and nodes %q, want one and every node", first, list("review"))
 		}
 		time.Sleep(gc.Retention + time.Hour)
+
+		// The run after this one deletes the replaced nodes at the same time of the
+		// clock, so only the version keeps them here.
+		storeAs := func(version uint32) {
+			t.Helper()
+			cur, err := manifest.Read(t.Context(), s, markerRepo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cur.Manifest.SchemaVersion = version
+			b, err := manifest.Encode(markerRepo, cur.Manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Put(t.Context(), manifest.Key(markerRepo), bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(cur.Version)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		storeAs(copied)
+		if _, err := guard.Read(t.Context(), markerRepo); !errors.Is(err, wal.ErrStateRefused) || !strings.Contains(err.Error(), "signs other review state") {
+			t.Errorf("stored as version %d: Read = %v, want a refusal for the review hash", copied, err)
+		}
+		refused := guard.Refused.Value()
+		maintain()
+		if guard.Refused.Value() == refused {
+			t.Errorf("stored as version %d: GC never read the manifest through the guard", copied)
+		}
+		if nodes, records := list("review"), list("review-observations"); !slices.Equal(nodes, stored) || !slices.Equal(records, first) {
+			t.Errorf("stored as version %d: nodes %q and observations %q left, want %q and %q", copied, nodes, records, stored, first)
+		}
+
+		storeAs(version)
 		maintain()
 		if got := list("review"); !slices.Equal(got, []string{live}) {
 			t.Errorf("nodes %q left, want only %s", got, live)
