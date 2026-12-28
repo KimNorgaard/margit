@@ -785,6 +785,20 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
     - Needs C3 and C4, and what R1 needs.
       M is release N or a later one, so R1 and R8 can be the same release.
     - Done when the release is published, a release before M refuses a push to and a merge into a branch with required checks, and [`previousRelease`](releasing.md#previous-release) names release M.
+    - Done so far: the required checks case of `TestOlderReleaseRefuses` in `internal/compat` covers the refusal.
+      It runs `v0.1.0-rc.1` on a stored version 4 manifest with `review`, whose rule for `main` requires one check and no approvals.
+      The source commit has a `success` from the named reporter, so the refusal doesn't come from a missing result.
+        - Push: `v0.1.0-rc.1` answers 500 to `git push` and to the request that names `main`, and logs the manifest version as the reason.
+          The ref policy of the current code refuses the same push.
+          Both accept the request that names `main` in a repository with the same two branches and no policy.
+        - Merge: `v0.1.0-rc.1` has no merge route, so it answers 404.
+          The request is for a registered version, with the credentials of a person with an account and of the forge client.
+          The current code commits the same request afterwards, and the test checks its receipt and `main`.
+        - Bucket: after `v0.1.0-rc.1` stops, every object of the repository and every name, organization and audit event has the same content as before.
+          The test doesn't detect a write that was undone or that repeated the same bytes.
+          `v0.1.0-rc.1` still serves another repository in the bucket, and the current code then clones and verifies the protected one.
+        - The result is only for `v0.1.0-rc.1`, not for a release before M that knows version 4 or has a merge route.
+    - Release M still needs to be published and recorded in `previousRelease`.
 - [ ] **R7. Release M+1.** The first release that accepts reports and a PUT with checks.
   [#40], ADR [0098].
     - Needs C2, C5, R2, R3, R4, R8 and S9.

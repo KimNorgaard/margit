@@ -153,6 +153,20 @@ func (x *external) serveArgs() []string {
 	return append(x.oidcArgs(), "-oidc-client-secret-file="+x.clientSecret, "-oidc-scope-map="+x.scopeMap, "-session-secret-file="+x.forgeSecret)
 }
 
+// archiveArgs returns the flags of the recovery bucket.
+func (x *external) archiveArgs() []string {
+	return []string{"-archive-bucket=backup", "-archive-region=us-east-1", "-archive-endpoint=" + x.URL, "-archive-credentials-file=" + x.archiveKeys}
+}
+
+// account runs an account subcommand of bin with the extra flags in args and
+// returns its output.
+func (e *env) account(bin string, x *external, command string, args ...string) string {
+	e.Helper()
+	all := append([]string{"account", command, "-trusted-key-ids=" + e.trusted}, x.oidcArgs()...)
+	all = append(append(all, x.archiveArgs()...), args...)
+	return output(e.T, bin, e.storeArgs(all...)...)
+}
+
 // writeAccounts signs a person in to p and out again as the forge does, and
 // creates the account directory with bin. It returns the directory's pin as the
 // comment of the golden files.
@@ -184,11 +198,7 @@ func (e *env) writeAccounts(bin string, p *pod, x *external) string {
 	e.send(p, "POST /-/sessions", forge, map[string]any{"id_token": idToken, "nonce": nonce, "digest": digest, "write": true}, &session)
 	e.send(p, "POST /-/sessions/end", forge, map[string]any{"id": session.ID, "digest": digest}, nil)
 
-	args := append([]string{"account", "init"}, x.oidcArgs()...)
-	args = append(args, "-trusted-key-ids="+e.trusted,
-		"-archive-bucket=backup", "-archive-region=us-east-1", "-archive-endpoint="+x.URL, "-archive-credentials-file="+x.archiveKeys,
-		"-confirm-fresh-install", "-confirm-common-namespace", "-confirm-complete-client-set")
-	out := output(e.T, bin, e.storeArgs(args...)...)
+	out := e.account(bin, x, "init", "-confirm-fresh-install", "-confirm-common-namespace", "-confirm-complete-client-set")
 
 	// Only the IDs come from the release. The rest is what oidcArgs asked for,
 	// so a directory with the clients in the wrong roles doesn't match the pin.
