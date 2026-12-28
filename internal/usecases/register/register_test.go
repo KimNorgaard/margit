@@ -63,12 +63,49 @@ func git(t *testing.T, dir, stdin string, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", args...)
 	cmd.Dir, cmd.Stdin = dir, strings.NewReader(stdin)
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+
+	// Inherited variables such as GIT_DIR would point git at another repository.
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// The fixtures work in their own repository even if the environment names another.
+// Every path here is under decoy, so a broken helper can't reach a real one either.
+func TestGitIgnoresEnvironment(t *testing.T) {
+	decoy := t.TempDir()
+	for name, value := range map[string]string{
+		"GIT_DIR":                          filepath.Join(decoy, "git"),
+		"GIT_COMMON_DIR":                   filepath.Join(decoy, "common"),
+		"GIT_WORK_TREE":                    decoy,
+		"GIT_INDEX_FILE":                   filepath.Join(decoy, "index"),
+		"GIT_OBJECT_DIRECTORY":             filepath.Join(decoy, "objects"),
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES": filepath.Join(decoy, "alternate"),
+		"GIT_SHALLOW_FILE":                 filepath.Join(decoy, "shallow"),
+		"GIT_NAMESPACE":                    "decoy",
+		"GIT_CONFIG_PARAMETERS":            "",
+		"GIT_CONFIG_COUNT":                 "1",
+		"GIT_CONFIG_KEY_0":                 "core.worktree",
+		"GIT_CONFIG_VALUE_0":               decoy,
+	} {
+		t.Setenv(name, value)
+	}
+
+	e, _ := newEnv(t)
+	want, err := filepath.EvalSymlinks(e.src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := git(t, e.src, "", "rev-parse", "--absolute-git-dir"); got != filepath.Join(want, ".git") {
+		t.Errorf("git uses %s, want the repository in %s", got, want)
+	}
+	if left, err := os.ReadDir(decoy); err != nil || len(left) != 0 {
+		t.Errorf("decoy holds %v, %v, want nothing", left, err)
+	}
 }
 
 // env is a stored repository and the repository its commits are made in.

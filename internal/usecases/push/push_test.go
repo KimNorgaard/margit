@@ -46,13 +46,55 @@ func git(t *testing.T, dir, stdin string, args ...string) string {
 	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), "git", args...)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(stdin)
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
-		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+
+	// Inherited variables such as GIT_DIR would point git at another repository.
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com",
+	}
+
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// The fixtures work in their own repository even if the environment names another.
+// Every path here is under decoy, so a broken helper can't reach a real one either.
+func TestGitIgnoresEnvironment(t *testing.T) {
+	decoy := t.TempDir()
+	for name, value := range map[string]string{
+		"GIT_DIR":                          filepath.Join(decoy, "git"),
+		"GIT_COMMON_DIR":                   filepath.Join(decoy, "common"),
+		"GIT_WORK_TREE":                    decoy,
+		"GIT_INDEX_FILE":                   filepath.Join(decoy, "index"),
+		"GIT_OBJECT_DIRECTORY":             filepath.Join(decoy, "objects"),
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES": filepath.Join(decoy, "alternate"),
+		"GIT_SHALLOW_FILE":                 filepath.Join(decoy, "shallow"),
+		"GIT_NAMESPACE":                    "decoy",
+		"GIT_CONFIG_PARAMETERS":            "",
+		"GIT_CONFIG_COUNT":                 "1",
+		"GIT_CONFIG_KEY_0":                 "core.worktree",
+		"GIT_CONFIG_VALUE_0":               decoy,
+	} {
+		t.Setenv(name, value)
+	}
+
+	e := newEnv(t)
+	c := e.commit()
+	e.chain(c, days(1700000000, 2)...)
+	e.mustPush(line(zero, c, "refs/heads/main"), []string{c})
+	want, err := filepath.EvalSymlinks(e.src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := git(t, e.src, "", "rev-parse", "--absolute-git-dir"); got != filepath.Join(want, ".git") {
+		t.Errorf("git uses %s, want the repository in %s", got, want)
+	}
+	if left, err := os.ReadDir(decoy); err != nil || len(left) != 0 {
+		t.Errorf("decoy holds %v, %v, want nothing", left, err)
+	}
 }
 
 // env is a repository in a fake store with a cache, and a working repository
