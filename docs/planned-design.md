@@ -136,7 +136,8 @@ Policy data comes from three places:
 [Authorization](architecture.md#policy) has the scope `check` for reporters.
 The [ref policy](architecture.md#ref-policy) holds the checks that a rule requires, and pushes to a branch with such a rule are refused.
 A merge into it looks up the results.
-Setting a rule with checks is not built yet.
+An admin sets such a rule through the Storage API.
+The Go client in `pkg/client` can't report or list results yet.
 
 - A rule names each required check and the service account that reports it.
 - A merge to a branch with required checks needs `success` from that account for the exact source commit.
@@ -185,7 +186,7 @@ Most of the work is trust-root management: which keys are valid for which identi
 
 ## APIs and CLI
 
-The Storage API gains rename, transfer, provenance, getting and listing merges, status checks and membership, one API is added and the [Forge API](spec/14-forge-api.md) grows:
+The Storage API gains rename, transfer, provenance, getting and listing merges, and membership, one API is added and the [Forge API](spec/14-forge-api.md) grows:
 
 | API | Served by | Covers |
 |---|---|---|

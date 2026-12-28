@@ -1239,7 +1239,6 @@ The forge client is no account, so it excludes nobody, and the opener and the in
 A ref policy protects branches of one repository ([ADR 0093](../adr/0093-ref-policy.md)).
 It is a list of rules, and each rule names one branch, how many approvals a merge to it needs and which checks must succeed first.
 An admin sets it through the Storage API ([Spec 13, Storage API](13-storage-api.md), section 6.3).
-The API refuses `required_checks` for now, because a policy with checks belongs to a later release than the first one that enforces them ([ADR 0098](../adr/0098-required-status-checks.md)).
 
 `Manifest.ref_policy` holds the policy, and only a version `4` or `5` manifest can have it.
 An older pod keeps the field as an unknown one but would push without checking the rules, so it has to refuse the whole manifest.

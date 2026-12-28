@@ -178,7 +178,7 @@ This series covers the core storage layer and Git over HTTP as they are settled 
 The capabilities below are planned parts of margit that do not yet have specifications in this series.
 
 - Ref policy is not specified yet, except for the format of a repository's rules ([Spec 4, Data formats](04-formats.md), section 3.6), the routes that read and set them ([Spec 13, Storage API](13-storage-api.md), section 6.3), their check on a push and a merge ([Spec 9, Authentication and authorization](09-auth.md), sections 9.1 and 9.2), the commit of a status check's result ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.9), and the routes that report and list results ([Spec 13, Storage API](13-storage-api.md), section 4.9).
-  The rest will define rules with required checks, host baseline rules, signature checks, and admission webhooks.
+  The rest will define host baseline rules, signature checks, and admission webhooks.
 - SSH transport is not specified yet.
   It will define serving `git upload-pack` and `git receive-pack` over SSH through the same push path and hooks as HTTP.
 - Git LFS is not specified yet.

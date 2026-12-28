@@ -862,7 +862,7 @@ type RefList struct {
 	Refs []Ref `json:"refs"`
 }
 
-// RefPolicy The rules that protect branches of a repository. The result of a GET is a valid PUT if no rule has required_checks.
+// RefPolicy The rules that protect branches of a repository. The result of a GET is a valid PUT.
 type RefPolicy struct {
 	// Revision A ULID that is new on every write, or empty if no policy was ever set. A PUT names the revision that it expects.
 	Revision *string `json:"revision"`
@@ -879,10 +879,10 @@ type RefPolicyRule struct {
 	// RefRaw The exact name, which starts with refs/heads/. Standard base64.
 	RefRaw []byte `json:"ref_raw"`
 
-	// RequiredApprovals The number of approvals that a merge needs. With 1 or more, the branch moves only through a merge.
+	// RequiredApprovals The number of approvals that a merge needs. With 1 or more, or with required_checks, the branch moves only through a merge.
 	RequiredApprovals *uint64 `json:"required_approvals"`
 
-	// RequiredChecks The checks that must succeed before a merge. Absent if there are none. A PUT with any is refused with 422.
+	// RequiredChecks The checks that must succeed before a merge. Absent if there are none. At most 20 distinct pairs per rule and 100 per policy. A response has them in byte order of context and then reporter, and a request can have any order. A rule with any refuses every push to its branch, also at 0 required_approvals.
 	RequiredChecks *[]RequiredCheck `json:"required_checks,omitempty"`
 }
 
@@ -1024,7 +1024,7 @@ type RepositoryList struct {
 
 // RequiredCheck A check that a rule requires.
 type RequiredCheck struct {
-	// Context The name of the check.
+	// Context The name of the check, 1 to 255 bytes of UTF-8 without control characters.
 	Context string `json:"context"`
 
 	// Reporter The only service account whose result counts, serviceaccount:<name>.

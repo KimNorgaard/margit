@@ -6,7 +6,7 @@ Stateless pods serve Git over HTTP and keep every durable byte in one bucket, so
 This document describes how the parts that run today fit together, and why.
 The [specs](spec/01-overview.md) define formats, protocols and limits, and the [ADRs](adr/) record the decisions.
 Where this document and a spec disagree, the spec is right.
-The design of features that are not built yet, such as SSH, OpenFGA, reporting status checks, attestation and the rest of the forge, is in [planned-design.md](planned-design.md).
+The design of features that are not built yet, such as SSH, OpenFGA, attestation and the rest of the forge, is in [planned-design.md](planned-design.md).
 
 ## Goals
 
@@ -17,7 +17,8 @@ The design of features that are not built yet, such as SSH, OpenFGA, reporting s
 - Signed commits and signed, attributable ref updates.
 - Every UI action is available through an API and the CLI.
 
-A ref rule can't require a status check or a signature yet, ReBAC is not built yet, commit signatures are checked but never required, and the UI only browses repositories.
+A branch that requires approvals or status checks moves only in a repository with review enabled, which no release can do yet.
+A ref rule can't require a signature yet, ReBAC is not built yet, commit signatures are checked but never required, and the UI only browses repositories.
 
 ## Non-goals
 
@@ -1231,7 +1232,7 @@ Only the caller route uses it alone, and the access check of an approval in the 
 
 A ref policy is a list of rules that protect branches of one repository ([ADR 0093](adr/0093-ref-policy.md)).
 An admin sets a policy through the Storage API, and pushes and merges enforce it.
-Nothing can set a rule with required checks yet ([planned design](planned-design.md#ref-policy)).
+A branch whose rule requires approvals or checks moves only through a merge, which needs review enabled in the repository, and no release can enable it yet.
 
 - Each rule names one exact branch and the number of approvals it requires, from 0 to 100.
 - A rule can also require up to 20 checks, each a name and the service account that reports it, and a policy at most 100 distinct pairs ([ADR 0098](adr/0098-required-status-checks.md#rule)).
@@ -1262,6 +1263,7 @@ Nothing can set a rule with required checks yet ([planned design](planned-design
   An unknown number of approvals or an unreadable result refuses the merge too.
 
 `GET` and `PUT` `/-/api/v1/repos/{org}/{repo}/ref-policy` read and replace the policy (`internal/transport/storageapi`), and `wal.Writer.SetRefPolicy` commits it.
+`PUT` doesn't look at review state, so an admin can set rules with approvals or checks also where review is unavailable, and such a branch is frozen until an admin removes both.
 
 - Reading needs `Read`, so anyone can read the policy of a public repository, and replacing needs `Admin` on the repository.
 - A `PUT` replaces all rules and names the revision it expects, which is empty if no policy was ever set.

@@ -1603,7 +1603,7 @@
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "422": {
-            "description": "A field is missing or null, a rule is invalid, the rules are over a limit, or a rule has required_checks, which this server doesn't accept yet.",
+            "description": "A field is missing or null, a rule is invalid, or the rules are over a limit.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4948,7 +4948,7 @@
       },
       "RefPolicy": {
         "type": "object",
-        "description": "The rules that protect branches of a repository. The result of a GET is a valid PUT if no rule has required_checks.",
+        "description": "The rules that protect branches of a repository. The result of a GET is a valid PUT.",
         "additionalProperties": false,
         "properties": {
           "revision": {
@@ -4989,14 +4989,14 @@
             "minimum": 0,
             "maximum": 100,
             "x-go-type": "*uint64",
-            "description": "The number of approvals that a merge needs. With 1 or more, the branch moves only through a merge."
+            "description": "The number of approvals that a merge needs. With 1 or more, or with required_checks, the branch moves only through a merge."
           },
           "required_checks": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/RequiredCheck"
             },
-            "description": "The checks that must succeed before a merge. Absent if there are none. A PUT with any is refused with 422."
+            "description": "The checks that must succeed before a merge. Absent if there are none. At most 20 distinct pairs per rule and 100 per policy. A response has them in byte order of context and then reporter, and a request can have any order. A rule with any refuses every push to its branch, also at 0 required_approvals."
           }
         },
         "required": [
@@ -5011,7 +5011,7 @@
         "properties": {
           "context": {
             "type": "string",
-            "description": "The name of the check."
+            "description": "The name of the check, 1 to 255 bytes of UTF-8 without control characters."
           },
           "reporter": {
             "type": "string",
