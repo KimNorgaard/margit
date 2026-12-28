@@ -306,11 +306,15 @@ func TestBlob(t *testing.T) {
 		"across":  {strings.Repeat("a", 7999) + "é" + strings.Repeat("b", 100), true},
 		"invalid": {strings.Repeat("a", 7998) + "\xe9" + strings.Repeat("b", 100), false},
 	} {
-		b.src.push("refs/heads/"+name, b.src.commit(b.src.tree("100644 blob "+b.src.blob(c.content)+"\tf")))
+		commit := b.src.commit(b.src.tree("100644 blob " + b.src.blob(c.content) + "\tf"))
+		b.src.push("refs/heads/"+name, commit)
 		r := b.do("GET", "/-/api/v1/repos/acme/app/blob/f?ref=refs/heads/"+name, "appreader", "")
 		if r.status != http.StatusOK || string(r.body) != c.content {
 			t.Errorf("%s: status %d, body %q", name, r.status, r.body)
 			continue
+		}
+		if got := r.header.Values("Margit-Commit-Oid"); len(got) != 1 || got[0] != commit {
+			t.Errorf("%s: Margit-Commit-Oid %q, want %s", name, got, commit)
 		}
 		if r.header.Get("Content-Length") != strconv.Itoa(len(c.content)) {
 			t.Errorf("%s: Content-Length %s, want %d", name, r.header.Get("Content-Length"), len(c.content))
@@ -329,7 +333,7 @@ func TestBlob(t *testing.T) {
 		t.Errorf("docs/guide.md: status %d, body %q", r.status, r.body)
 	}
 	r = b.do("HEAD", "/-/api/v1/repos/acme/app/blob/docs/guide.md", "appreader", "")
-	if r.status != http.StatusOK || r.header.Get("Content-Length") != "6" || r.header.Get("Content-Type") != "text/plain; charset=utf-8" {
+	if r.status != http.StatusOK || r.header.Get("Margit-Commit-Oid") != b.main || r.header.Get("Content-Length") != "6" || r.header.Get("Content-Type") != "text/plain; charset=utf-8" {
 		t.Errorf("HEAD docs/guide.md: status %d, headers %v", r.status, r.header)
 	}
 	for path, want := range map[string]string{"%2A": "star", ":x": "colon", "-x": "dash", "a%FFb%20c%0A%25": "odd", "link": "README.md"} {
@@ -339,8 +343,8 @@ func TestBlob(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"docs", "sub", "nothing", "docs/nothing", "READ%00ME.md", "README.md/x"} {
-		if r := b.do("GET", "/-/api/v1/repos/acme/app/blob/"+path, "appreader", ""); r.status != http.StatusNotFound {
-			t.Errorf("%s: status %d, want 404: %s", path, r.status, r.body)
+		if r := b.do("GET", "/-/api/v1/repos/acme/app/blob/"+path, "appreader", ""); r.status != http.StatusNotFound || r.header.Get("Margit-Commit-Oid") != "" {
+			t.Errorf("%s: status %d, headers %v, want 404: %s", path, r.status, r.header, r.body)
 		}
 	}
 }

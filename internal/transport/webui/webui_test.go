@@ -70,6 +70,9 @@ type storage struct {
 	// file and patchStatus every request for a patch.
 	status, blobStatus, patchStatus int
 
+	// blobCommit, when set, is the commit that every file response names.
+	blobCommit string
+
 	mu       sync.Mutex
 	requests []*http.Request
 }
@@ -269,6 +272,9 @@ func (s *storage) blob(w http.ResponseWriter, r *http.Request) {
 	case !ok:
 		s.error(w, http.StatusNotFound)
 		return
+	}
+	if s.blobCommit != "" {
+		w.Header().Set("Margit-Commit-Oid", s.blobCommit)
 	}
 	s.text(w, b)
 }

@@ -301,9 +301,9 @@ type view struct {
 	Markdown, Code          template.HTML
 	SourceURL, FormattedURL string
 
-	// Permalink is the page of the file at the last commit that changed it, or empty
-	// if that commit can't be read. The content is the same as here, unless a push
-	// changed the file between the two reads.
+	// Permalink is the page of the file at the commit it was read from. Storage that
+	// doesn't name that commit yet gets the last one that changed the file, and it is
+	// empty if that can't be read either.
 	Permalink string
 
 	// HasBidi is set when direction controls were replaced on the page.
@@ -1415,7 +1415,7 @@ func (h *handler) file(ctx context.Context, r *http.Request) (*view, error) {
 	v.Lines = lineNumbers(v.Text)
 	commit := h.toolbar(ctx, v, repo, place{viewFile, ref, path})
 	markdown, plain := isMarkdown(path), r.URL.Query().Get("plain") == "1"
-	if commit != "" {
+	if commit = cmp.Or(blob.Commit, commit); commit != "" {
 		v.Permalink = pageURL(repo, "blob", commit, path)
 		if plain {
 			v.Permalink += "&plain=1"

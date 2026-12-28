@@ -533,6 +533,10 @@ type BlobPreview struct {
 	Size int64
 
 	TooLarge bool
+
+	// Commit is the ID of the commit that the file was read from, or empty if the
+	// server didn't name one.
+	Commit string
 }
 
 // GetBlobPreview reads the file at path, with ref and path as in GetTree. It
@@ -556,7 +560,14 @@ func (c *Client) GetBlobLimited(ctx context.Context, org, repo, ref, path string
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	return readPreview(resp, p, limit)
+	blob, err := readPreview(resp, p, limit)
+	if err != nil {
+		return nil, err
+	}
+	if oid := resp.Header.Get("Margit-Commit-Oid"); commitID.MatchString(oid) {
+		blob.Commit = oid
+	}
+	return blob, nil
 }
 
 // readPreview reads the body of resp, the response to a GET of path, within

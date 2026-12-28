@@ -872,6 +872,12 @@
           "200": {
             "description": "The blob's bytes. Text is text/plain with UTF-8, and anything else is an attachment.",
             "headers": {
+              "Margit-Commit-Oid": {
+                "description": "The commit that the file was read from, which ref resolved to.",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "Content-Length": {
                 "description": "The blob's length in bytes.",
                 "schema": {
@@ -947,6 +953,12 @@
           "200": {
             "description": "The headers of the file response.",
             "headers": {
+              "Margit-Commit-Oid": {
+                "description": "The commit that the file was read from, which ref resolved to.",
+                "schema": {
+                  "type": "string"
+                }
+              },
               "Content-Length": {
                 "description": "The blob's length in bytes.",
                 "schema": {
