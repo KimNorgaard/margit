@@ -1,6 +1,6 @@
 # 0045. Reuse the lookup snapshot and cache name claims
 
-- Status: accepted
+- Status: accepted, the sentence "Steps 2 and 3 of `Read` in ADR 0016 don't change", only for step 3, superseded by [0123](0123-queued-cache-reads.md)
 - Date: 2026-12-14
 - Feature: Stateless pods, disposable cache (phase 1), upkeep in [#292](https://github.com/KimNorgaard/margit/issues/292)
 - Supersedes: the `Read` signature and step 1 of `Read` in [0016](0016-local-cache.md)
