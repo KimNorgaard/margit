@@ -227,15 +227,6 @@ func TestMergePreflightRefused(t *testing.T) {
 	}
 	x.a.registrations = x.s
 
-	x.during(func() {
-		x.a.mu.Lock()
-		defer x.a.mu.Unlock()
-		x.a.writers[aliceToken] = false
-	})
-	x.refuses("write access lost", x.request("merge-1"), http.StatusForbidden, "forbidden", 1)
-	x.a.writers[aliceToken] = true
-	x.a.registrations = x.s
-
 	// A forge without its credential can't ask, so it reserves nothing.
 	x.a.forge = ""
 	x.a.serveMerge(db, csrfKey)
@@ -257,6 +248,12 @@ func TestMergePreflightRefused(t *testing.T) {
 
 // Storage's answer comes before the transaction, which decides alone.
 func TestMergePreflightRaces(t *testing.T) {
+	t.Run("person", func(t *testing.T) { mergePreflightRaces(t, newPreflight) })
+	t.Run("automatic", func(t *testing.T) { mergePreflightRaces(t, newAutomaticPreflight) })
+}
+
+func mergePreflightRaces(t *testing.T, prepare func(*testing.T, *sql.DB) preflight) {
+	t.Helper()
 	direct := func(x preflight, key string) pulls.MergeRequest {
 		return pulls.MergeRequest{
 			Version: pulls.VersionRef{RepositoryID: repo, PullRequestID: x.id, VersionID: x.version},
@@ -266,7 +263,7 @@ func TestMergePreflightRaces(t *testing.T) {
 	}
 	t.Run("same key", func(t *testing.T) {
 		db, _ := newDatabase(t)
-		x := newPreflight(t, db)
+		x := prepare(t, db)
 		var op pulls.MergeOperation
 		x.during(func() {
 			var err error
@@ -281,7 +278,7 @@ func TestMergePreflightRaces(t *testing.T) {
 	})
 	t.Run("another key", func(t *testing.T) {
 		db, _ := newDatabase(t)
-		x := newPreflight(t, db)
+		x := prepare(t, db)
 		x.during(func() {
 			if _, err := pulls.ReserveMerge(t.Context(), db, direct(x, "merge-2")); err != nil {
 				t.Errorf("other pod: %v", err)
@@ -293,7 +290,7 @@ func TestMergePreflightRaces(t *testing.T) {
 	})
 	t.Run("close", func(t *testing.T) {
 		db, _ := newDatabase(t)
-		x := newPreflight(t, db)
+		x := prepare(t, db)
 		pr := mustGet(t, db, x.id)
 		x.during(func() {
 			if _, err := pulls.Close(t.Context(), db, closing(pr)); err != nil {
@@ -303,6 +300,37 @@ func TestMergePreflightRaces(t *testing.T) {
 		x.a.want(x.request("merge-1"), http.StatusConflict)
 		wantOperations(t, db, "")
 		wantKeys(t, db, 2)
+	})
+	t.Run("refresh", func(t *testing.T) {
+		db, _ := newDatabase(t)
+		x := prepare(t, db)
+		pr := mustGet(t, db, x.id)
+		var refreshed pulls.PullRequest
+		x.during(func() {
+			var err error
+			if refreshed, err = pulls.Refresh(t.Context(), db, refreshing(pr)); err != nil {
+				t.Errorf("other pod: %v", err)
+			}
+		})
+		x.a.want(x.request("merge-1"), http.StatusConflict)
+		if got := mustGet(t, db, x.id); got != refreshed {
+			t.Errorf("got %+v, want %+v", got, refreshed)
+		}
+		wantOperations(t, db, "")
+		wantKeys(t, db, 2)
+	})
+	t.Run("write access lost", func(t *testing.T) {
+		db, _ := newDatabase(t)
+		x := prepare(t, db)
+		writes := func(can bool) {
+			x.a.mu.Lock()
+			defer x.a.mu.Unlock()
+			x.a.writers[aliceToken] = can
+		}
+		x.during(func() { writes(false) })
+		x.refuses("write access lost", x.request("merge-1"), http.StatusForbidden, "forbidden", 1)
+		writes(true)
+		x.must(x.request("merge-1"), "pending", 1)
 	})
 }
 

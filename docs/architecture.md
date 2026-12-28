@@ -1355,6 +1355,7 @@ No route that a build serves reaches either yet, and `serve -recover-merges` rea
 Version 13 adds `automatic_version_requests`, `org` and `repo` to `pull_requests`, and `automatic_source_seq` to `pull_request_versions`, for [automatic versions](adr/0112-automatic-pull-request-versions.md#forge).
 It also lets the author of an automatic version be null.
 Publishing a registration writes `org` and `repo`, and nothing writes the rest yet.
+Reading a version uses `automatic_source_seq`, and nothing reads the rest.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -1450,6 +1451,8 @@ Publishing a registration writes `org` and `repo`, and nothing writes the rest y
   The name can lead to another repository later, so code must check that it still leads to `repository_id`, which alone says where the pull request belongs.
 - An automatic version has `automatic_source_seq`, the `seq` of the source move that it was made for, and no author.
   Every other version has an author and a null `automatic_source_seq`.
+    - It has no row in `pull_request_registrations`.
+      No constraint says so, and code that reads a version refuses one with both.
     - A foreign key requires a request for the same pull request, version and move.
       PostgreSQL checks it without the privileges of the role that inserts, so it doesn't stop a role that can't use the requests.
       Only a role that may add automatic versions can have `INSERT` on `automatic_source_seq`.
@@ -1473,8 +1476,8 @@ Publishing a registration writes `org` and `repo`, and nothing writes the rest y
   The role that writes them must get only `SELECT` and `INSERT` on those tables, on `pull_request_versions` `INSERT` of every column except `automatic_source_seq`, and on `idempotency_keys` `SELECT` of only the columns that the code reads.
   On `pull_requests` it needs `UPDATE` of `state`, `current_version_id`, the closer columns and the description columns, and of no other column.
   It can't read the closer columns or insert into them or `state`.
-  On `pull_request_registrations` it needs only `SELECT` of `repository_id`, `pull_request_id`, `version_id` and `state`.
-  Every read of a pull request or a version uses them, to tell whether the version is registered.
+  On `pull_request_registrations` it needs only `SELECT` of `repository_id`, `pull_request_id`, `version_id`, `expected_version_id` and `state`.
+  Every read of a pull request uses them, to tell whether a person registered its version or, for an automatic one, the opening.
   The columns that it reads in `idempotency_keys` include the two registration columns, because a retry finds a registration only through them, also in a forge without the credential to register.
   Together they are enough to answer a retry with the published version, or with a 409 if the registration was refused or superseded.
 - The role needs no privilege on `merge_operations` unless `serve` has `-recover-merges`, because nothing else that it runs uses the table.
@@ -1487,6 +1490,7 @@ Publishing a registration writes `org` and `repo`, and nothing writes the rest y
   Without `INSERT` the role can reserve nothing, but still settles what is pending.
   Its `UPDATE` of `state` on `pull_requests` also covers `merging` and `merged`.
 - The role needs no privilege on `automatic_version_requests`, because nothing uses it yet, or on `org` and `repo` of `pull_requests` unless it registers.
+  Reading or merging an automatic version doesn't use that table either, so a role that only does this never sees the forge client in it.
   Without `INSERT` on `automatic_source_seq` it can't add an automatic version, even for a pending request, and the grants to register don't include it.
   A role from before version 13 has `INSERT` on the whole table, which the operator [takes back](deployment.md#take-back-insert-on-whole-versions).
 - Registering needs more privileges, which come with the flag for the forge's credential.
@@ -1645,8 +1649,15 @@ To open a pull request, the handler makes these calls to storage with the caller
   The forms of the [web UI](#web-ui) call them.
   They share the steps after the first write check with the API, and differ from it in [how they register](#forge-pull-requests) and in refusing a refresh that would record the same commits.
 - Responses hold no account ID or subject, so a comment doesn't say who wrote it.
-- Every response with a pull request says in `independent_review_eligible` whether its version has a `published` registration.
-  The same statement reads both, so the answer belongs to that version.
+- An automatic version has an empty author in `pulls.Version`, and no response or page says that it is automatic.
+  A version that has a registration by a person too, or an author that doesn't fit its kind, is a 503 on every route that returns a pull request with it, the list of pull requests included.
+  The list of versions doesn't check this, because it reads neither authors nor registrations.
+- Every response with a pull request says in `independent_review_eligible` whether its version has a `published` registration or is an [automatic version](#automatic-version-format) of a pull request that was opened with one.
+  An automatic version is in the table only once storage has registered it, and storage does that only for such a pull request.
+  If the registration of the opening is missing or not `published`, the field is false, and [no merge is reserved](#forge-pull-requests) either.
+  The registration of the opening is the one with a null `expected_version_id`, for this field and for the merge.
+  `created_at` can't identify it, because a later version can have the same time.
+  The same statement reads the version and its registration, so the answer belongs to that version.
   It never changes for a version, so a retry returns the first answer.
 - The log names the failed step and a status, without text from storage or the database.
 
@@ -1700,6 +1711,9 @@ Refreshing adds a version, with these rules:
 `pulls.ReserveMerge` reserves a merge ([ADR 0092](adr/0092-browser-merge.md#reservation)), with these rules:
 
 - One transaction changes the pull request from `open` to `merging` and inserts the operation and its key, but only if the version that the caller named is current and has a published registration.
+- For an automatic version, the marker is that of the published registration that opened the pull request.
+  A repository never gets another marker that storage takes ([ADR 0087](adr/0087-review-storage.md#marker)), so both have the same one.
+  Without that registration the records contradict each other, and nothing is reserved.
 - It locks the row of the pull request before it reads the key.
   A cancelled merge opens the pull request again at the same version, so without the lock a retry could miss its key and reserve a second operation.
   If there was no row to lock, it reserves nothing, even if the first publication commits right after.
@@ -1753,6 +1767,8 @@ Refreshing adds a version, with these rules:
    If the key was used for another request, or the pull request isn't open at a registered version, the request ends here.
 1. It gets the registration from storage with the recorded marker, and goes on only if every value matches the recorded one.
    After a restore storage refuses this, so nothing is reserved, the key stays free and the pull request stays open.
+   For an automatic version it expects `automatic`, no author, and the opener and first version of the pull request.
+   A registration by a person under the same ID therefore doesn't match, and neither does the reverse.
 1. It checks write access again, because the person can lose it while storage answers.
 1. It calls `ReserveMerge`, which decides alone if another request changed the pull request or used the key in the meantime.
 1. It checks read access again before it returns the operation or a conflict about the pull request.

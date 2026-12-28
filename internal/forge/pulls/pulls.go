@@ -37,6 +37,10 @@ var (
 	// has no version with the ID, or that the version has no comment with the ID
 	// of the parent.
 	ErrNotFound = errors.New("pulls: no such pull request, version or parent comment")
+
+	// errInconsistent means that the database holds a version in a form that no
+	// publication writes, so nothing says who made it or what storage has.
+	errInconsistent = errors.New("pulls: the records of a version contradict each other")
 )
 
 const (
@@ -55,13 +59,20 @@ type Actor struct {
 
 // Version is one immutable comparison of a pull request.
 type Version struct {
-	ID     string
+	ID string
+
+	// Author is empty for a version that the forge registered by itself
+	// (docs/adr/0112-automatic-pull-request-versions.md).
 	Author Actor
 
 	// SourceRef and TargetRef are full names and need not be UTF-8.
 	SourceRef, TargetRef               string
 	SourceOID, TargetOID, MergeBaseOID string
 	CreatedAt                          time.Time
+
+	// automatic tells a version without an author from one whose author wasn't read,
+	// as in ListVersions. Only scan sets it.
+	automatic bool
 }
 
 // PullRequest is a pull request with one of its versions.
@@ -420,6 +431,9 @@ INSERT INTO margit_collaboration.pull_requests
 	(repository_id, id, opener_account_id, opener_subject, title, description, current_version_id)
 SELECT repository_id, pull_request_id, author_account_id, author_subject, $13::text, $14::text, id FROM version`
 
+// The last column tells whether an automatic version belongs to a pull request that
+// was opened with a published registration. It finds the opening as
+// selectOpeningMarker does, because created_at can be that of a later version too.
 const (
 	selectPull = selectBefore + `p.description` + selectAfter
 
@@ -431,12 +445,15 @@ const (
 SELECT p.repository_id, p.id, p.opener_account_id, p.opener_subject, p.title, p.state, p.created_at,
 	`
 	selectAfter = `, p.description_revision, p.description_edited_at,
-	v.id, v.author_account_id, v.author_subject, v.source_ref, v.target_ref,
-	v.source_oid, v.target_oid, v.merge_base_oid, v.created_at,
-	EXISTS (
+	v.id, coalesce(v.author_account_id, ''), coalesce(v.author_subject, ''), v.source_ref, v.target_ref,
+	v.source_oid, v.target_oid, v.merge_base_oid, v.created_at, v.automatic_source_seq IS NOT NULL,
+	coalesce((
+		SELECT r.state FROM margit_collaboration.pull_request_registrations r
+		WHERE r.repository_id = v.repository_id AND r.pull_request_id = v.pull_request_id AND r.version_id = v.id), ''),
+	v.automatic_source_seq IS NOT NULL AND EXISTS (
 		SELECT FROM margit_collaboration.pull_request_registrations r
-		WHERE r.repository_id = v.repository_id AND r.pull_request_id = v.pull_request_id AND r.version_id = v.id
-			AND r.state = 'published')
+		WHERE r.repository_id = p.repository_id AND r.pull_request_id = p.id
+			AND r.expected_version_id IS NULL AND r.state = 'published')
 FROM margit_collaboration.pull_requests p
 JOIN margit_collaboration.pull_request_versions v ON v.repository_id = p.repository_id AND v.pull_request_id = p.id
 `
@@ -449,18 +466,33 @@ const (
 )
 
 // scan reads a row of selectPull or selectListed.
+//
+// An automatic version is in the table only once storage has registered it, but
+// storage does that only for a pull request that was opened with registration.
+// Without that one, the version isn't Registered, and no merge of it is reserved. Its
+// request holds the forge client, and the role that reads versions can't read it. A
+// version with a registration by a person too is refused, because storage keeps one
+// kind under an ID.
 func scan(row interface{ Scan(dest ...any) error }) (PullRequest, error) {
-	var pr PullRequest
+	var (
+		pr                  PullRequest
+		registration        string // the state of a person's registration, and "" for none
+		automaticRegistered bool
+	)
 	v := &pr.Version
 	err := row.Scan(&pr.RepositoryID, &pr.ID, &pr.Opener.AccountID, &pr.Opener.Subject, &pr.Title, &pr.State, &pr.CreatedAt,
 		&pr.Description, &pr.DescriptionRevision, &pr.DescriptionEditedAt,
 		&v.ID, &v.Author.AccountID, &v.Author.Subject, &v.SourceRef, &v.TargetRef,
-		&v.SourceOID, &v.TargetOID, &v.MergeBaseOID, &v.CreatedAt, &pr.Registered)
+		&v.SourceOID, &v.TargetOID, &v.MergeBaseOID, &v.CreatedAt, &v.automatic, &registration, &automaticRegistered)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PullRequest{}, ErrNotFound
 	}
 	if err != nil {
 		return PullRequest{}, fmt.Errorf("pulls: read: %w", err)
 	}
+	if v.automatic != (v.Author == Actor{}) || v.automatic && registration != "" {
+		return PullRequest{}, errInconsistent
+	}
+	pr.Registered = automaticRegistered || registration == statePublished
 	return pr, nil
 }

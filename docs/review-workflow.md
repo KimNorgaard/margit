@@ -525,6 +525,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `call.merge` then calls `ReplayMerge`, and gets the registration from storage again only if that finds no operation for the key (`TestReplayMerge`).
       `TestMergeIntent` and `TestConfirmRegistration` run without a database.
       `TestMergePreflight`, `TestMergePreflightLaterVersion`, `TestMergePreflightRefused`, `TestMergePreflightRaces` and `TestMergePreflightLosesRead` cover the order, the refusals and the races.
+      `TestMergePreflightAutomatic` and `TestInconsistentAutomaticVersion` cover the refusals for an automatic version, which no build makes yet, and the first also covers a reservation and its retry.
+      `TestConfirmAutomaticRegistration` runs without a database.
+      `TestMergePreflightRaces` runs for a version that a person registered and for an automatic one.
+      In each case another request reserves a merge with the same or another key, closes or refreshes the pull request, or takes away write access, while storage looks up the registration.
       `TestMergeAfterRestore`, `TestMergeHeldOldKey` and `TestMergeReservedBeforeRestore` cover the merge cases of ADR 0099 up to the reservation, against a storage stand-in.
       `TestMergeNotServed` checks that no production handler has the route.
     - Built so far: the merge route, in `internal/forge/pulls/submit.go`, with the statuses in [Spec 14](spec/14-forge-api.md#623-merging).

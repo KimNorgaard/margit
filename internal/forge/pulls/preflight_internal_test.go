@@ -12,6 +12,19 @@ import (
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
+// testRegistration returns the registration of a later version, with id for every ID
+// but that of the first version.
+func testRegistration(id string) storageapiv1.Registration {
+	oid := strings.Repeat("1", 40)
+	subject := "oidc-0123456789abcdef0123456789abcdef:alice"
+	return storageapiv1.Registration{
+		RepositoryId: id, Marker: "initial-" + id, PullRequestId: id, VersionId: id, FirstVersionId: "01JR0000000000000000000002",
+		OpenerAccountId: id, OpenerSubject: subject, AuthorAccountId: id, AuthorSubject: subject,
+		SourceRefRaw: []byte("refs/heads/topic"), TargetRefRaw: []byte("refs/heads/main"),
+		SourceOid: oid, TargetOid: oid, MergeBase: oid,
+	}
+}
+
 // Only the whole recorded registration confirms it. Everything else is an error, and
 // only what storage says about the caller becomes a refusal.
 func TestConfirmRegistration(t *testing.T) {
@@ -19,14 +32,7 @@ func TestConfirmRegistration(t *testing.T) {
 		id    = "01JR0000000000000000000001"
 		after = `","request_id":"` + id + `","code":"`
 	)
-	oid := strings.Repeat("1", 40)
-	subject := "oidc-0123456789abcdef0123456789abcdef:alice"
-	want := storageapiv1.Registration{
-		RepositoryId: id, Marker: "initial-" + id, PullRequestId: id, VersionId: id, FirstVersionId: "01JR0000000000000000000002",
-		OpenerAccountId: id, OpenerSubject: subject, AuthorAccountId: id, AuthorSubject: subject,
-		SourceRefRaw: []byte("refs/heads/topic"), TargetRefRaw: []byte("refs/heads/main"),
-		SourceOid: oid, TargetOid: oid, MergeBase: oid,
-	}
+	want := testRegistration(id)
 	other := want
 	other.AuthorSubject += "-2"
 	automatic := want
@@ -96,4 +102,39 @@ func TestConfirmRegistration(t *testing.T) {
 			t.Error("got no error")
 		}
 	})
+}
+
+// A person's registration under the ID of an automatic version doesn't confirm it.
+func TestConfirmAutomaticRegistration(t *testing.T) {
+	const id = "01JR0000000000000000000001"
+	person := testRegistration(id)
+	want := person
+	want.Automatic, want.AuthorAccountId, want.AuthorSubject = true, "", ""
+	otherOpener := want
+	otherOpener.OpenerSubject += "-2"
+	otherFirst := want
+	otherFirst.FirstVersionId = "01JR0000000000000000000003"
+
+	for name, tt := range map[string]struct {
+		answer storageapiv1.Registration
+		want   error
+	}{
+		"automatic":           {want, nil},
+		"person":              {person, ErrRegistrationUnconfirmed},
+		"other opener":        {otherOpener, ErrRegistrationUnconfirmed},
+		"other first version": {otherFirst, ErrRegistrationUnconfirmed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if err := json.MarshalWrite(w, tt.answer); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer srv.Close()
+			c := call{client: client.New(srv.URL, nil, srv.Client()).WithToken("mgt_xQ"), org: "acme", repo: "app"}
+			if err := c.confirmRegistration(t.Context(), "forge:"+strings.Repeat("s", 43), want); !errors.Is(err, tt.want) {
+				t.Errorf("got %v, want %v", err, tt.want)
+			}
+		})
+	}
 }

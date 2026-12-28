@@ -168,13 +168,25 @@ func (r MergeRequest) binding(ctx context.Context, tx *sql.Tx) (*margitv1.MergeB
 
 // registered returns the pull request, which is open at v, and the registration that
 // v was published with. Its errors are those of open, and ErrUnregistered.
+//
+// The registration of an automatic version has no ExpectedVersionID, and its marker
+// is that of the opening. A repository never gets another marker that storage takes
+// (docs/adr/0087-review-storage.md#marker), so the role needs no access to the
+// requests for automatic versions.
 func (v VersionRef) registered(ctx context.Context, tx *sql.Tx) (PullRequest, Registration, error) {
 	pr, err := v.open(ctx, tx)
 	if err != nil {
 		return PullRequest{}, Registration{}, err
 	}
 	reg := Registration{RepositoryID: pr.RepositoryID, PullRequestID: pr.ID, State: statePublished, Version: pr.Version}
-	err = tx.QueryRowContext(ctx, selectPublication, pr.RepositoryID, pr.ID, pr.Version.ID).Scan(&reg.Marker, &reg.ExpectedVersionID)
+	if pr.Version.automatic {
+		err = tx.QueryRowContext(ctx, selectOpeningMarker, pr.RepositoryID, pr.ID).Scan(&reg.Marker)
+		if errors.Is(err, sql.ErrNoRows) {
+			return PullRequest{}, Registration{}, errInconsistent
+		}
+	} else {
+		err = tx.QueryRowContext(ctx, selectPublication, pr.RepositoryID, pr.ID, pr.Version.ID).Scan(&reg.Marker, &reg.ExpectedVersionID)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return PullRequest{}, Registration{}, ErrUnregistered
 	}
@@ -263,6 +275,10 @@ FOR NO KEY UPDATE`
 const selectPublication = `
 SELECT marker, coalesce(expected_version_id, '') FROM margit_collaboration.pull_request_registrations
 WHERE repository_id = $1 AND pull_request_id = $2 AND version_id = $3 AND state = 'published'`
+
+const selectOpeningMarker = `
+SELECT marker FROM margit_collaboration.pull_request_registrations
+WHERE repository_id = $1 AND pull_request_id = $2 AND expected_version_id IS NULL AND state = 'published'`
 
 // reserveMerge changes the pull request and inserts the operation and its key. If
 // only the key is taken, the caller rolls back. The deadline counts from the
