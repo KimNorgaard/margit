@@ -137,20 +137,14 @@ func startPod(t *testing.T, bucket, endpoint string, extra ...string) (addr stri
 }
 
 // adminGet returns the body of path on the admin listener, and fails the test
-// unless the answer is 200.
+// unless the answer is a complete 200.
 func adminGet(t *testing.T, admin, path string) string {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+admin+path, nil)
-	resp, err := http.DefaultClient.Do(req)
+	body, err := fetchAdmin(t.Context(), admin, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	b, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET %s = %d", path, resp.StatusCode)
-	}
-	return string(b)
+	return body
 }
 
 func TestServe(t *testing.T) {

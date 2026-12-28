@@ -283,6 +283,21 @@ func (r *reviewPerf) answer(req *http.Request) time.Duration {
 	return d
 }
 
+// pushRetries returns how many times the pods have retried a push after a lost
+// manifest CAS.
+func (r *reviewPerf) pushRetries() float64 {
+	r.t.Helper()
+	scrapes := make([]string, len(r.pods))
+	for i, p := range r.pods {
+		scrapes[i] = adminGet(r.t, p.admin, "/metrics")
+	}
+	n, err := counterTotal(scrapes, "margit_push_retries_total")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return n
+}
+
 // A push, an approval and a merge of the most commits that one push may introduce,
 // and then a burst of bots, in a repository with 1,000 pull requests and 100,000
 // introducer records. MARGIT_PERF_INTRODUCERS sets another number of records. The
@@ -354,5 +369,7 @@ func TestPerfReview(t *testing.T) {
 	dur := perfDuration(t)
 	t.Logf("store delay %s, %s per row", storeDelay(t), dur)
 	logBurstHeader(t)
+	retries := r.pushRetries()
 	r.burst("review, 3 pods, own branch", "widgets", reviewWriters, true, dur)
+	t.Logf("push retries inside the pods during the burst: %.0f", r.pushRetries()-retries)
 }

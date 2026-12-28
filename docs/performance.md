@@ -65,7 +65,7 @@ Run the soak with `-timeout 25h` to pass `just perf` its own timeout of 4 hours.
 ### Review storage
 
 `just perf '^TestPerfReview$'` measures a repository with a [review index](adr/0089-review-index.md), as [ADR 0087](adr/0087-review-storage.md#consequences) requires.
-[Results](#review-storage-under-load) has four runs of it, two without and two with [#1048](https://github.com/KimNorgaard/margit/pull/1048).
+[Results](#review-storage-under-load) has five runs of it, two without and three with [#1048](https://github.com/KimNorgaard/margit/pull/1048).
 
 No command can enable review yet, so the test writes that state and the ref policy to the bucket itself.
 Every other record comes from a real push or API request to a pod without the injected latency:
@@ -88,6 +88,18 @@ The test prints two tables:
 - 20 bots, each on its own branch, as in the last row of `TestPerfPush`.
   The [push criterion](#scale-targets) applies to this table.
   The test fails if no update succeeds.
+
+After the second table, the test prints how much `margit_push_retries_total` grew during the burst, summed over the three pods.
+This is a separate number from "CAS conflicts" in the table:
+
+- A push retry happens inside a pod.
+  The pod lost the manifest CAS to another write and checks the push again on the newer manifest ([ADR 0043](adr/0043-disjoint-cas-retry.md)).
+  The client doesn't see it.
+- A CAS conflict is a push that the pod refused, so the client has to fetch and push again.
+
+One push can add several retries and still end as a conflict, and the last CAS that it loses may not lead to a retry.
+The two numbers therefore don't add up to the number of lost CASes.
+The test fails if a pod doesn't report the counter, so a printed 0 means that no push was retried.
 
 The first table's runs and the bots' branches add to the index, so by default the burst starts with 110,002 introducer records and 1,010 pull requests.
 Before each table, the test counts the records in the stored index, prints the numbers and fails if they aren't the expected ones.
@@ -358,7 +370,7 @@ A push, an approval and a merge of 1,000 commits, each 10 times per run:
   The p95 was 31.7 and 27.8 seconds in the baseline and 12.7 and 13.0 seconds with #1048, against the limit of 6 seconds.
 - "CAS conflicts" counts only the pushes that were refused with a conflict, which the client sees and has to fetch and push again.
   A lost CAS that the pod retries itself with success isn't in that column.
-  `margit_push_retries_total` counts those retries, but the test doesn't report it.
+  `margit_push_retries_total` counts those retries, but the test didn't report it yet in these four runs, so their number is unknown.
   The drop from about 170 to 2 therefore doesn't show that fewer writes lost the CAS.
 - The latencies cover only updates that succeeded, retries included.
   The updates that gave up after 10 attempts, 3 in run 1 and 1 in run 2, aren't in the percentiles.
@@ -371,6 +383,26 @@ A push, an approval and a merge of 1,000 commits, each 10 times per run:
   The push criterion applies to the burst, not to these pushes.
 - The cause of the remaining latency isn't known yet.
   The rows in [Pushes on one repository](#pushes-on-one-repository) come from older code and another git version, so the difference from them doesn't show what the review index costs.
+
+#### Retries inside storage
+
+A fifth run on 2026-12-28 used the default sizes and 20 ms of delay per store request, with the retry counter reported for the first time.
+It ran on an Apple M3 Pro at `6f0e7123` with the test changes here, Go 1.27.5, git 2.98.0 and versitygw 1.12.0.
+A local race suite overlapped the setup, and finished before the burst.
+
+| 1,000 commits | Runs | p50 ms | Max ms | Store requests, mean |
+|---|---|---|---|---|
+| Push | 10 | 2808 | 2891 | 1128.8 |
+| Approval | 10 | 1962 | 1991 | 577.3 |
+| Merge | 10 | 2241 | 2348 | 579.4 |
+
+In the one-minute burst, 20 writers on separate branches across three pods completed 2.32 updates per second.
+The median update took 7,973 ms, the p95 took 12,691 ms and the slowest took 16,704 ms.
+There were 1.02 attempts and 55.5 store requests per update, no 429 responses and no writer gave up.
+
+The pods retried pushes 291 times and returned 3 CAS conflicts to clients.
+The conflict count alone misses most of the contention.
+The test doesn't time the retries separately, so it can't say how much they contribute to the p95.
 
 The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
 The burst misses its criterion, and pushes into full leaves and the gate's other workloads haven't been measured.
@@ -507,7 +539,7 @@ These hold on the setup above and are lower bounds for a real store.
 - **One repository without a review index took about 4 to 5 pushes per second on 3 pods** in the same benchmark, when 5 or more writers each had their own branch.
   More writers added latency, about 0.23 seconds per writer at that rate.
   Don't plan with these numbers for a repository with a review index.
-  With 20 writers on their own branches, the [review runs](#review-storage-under-load) with #1048 reached 2.38 updates per second with 1.01 attempts per update and a p95 of about 13 seconds.
+  With 20 writers on their own branches, the [review runs](#review-storage-under-load) with #1048 reached 2.32 to 2.38 updates per second with 1.01 to 1.02 attempts per update and a p95 of about 13 seconds.
   Before #1048 they reached 1.53 to 1.57 updates per second with 2.50 to 2.55 attempts, and some updates gave up.
 - **Pod resources.**
   In the 24-hour soak, the busiest pod used at most 0.52 cores and 99 MiB, or 138 MiB with its git processes apart from one 5-minute row at 257 MiB.

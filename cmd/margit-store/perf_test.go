@@ -291,24 +291,21 @@ func (e *perfEnv) url(pod int, repo string) string {
 	return "http://ci:" + e.token + "@" + e.pods[pod].addr + "/acme/" + repo + ".git"
 }
 
-// metric sums the samples of name whose labels contain match, over every pod.
+// metric sums the samples of name whose labels contain match, over every pod. A pod
+// without such a sample adds 0.
 func (e *perfEnv) metric(name, match string) float64 {
 	e.t.Helper()
-	var sum float64
+	var total float64
 	for _, p := range e.pods {
-		for _, line := range strings.Split(adminGet(e.t, p.admin, "/metrics"), "\n") {
-			k, v, ok := strings.Cut(line, " ")
-			if !ok || (k != name && !strings.HasPrefix(k, name+"{")) || !strings.Contains(k, match) {
-				continue
-			}
-			f, err := strconv.ParseFloat(v, 64)
-			if err != nil {
-				e.t.Fatalf("metric %s: %v", line, err)
-			}
-			sum += f
+		sum, _, err := sumSamples(adminGet(e.t, p.admin, "/metrics"), func(series string) bool {
+			return (series == name || strings.HasPrefix(series, name+"{")) && strings.Contains(series, match)
+		})
+		if err != nil {
+			e.t.Fatal(err)
 		}
+		total += sum
 	}
-	return sum
+	return total
 }
 
 func until(deadline time.Time) func() bool {
