@@ -829,6 +829,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
     - Done when the release is published, and its notes tell the operator to run every pod on M or later before using checks, and never to go back to before M.
       Before that, [performance.md](performance.md) holds a `just perf` result with 20 reports per push, the [formal model](../model/README.md) covers checks, and [threat-model.md](threat-model.md) covers a leaked reporter token.
       [recovery.md](recovery.md) says that a restored branch with checks can't move until an admin removes them, and the restore test of ADR 0098 passes.
+    - Formal model: `review/checks` races a merge with a delayed success and a newer pending ([model bounds](../model/README.md#required-checks)).
 
 ## Deferred
 

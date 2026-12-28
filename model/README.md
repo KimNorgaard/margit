@@ -174,7 +174,8 @@ Run `just model review/merge review/cancel` for the two configurations.
 It leaves out:
 
 - GC and compaction during a merge, and the review nodes that a receipt changes.
-- Approvals, withdrawals, the ref policy, required checks and account suspension, which a merge also has to check on each manifest.
+- Approvals, withdrawals, the ref policy and account suspension, which a merge also has to check on each manifest.
+  [Required checks](#required-checks) have a configuration of their own.
 - Reuse of an operation ID with another binding, and other operations.
   Another merge into the target counts as a push that moves it.
 - Markers, restores, a gap in `through_seq` and credentials.
@@ -182,3 +183,57 @@ It leaves out:
   A refusal for size is a request that ends without an answer.
 - The forge's own state.
   The model doesn't show that a pending merge ever gets a receipt.
+
+## Required checks
+
+[Review.tla](review/Review.tla) also models a merge into a branch that requires one check ([ADR 0098](../docs/adr/0098-required-status-checks.md), [Spec 5, section 3.9](../docs/spec/05-wal.md#39-check-reports)).
+At the start, an older CI run has reported pending for the reviewed head.
+Its success is delayed, and a newer run reads the current result and reports pending.
+The head also has a success from another reporter, and another commit has one from the required reporter.
+
+A report reads the manifest, compares its ID and `after` with the current result and sends one CAS, and starts over on a newer manifest if the CAS lost.
+A merge reads the required result from the manifest that its CAS replaces, after it has looked for a receipt.
+Merges and reports can end without an answer, and the store can still apply their CASes after that.
+
+The model checks five more properties here:
+
+- `MergeChecked` says that a merge commits only on a manifest in which the reviewed head has a success from the required reporter.
+- `NewerRunKept` says that the older run's success is never the current result once the newer run's pending has committed.
+- `ReportOrdered` says that a report commits only on a manifest whose current result is the one that its `after` names.
+- `ReportKept` says that every `seq` that a reporter got is that of a committed report with the ID it sent.
+- `ReplayAnswered` says that no merge is refused once it has a receipt, and no report while it is the current result.
+
+| Configuration | Bounds |
+|---|---|
+| `review/checks` | 2 merge requests, 2 requests for the older run's success and 1 for the newer run's pending, with 1 retry each on a newer manifest |
+
+`broken.txt` has a variant for each rule, and one that shows that a merge can commit after a success:
+
+- `anyCommit` and `anyReporter` accept the success of another commit or another reporter.
+- `noCheckRecheck` repeats every check but the required one after a lost CAS, so a merge commits over the pending that won.
+- `noAfter` lets the delayed success replace the newer pending.
+- `stalePending` lets the pending replace a success that committed after the newer run read the current result.
+  `NewerRunKept` allows that, and `ReportOrdered` doesn't.
+- `ownReport` answers a repeated report with an entry that never committed.
+- `currentReport` answers a report that finds its own entry after a lost reply with the current result, which can be that of a newer run.
+- `noReportReplay` refuses a repeated report that is the current result.
+- `checkFirst` looks at the required check before the receipt, so a pending that commits after the merge refuses the merge's retry.
+
+Run `just model review/checks` for the configuration.
+
+Two abstractions keep it small:
+
+- An entry stands for its `seq`, because each `seq` has one entry.
+- A merge without a success ends as `unchecked`.
+  Unlike a refusal because a branch moved, this isn't final, because a later request can find a success.
+
+It leaves out:
+
+- Pushes, cancellations, GC and compaction during a report.
+- Policy changes, more than one required check, and the states failure, error and skipped, which block a merge as pending does.
+- A result from the newer run after its pending, and a second request for that pending.
+- Reuse of a report ID with other values, the limit of 100 optional results and the manifest size cap.
+  A pending that is refused for its size leaves an earlier success current ([ADR 0119](../docs/adr/0119-check-and-policy-manifest-cap.md#earlier-success)), and the model doesn't show that.
+- Credentials, a leaked reporter token, markers and restores.
+
+`just conformance` covers no reports, so nothing compares the Go code with this part.
