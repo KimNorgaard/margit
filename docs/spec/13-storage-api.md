@@ -1020,6 +1020,7 @@ A name that isn't a ref of the current manifest is 404.
 | `GET /-/api/v1/repos/{org}/{repo}/commits/{oid}` | `Read` on the repository | 200 and a `Commit` |
 | `GET /-/api/v1/repos/{org}/{repo}/compare` | `Read` on the repository | 200 and a `Comparison`, or a patch |
 | `GET /-/api/v1/repos/{org}/{repo}/compare/file` | `Read` on the repository | 200 and the patch of one file |
+| `GET /-/api/v1/repos/{org}/{repo}/branches` | `Read` on the repository | 200 and a `BranchList` |
 | `GET /-/api/v1/repos/{org}/{repo}/tags` | `Read` on the repository | 200 and a `TagList` |
 
 Browse reads git objects from a copy of the repository that matches the current manifest or a newer one ([Spec 8, Git over HTTP](08-git-http.md), section 4).
@@ -1328,6 +1329,27 @@ An annotated tag also has `target_oid`, the object that it names directly, and `
 margit uses a copy of the signer keys that it revalidates once it is 10 seconds old.
 A key can therefore count for up to 10 seconds after its removal, on a pod that didn't make the change.
 If the keys can't be read within 2 seconds, the answer has `unavailable` in the results and is otherwise the same.
+
+### 8.9. Branches
+
+A list of branches is more useful when it shows how old each one is, and the refs (section 7) don't say.
+Reading each commit with a request of its own would take one request per branch.
+
+`GET /-/api/v1/repos/{org}/{repo}/branches` lists the refs under `refs/heads/` with the commits that they name.
+It takes `prefix`, `limit` and `cursor` as the refs do (section 7), and the prefix is that of the full name.
+The refs come from the manifest that the server reads the commits at, so a branch and its commit always match.
+
+`BranchList` has `branches` and `commits`.
+`branches` holds a `Ref` for each branch, in byte order of the names.
+`commits` holds each commit that a branch names once, as in section 8.5, and a client finds a branch's commit by the branch's `oid`.
+
+The server reads at most 8 MiB of commits, in the order of `branches`, and counts them before they are escaped as JSON.
+The first commit that passes the bound and all commits after it are missing, and their branches are still listed.
+A client can read a missing commit on its own, unless that commit alone passes the bound (section 8.5).
+A branch that names an object other than a commit, which a push can't create, has no commit with its `oid`.
+A client ignores a commit whose `oid` no branch has.
+
+A server older than this route answers 404, and a client then lists the refs instead.
 
 ## 9. Write-ahead log
 

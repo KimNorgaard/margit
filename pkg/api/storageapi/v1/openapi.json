@@ -3441,6 +3441,75 @@
         ]
       }
     },
+    "/-/api/v1/repos/{org}/{repo}/branches": {
+      "get": {
+        "operationId": "listBranches",
+        "summary": "List the branches, with the commits at their tips.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "prefix",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Keep only the names that start with it."
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of branches.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BranchList"
+                }
+              }
+            },
+            "headers": {
+              "Link": {
+                "$ref": "#/components/headers/Link"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/-/api/v1/repos/{org}/{repo}/tags": {
       "get": {
         "operationId": "listTags",
@@ -4392,6 +4461,29 @@
           "name",
           "name_raw",
           "oid"
+        ]
+      },
+      "BranchList": {
+        "type": "object",
+        "description": "One page of branches, in byte order of their names, with the commits at their tips.",
+        "properties": {
+          "branches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Ref"
+            }
+          },
+          "commits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Commit"
+            },
+            "description": "Each commit that a branch names, once, in the order of the branches. The first one that passes the server's bound and all after it are missing."
+          }
+        },
+        "required": [
+          "branches",
+          "commits"
         ]
       },
       "RefList": {

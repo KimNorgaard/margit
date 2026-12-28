@@ -1053,6 +1053,37 @@ func (c *Client) listNamed(ctx context.Context, endpoint string, q RefQuery, lim
 	return nextCursor(h, endpoint, params)
 }
 
+// BranchPage is one page of branches, in byte order of their names.
+type BranchPage struct {
+	Branches []storageapiv1.Ref
+
+	// Commits holds the commits at the tips of Branches by object ID. A commit past
+	// the server's bound is missing.
+	Commits map[string]storageapiv1.Commit
+
+	// Next is the cursor of the next page, and "" on the last one.
+	Next string
+}
+
+// ListBranches reads the page of branches that q selects, with the commit at the tip
+// of each. Prefix is that of the full name, as in ListRefs.
+func (c *Client) ListBranches(ctx context.Context, org, repo string, q RefQuery) (*BranchPage, error) {
+	endpoint, err := repoPath(org, repo, "/branches")
+	if err != nil {
+		return nil, err
+	}
+	var list storageapiv1.BranchList
+	next, err := c.listNamed(ctx, endpoint, q, commitsLimit, &list)
+	if err != nil {
+		return nil, err
+	}
+	page := &BranchPage{Branches: list.Branches, Commits: make(map[string]storageapiv1.Commit, len(list.Commits)), Next: next}
+	for _, commit := range list.Commits {
+		page.Commits[commit.Oid] = commit
+	}
+	return page, nil
+}
+
 // TagPage is one page of tags, in byte order of their names.
 type TagPage struct {
 	Tags []storageapiv1.Tag
