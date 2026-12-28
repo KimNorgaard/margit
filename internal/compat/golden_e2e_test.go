@@ -78,44 +78,33 @@ func TestWriteGolden(t *testing.T) {
 	e.waitEvent("two")
 	pod.stop(t)
 
-	// rc.1 has neither browser sessions nor accounts.
-	var x *external
-	if previousRelease != "v0.1.0-rc.1" {
-		x = newExternal(t)
-	}
-	e.finishGolden(bin, x, goldenFile(previousRelease), (*golden).checkSeen)
+	e.finishGolden(bin, newExternal(t), goldenFile(previousRelease), (*golden).checkSeen)
 }
 
-// finishGolden replaces the signing keys and writes the bucket to a zip file.
-// With x, the bucket also gets a browser session and an account directory. The
-// file gets to path only if the current code reads it, it holds no credential
-// and check passes.
+// finishGolden replaces the signing keys, adds a browser session, an account
+// directory and signer keys, and writes the bucket to a zip file. The file gets to
+// path only if the current code reads it, it holds no credential and check passes.
 func (e *env) finishGolden(bin string, x *external, path string, check func(*golden)) {
 	e.Helper()
 
-	// A pod with new keys publishes them, and they endorse the old ones. It
-	// runs until the end, so it holds the leases in the golden files.
+	// A pod with new keys publishes them, and they endorse the old ones.
 	old := e.trusted
 	e.signingKeys = newKeys(e.T)
 	e.trusted += "," + keyIDs(e.T, e.signingKeys)
-	var args []string
-	if x != nil {
-		args = x.serveArgs()
-	}
-	pod := e.serve(bin, args...)
+	pod := e.serve(bin, x.serveArgs()...)
+
+	// The new keys sign the account directory and the signer keys, because no
+	// endorsement covers one that a revoked key signed.
+	pinFile, pin := e.writeAccounts(bin, pod, x)
+	e.writeSignerKeys(bin, pod, x, pinFile)
+	secrets := append([]string{e.admin, e.token}, x.secrets...)
+
+	// The last pod runs until the end, so it holds the leases in the golden files.
 	for _, key := range []string{"events/lease", "maintenance/lease"} {
 		e.waitFor("the holder of "+key, lease.TTL, func() bool {
 			l, err := lease.Decode(e.object(key))
 			return err == nil && len(l.GetHolder()) > 0
 		})
-	}
-
-	// The new keys sign the account directory, because no endorsement covers one
-	// that a revoked key signed.
-	secrets, pin := []string{e.admin, e.token}, ""
-	if x != nil {
-		pin = e.writeAccounts(bin, pod, x)
-		secrets = append(secrets, x.secrets...)
 	}
 	output(e.T, bin, e.storeArgs("key", "revoke", "-key-ids="+old, "-trusted-key-ids="+e.trusted, "-before="+time.Now().Add(time.Minute).UTC().Format(time.RFC3339), "-write")...)
 

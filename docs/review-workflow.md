@@ -19,7 +19,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   They all work only in a repository with review enabled, so none can use them yet.
 - The Forge API has a merge route, which `margit-forge` serves only with `-api-merges`.
   The flag is off by default and needs `-recover-merges`, with which every forge pod settles pending merges.
-  It must stay off until every storage pod enforces required checks (R8), and it can merge nothing before S9.
+  It must stay off until every storage pod enforces required checks, which `v0.1.0-rc.2` is the first release to do (R8), and it can merge nothing before S9.
 - Storage can serve a page on which a person approves a version in the browser, and the forge can link to it.
   Each has its own flag, `-review-forge-url` and `-storage-public-url`, and both are off by default.
   They need review enabled too, so nobody can approve this way yet.
@@ -60,17 +60,16 @@ These items can proceed at the same time.
 
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
-| Review storage | R1 | S9 | Policy, in `internal/manifest` and `internal/wal` |
+| Review storage | S9 | R3 and R4 after P3 | Policy, in `internal/manifest` and `internal/wal` |
 | Browser review and merge | B4 | B6 after B4 | None |
-| Ref policy | P3 after R1 | C2 and C5 after R8 | Review storage, in `internal/manifest` and `internal/wal` |
+| Ref policy | P3 and C2 | C5 after P3 | Review storage, in `internal/manifest` and `internal/wal` |
 | Reviewers | D1 | B9 | None |
 
 B9 can start when the server API of D1 is merged, before D1 is checked.
 R2 can start too, and has to finish before release N+1.
-Release M (R8) can be the same release as R1, and C2 and C5 wait for it.
 
-Release N (R1) waits for no other lane, because every item it needs is checked.
-S9 and P3 wait for it, because the release after N is the first that may turn on review or set a policy.
+Releases N (R1) and M (R8) are both `v0.1.0-rc.2`.
+The release after it is the first that may turn on review, set a policy or accept checks, and R5 and R7 list what it needs.
 
 ## Foundations
 
@@ -176,7 +175,6 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
 - [ ] **S9. Enable command.** `margit-store review enable` commits `EnableReview` with an `initial-` marker and a ref record for every live ref.
   ADRs [0087] and [0089].
     - Needs S8, S10 and R1.
-    - Blocked until release N is tagged, because [release N must not be able to enable review](adr/0087-review-storage.md#rollout).
     - Done when it refuses a `restored-` marker, a repository that already has `review`, accounts that are off and a missing `-confirm-never-restored`.
       The ADR 0094 tests of an abandoned enable, and of one that commits during a GC run, also pass with the command.
 - [x] **S10. Review messages.** Add entry bodies 20 to 25, `Push.merge`, the record values, `MergeBinding` and `ReviewOperation`.
@@ -336,7 +334,6 @@ All items belong to [#36] and ADR [0093].
       The crash, restart and restore drills on version 4 manifests stay with R1.
 - [ ] **P3. Policy routes.** GET and PUT `/-/api/v1/repos/{org}/{repo}/ref-policy`.
     - Needs P2 and R1.
-    - Blocked until release N is tagged, because [release N+1 is the first that can set a policy](adr/0093-ref-policy.md#consequences).
     - Done when every row of the revision table passes, including a lost reply and a delayed PUT after a restore.
       PUT also returns 422 for rules over the [size limit of ADR 0098](adr/0098-required-status-checks.md#rule), which applies from the first release that can set a policy, and refuses required checks until C5.
 
@@ -371,11 +368,9 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - Route: `TestMergePolicy` in `internal/transport/storageapi`.
 - [ ] **C2. Report a check.** The scope `check`, and the Storage API routes that commit a result and read the results of a commit.
     - Needs C4 and R8.
-    - Blocked until release M is tagged, because [release M+1 is the first to accept reports](adr/0098-required-status-checks.md#consequences).
     - Done when the ADR 0098 tests of the order, states, scope, limits and marker pass, including an old run's late `success` and a lost reply retried on another pod.
 - [ ] **C5. Set required checks.** PUT of a policy accepts `required_checks`.
     - Needs P3, C4 and R8.
-    - Blocked until release M is tagged, because [release M+1 is the first to accept a PUT with checks](adr/0098-required-status-checks.md#consequences).
     - Done when PUT accepts checks also while review is unavailable, and accepts the GET result of the largest policy.
 
 ### Forge and browser
@@ -549,7 +544,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestAPIMergesFlag` and `TestServeMergeRoute` in `cmd/margit-forge` check this, and that `serve` answers 404 without the flag, also with the forge credential, the browser forms and `-recover-merges` on.
       `TestServeAPIMergeLostReply` there loses the reply to a merge with both flags on, and expects `serve` to settle it in the background.
       [deployment.md](deployment.md#merge-through-the-api) says what has to hold before an operator sets the flag.
-      Every storage pod has to enforce required checks, which C3 built and R8 releases, and the forge can't check that.
+      Every storage pod has to enforce required checks, which C3 built and R8 released, and the forge can't check that.
     - Tests in `internal/transport/storageapi` send merges through the route's handler, on PostgreSQL and storage's real routes, for a branch that needs an approval.
       `TestForgeMerge` covers a merge that storage refuses and recovery cancels, and then one with a new key that commits.
       `TestForgeMergeLostReply` loses the reply to a commit, and recovery on another pod records the receipt.
@@ -696,16 +691,17 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 ## Production rollout
 
 ADRs [0087] and [0093] each use N for the first release that reads their format.
-R1 assumes one release for both, and they can also ship in two.
-ADRs [0112] and [0114] use N for the first release that reads manifest version 5, and R1 covers that too.
+ADRs [0112] and [0114] use N for the first release that reads manifest version 5.
+All of them, and release M of ADR [0098], are `v0.1.0-rc.2`.
 Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-release-candidates-for-v0.1.0.md#release-candidates).
 
-- [ ] **R1. Release N.** The first release that reads, writes and enforces versions 3 and 4, and can't turn on either.
+- [x] **R1. Release N.** The first release that reads, writes and enforces versions 3 and 4, and can't turn on either.
   [#36], [#39], ADRs [0087], [0093] and [0094].
     - Needs S6, S7, S8, S10, P1 and P2.
-    - Done when the release is published, a release before N refuses a version 3 and a version 4 manifest, and [`previousRelease`](releasing.md#previous-release) names release N.
-      The tests of S8 also pass on version 4 manifests with `review`.
-    - Built so far: these tests also cover version 4 manifests with `review`.
+    - Evidence: `v0.1.0-rc.2`, published from `a122debf` by release run 52318374785, and [`previousRelease`](releasing.md#previous-release) names it.
+      The signed provenance of its Linux archive and its image was verified after publication.
+      The release can't enable review or set a policy.
+    - The tests of S8 also pass on version 4 manifests with `review`, and these are the ones that cover them.
       A manifest has a checksum but no signature ([ADR 0052](adr/0052-signed-state-hash.md)).
       The tests that store one in a bucket also store its head entry, which signs the hashes of `review` and the policy.
         - Version: `TestRefPolicyStoredBytes` and `TestRefPolicyAccepted` in `internal/manifest`, and `TestGuardRefusesDowngrade` in `internal/wal`.
@@ -722,10 +718,12 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
         - Gap after a restore: `TestReviewGapStays` in `internal/compact`, and `TestRestoreGapS3` in `internal/wal` against a real store.
           `TestRestoreGapS3` also loses a later policy change in the restore, and expects every write and compaction to keep the rules, revision and signed hash of the backup.
           It restores a version 4 manifest from before enabling too, which has no `review`.
-    - Done so far: `TestOlderReleaseRefuses` in `internal/compat` covers the refusal.
-      It runs `v0.1.0-rc.1` on stored manifests of version 3, of version 4 and of version 4 with `review`, each with a valid checksum and a signed head entry.
-      For a `previousRelease` after `v0.1.0-rc.1`, `just golden` also writes a browser session, its logout and an account directory.
-      `TestGolden` then requires all three, and checks the directory against the pin that `account init` printed.
+    - Refusal: `TestOlderReleaseRefuses` in `internal/compat` runs `v0.1.0-rc.1` on stored manifests of version 3, of version 4 and of version 4 with `review`, each with a valid checksum and a signed head entry.
+      PR 1213 added a fourth case, for R8.
+      All four passed against `v0.1.0-rc.1` with the exact binary built from `a122debf` in place of the current code.
+      A Go overlay that changed only the test selected that binary.
+    - Golden files: for a `previousRelease` after `v0.1.0-rc.1`, `just golden` also writes a browser session, its logout, an account directory and signer keys.
+      `TestGolden` then requires all four, and checks the directory against the pin that `account init` printed.
       `TestGoldenAccounts` runs that part of `just golden` with the current code.
     - Version 5, for [#1122] and ADRs [0112] and [0114]: release N reads, commits to and compacts a manifest that already has it.
       It never raises a manifest to version 5 and never registers an automatic version.
@@ -734,7 +732,6 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
         - Version 5 stored as version 3 or 4: `TestGuardRefusesVersion5StoredLower` in `internal/wal` covers the current code.
           `TestPreviousReviewReader` passed all six cases against commit `5e569068`, which knows only versions up to 4.
           It runs [by hand](releasing.md#previous-release), and that commit isn't a release.
-    - Release N still needs to be published and recorded in `previousRelease`.
 - [ ] **R2. Performance gates.** Run them before release N+1.
   [#39], [#51], ADRs [0087], [0089] and [0094].
     - Needs S7 and S14.
@@ -773,19 +770,19 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
       This includes a repository that has only a policy, even an empty one, and so every repository after the [restore steps of ADR 0093](adr/0093-ref-policy.md#restore).
     - Automatic versions ([#1122]) can start in this release or a later one, which is then N+1 in ADRs [0112] and [0114].
       Before that release, the [mixed release test of ADR 0114](adr/0114-version-five-review-hash.md#consequences) has to pass with releases N and N+1 on one bucket.
-      It is outstanding, because neither release exists yet.
+      It is outstanding, because release N+1 doesn't exist yet.
 - [ ] **R6. Browser rollout.** Turn on the flags in the order of ADRs [0090], [0091] and [0092], and the reviewer routes of ADR [0084].
   [#51], [#53], [#721].
     - Needs R5, B3, B4, B6 and B9.
     - Done when [deployment.md](deployment.md) has the order, the ingress routes and how to turn merging off, and one deployment has followed it.
       Storage pods come before the forge, also for the reviewer routes, and approval before merge.
       The forge client keeps its credential and repositories while an operation is pending.
-- [ ] **R8. Release M.** The first release that reads and enforces required checks, and accepts neither a report nor a PUT with checks.
+- [x] **R8. Release M.** The first release that reads and enforces required checks, and accepts neither a report nor a PUT with checks.
   [#40], ADR [0098].
     - Needs C3 and C4, and what R1 needs.
-      M is release N or a later one, so R1 and R8 can be the same release.
-    - Done when the release is published, a release before M refuses a push to and a merge into a branch with required checks, and [`previousRelease`](releasing.md#previous-release) names release M.
-    - Done so far: the required checks case of `TestOlderReleaseRefuses` in `internal/compat` covers the refusal.
+    - Evidence: M is release N, `v0.1.0-rc.2`, and R1 has the evidence of its publication.
+      It accepts neither a report nor a PUT with checks.
+    - Refusal: PR 1213, with the required checks case of `TestOlderReleaseRefuses` in `internal/compat`, which passed with the binary from `a122debf` that R1 describes.
       It runs `v0.1.0-rc.1` on a stored version 4 manifest with `review`, whose rule for `main` requires one check and no approvals.
       The source commit has a `success` from the named reporter, so the refusal doesn't come from a missing result.
         - Push: `v0.1.0-rc.1` answers 500 to `git push` and to the request that names `main`, and logs the manifest version as the reason.
@@ -798,11 +795,10 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
           The test doesn't detect a write that was undone or that repeated the same bytes.
           `v0.1.0-rc.1` still serves another repository in the bucket, and the current code then clones and verifies the protected one.
         - The result is only for `v0.1.0-rc.1`, not for a release before M that knows version 4 or has a merge route.
-    - Release M still needs to be published and recorded in `previousRelease`.
 - [ ] **R7. Release M+1.** The first release that accepts reports and a PUT with checks.
   [#40], ADR [0098].
     - Needs C2, C5, R2, R3, R4, R8 and S9.
-      If M is N, this is the same release as R5.
+      M is N, so this is the same release as R5.
     - Done when the release is published, and its notes tell the operator to run every pod on M or later before using checks, and never to go back to before M.
       Before that, [performance.md](performance.md) holds a `just perf` result with 20 reports per push, the [formal model](../model/README.md) covers checks, and [threat-model.md](threat-model.md) covers a leaked reporter token.
       [recovery.md](recovery.md) says that a restored branch with checks can't move until an admin removes them, and the restore test of ADR 0098 passes.

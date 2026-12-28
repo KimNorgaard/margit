@@ -13,8 +13,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -22,7 +20,6 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authn/forgeclient"
-	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/ulid"
@@ -195,32 +192,11 @@ func (e *env) propose(p *pod, repoID string) move {
 // pod accepts the merge.
 func (e *env) register(bin string, x *external, m *move) (snap manifest.Snapshot, flags []string) {
 	e.Helper()
-	dir := e.TempDir()
-	file := func(name, content string) string {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			e.Fatal(err)
-		}
-		return path
-	}
 
 	// output trims the last newline, which is part of the pin.
-	pin := file("pin", e.account(bin, x, "init", "-confirm-fresh-install", "-confirm-common-namespace", "-confirm-complete-client-set")+"\n")
-	out := e.account(bin, x, "add", "-pin-file="+pin, "-subject-file="+file("subject", `"alice"`),
-		"-account-provisioning=restricted", "-confirm-common-namespace", "-confirm-verified-subject")
-	var accountID string
-	if _, err := fmt.Sscanf(out, "account_id=%s\n", &accountID); err != nil {
-		e.Fatalf("account add printed no account ID: %v\n%s", err, out)
-	}
-
-	keys, err := token.LoadKeys(tokenKeyDir)
-	if err != nil {
-		e.Fatal(err)
-	}
-	subject := authn.HumanSubject(x.URL, "alice")
-	if m.token, _, err = token.Issue(keys[tokenKeyID(e.T)], token.Claims{Subject: subject, Scopes: []string{"two/app:write"}}, time.Now(), time.Hour); err != nil {
-		e.Fatal(err)
-	}
+	pin := e.tempFile("pin", e.account(bin, x, "init", "-confirm-fresh-install", "-confirm-common-namespace", "-confirm-complete-client-set")+"\n")
+	accountID, tok := e.addAlice(bin, x, pin)
+	m.token = tok
 
 	// The digest covers the 32 bytes and not their base64 form.
 	secret := random32()
@@ -231,15 +207,15 @@ func (e *env) register(bin string, x *external, m *move) (snap manifest.Snapshot
 	m.forge = "forge:" + secret
 	flags = append(x.serveArgs(), x.archiveArgs()...)
 	flags = append(flags, "-account-pin-file="+pin,
-		"-review-markers-file="+file("markers.json", fmt.Sprintf(`{%q: %q}`, m.repoID, reviewMarker)),
-		"-forge-clients-file="+file("clients.json", fmt.Sprintf(`{"clients": [{"id": "forge", "secret_sha384": ["%x"], "repositories": [%q]}]}`, sha512.Sum384(raw), m.repoID)))
+		"-review-markers-file="+e.tempFile("markers.json", fmt.Sprintf(`{%q: %q}`, m.repoID, reviewMarker)),
+		"-forge-clients-file="+e.tempFile("clients.json", fmt.Sprintf(`{"clients": [{"id": "forge", "secret_sha384": ["%x"], "repositories": [%q]}]}`, sha512.Sum384(raw), m.repoID)))
 
 	b := &margitv1.MergeBinding{
 		OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA7", Marker: reviewMarker, ForgeClientId: "forge", RepoId: m.repoID,
 		PullRequestId: "01ARYZ6S41TSV4RRFFQ69G5FA8", VersionId: "01ARYZ6S41TSV4RRFFQ69G5FA9",
 		SourceRef: []byte("refs/heads/proposal"), TargetRef: []byte("refs/heads/main"),
 		SourceOid: m.source, TargetOid: m.target, MergeBase: m.target,
-		ActorAccountId: accountID, ActorSubject: subject,
+		ActorAccountId: accountID, ActorSubject: authn.HumanSubject(x.URL, "alice"),
 	}
 	m.merge = storageapiv1.MergeBinding{
 		OperationId: b.GetOperationId(), RequestDigest: hex.EncodeToString(reviewdigest.Merge(b)), Marker: b.GetMarker(), ForgeClientId: b.GetForgeClientId(),

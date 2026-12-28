@@ -28,6 +28,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/org"
+	"github.com/KimNorgaard/margit/internal/signerkeys"
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -35,7 +36,7 @@ import (
 
 // previousRelease is the release that must share a bucket with the current
 // code. docs/releasing.md says when to change it. Empty skips the tests.
-const previousRelease = "v0.1.0-rc.1"
+const previousRelease = "v0.1.0-rc.2"
 
 // signingKeyDir has the keys that signed the golden files. They are revoked
 // there, and a second key pair endorses what they signed.
@@ -64,8 +65,9 @@ type golden struct {
 	// directory.
 	pin accounts.Config
 
-	// ended is whether the logout marker of a session was read.
-	ended bool
+	// ended is whether the logout marker of a session was read, and removed
+	// whether a removed signer key was.
+	ended, removed bool
 }
 
 // TestGolden reads every object of the previous release's bucket as a pod
@@ -125,6 +127,9 @@ func (g *golden) readAll() {
 		if key == accounts.Key {
 			g.accounts(v)
 		}
+		if key == signerkeys.Key {
+			g.signerKeys(v)
+		}
 		if ids, ok := strings.CutPrefix(key, "auth/endorsements/"); ok {
 			id, scope, _ := strings.Cut(ids, "/")
 			se, e, err := v.ReadEndorsement(g.Context(), id, scope)
@@ -138,7 +143,8 @@ func (g *golden) readAll() {
 	}
 }
 
-// accounts reads the account directory and checks it against its audit intent.
+// accounts reads the account directory and checks it against the audit intents of
+// its initialization and its last write.
 func (g *golden) accounts(v *signing.Verifier) {
 	g.Helper()
 	d, err := accounts.DecodeV2(g.Context(), v, g.pin, g.objects[accounts.Key])
@@ -146,6 +152,46 @@ func (g *golden) accounts(v *signing.Verifier) {
 	_, e, err := audit.Read(g.Context(), g.store, v, audit.Prefix+d.GetEventId())
 	g.check(audit.Prefix+d.GetEventId(), err)
 	g.check(accounts.Key, accounts.MatchIntent(e, d))
+
+	// A later write replaces the first directory, so this rebuilds its header. Only
+	// the intent has its writer token.
+	_, e, err = audit.Read(g.Context(), g.store, v, audit.Prefix+d.GetInitEventId())
+	g.check(audit.Prefix+d.GetInitEventId(), err)
+	g.check(accounts.Key, accounts.MatchIntent(e, &margitv1.AccountDirectory{
+		DirectoryId: d.GetDirectoryId(), Epoch: d.GetEpoch(), Generation: g.pin.StartGeneration,
+		WriterToken: e.GetAccountDirectoryIntent().GetWriterToken(),
+		Mutation:    margitv1.AccountMutation_ACCOUNT_MUTATION_INITIALIZE, EventId: d.GetInitEventId(),
+	}))
+}
+
+// signerKeys reads the signer keys and the audit event of each key's last change.
+// The last write is a restore, so a removed key must name the event of that one.
+func (g *golden) signerKeys(v *signing.Verifier) {
+	g.Helper()
+
+	// This checks the whole object as a pod does, also when the account has no key.
+	_, err := signerkeys.New(signerkeys.Options{Store: g.store, Verifier: v, DirectoryID: g.pin.DirectoryID}).ByAccount(g.Context(), "")
+	g.check(signerkeys.Key, err)
+	signed, keys := &margitv1.SignedSignerKeys{}, &margitv1.SignerKeys{}
+	g.check(signerkeys.Key, proto.Unmarshal(g.objects[signerkeys.Key], signed), signed)
+	g.check(signerkeys.Key, proto.Unmarshal(signed.GetSignerKeys(), keys), keys)
+	for _, k := range keys.GetKeys() {
+		_, e, err := audit.Read(g.Context(), g.store, v, audit.Prefix+k.GetEventId())
+		g.check(audit.Prefix+k.GetEventId(), err)
+		if k.GetRemovedAt() == nil {
+			continue
+		}
+		g.removed = true
+		r := e.GetSignerKeysRestored()
+		named := slices.ContainsFunc(r.GetRemovedFingerprints(), func(f []byte) bool { return bytes.Equal(f, k.GetFingerprint()) })
+		if !named || r.GetDirectoryId() != keys.GetDirectoryId() || r.GetGeneration() != keys.GetGeneration() {
+			g.Errorf("event %s of removed signer key %x isn't the restore that wrote generation %d of directory %s: %v",
+				k.GetEventId(), k.GetFingerprint(), keys.GetGeneration(), keys.GetDirectoryId(), e)
+		}
+		if !k.GetRemovedByAdmin() {
+			g.Errorf("the restore didn't mark signer key %x as removed by an admin", k.GetFingerprint())
+		}
+	}
 }
 
 // session reads an object of a browser session. The session has expired, so
@@ -173,14 +219,18 @@ func (g *golden) session(key string) {
 	}
 }
 
-// checkAccounts checks that the golden files hold a browser session, its logout
-// and an account directory. Each audit event is written before its object, so
-// the event doesn't show that the object exists.
+// checkAccounts checks that the golden files hold a browser session, its logout,
+// an account directory, and signer keys with every event about them. Each audit
+// event is written before its object, so the event doesn't show that the object
+// exists.
 func (g *golden) checkAccounts() {
 	g.Helper()
 	for _, name := range []protoreflect.FullName{
 		"margit.v1.SessionGrant", "margit.v1.SessionEndRequested", "margit.v1.AccountDirectoryIntent",
 		"margit.v1.BrowserSession", "margit.v1.AccountDirectory",
+		"margit.v1.SignerKeyAdded", "margit.v1.SignerKeyRemoved",
+		"margit.v1.SignerKeysInitialized", "margit.v1.SignerKeysSigned", "margit.v1.SignerKeysRestored",
+		"margit.v1.SignedSignerKeys", "margit.v1.SignerKeys", "margit.v1.SignerKey",
 	} {
 		if !g.seen[name] {
 			g.Errorf("the golden files hold no %s", name)
@@ -188,6 +238,9 @@ func (g *golden) checkAccounts() {
 	}
 	if !g.ended {
 		g.Errorf("the golden files hold no logout marker")
+	}
+	if !g.removed {
+		g.Errorf("the golden files hold no removed signer key")
 	}
 }
 
@@ -278,9 +331,9 @@ func (g *golden) repository(v *signing.Verifier, id string) {
 			if e.GetSeq() != seq {
 				g.Errorf("%s has seq %d, want %d", ref.GetKey(), e.GetSeq(), seq)
 			}
-			// The rc.1 writer predates the field.
-			if previousRelease == "v0.1.0-rc.1" && e.GetActorAccountId() != "" {
-				g.Errorf("%s names account %q, want none", ref.GetKey(), e.GetActorAccountId())
+			// A service account has no human account.
+			if strings.HasPrefix(e.GetActor(), "serviceaccount:") && e.GetActorAccountId() != "" {
+				g.Errorf("%s by %s names account %q, want none", ref.GetKey(), e.GetActor(), e.GetActorAccountId())
 			}
 			seq--
 			if p := e.GetPush().GetPack(); p != nil {
@@ -318,27 +371,9 @@ func (g *golden) repository(v *signing.Verifier, id string) {
 // only reads goes into unwritten.
 func (g *golden) checkSeen() {
 	g.Helper()
-	if previousRelease != "v0.1.0-rc.1" {
-		g.checkAccounts()
-	}
+	g.checkAccounts()
 
-	// The rc.1 writer predates browser sessions and the account directory.
-	// Remove these exceptions when the golden fixture includes a sign-in, a
-	// sign-out and an account directory write.
 	unwritten := map[protoreflect.FullName]bool{
-		"margit.v1.SessionGrant":           previousRelease == "v0.1.0-rc.1",
-		"margit.v1.SessionEndRequested":    previousRelease == "v0.1.0-rc.1",
-		"margit.v1.AccountDirectoryIntent": previousRelease == "v0.1.0-rc.1",
-
-		// The rc.1 writer predates signer keys. Remove these exceptions when the
-		// golden fixture includes every signer-keys command, and a key that was
-		// added and removed.
-		"margit.v1.SignerKeyAdded":        previousRelease == "v0.1.0-rc.1",
-		"margit.v1.SignerKeyRemoved":      previousRelease == "v0.1.0-rc.1",
-		"margit.v1.SignerKeysInitialized": previousRelease == "v0.1.0-rc.1",
-		"margit.v1.SignerKeysSigned":      previousRelease == "v0.1.0-rc.1",
-		"margit.v1.SignerKeysRestored":    previousRelease == "v0.1.0-rc.1",
-
 		// No release writes it before the browser review sign-in exists.
 		"margit.v1.ReviewGrant": true,
 
