@@ -358,6 +358,7 @@ After the steps 1 to 4 of section 4, the server checks these in order.
   A repository where review was never enabled has no marker, so every request for it is 409.
 - A server MUST answer 404 with the code `not_registered` only when it has read a complete index that doesn't hold the version under that pull request.
   A missing repository and a pod of an older version are 404 without the code, so the forge can tell them apart from an answer about the registration.
+  An index that holds the version but not its pull request is damaged, because no commit writes a version before its pull request, so the answer is 500.
 - A server MUST answer 500, and not 404, when it can't read or verify the manifest or a node of the index.
 - A server MUST NOT write either credential of a registration request to a log or a response.
 - A client MUST NOT take `not_registered` as proof that a registration failed, because a compare-and-swap whose outcome is unknown can land after the read.
@@ -371,11 +372,28 @@ After the steps 1 to 4 of section 4, the server checks these in order.
 | `opener_account_id`, `opener_subject` | Who registered the pull request |
 | `source_ref`, `source_ref_raw`, `target_ref`, `target_ref_raw` | The full names of both branches, as `name` and `name_raw` of a ref (section 7) |
 | `first_version_id` | The version registered with the pull request |
-| `author_account_id`, `author_subject` | Who registered this version |
+| `author_account_id`, `author_subject` | Who registered this version. Both are empty for an automatic version |
+| `automatic` | True for an automatic version, and left out for every other |
 | `source_oid`, `target_oid`, `merge_base` | Both tips and their merge base |
 
 A client compares the raw names, because two names can have the same text.
 The answer says nothing about whether the branches are still at those commits.
+
+An automatic version is one that a forge registered by itself, without a person ([Spec 4, Data formats](04-formats.md), section 3.5.15).
+Nobody is its author, and an account in the answer would name a person who asked for nothing.
+The two empty fields also protect clients that don't know `automatic`, because they refuse a registration without an author.
+
+- A server MUST set `automatic` to true and leave both author fields empty for an automatic version, and MUST NOT set `automatic` for a version that a person registered.
+- A server MUST NOT return the client ID of an automatic version, its previous version or the `seq` of its source move.
+  The caller may read the repository, but which forge acts on it is the operator's business.
+- A client MUST refuse a registration with `automatic` true that has an author or is the first version of its pull request, and one without `automatic` that has no author.
+- A client MUST refuse a registration in which an author field is missing or isn't a string, or in which `automatic` is present and isn't a boolean, null included, because it would otherwise take a damaged answer for one that states the kind of the version.
+
+A client compares `automatic` with the value it expects, like every other value.
+An automatic version where the client expects a person's is well formed, so it is a registration with other values and not a malformed answer.
+
+A client reads a missing `automatic` as false, so the answer of a server from before automatic versions means what it always did.
+No server returns an automatic version yet, because no reader accepts a version `5` manifest.
 
 #### 4.5.1. Registering
 
@@ -415,6 +433,7 @@ After the steps 1 to 4 of section 4, the server checks these in order.
 1. The registration passes the checks of [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.
 
 The request has no field for the opener or the author, so one that names a person has an unknown field and is 400.
+The same holds for `automatic`, because a person can't register an automatic version.
 
 A commit can lose its compare-and-swap to another write and be tried again, and Git can run for most of a minute.
 The caller's token can be revoked, their account suspended or their access removed in that time.
@@ -435,7 +454,7 @@ The server answers with the outcome.
 | The later version's pull request isn't registered | 404 | `not_registered` |
 | The repository has another ID, or takes no review request with this marker | 409 | `registration_refused` |
 | A branch is at another commit, the merge base is another one, or the version is over a limit | 409 | `registration_refused` |
-| The pull request or version ID is registered with another value, the person included | 409 | `registration_mismatch` |
+| The pull request or version ID is registered with another value, the person included, or the version ID belongs to an automatic version | 409 | `registration_mismatch` |
 | Other writes won every attempt | 409 | `registration_conflict` |
 | The manifest has no room ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.3) | 409 | `manifest_too_large` |
 | The compare-and-swap was sent and its outcome is unknown | 503 | `outcome_unknown` |

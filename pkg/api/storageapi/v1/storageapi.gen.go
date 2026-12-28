@@ -752,11 +752,14 @@ type RegisterVersionRequest struct {
 
 // Registration A registered version and its pull request.
 type Registration struct {
-	// AuthorAccountId The ULID of the account that registered the version.
+	// AuthorAccountId The ULID of the account that registered the version. Empty for an automatic version.
 	AuthorAccountId string `json:"author_account_id"`
 
-	// AuthorSubject The subject which that account acted as.
+	// AuthorSubject The subject which that account acted as. Empty for an automatic version.
 	AuthorSubject string `json:"author_subject"`
+
+	// Automatic True for a version that a forge registered by itself, which has no author. The answer never says which forge. Left out for a version that a person registered, also by a server without automatic versions.
+	Automatic bool `json:"automatic,omitzero"`
 
 	// FirstVersionId The ULID of the version registered with the pull request.
 	FirstVersionId string `json:"first_version_id"`

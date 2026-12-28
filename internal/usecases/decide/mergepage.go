@@ -150,12 +150,12 @@ func (d Decider) mergeBinding(ctx context.Context, snap manifest.Snapshot, by wa
 	if err != nil {
 		return nil, err
 	}
-	t := r.Ticket
+	t, c := r.Ticket, got.Comparison()
 	return &margitv1.MergeBinding{
 		OperationId: t.GetOperationId(), RequestDigest: t.GetRequestDigest(), Marker: snap.Manifest.GetReview().GetMarker(),
 		ForgeClientId: t.GetForgeClientId(), RepoId: t.GetRepoId(), PullRequestId: t.GetPullRequestId(), VersionId: t.GetVersionId(),
 		SourceRef: got.PullRequest.GetSourceRef(), TargetRef: got.PullRequest.GetTargetRef(),
-		SourceOid: got.Version.GetSourceOid(), TargetOid: got.Version.GetTargetOid(), MergeBase: got.Version.GetMergeBase(),
+		SourceOid: c.SourceOID, TargetOid: c.TargetOID, MergeBase: c.MergeBase,
 		ActorAccountId: by.AccountID, ActorSubject: by.Subject,
 	}, nil
 }

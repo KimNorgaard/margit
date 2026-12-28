@@ -270,6 +270,7 @@ The first one for a pull request also names both refs.
 - If the index holds the pull request ID or the version ID with any other value, the writer MUST refuse the request, and if it holds both with the same values, the writer MUST answer with them and write nothing.
   The writer looks here before it looks at the branches, so a request whose reply was lost gets its answer even after a branch has moved or the manifest has reached the cap.
   The account ID and the subject are among the values, so only the same login can send a request again.
+  An automatic version ([Spec 4, Data formats](04-formats.md), section 3.5.15) has no person among its values, so it never matches a request, even one with the same commits.
 - A writer MUST refuse a later version of a pull request that the index doesn't hold, and MUST take the refs of a later version from the pull request record.
   A pull request that was opened without registration can't become eligible for independent review later.
 
@@ -320,6 +321,7 @@ One that it doesn't find can still appear, because the compare-and-swap can land
 
 A request to read a registration names the repository ID, the marker and both IDs, and passes the same checks of the first two.
 The answer comes from the current index and holds the pull request and the version, or says that they aren't registered.
+The version can be one that a person registered or an automatic one, and the answer says which.
 
 ### 3.5. Approvals and withdrawals
 

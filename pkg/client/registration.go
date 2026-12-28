@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -104,7 +105,7 @@ func registrationPath(org, repo, suffix string) (string, error) {
 
 // GetRegistration returns nil only if storage holds the version that want names
 // with every value of want. SourceRef and TargetRef don't count, because two
-// branches can have the same text.
+// branches can have the same text. want has no author if Automatic is set.
 //
 // credential is the forge's own, <client ID>:<secret>, and the client's token is
 // that of the person it acts for. Both go only to an https server and never to a
@@ -206,6 +207,9 @@ func openingRequest(want *storageapiv1.Registration) (storageapiv1.RegisterPullR
 
 // versionRequest is openingRequest for a later version.
 func versionRequest(want *storageapiv1.Registration) (storageapiv1.RegisterVersionRequest, error) {
+	if want.Automatic {
+		return storageapiv1.RegisterVersionRequest{}, fmt.Errorf("%w: a person can't register an automatic version", ErrRegistrationRequest)
+	}
 	if want.FirstVersionId == want.VersionId {
 		return storageapiv1.RegisterVersionRequest{}, fmt.Errorf("%w: a later version needs an ID of its own", ErrRegistrationRequest)
 	}
@@ -316,8 +320,19 @@ func checkRegistration(r *storageapiv1.Registration) error {
 // that matchRegistration compares. A malformed value would leave the registration
 // pending for good, because storage refuses it each time with a 422 that proves
 // nothing. An empty one would match a field that the answer lacks.
+//
+// An automatic version has no author, and is never the first of its pull request.
 func validRegistration(r *storageapiv1.Registration) bool {
-	for _, id := range []string{r.RepositoryId, r.PullRequestId, r.VersionId, r.FirstVersionId, r.OpenerAccountId, r.AuthorAccountId} {
+	ids := []string{r.RepositoryId, r.PullRequestId, r.VersionId, r.FirstVersionId, r.OpenerAccountId}
+	subjects := []string{r.OpenerSubject}
+	if r.Automatic {
+		if r.AuthorAccountId != "" || r.AuthorSubject != "" || r.VersionId == r.FirstVersionId {
+			return false
+		}
+	} else {
+		ids, subjects = append(ids, r.AuthorAccountId), append(subjects, r.AuthorSubject)
+	}
+	for _, id := range ids {
 		if !ulidForm.MatchString(id) {
 			return false
 		}
@@ -332,7 +347,7 @@ func validRegistration(r *storageapiv1.Registration) bool {
 			return false
 		}
 	}
-	for _, subject := range []string{r.OpenerSubject, r.AuthorSubject} {
+	for _, subject := range subjects {
 		if len(subject) > maxSubjectSize || !utf8.ValidString(subject) || !humanSubject.MatchString(subject) {
 			return false
 		}
@@ -345,12 +360,12 @@ func validRegistration(r *storageapiv1.Registration) bool {
 // same version.
 func matchRegistration(b []byte, want *storageapiv1.Registration) error {
 	var got storageapiv1.Registration
-	if len(b) > errorBodyLimit || json.Unmarshal(b, &got) != nil || !validRegistration(&got) ||
+	if len(b) > errorBodyLimit || json.Unmarshal(b, &got) != nil || !hasAuthorFields(b) || !validRegistration(&got) ||
 		got.RepositoryId != want.RepositoryId || got.Marker != want.Marker ||
 		got.PullRequestId != want.PullRequestId || got.VersionId != want.VersionId {
 		return errRegistrationResponse
 	}
-	if got.FirstVersionId != want.FirstVersionId ||
+	if got.Automatic != want.Automatic || got.FirstVersionId != want.FirstVersionId ||
 		got.OpenerAccountId != want.OpenerAccountId || got.OpenerSubject != want.OpenerSubject ||
 		got.AuthorAccountId != want.AuthorAccountId || got.AuthorSubject != want.AuthorSubject ||
 		!bytes.Equal(got.SourceRefRaw, want.SourceRefRaw) || !bytes.Equal(got.TargetRefRaw, want.TargetRefRaw) ||
@@ -358,6 +373,24 @@ func matchRegistration(b []byte, want *storageapiv1.Registration) error {
 		return ErrRegistrationMismatch
 	}
 	return nil
+}
+
+// hasAuthorFields reports whether the registration b has both author fields as
+// strings, and automatic as a boolean if at all. Decoded into a Registration, a
+// missing or null field looks like the empty author of an automatic version, or
+// like the false of a person's.
+func hasAuthorFields(b []byte) bool {
+	var raw struct {
+		AccountID jsontext.Value `json:"author_account_id"`
+		Subject   jsontext.Value `json:"author_subject"`
+		Automatic jsontext.Value `json:"automatic"`
+	}
+	if json.Unmarshal(b, &raw) != nil ||
+		raw.AccountID.Kind() != jsontext.KindString || raw.Subject.Kind() != jsontext.KindString {
+		return false
+	}
+	k := raw.Automatic.Kind()
+	return raw.Automatic == nil || k == jsontext.KindTrue || k == jsontext.KindFalse
 }
 
 // registrationError returns the *Error for a response other than 200 from path. It

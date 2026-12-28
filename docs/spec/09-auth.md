@@ -1,7 +1,7 @@
 # 9. Authentication and authorization
 
 - Status: draft
-- Updated: 2026-12-27
+- Updated: 2026-12-28
 
 ## Abstract
 
@@ -1334,6 +1334,7 @@ Section 8.7 specifies the page that shows it, and Section 8.8 the route that ser
 
 The data is the account ID and subject from the access check, the review marker, both full refs, both tips, the merge base and the latest withdrawal that the confirmation names.
 The refs, tips and merge base are those of the registration ([Spec 4, Data formats](04-formats.md), section 3.5.8).
+A person or a forge can have registered the version (Section 3.5.15 there), and the page takes the values in the same way for both.
 The withdrawal comes from the sign-in, so an approval through an old page can't undo a withdrawal that the person hasn't seen.
 
 The data also holds the patch from the registered merge base to the registered source tip, with renames detected.
@@ -1620,6 +1621,9 @@ The deadline comes last because the other checks take time.
 The data is the account ID and subject from the access check, the whole merge binding ([Spec 4, Data formats](04-formats.md), section 3.5.10) and the patch of Section 8.6.
 
 - A pod MUST take the refs, tips and merge base from the registration and the marker from its own records, and MUST NOT take them from the request or the forge.
+
+A person or a forge can have registered the version ([Spec 4, Data formats](04-formats.md), section 3.5.15).
+The forge client ID in the binding is the one in the ticket, also when another forge client registered the version.
 
 The pod computes the request digest ([Spec 13, Storage API](13-storage-api.md), section 17) from these values, the IDs in the ticket and the person who signed in.
 

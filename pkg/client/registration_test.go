@@ -49,6 +49,12 @@ func regVersion() storageapiv1.Registration {
 	}
 }
 
+// regAutomatic is r as an automatic version, which has no author.
+func regAutomatic(r storageapiv1.Registration) storageapiv1.Registration {
+	r.Automatic, r.AuthorAccountId, r.AuthorSubject = true, "", ""
+	return r
+}
+
 func regOpened() storageapiv1.Registration {
 	r := regVersion()
 	r.VersionId, r.AuthorAccountId, r.AuthorSubject = r.FirstVersionId, r.OpenerAccountId, r.OpenerSubject
@@ -214,6 +220,7 @@ func TestRegistrationNotSent(t *testing.T) {
 		"service opener":  {change: func(r *storageapiv1.Registration) { r.OpenerSubject = "serviceaccount:ci" }},
 		"service author":  {change: func(r *storageapiv1.Registration) { r.AuthorSubject = "serviceaccount:ci" }},
 		"the same branch": {change: func(r *storageapiv1.Registration) { r.SourceRefRaw = r.TargetRefRaw }},
+		"automatic":       {change: func(r *storageapiv1.Registration) { r.Automatic = true }},
 	} {
 		for _, call := range regCalls() {
 			base, credential, token, want := "https://git.example", regCredential, static("mgt_xQ"), ErrRegistrationRequest
@@ -248,6 +255,9 @@ func TestRegistrationNotSent(t *testing.T) {
 	for name, err := range map[string]error{
 		"open as a later version": c.RegisterPullRequest(t.Context(), "acme", "app", regCredential, regVersion()),
 		"first as a later one":    c.RegisterVersion(t.Context(), "acme", "app", regCredential, regOpened()),
+		"open as automatic":       c.RegisterPullRequest(t.Context(), "acme", "app", regCredential, regAutomatic(regOpened())),
+		"automatic":               c.RegisterVersion(t.Context(), "acme", "app", regCredential, regAutomatic(regVersion())),
+		"first as automatic":      c.GetRegistration(t.Context(), "acme", "app", regCredential, regAutomatic(regOpened())),
 	} {
 		if !errors.Is(err, ErrRegistrationRequest) || errors.Is(err, ErrOutcomeUnknown) {
 			t.Errorf("%s: err %v, want ErrRegistrationRequest", name, err)
@@ -330,21 +340,23 @@ func TestSessionRegistrationNotSent(t *testing.T) {
 		change func(*input)
 		want   error
 	}{
-		"plain HTTP":      {func(in *input) { in.base = "http://git.example" }, ErrRegistrationRequest},
-		"path":            {func(in *input) { in.base = "https://git.example/sub" }, ErrRegistrationRequest},
-		"no secret":       {func(in *input) { in.secret = "" }, ErrRegistrationRequest},
-		"short secret":    {func(in *input) { in.secret = activeSecret[1:] }, ErrRegistrationRequest},
-		"secret newline":  {func(in *input) { in.secret += "\n" }, ErrRegistrationRequest},
-		"no session":      {func(in *input) { in.by.ID = "" }, ErrRegistrationRequest},
-		"session form":    {func(in *input) { in.by.ID = strings.ToLower(regSession) }, ErrRegistrationRequest},
-		"no digest":       {func(in *input) { in.by.Digest = "" }, ErrRegistrationRequest},
-		"digest padding":  {func(in *input) { in.by.Digest += "=" }, ErrRegistrationRequest},
-		"no credential":   {func(in *input) { in.by.Credential = "" }, ErrRegistrationRequest},
-		"secret alone":    {func(in *input) { in.by.Credential = activeSecret }, ErrRegistrationRequest},
-		"no organization": {func(in *input) { in.by.Org = "" }, ErrName},
-		"repository":      {func(in *input) { in.by.Repo = "a/b" }, ErrName},
-		"no author":       {func(in *input) { in.reg.AuthorAccountId = "" }, ErrRegistrationRequest},
-		"zero merge base": {func(in *input) { in.reg.MergeBase = strings.Repeat("0", 40) }, ErrRegistrationRequest},
+		"plain HTTP":            {func(in *input) { in.base = "http://git.example" }, ErrRegistrationRequest},
+		"path":                  {func(in *input) { in.base = "https://git.example/sub" }, ErrRegistrationRequest},
+		"no secret":             {func(in *input) { in.secret = "" }, ErrRegistrationRequest},
+		"short secret":          {func(in *input) { in.secret = activeSecret[1:] }, ErrRegistrationRequest},
+		"secret newline":        {func(in *input) { in.secret += "\n" }, ErrRegistrationRequest},
+		"no session":            {func(in *input) { in.by.ID = "" }, ErrRegistrationRequest},
+		"session form":          {func(in *input) { in.by.ID = strings.ToLower(regSession) }, ErrRegistrationRequest},
+		"no digest":             {func(in *input) { in.by.Digest = "" }, ErrRegistrationRequest},
+		"digest padding":        {func(in *input) { in.by.Digest += "=" }, ErrRegistrationRequest},
+		"no credential":         {func(in *input) { in.by.Credential = "" }, ErrRegistrationRequest},
+		"secret alone":          {func(in *input) { in.by.Credential = activeSecret }, ErrRegistrationRequest},
+		"no organization":       {func(in *input) { in.by.Org = "" }, ErrName},
+		"repository":            {func(in *input) { in.by.Repo = "a/b" }, ErrName},
+		"no author":             {func(in *input) { in.reg.AuthorAccountId = "" }, ErrRegistrationRequest},
+		"zero merge base":       {func(in *input) { in.reg.MergeBase = strings.Repeat("0", 40) }, ErrRegistrationRequest},
+		"automatic":             {func(in *input) { in.reg = regAutomatic(in.reg) }, ErrRegistrationRequest},
+		"automatic by a person": {func(in *input) { in.reg.Automatic = true }, ErrRegistrationRequest},
 		"the other method": {func(in *input) {
 			if in.reg = regOpened(); !in.later {
 				in.reg = regVersion()
@@ -556,6 +568,16 @@ func TestRegistrationExactMatch(t *testing.T) {
 		"no opener":      func(r *storageapiv1.Registration) { r.OpenerAccountId = "" },
 		"no merge base":  func(r *storageapiv1.Registration) { r.MergeBase = "" },
 		"no source name": func(r *storageapiv1.Registration) { r.SourceRefRaw = nil },
+		"no author":      func(r *storageapiv1.Registration) { r.AuthorAccountId, r.AuthorSubject = "", "" },
+
+		// No server sends this, because an automatic version has no author.
+		"automatic, author":  func(r *storageapiv1.Registration) { r.Automatic = true },
+		"automatic, account": func(r *storageapiv1.Registration) { r.Automatic, r.AuthorSubject = true, "" },
+		"automatic, subject": func(r *storageapiv1.Registration) { r.Automatic, r.AuthorAccountId = true, "" },
+		"automatic, first": func(r *storageapiv1.Registration) {
+			*r = regAutomatic(*r)
+			r.FirstVersionId = r.VersionId
+		},
 	}
 	mismatched := map[string]func(*storageapiv1.Registration){
 		"first version":  func(r *storageapiv1.Registration) { r.FirstVersionId = other },
@@ -563,6 +585,12 @@ func TestRegistrationExactMatch(t *testing.T) {
 		"opener subject": func(r *storageapiv1.Registration) { r.OpenerSubject = regBob },
 		"author account": func(r *storageapiv1.Registration) { r.AuthorAccountId = other },
 		"author subject": func(r *storageapiv1.Registration) { r.AuthorSubject = regBob + "2" },
+		"automatic": func(r *storageapiv1.Registration) {
+			*r = regAutomatic(*r)
+			if r.FirstVersionId == r.VersionId {
+				r.FirstVersionId = other
+			}
+		},
 		// The same text as the expected branch.
 		"source ref":    func(r *storageapiv1.Registration) { r.SourceRefRaw = []byte("refs/heads/caf\xe8") },
 		"target ref":    func(r *storageapiv1.Registration) { r.TargetRefRaw = []byte("refs/heads/dev") },
@@ -591,11 +619,66 @@ func TestRegistrationExactMatch(t *testing.T) {
 			check(name, regJSON(t, r), ErrRegistrationMismatch)
 		}
 		whole := regJSON(t, call.want)
+		if strings.Contains(whole, "automatic") {
+			t.Errorf("%s: a person's version has the field automatic: %s", call.name, whole)
+		}
+
+		// An explicit false says the same as an answer without the field.
+		c, _ := serveActive(t, http.StatusOK, strings.Replace(whole, "{", `{"automatic":false,`, 1))
+		if err := call.send(t.Context(), c, regCredential, call.want); err != nil {
+			t.Errorf("%s, automatic false: %v", call.name, err)
+		}
+		check("automatic null", strings.Replace(whole, "{", `{"automatic":null,`, 1), errRegistrationResponse)
 		check("null", "null", errRegistrationResponse)
 		check("no body", "", errRegistrationResponse)
 		check("data after", whole+"{}", errRegistrationResponse)
 		check("repeated field", strings.Replace(whole, "{", `{"marker":"`+regMark+`",`, 1), errRegistrationResponse)
 		check("over the limit", strings.Repeat(" ", errorBodyLimit)+whole, errRegistrationResponse)
+	}
+}
+
+// A lookup of an automatic version takes only an automatic one with the same values,
+// and never a person's version with the same commits.
+func TestGetRegistrationAutomatic(t *testing.T) {
+	want := regAutomatic(regVersion())
+	moved, authored := want, regVersion()
+	moved.SourceOid = strings.Repeat("d", 40)
+	authored.Automatic = true
+	for name, tt := range map[string]struct {
+		answer storageapiv1.Registration
+		err    error
+	}{
+		"same":         {want, nil},
+		"person's":     {regVersion(), ErrRegistrationMismatch},
+		"other commit": {moved, ErrRegistrationMismatch},
+		"with author":  {authored, errRegistrationResponse},
+	} {
+		c, _ := serveActive(t, http.StatusOK, regJSON(t, tt.answer))
+		if err := c.GetRegistration(t.Context(), "acme", "app", regCredential, want); !errors.Is(err, tt.err) {
+			t.Errorf("%s: err %v, want %v", name, err, tt.err)
+		}
+	}
+}
+
+// An automatic version has an empty author. An answer that lacks a field, or has null
+// for it, is malformed whichever kind of version the caller expects.
+func TestGetRegistrationAutomaticFields(t *testing.T) {
+	whole := regJSON(t, regAutomatic(regVersion()))
+	for _, field := range []string{`"author_account_id":""`, `"author_subject":""`, `"automatic":true`} {
+		if strings.Count(whole, field+",") != 1 {
+			t.Fatalf("%s isn't once in %s", field, whole)
+		}
+		name, _, _ := strings.Cut(field, ":")
+		for _, value := range []string{"", name + ":null,", name + ":0,"} {
+			body := strings.Replace(whole, field+",", value, 1)
+			for _, want := range []storageapiv1.Registration{regAutomatic(regVersion()), regVersion()} {
+				c, _ := serveActive(t, http.StatusOK, body)
+				err := c.GetRegistration(t.Context(), "acme", "app", regCredential, want)
+				if !errors.Is(err, errRegistrationResponse) {
+					t.Errorf("%s as %q, want automatic %t: err %v, want errRegistrationResponse", name, value, want.Automatic, err)
+				}
+			}
+		}
 	}
 }
 

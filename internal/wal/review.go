@@ -48,9 +48,9 @@ const (
 
 	// maxRegisterOverflow bounds the overflow of a registration, whose caller can
 	// look up any number of keys, and of an approval, a withdrawal, a merge or a merge
-	// cancellation. It has room for seven paths of 9 full nodes. A registration changes
-	// at most two, and the others look up at most four, or five for a merge in the
-	// browser, which reads the registration too.
+	// cancellation. It has room for seven paths of 9 full nodes. A registration looks up
+	// at most three, and the others at most four, or six for a merge in the browser,
+	// which reads the registration too.
 	maxRegisterOverflow = 1 << 20
 )
 

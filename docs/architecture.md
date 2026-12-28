@@ -1225,15 +1225,23 @@ Nothing registers such a version, and no manifest version for it exists.
 - `LookupVersion` finds a version of either kind in one tree.
   In version 5 it looks for both, and refuses an ID that has both records or a path it can't read.
   In versions 3 and 4 it looks only for the one that a person registered, so it reads no more than before.
-- A withdrawal finds its version with `LookupVersion`, through `(*ReviewReads).LookupVersion` in `internal/wal`.
+- Withdrawals and registrations find a version with `LookupVersion`, through `(*ReviewReads).LookupVersion` in `internal/wal`.
+- The route that reads a registration returns an automatic version with `automatic` set and an empty author, and never the forge client.
+  A person can't register an ID that an automatic version has, even with the same commits.
+- The pages for browser approvals and merges take the commits of either kind from `Registration.Comparison` in `internal/usecases/register`.
+  A merge binding names the forge client in the ticket, never the one that registered the version.
+- An index that holds a version of either kind without its pull request is damaged, and `internal/usecases/register` fails instead of reporting the version as not registered.
+- `pkg/client` reads an automatic version only with an empty author, and compares `automatic` with the value that its caller expects.
+  It refuses an answer in which an author field is missing or null, or `automatic` is null, and doesn't read it as an empty author or as false.
+  A merge of a version that a person registered therefore gets 409, and not 503, if storage has an automatic one under its ID.
+  The client never sends an automatic version as a registration.
 - `CheckEligible`, `CheckMergeVersion` and `EvaluateMerge` take the tree with its version too, and follow the same rules for the two kinds.
   They read both keys in the descent that reads the pull request and its two branches, which in version 5 adds at most one path.
   Independence, attribution, staleness and the limits are the same for both kinds, and the forge client excludes nobody.
 - `CountIntroducers` takes the tree with its version, and an automatic version in it changes no count.
 - `ForgeOperations` and `RecordedCommits` take the tree with its version as well.
   `internal/wal` gets it from the manifest that a page of receipts or a push reads, so both can read an index with either record in version 5 and still refuse one in versions 3 and 4.
-- Registrations still look only for versions that a person registered.
-  In version 5 one could therefore register the ID of an automatic version again, so this has to change before a pod reads that version.
+- Compare looks up only the records of refs, which are the same for both kinds, so it never looks for a version.
 - `Update` takes the tree with its version too, and `internal/wal` passes the one of the manifest that the commit replaces.
   In version 5 it keeps both records in the nodes it builds, also when a node splits or the tree gets a new root.
   In versions 3 and 4 it refuses a node that has one, and in every version it refuses to add or replace one.
