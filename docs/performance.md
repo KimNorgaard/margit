@@ -62,6 +62,18 @@ Each test prints its results as the Markdown tables below.
 With `go test -artifacts -outputdir DIR`, every pod writes a heap profile at start and every hour under `DIR/_artifacts`, and the soak logs each pod's `runtime/metrics` memory classes every hour.
 Run the soak with `-timeout 25h` to pass `just perf` its own timeout of 4 hours.
 
+After its table of updates, `TestPerfPush` prints a second table with the time that the bots spent in each stage of their attempts:
+
+- `git fetch`.
+- Local preparation, from `git reset` through `git commit`.
+- `git push`, with accepted and failed pushes in separate rows.
+  A failed push is any that `git push` reports as an error, such as a stale ref, a CAS conflict or a 429.
+- The backoff between two attempts.
+
+The stages of one bot don't overlap, but those of different bots do, so a total can exceed the length of the run.
+The totals include updates that gave up and those that finished after the deadline, which "Updates/s" leaves out.
+The bot measures each stage from outside git, so the `git fetch` and `git push` times contain both client and server work.
+
 ### Review storage
 
 `just perf '^TestPerfReview$'` measures a repository with a [review index](adr/0089-review-index.md), as [ADR 0087](adr/0087-review-storage.md#consequences) requires.
