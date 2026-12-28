@@ -14,7 +14,9 @@ The [ref policy](adr/0093-ref-policy.md) is a useful first example.
 On `main`, a caller with `Read` can get the policy and a repository administrator can replace it through the [Storage API](spec/13-storage-api.md), section 6.3.
 Each rule protects one exact branch against deletion and non-fast-forward pushes.
 Requiring one or more approvals also blocks direct pushes, including the push that would create the branch.
-CI can report and read check results through the Storage API, but the API on `main` still rejects rules with required checks.
+CI can [report and read check results](spec/13-storage-api.md#49-check-results) through the Storage API.
+Reporting a result alone never makes it a merge requirement.
+The branch must have a [ref policy](spec/13-storage-api.md#63-ref-policy) that requires the check from that reporter.
 
 | Operation | Effect |
 |---|---|
@@ -101,20 +103,28 @@ Suppose Crossplane manages the policy of `netic/gitops`.
 The same sequence should work for a Terraform provider, a Kubernetes operator or a script.
 
 1. Read the policy and compare the rules with the desired rules in canonical order.
-   If they agree, record the observed revision in the controller and skip the write.
+   If they agree, record the observed rules and revision in the controller and skip the write.
    A successful PUT with the current revision writes a new revision even when the rules are equal.
-1. If they differ, check whether another writer has changed the live revision since the last successful reconciliation.
-   By default, report unexpected changes and require an explicit choice to adopt or replace the live rules.
+1. If they differ, compare the live rules with those from the last successful reconciliation.
+   If the rules changed unexpectedly, require an explicit choice to adopt or replace them.
    Do the same when taking over an existing policy for the first time.
 1. To apply a change, send the complete desired policy with the revision just read.
    After a lost reply, resend the identical request.
    An old revision with matching rules succeeds without another write.
-1. On a revision conflict, read again and show what changed before deciding whether to replace it.
-   A browser form should preserve the administrator's edit for comparison.
-   A controller should report a competing edit and stop writing until the conflict is resolved.
-1. Treat a 409 with `manifest_too_large` ([ADR 0119](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0119-check-and-policy-manifest-cap.md)) separately from a revision conflict.
-   Waiting for a different revision alone may never make room.
-   Confirm the stored rules before reporting convergence.
+1. On a 409 with `manifest_too_large`, [make room in the manifest](adr/0119-check-and-policy-manifest-cap.md) before retrying.
+   An earlier copy of the request could still succeed.
+1. On any other 409, read the policy again.
+   A push or compaction can win the conditional write without changing the policy.
+   If the revision is unchanged, retry with bounded backoff.
+   If the revision changed, compare the rules before writing again.
+
+| Rules after rereading | Controller action |
+|---|---|
+| Already match the desired rules | Record the new revision and rules without writing |
+| Still match the rules read before the edit | Retry with the new revision after backoff |
+| Differ from both | Stop writing and show the competing edit for resolution |
+
+A browser form should preserve the administrator's edit for comparison.
 
 During a [restore](adr/0093-ref-policy.md#restore), suspend reconciliation.
 The administrator must renew the policy revision even when the rules match, then verify the result before reopening access.
@@ -164,9 +174,12 @@ For approval counts, consider this proposed example for an existing branch.
 | Organization minimum | 2 approvals | Raises the minimum for this organization's repositories |
 | Repository rule | 3 approvals | Requires 3 approvals on this branch |
 
-Reject a new local value below the applicable minimum.
 Resetting the local rule would leave both minimums in force, so this branch would still require two approvals.
 If a minimum rises above an existing rule, enforce the higher minimum once it takes effect and show the discrepancy.
+Leave validation of a whole-policy PUT to the [host baseline decision](https://github.com/KimNorgaard/margit/issues/35).
+For example, if the minimum rises from one approval to two, editing `release` still sends the old value of one for `main`.
+Decide how to distinguish an unchanged value from a new request to weaken a rule.
+Test both an unrelated edit and the mandatory [revision renewal after a restore](adr/0093-ref-policy.md#restore).
 Decide how to initialize a protected branch before applying approval requirements to repositories that don't have it yet.
 For required checks, preserve every mandatory pair of check name and reporter.
 An approval count and a set of checks need different ways to combine values.
@@ -186,7 +199,9 @@ An organization rule can change between the pod's last read of that rule and the
 
 Defer mandatory organization-wide inheritance until an ADR defines when a change takes effect, what happens to in-flight writes, how operators see incomplete rollout and how restore or transfer affects enforcement.
 Test a delayed push, a concurrent merge, a stale pod and a failed rollout against that decision.
-Keep the planned host baseline in force from the first push, including during rollout.
+The host baseline must apply from the first push.
+If pods read it from deployment configuration, old and new pods can enforce different revisions during a rolling update.
+The decision for [#35](https://github.com/KimNorgaard/margit/issues/35) must specify when a new baseline takes effect and how to keep pods with an obsolete baseline from accepting writes.
 
 ## Compatibility with the access plan
 
@@ -210,8 +225,8 @@ These are priorities for discussion, independent of the milestones.
 
 | Priority | Work | Evidence that it works |
 |---|---|---|
-| P0 | Document the resource contract for existing settings, starting with ref policy, and exercise it with the CLI | A stale edit cannot silently replace a concurrent change. An unchanged reconciliation writes nothing |
-| P1 | Build web controls and a Crossplane provider in parallel against the same stable API | The UI explains a conflicting change and the provider can adopt an existing policy without rewriting it |
+| P0 | Exercise the ref policy contract with `curl`, as in the [restore procedure](recovery.md#renew-the-ref-policy) | A stale edit cannot silently replace a concurrent change. An unchanged reconciliation writes nothing |
+| P1 | Add CLI support, web controls and a Crossplane provider in parallel against the same stable API | The UI explains a conflicting change and the provider can adopt an existing policy without rewriting it |
 | P1 | Exercise the database boundary and implement the planned host baseline under its own decision | An outage leaves Git and repository administration available and never weakens protection |
 | P2 | Add creation defaults after owner identity and administration are settled. Add preferences independently in the forge | New repositories use the chosen defaults. A profile outage changes no access decision |
 | Later | Consider mandatory organization constraints and finer delegation | A documented rollout and failure model holds under concurrent writes and restores |
