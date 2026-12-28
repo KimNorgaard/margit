@@ -311,7 +311,23 @@ A pull request without a recorded repository name has no path to ask at, so it w
 The forge can also leave out a pull request whose records contradict each other, for example if two published registrations claim to have opened it, because it could record no request for it.
 What the database says can change before storage answers, so the forge checks it again when it records a request.
 
-How a forge polls storage and sends a request is not specified yet.
+One question to storage can be about several versions, and storage answers it from one manifest.
+The answer says for each version whether each branch has moved since the registration, and the `seq` of its last move.
+A branch that moved away and back has moved, so equal commits never mean that nothing happened.
+Several pushes between two questions are one move for the forge, because it only learns the last `seq`.
+
+- A forge MUST ask with its own credential, as one client, and MUST NOT use a person's, because nobody has to be there when it polls and storage repeats an answer to a registration only to the client that sent it.
+- It MUST NOT put versions with different repository IDs, names or markers in one question, because storage checks the repository ID and the marker once for the whole question.
+- It MUST NOT record a request from an answer unless the whole answer has the repository ID and the marker of the question, exactly its versions in the same order, and for both branches of each version a `seq` of at least 2, because a wrong entry leaves open which versions the other entries are about.
+- It MUST NOT record a request for a version of which only the target branch moved, because every merge to the target would otherwise add a version to every open pull request.
+- It MUST NOT keep a database transaction open while it asks, because a slow storage could otherwise block a close, a merge or a refresh.
+- It MUST go on with the other questions after one fails, because one unreachable or damaged repository could otherwise keep every other one from being polled.
+
+`seq` 1 creates the repository, so no branch has its last move there.
+A pull request that was closed, merged or refreshed since the forge read its list gets no request from the old answer.
+The forge doesn't need to remember a failed question, because the next answer still names the last move.
+
+The Storage API request for this question, how often a forge asks and how it sends a request for a version are not specified yet.
 No forge looks for moves, or records, claims, publishes, looks up or ends a request yet either, because nothing starts one.
 
 ## 6. Pull requests

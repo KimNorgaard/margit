@@ -1384,7 +1384,8 @@ Publishing a registration writes `org` and `repo`.
 `pulls.ReserveAutomaticVersion` reads them and writes `automatic_version_requests`, and `pulls.ClaimAutomaticSend` updates that table.
 `pulls.PublishAutomaticVersion` updates it too, and writes `automatic_source_seq`, which reading a version uses.
 `pulls.EndAutomaticRequest` updates only the state of a request, and `pulls.PendingAutomaticRequests` and `pulls.OpenVersions` only read.
-Nothing that a build runs calls any of the six yet.
+`pulls.SourcePoll` calls `pulls.OpenVersions` and `pulls.ReserveAutomaticVersion`.
+Nothing that a build runs calls any of them yet.
 Version 14 adds the partial index `automatic_version_requests_pending_idx` on `forge_client_id`, `repository_id`, `pull_request_id` and `version_id` of the pending requests, for `pulls.PendingAutomaticRequests`.
 It also adds the partial index `pull_requests_open_idx` on `repository_id` and `id` of the open pull requests that have a repository name, so that a page of them doesn't have to read the closed and merged ones.
 `pulls.OpenVersions` reads its pages in the order of that index.
@@ -1538,6 +1539,7 @@ No query is written for that index yet either.
   `pulls.EndAutomaticRequest` needs only `SELECT` and `UPDATE` of `state` on that table, besides the grants to register.
   `pulls.PendingAutomaticRequests` needs only `SELECT` on that table, besides the grants to read pull requests.
   `pulls.OpenVersions` needs nothing on that table, only `SELECT` of `org` and `repo` on `pull_requests` and of `marker` on `pull_request_registrations`, besides the grants to read pull requests.
+  `pulls.SourcePoll` needs the grants of `pulls.OpenVersions` and `pulls.ReserveAutomaticVersion`.
   A build that calls them must document those grants for the forge that has automatic versions turned on, and for no other role.
 - Registering needs more privileges, which come with the flag for the forge's credential.
   They include `INSERT` and `UPDATE` of `org` and `repo`, but not `SELECT`, because nothing that a build runs reads the name yet.
@@ -1930,7 +1932,29 @@ Refreshing adds a version, with these rules:
   The planner can still choose another plan, such as a scan of the table when it is small.
 - It locks nothing, and `pulls.ReserveAutomaticVersion` checks everything again.
 
-No code that a build runs calls any of these functions, and none polls storage or sends a request yet.
+`(pulls.SourcePoll).Page` connects that list to `pulls.ReserveAutomaticVersion`, with these rules:
+
+- It reads one page of `pulls.OpenVersions` and asks storage once for each repository ID, name and marker in it.
+  The name is part of the group, because it is the path of the question, and two pull requests of one repository can hold different names.
+- The question goes through a function that the caller supplies, which authenticates as the one forge client whose ID the poll puts in every request.
+  The poll holds no person's credentials.
+  No such function for storage exists yet.
+- It uses a report only if the report has the marker of the question and exactly its versions, each with its repository ID, in the same order, and both `seq` values of every version are at least 2.
+  It checks the whole report before the first reservation, so one wrong version discards the report for its group.
+- It reserves a request for each version whose source moved, with the `seq` of the last move, also if the branch is back at the same commit.
+  A move of only the target reserves nothing.
+- No transaction is open during a question, so a close, a merge or a refresh doesn't wait for storage.
+  If one of them commits before the reservation, or the request for the move has ended or was published, the poll skips that version, which isn't a failure.
+- A failed question, a wrong report or a failed reservation skips only its versions, and the cursor still advances, so one repository can't stop the poll of the others.
+  The next round asks again about the version that is current then.
+  If its source has moved since its registration, storage names only the last move, which can be later than the one that the failed poll missed.
+- If the page can't be read or the caller cancels, the cursor stays where it was.
+  Requests that were recorded before that stay, and repeating the page returns them unchanged.
+- Its error counts the failures and has a fixed text for the first one, without an ID or a text from storage or the database.
+- The list, each question and each reservation have their own time limit.
+  The questions run one after the other.
+
+No code that a build runs calls any of these functions, and none asks storage for a report or sends a request yet.
 
 `pulls.PendingMerges` lists the pending operations that recovery has to finish, with these rules:
 
