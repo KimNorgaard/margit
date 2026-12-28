@@ -34,6 +34,11 @@ const (
 	kindAccountOperation = 7
 	kindForgeOperation   = 8
 	kindCheckResult      = 9
+
+	// CheckKey refuses these two, because no manifest version that this code
+	// reads can have them in its index.
+	kindAutomaticVersion = 10
+	kindSourceMove       = 11
 )
 
 const (

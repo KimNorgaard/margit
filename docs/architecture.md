@@ -1207,6 +1207,19 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
 
 [Spec 4](spec/04-formats.md#3512-check-result-records) defines the record and [the entry](spec/04-formats.md#412-reportcheck).
 
+### Automatic version format
+
+An automatic version is one that the forge registers by itself after a source branch moved ([ADR 0112](adr/0112-automatic-pull-request-versions.md)).
+Only the format of its two review index records exists, with its validation (`internal/reviewindex`).
+Nothing registers such a version, and no WAL entry or manifest version for it exists.
+
+- One record holds the forge client, the previous version, the `seq` of the source move, both tips and the merge base.
+  The other holds the last source move of a pull request that has an automatic version.
+- A source move is always from an earlier commit than its version, and never from `seq` 1, which is the creation of the repository.
+- Index nodes refuse both records, on reading and on writing, because every manifest version that a pod reads can also be read by a release that doesn't know them.
+
+[Spec 4](spec/04-formats.md#3515-automatic-version-and-source-move-records) defines the records.
+
 ## Audit
 
 - A change to a repository is a WAL entry that names its actor, the actor's token ID and the request ID.
