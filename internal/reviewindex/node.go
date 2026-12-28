@@ -39,6 +39,9 @@ type Node struct {
 
 	repoID string
 
+	// The highest record kind that the node and those below it can have.
+	lastKind byte
+
 	// Whether the node is below the root.
 	child bool
 
@@ -59,9 +62,29 @@ type Record struct {
 }
 
 // DecodeRoot decodes the root node of a repository's index, which can have any
-// level. The caller has checked b against the ObjectRef of the root.
+// level. The caller has checked b against the ObjectRef of the root. DecodeRoot
+// and DecodeChild below it refuse the records that only a version 5 manifest can
+// have.
 func DecodeRoot(b []byte, repoID string) (*Node, error) {
-	return decode(b, repoID, nil)
+	return decode(b, repoID, nil, kindCheckResult)
+}
+
+// DecodeRootFor is DecodeRoot for the index of a manifest with the given schema
+// version, from which the caller took the root. In version 5, the index can also
+// have automatic versions and source moves, and DecodeChild accepts them below
+// this root. It gives ErrNode for a version that can't have an index.
+//
+// Pack refuses these records in every node, because nothing writes them yet.
+func DecodeRootFor(b []byte, repoID string, manifestVersion uint32) (*Node, error) {
+	// The manifest package imports this one, so its constants can't be used here.
+	switch manifestVersion {
+	case 3, 4:
+		return decode(b, repoID, nil, kindCheckResult)
+	case 5:
+		return decode(b, repoID, nil, kindSourceMove)
+	default:
+		return nil, fmt.Errorf("%w: manifest version without a known index format", ErrNode)
+	}
 }
 
 // DecodeChild decodes the node that n.Children[i] names, and checks its level
@@ -77,7 +100,7 @@ func (n *Node) DecodeChild(i int, b []byte) (*Node, error) {
 	if i+1 < len(n.Children) {
 		end = bytes.Clone(n.Children[i+1].GetFirstKey())
 	}
-	c, err := decode(b, n.repoID, end)
+	c, err := decode(b, n.repoID, end, n.lastKind)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +129,7 @@ func (n *Node) firstKey() []byte {
 	}
 }
 
-func decode(b []byte, repoID string, end []byte) (*Node, error) {
+func decode(b []byte, repoID string, end []byte, lastKind byte) (*Node, error) {
 	// The size also bounds what decoding allocates.
 	if len(b) > maxNodeSize {
 		return nil, fmt.Errorf("%w: over the limit of %d bytes", ErrNode, maxNodeSize)
@@ -128,7 +151,7 @@ func decode(b []byte, repoID string, end []byte) (*Node, error) {
 		return nil, fmt.Errorf("%w: wrong repository ID", ErrNode)
 	}
 
-	n := &Node{Level: m.GetLevel(), Children: m.GetChildren(), repoID: repoID, end: end}
+	n := &Node{Level: m.GetLevel(), Children: m.GetChildren(), repoID: repoID, lastKind: lastKind, end: end}
 	switch {
 	case n.Level > maxLevel:
 		return nil, fmt.Errorf("%w: over the highest level of %d", ErrNode, maxLevel)
@@ -142,7 +165,7 @@ func decode(b []byte, repoID string, end []byte) (*Node, error) {
 
 	var prev []byte
 	for i, r := range m.GetRecords() {
-		if err := checkRecord(r); err != nil {
+		if err := checkRecord(r, lastKind); err != nil {
 			return nil, fmt.Errorf("%w: record %d: %w", ErrNode, i, err)
 		}
 		if err := checkOrder(prev, r.GetKey(), end); err != nil {
@@ -152,7 +175,7 @@ func decode(b []byte, repoID string, end []byte) (*Node, error) {
 		n.Records = append(n.Records, Record{Key: r.GetKey(), Seq: r.GetSeq(), UncheckedValue: r.GetValue()})
 	}
 	for i, c := range n.Children {
-		if err := checkChild(c, repoID); err != nil {
+		if err := checkChild(c, repoID, lastKind); err != nil {
 			return nil, fmt.Errorf("%w: child %d: %w", ErrNode, i, err)
 		}
 		if err := checkOrder(prev, c.GetFirstKey(), end); err != nil {
@@ -198,12 +221,12 @@ func hasUnknown(m *margitv1.ReviewNode) bool {
 	return unknown > 0
 }
 
-// The errors of the checks below leave out the error of CheckKey, which holds
-// the first byte of the key.
+// The errors of the checks below leave out the error of checkIndexKey, which
+// holds the first byte of the key.
 
-func checkRecord(r *margitv1.ReviewRecord) error {
+func checkRecord(r *margitv1.ReviewRecord, lastKind byte) error {
 	key := r.GetKey()
-	if CheckKey(key) != nil {
+	if checkIndexKey(key, lastKind) != nil {
 		return errors.New("invalid key")
 	}
 	if (r.GetSeq() == 0) != (key[0] == kindPullRequest) {
@@ -215,8 +238,8 @@ func checkRecord(r *margitv1.ReviewRecord) error {
 	return nil
 }
 
-func checkChild(c *margitv1.ReviewChild, repoID string) error {
-	if CheckKey(c.GetFirstKey()) != nil {
+func checkChild(c *margitv1.ReviewChild, repoID string, lastKind byte) error {
+	if checkIndexKey(c.GetFirstKey(), lastKind) != nil {
 		return errors.New("invalid first key")
 	}
 	return CheckRef(c.GetNode(), repoID)

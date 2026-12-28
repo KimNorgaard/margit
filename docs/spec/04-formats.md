@@ -272,13 +272,16 @@ An entry signs a hash of the review state (Section 4.2), and only valid review s
 A reader MUST treat a `ReviewState` that breaks any of these rules as one without a hash, and a writer MUST NOT sign a hash for it.
 
 Sections 3.5.8, 3.5.9, 3.5.11 and 3.5.12 define the values of the records that have one.
-Section 3.5.15 defines two more kinds of record, which no index can hold yet.
+Section 3.5.15 defines two more kinds of record, which only the index of a version `5` manifest can hold.
 
 #### 3.5.1. Index keys
 
 The index is a sorted set of records, and every record has a binary key ([ADR 0089](../adr/0089-review-index.md)).
 The first byte of a key is the kind of record, and the values that identify the record follow it.
-Keys sort in ascending byte order, so all records of one kind are adjacent, and so are all versions of one pull request.
+Keys sort in ascending byte order, so all records of one kind are adjacent.
+Within one kind of version record, those of one pull request are adjacent too.
+Automatic versions (Section 3.5.15) are a kind of their own, and records of other kinds can sort between them and the versions in the table below.
+A reader that needs every version of a pull request therefore has to read both kinds.
 
 | First byte | Kind | Bytes after the first | Key size |
 | --- | --- | --- | --- |
@@ -299,6 +302,7 @@ It is the only value of variable length with another value after it in the key, 
 
 The first bytes `0x0a` and `0x0b` belong to the records of Section 3.5.15.
 They are unknown first bytes in the index of a version `3` or `4` manifest.
+In the index of a version `5` manifest they are known, and the rules for keys and nodes apply to them as to every other kind.
 
 The context of a check result is the name of the check, 1 to 255 bytes of UTF-8 without control characters (U+0000 to U+001F and U+007F to U+009F).
 Names are compared byte for byte.
@@ -1122,10 +1126,15 @@ No person asks for such a version, so a version record (Section 3.5.8), whose au
 It gets a kind of its own, the automatic version.
 The source move record remembers the last move that has an automatic version, so that a second request for the same move adds nothing, even if the forge lost its own record of the first.
 
-No index can hold either record yet.
+Only the index of a version `5` manifest can hold either record.
 A pod that knows only version records would take the ID of an automatic version for an unused one and could register it again.
-Only a manifest version that such a pod refuses may therefore name an index with these records, and that version, `5`, is not specified yet.
-This section defines the two records alone, so that a release can read them before any release writes them (Section 6.2).
+Only a manifest version that such a pod refuses may therefore name an index with these records.
+The rest of version `5` is not specified yet, and no reader accepts such a manifest.
+This section defines the two records and the nodes that hold them, so that a release can read them before any release writes them (Section 6.2).
+
+A node doesn't say which manifest version its index belongs to.
+The `schema_version` of a node stays `1` in all of them, and only the manifest that names the root tells the reader which kinds to expect.
+The reader therefore takes the version from that manifest and keeps it on the way down, because a leaf can hold these records even if no `first_key` above it shows them.
 
 | First byte | Kind | Bytes after the first | Key size |
 | --- | --- | --- | --- |
@@ -1169,6 +1178,7 @@ As in Section 3.5.8, these sizes are not limits for a reader.
 - A writer MUST refuse to build an automatic version or source move record that breaks these rules or has an unknown field.
 - A reader MUST refuse an automatic version or source move record of more than 4,096 encoded bytes, and one whose `value` does not decode, has an unknown field or breaks these rules.
 - A reader MUST refuse an automatic version or source move record in the index of a version `3` or `4` manifest, and a writer MUST NOT add one to it.
+- A reader MUST accept a first byte of `0x0a` or `0x0b` in a node only if the root came from a version `5` manifest, and it MUST apply this to every node below that root.
 
 The rule of Section 3.5.8 for a key of another kind applies here too.
 

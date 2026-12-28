@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -506,6 +507,8 @@ func FuzzDecodeNode(f *testing.F) {
 		leaf(record(made(reviewindex.PullRequestKey(idA)).key, 0, "x")),
 		branch(1, refKey1), branch(1, refKey1, refKey2), branch(1, refKey1, refKey3), branch(8, refKey1), unknown,
 		branch(1, refKeys(refKey1, 29)...), branch(1, refKeys(refKey1, 30)...),
+		leaf(record(automaticVersionRecord(nil).Key, 7, "x"), record(sourceMoveRecord(nil).Key, 7, "x")),
+		branch(1, refKey1, automaticVersionRecord(nil).Key),
 	} {
 		f.Add(encode(f, n))
 	}
@@ -518,6 +521,15 @@ func FuzzDecodeNode(f *testing.F) {
 			}
 		} else {
 			checkNode(t, b, root)
+		}
+
+		// Version 5 adds two kinds and changes nothing else.
+		root5, err5 := reviewindex.DecodeRootFor(b, idA, 5)
+		if err5 != nil && (err == nil || root5 != nil || !errors.Is(err5, reviewindex.ErrNode)) {
+			t.Fatalf("DecodeRootFor = %+v, %v, DecodeRoot = %v", root5, err5, err)
+		}
+		if err5 == nil && err != nil && !slices.ContainsFunc(nodeKeys(root5), func(key []byte) bool { return key[0] == 10 || key[0] == 11 }) {
+			t.Fatalf("only DecodeRootFor accepted %+v, DecodeRoot = %v", root5, err)
 		}
 
 		child, childErr := parent.DecodeChild(0, b)

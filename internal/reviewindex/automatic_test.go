@@ -209,7 +209,7 @@ func TestAutomaticLimits(t *testing.T) {
 }
 
 // Manifests up to version 4 can't have these records in their index, so every
-// path into and out of a node refuses even valid ones.
+// path into and out of a node that doesn't name version 5 refuses even valid ones.
 func TestNodesRefuseAutomaticRecords(t *testing.T) {
 	ver, err := reviewindex.AutomaticVersionRecord(idC, idB, 7, automaticVersion())
 	if err != nil {
@@ -237,6 +237,26 @@ func TestNodesRefuseAutomaticRecords(t *testing.T) {
 			t.Errorf("%s: DecodeRoot of a branch = %v, want ErrNode", name, err)
 		}
 
+		for _, version := range []uint32{3, 4} {
+			for _, b := range [][]byte{leaf, branch} {
+				if _, err := reviewindex.DecodeRootFor(b, idA, version); !errors.Is(err, reviewindex.ErrNode) {
+					t.Errorf("%s: DecodeRootFor version %d = %v, want ErrNode", name, version, err)
+				}
+			}
+		}
+
+		s := fake.New(nil)
+		root := putBytes(t, s, leaf)
+		if _, _, err := reviewindex.Lookup(t.Context(), s, idA, root, 7, r.Key); !errors.Is(err, reviewindex.ErrKey) {
+			t.Errorf("%s: Lookup of its key = %v, want ErrKey", name, err)
+		}
+		if _, found, err := reviewindex.Lookup(t.Context(), s, idA, root, 7, refKey1); found || !errors.Is(err, reviewindex.ErrNode) {
+			t.Errorf("%s: Lookup beside it = %t, %v, want ErrNode", name, found, err)
+		}
+		if _, _, err := walk(t, s, root, 7); !errors.Is(err, reviewindex.ErrNode) {
+			t.Errorf("%s: Walk = %v, want ErrNode", name, err)
+		}
+
 		n := reviewindex.NewRoot(idA)
 		n.Records = []reviewindex.Record{r}
 		if _, err := n.Pack(); !errors.Is(err, reviewindex.ErrNode) {
@@ -244,6 +264,145 @@ func TestNodesRefuseAutomaticRecords(t *testing.T) {
 		}
 		if _, _, err := reviewindex.Update(t.Context(), fake.New(time.Now), idA, nil, 6, []reviewindex.Record{r}); !errors.Is(err, reviewindex.ErrKey) {
 			t.Errorf("%s: Update = %v, want ErrKey", name, err)
+		}
+	}
+}
+
+func decodeRootFor(tb testing.TB, n *margitv1.ReviewNode, version uint32) *reviewindex.Node {
+	tb.Helper()
+	got, err := reviewindex.DecodeRootFor(encode(tb, n), idA, version)
+	if err != nil {
+		tb.Fatalf("version %d: %v", version, err)
+	}
+	return got
+}
+
+// automaticKeys returns n keys of automatic versions of one pull request, in
+// order. n is at most 32.
+func automaticKeys(n int) [][]byte {
+	keys := make([][]byte, n)
+	for i := range keys {
+		keys[i] = []byte("\x0a" + idC + idB[:25] + "0123456789ABCDEFGHJKMNPQRSTVWXYZ"[i:i+1])
+	}
+	return keys
+}
+
+func TestDecodeRootFor(t *testing.T) {
+	ver, err := reviewindex.AutomaticVersionRecord(idC, idB, 7, automaticVersion())
+	if err != nil {
+		t.Fatal(err)
+	}
+	move, err := reviewindex.SourceMoveRecord(idC, 7, &margitv1.ReviewSourceMove{SourceSeq: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	both := leaf(refRecord(refKey1), record(ver.Key, ver.Seq, string(ver.UncheckedValue)), record(move.Key, move.Seq, string(move.UncheckedValue)))
+	n := decodeRootFor(t, both, 5)
+	if len(n.Records) != 3 {
+		t.Fatalf("leaf = %+v", n)
+	}
+	if v, err := reviewindex.DecodeAutomaticVersion(n.Records[1]); err != nil || !proto.Equal(v, automaticVersion()) {
+		t.Errorf("automatic version = %v, %v", v, err)
+	}
+	if m, err := reviewindex.DecodeSourceMove(n.Records[2]); err != nil || m.GetSourceSeq() != 5 {
+		t.Errorf("source move = %v, %v", m, err)
+	}
+	if n := decodeRootFor(t, branch(1, refKey1, ver.Key, move.Key), 5); len(n.Children) != 3 {
+		t.Errorf("branch = %+v", n)
+	}
+
+	// Every version with an index can have the older kinds, and no other version
+	// has an index that this code knows.
+	for _, version := range []uint32{3, 4, 5} {
+		decodeRootFor(t, leaf(refRecord(refKey1)), version)
+	}
+	for _, version := range []uint32{0, 1, 2, 6, math.MaxUint32} {
+		if n, err := reviewindex.DecodeRootFor(encode(t, leaf()), idA, version); n != nil || !errors.Is(err, reviewindex.ErrNode) {
+			t.Errorf("version %d: got %+v, %v, want ErrNode", version, n, err)
+		}
+	}
+}
+
+// The other rules for nodes stay the same in version 5.
+func TestDecodeRootForInvalid(t *testing.T) {
+	ver, move := automaticVersionRecord(nil).Key, sourceMoveRecord(nil).Key
+	for name, n := range map[string]*margitv1.ReviewNode{
+		"version without a sequence": leaf(record(ver, 0, "x")),
+		"version without a value":    leaf(record(ver, 7, "")),
+		"move without a sequence":    leaf(record(move, 0, "x")),
+		"move without a value":       leaf(record(move, 7, "")),
+		"short version key":          leaf(record(ver[:len(ver)-1], 7, "x")),
+		"version key of one ID":      leaf(record([]byte("\x0a"+idC), 7, "x")),
+		"lowercase version key":      leaf(record([]byte("\x0a"+idC+strings.ToLower(idB)), 7, "x")),
+		"move key of two IDs":        leaf(record([]byte("\x0b"+idC+idB), 7, "x")),
+		"kind 12":                    leaf(record([]byte("\x0c"+idC), 7, "x")),
+		"child of kind 12":           branch(1, refKey1, []byte("\x0c"+idC)),
+		"malformed child key":        branch(1, refKey1, ver[:len(ver)-1]),
+		"wrong order":                leaf(record(move, 7, "x"), record(ver, 7, "x")),
+		"key twice":                  leaf(record(ver, 7, "x"), record(ver, 7, "x")),
+	} {
+		if _, err := reviewindex.DecodeRootFor(encode(t, n), idA, 5); !errors.Is(err, reviewindex.ErrNode) {
+			t.Errorf("%s: %v, want ErrNode", name, err)
+		}
+	}
+}
+
+// A child takes the record kinds from the root, however deep it is, and its
+// range from its parent.
+func TestDecodeChildAutomatic(t *testing.T) {
+	keys := automaticKeys(31)
+	move := sourceMoveRecord(nil).Key
+	automatic := func(keys ...[]byte) *margitv1.ReviewNode {
+		n := leaf()
+		for _, key := range keys {
+			n.Records = append(n.Records, record(key, 7, "x"))
+		}
+		return n
+	}
+	check := func(name string, parent *reviewindex.Node, i int, child *margitv1.ReviewNode, ok bool) {
+		t.Helper()
+		if n, err := parent.DecodeChild(i, encode(t, child)); ok != (err == nil) || ok != (n != nil) || !ok && !errors.Is(err, reviewindex.ErrNode) {
+			t.Errorf("%s: got %+v, %v", name, n, err)
+		}
+	}
+
+	root := decodeRootFor(t, branch(2, keys[0], move), 5)
+	middle, err := root.DecodeChild(0, encode(t, branch(1, keys[:30]...)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("version", middle, 0, automatic(keys[0]), true)
+	check("reaches the next child", middle, 0, automatic(keys[0], keys[1]), false)
+	check("other first key", middle, 1, automatic(keys[2]), false)
+	check("last child", middle, 29, automatic(keys[29], keys[30]), true)
+	check("reaches the parent's end", middle, 29, automatic(keys[29], move), false)
+	check("branch reaches the next child", root, 0, branch(1, append(automaticKeys(29), move)...), false)
+	check("level skipped", root, 0, automatic(keys[0]), false)
+
+	// The first keys alone don't show that the last child holds other kinds.
+	for version, ok := range map[uint32]bool{3: false, 4: false, 5: true} {
+		root := decodeRootFor(t, branch(2, refKey1), version)
+		check("branch with the new kinds", root, 0, branch(1, append(refKeys(refKey1, 29), keys[0])...), ok)
+		middle, err := root.DecodeChild(0, encode(t, branch(1, refKeys(refKey1, 30)...)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mixed := automatic(keys[0], move)
+		mixed.Records = append([]*margitv1.ReviewRecord{refRecord(refKeys(refKey1, 30)[29])}, mixed.GetRecords()...)
+		check("leaf with the new kinds", middle, 29, mixed, ok)
+	}
+	check("DecodeRoot", decodeRoot(t, branch(1, refKey1)), 0, leaf(refRecord(refKey1), record(keys[0], 7, "x")), false)
+}
+
+// Nothing writes the new kinds yet, not even to an index that can have them.
+func TestPackRefusesAutomaticRecords(t *testing.T) {
+	ver := automaticVersionRecord(nil).Key
+	for name, n := range map[string]*margitv1.ReviewNode{
+		"leaf":   leaf(record(ver, 7, "x")),
+		"branch": branch(1, refKey1, ver),
+	} {
+		if _, err := decodeRootFor(t, n, 5).Pack(); !errors.Is(err, reviewindex.ErrNode) {
+			t.Errorf("%s: Pack = %v, want ErrNode", name, err)
 		}
 	}
 }

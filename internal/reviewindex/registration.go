@@ -157,7 +157,7 @@ func (r Record) check() error {
 	if proto.Size(m) > maxRecordSize {
 		return fmt.Errorf("%w: over the limit of %d bytes", ErrRecord, maxRecordSize)
 	}
-	if err := checkRecord(m); err != nil {
+	if err := checkRecord(m, kindCheckResult); err != nil {
 		return fmt.Errorf("%w: %w", ErrRecord, err)
 	}
 	return nil
