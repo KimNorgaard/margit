@@ -56,6 +56,30 @@ func policyOf(t *testing.T, r response) (rules, revision string) {
 	return strings.TrimSpace(rules), *p.Revision
 }
 
+// policyText returns a stored policy in the short form of policyOf.
+func policyText(p *margitv1.RefPolicy) string {
+	rules := make([]string, 0, len(p.GetRules()))
+	for _, r := range p.GetRules() {
+		rules = append(rules, fmt.Sprintf("%s=%d", r.GetRef(), r.GetRequiredApprovals()))
+	}
+	return strings.Join(rules, " ")
+}
+
+// replays has verify replay the whole log of acme/app without a problem. Replay stops
+// at an entry of an unknown type and reports no problem.
+func (e *env) replays(token string) {
+	e.t.Helper()
+	var rep storageapiv1.VerifyReport
+	e.do("POST", "/-/api/v1/repos/acme/app/verify", token, "").decode(e.t, http.StatusOK, &rep)
+	if len(rep.Problems) != 0 || rep.ReplayStoppedAt != nil {
+		stopped := "nowhere"
+		if rep.ReplayStoppedAt != nil {
+			stopped = fmt.Sprint("at entry ", *rep.ReplayStoppedAt)
+		}
+		e.t.Errorf("verify: %v, stopped %s, want no problem and a whole replay", rep.Problems, stopped)
+	}
+}
+
 func newPolicyEnv(t *testing.T) (*env, string) {
 	t.Helper()
 	e := newEnv(t, builtin.New())
@@ -132,12 +156,7 @@ func TestRefPolicyRevisions(t *testing.T) {
 		t.Errorf("emptied policy: manifest %v, want version 4 with a policy", m)
 	}
 
-	// The log replays without a problem.
-	var rep storageapiv1.VerifyReport
-	e.do("POST", "/-/api/v1/repos/acme/app/verify", "admin", "").decode(t, http.StatusOK, &rep)
-	if len(rep.Problems) != 0 {
-		t.Errorf("verify: %v", rep.Problems)
-	}
+	e.replays("admin")
 }
 
 // Change A to B and lose the reply, let another admin set A again, then retry. The
