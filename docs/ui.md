@@ -55,7 +55,7 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
   If the commits can't be read, the names are still there.
 - A directory shows the subject and age of the last commit that changed each entry.
   Narrow screens show only the age.
-- The root directory of a repository shows its README below the files.
+- A directory shows its README below the files ([ADR 0122](adr/0122-directory-readmes.md)).
 - Markdown files, comments and pull request descriptions are formatted, and other text files, diffs and code blocks have colors ([ADR 0103](adr/0103-rendered-repository-text.md)).
   The page of a Markdown file has a link to its source.
 - A Markdown file shows images from its own repository, with `<picture>` for a dark and a light one ([ADR 0111](adr/0111-repository-images.md)).

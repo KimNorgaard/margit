@@ -2636,7 +2636,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   The page of an image file shows it through the image route.
 - A file page redirects to the directory page if the path is a directory, because a link in Markdown doesn't say what it leads to.
 - A directory page shows at most 1,000 entries, because names and paths are the pusher's choice.
-  A repository's root directory also shows its README, with the limits of a file page, so the largest page is about 13 MiB of HTML, or 8 MiB more if its text is formatted.
+  A directory with a README also shows it ([ADR 0122](adr/0122-directory-readmes.md)), with the limits of a file page, so the largest page is about 13 MiB of HTML, or 8 MiB more if its text is formatted.
   If the README can't be read within 5 seconds, the page says so and still lists the files.
 - A directory page shows the last commit that changed each entry.
   Storage finds them with `git last-modified` on each request, and `git log` where that fails, without an index ([Spec 13](spec/13-storage-api.md#831-last-commits)).

@@ -285,7 +285,7 @@ type view struct {
 	// HasLast is set when an entry has a last commit.
 	HasLast bool
 
-	// Readme is the README file of a repository's root directory, or nil. Text or
+	// Readme is the README file of the directory, or nil. Text or
 	// Message has its content.
 	Readme *crumb
 
@@ -937,9 +937,7 @@ func (h *handler) tree(ctx context.Context, r *http.Request) (*view, error) {
 	for i := range v.Entries {
 		v.Entries[i].Name = v.plain(v.Entries[i].Name)
 	}
-	if path == "" {
-		h.readme(ctx, v, repo, ref, tree)
-	}
+	h.readme(ctx, v, repo, place{"", ref, path}, tree)
 	// A push between the two calls can change the directory.
 	if last := h.lastCommits(ctx, repo, ref, path); last != nil && last.Oid == tree.Oid {
 		v.addLast(repo, last)
@@ -986,9 +984,9 @@ func (v *view) addLast(repo *storageapiv1.Repository, last *storageapiv1.LastCom
 // readmeNames are the names of a README in lowercase, the preferred one first.
 var readmeNames = []string{"readme.md", "readme", "readme.txt", "readme.rst", "readme.adoc"}
 
-// readme adds the README of the root directory to v. The
+// readme adds the README of the directory at to v. The
 // directory is useful without it, so a failure only leaves a message.
-func (h *handler) readme(ctx context.Context, v *view, repo *storageapiv1.Repository, ref string, tree *storageapiv1.Tree) {
+func (h *handler) readme(ctx context.Context, v *view, repo *storageapiv1.Repository, at place, tree *storageapiv1.Tree) {
 	best, name := len(readmeNames), ""
 	for _, e := range tree.Entries {
 		// The content of a symbolic link is only its target.
@@ -1002,10 +1000,14 @@ func (h *handler) readme(ctx context.Context, v *view, repo *storageapiv1.Reposi
 	if name == "" {
 		return
 	}
-	v.Readme = &crumb{Name: name, URL: pageURL(repo, "blob", ref, name)}
+	path := name
+	if at.path != "" {
+		path = at.path + "/" + name
+	}
+	v.Readme = &crumb{Name: name, URL: pageURL(repo, "blob", at.ref, path)}
 	readCtx, cancel := context.WithTimeout(ctx, readmeTimeout)
 	defer cancel()
-	blob, err := h.client.GetBlobPreview(readCtx, repo.Org, repo.Name, ref, name)
+	blob, err := h.client.GetBlobPreview(readCtx, repo.Org, repo.Name, at.ref, path)
 	if err != nil {
 		// The browser may be gone, as in fail.
 		if ctx.Err() == nil {
@@ -1016,7 +1018,7 @@ func (h *handler) readme(ctx context.Context, v *view, repo *storageapiv1.Reposi
 	}
 	v.setText(blob)
 	if isMarkdown(name) {
-		v.formatFile(repo, ref, name)
+		v.formatFile(repo, at.ref, path)
 	}
 }
 
