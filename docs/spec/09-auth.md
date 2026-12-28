@@ -783,7 +783,7 @@ The confirmation cookie uses the attributes below.
 #### 7.4.2. Callback of a sign-in for a merge
 
 A sign-in for a merge ends in a cookie that can confirm that one merge, and in no access token or session ([ADR 0092](../adr/0092-browser-merge.md#confirmation), [ADR 0109](../adr/0109-review-grant-event.md)).
-It is off, and no setting turns it on, because the request that commits the merge is not specified yet.
+It is off, and no setting turns it on yet.
 A pod that has it off refuses a version 3 login state as Section 7.4.1 describes for version 2.
 
 The forge starts to cancel the merge at the ticket's deadline, so the callback compares the deadline with the current time three times, each time with a new reading of the clock.
@@ -1578,7 +1578,7 @@ A merge in the browser begins with a ticket that the forge got from storage (App
 The forge sends the person to storage with it, and storage has them sign in for that one merge ([ADR 0092](../adr/0092-browser-merge.md#confirmation)).
 This route only starts the sign-in.
 The callback of Section 7.4.2 completes it, and Section 8.12 specifies the route of the page that asks the person to confirm the merge.
-The request that commits the merge is not specified yet, so this route is off, no setting turns it on, and a pod answers 404.
+No setting turns this route on yet, so a pod answers 404.
 
 `GET /-/review/merge` takes one parameter, `ticket`, which holds the ticket as Appendix B.2 encodes it.
 The pod checks the ticket and starts a sign-in with a version 3 login state (Section 7.4), which holds the ticket's values.
@@ -1606,8 +1606,7 @@ Section 10 lists the statuses.
 After the sign-in for a merge, storage decides whether the person may confirm it, and collects what they have to see first ([ADR 0092](../adr/0092-browser-merge.md#confirmation)).
 The ticket shows only that the forge asked for a merge.
 It leaves out the refs, the commits and the person, and covers them with the request digest.
-Section 8.11 specifies the page that shows the data, Section 8.12 its route, and Section 8.13 the commit.
-The route that takes the form of the page is not specified yet.
+Section 8.11 specifies the page that shows the data, Section 8.12 its route and that of its form, and Section 8.13 the commit.
 
 A pod first checks that the forge client in the ticket may still act on the repository ID.
 It then makes the access check of Section 8.5 with the names and the repository ID of the ticket, and last compares the ticket's deadline with the current time.
@@ -1652,7 +1651,7 @@ The data doesn't say whether the receipt would fit the manifest ([Spec 5, The wr
 
 The merge page puts the data of Section 8.10 in front of the person, with a form that merges the version.
 It is the page of Section 8.7 with other words, so a person who knows one can read the other.
-Section 8.12 specifies the route that serves the page, and the route that takes its form is not specified yet.
+Section 8.12 specifies the route that serves the page and takes its form.
 
 The page shows the same account, repository, IDs, refs, commits and patch as the approval page, and links only to the pull request.
 A merge moves a branch and an approval doesn't, so the title, the heading and the button name the merge.
@@ -1698,9 +1697,9 @@ The cookie `__Host-margit-review-merge` names the person and the merge, and the 
 It then collects the data with the checks of Section 8.10 and replies with the page of Section 8.11.
 Showing the page writes nothing, so the person can reload it until the deadline.
 
-- A pod MUST refuse every method but `GET` on this route, including `HEAD`, before it reads the cookie.
+- A pod MUST refuse every method but `GET` and `POST` on this route, including `HEAD`, before it reads the cookie.
   A `HEAD` would run every check and Git for a page that nobody sees.
-  The `POST` of the form is refused too until the request that commits the merge is specified, and the answer says that nothing was merged.
+  Section 8.12.1 specifies the `POST`.
 - A pod MUST take the merge and the person from the merge confirmation cookie alone, and MUST refuse a request that has a query string or more than one such cookie.
 - A pod MUST NOT accept another credential on this route.
   It ignores an `Authorization` header, a session, a login cookie and the confirmation of an approval, because none of them shows that the person signed in for this merge.
@@ -1715,12 +1714,52 @@ Showing the page writes nothing, so the person can reload it until the deadline.
 The error pages have the headers of the routes in Section 8.8.
 Section 10 lists the statuses.
 
+#### 8.12.1. Submitting the merge form
+
+`POST /-/review/merge/confirm` commits the merge.
+A second sign-in can have replaced the cookie since the page was shown, and another site can make a browser send a request, so the cookie alone isn't enough.
+
+The pod checks that the request comes from storage's own origin, then the merge confirmation cookie, and then the form.
+Only after that does it commit the merge as Section 8.13 specifies, which checks the forge client, access and the deadline.
+
+- A pod MUST apply the rules of Section 8.8.1 on the origin, the media type, the size and the time of the body, and on not waiting for it, to the merge form too.
+- A pod MUST refuse the merge form unless it holds each field of Section 8.11 exactly once with a value, and nothing else.
+  The refs have to be in canonical base64 and the digest in lowercase hexadecimal, as the page writes them.
+- A pod MUST refuse the merge form unless its form token, IDs, forge client ID and request digest are those of the confirmation, and MUST compare the form token in constant time.
+- A pod MUST refuse the merge form unless its request digest is the one computed from the values in the form and the subject of the confirmation.
+  The cookie doesn't hold the account, the marker, the refs or the commits, but the digest covers them all.
+  Section 8.13 then compares the same digest with the registration and the account that signed in, so the three agree.
+
+The answer depends on what storage knows about the merge.
+
+| Result | What the page says |
+| --- | --- |
+| A receipt that the merge committed | The merge is committed, with the sequence of its entry |
+| A receipt that the merge was cancelled | The merge was cancelled and moved no branch, with the sequence of the cancellation |
+| An unknown outcome | It is unknown whether the version was merged, the merge is still pending, and the person can send the same form again |
+| A refusal | This request merged nothing, with the reason |
+
+- A pod MUST NOT say that a merge is committed unless a receipt says so.
+  The receipt of a cancellation answers the same operation ID, and an error is no receipt.
+- After an unknown outcome of a merge, a pod MUST NOT say that nothing was merged.
+- A pod MUST NOT say in the reply to a merge form that the target branch is still at the source commit.
+  The receipt is of a past commit, and the branch can have moved since.
+- A pod MUST escape a reason on an answer to the merge form by the rules of Section 8.7 for refs, because a reason can name one.
+  Each escape has markup of its own there too, so a ref that holds the text of an escape can't pass for another one.
+
+If admission finds that the person has no write access, the answer is the 404 page of Section 8.12 and not a refusal with a reason.
+The access check can pass right before access ends, and the reason of admission names the repository.
+
+A refusal speaks only of its own request, because another send of the same form can have committed.
+It ends nothing for the forge, which keeps the merge pending until it has a receipt ([ADR 0107](../adr/0107-merge-manifest-cap.md#refusal-and-retries)).
+After the deadline the cookie no longer works, and the pull request shows the result once the forge has it.
+
 ### 8.13. Committing a confirmed merge
 
 A person confirms the merge with the form of Section 8.11, and storage then commits it under the name of the person who signed in.
 Nothing that the page found still has to hold, because a branch can move, an approval can be withdrawn and access can end while the person reads.
 The commit therefore repeats all of it.
-The route that takes the form, with its checks of the origin, the cookie and the form, is not specified yet.
+Section 8.12.1 specifies the route that takes the form, with its checks of the origin, the cookie and the form.
 
 The merge follows [Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.7, with its limits on attempts and time.
 The confirmation takes the place of the access token, and the ticket that of the forge credential.
@@ -1950,7 +1989,7 @@ These are their replies once they are on.
 | `GET /-/auth/callback` of a sign-in for a merge, without access to the repository, with no such repository, or with a forge client that may not act on it | 404 | HTML error page with callback security headers, the same for all three (login cookie cleared) |
 | `GET /-/auth/callback` of a sign-in for a merge, with no account directory or no decision from the access check | 500 | HTML error page with callback security headers (login cookie cleared) |
 | `GET /-/auth/callback` valid sign-in for a merge | 303 | `Location: /-/review/merge/confirm`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `Set-Cookie` for `__Host-margit-review-merge` (login cookie cleared) |
-| `/-/review/merge/confirm` with another method than `GET`, including `HEAD` and the `POST` of the form | 405 | `Allow: GET`, HTML error page that says that nothing was merged |
+| `/-/review/merge/confirm` with another method than `GET` and `POST`, including `HEAD` | 405 | `Allow: GET, POST`, HTML error page that says that nothing was merged |
 | `GET /-/review/merge/confirm` with a query string, with a confirmation that is missing, repeated, invalid or revoked, or after the deadline | 400 | HTML error page that asks the person to start the merge again |
 | `GET /-/review/merge/confirm` with no account, one that doesn't accept the sign-in, or another account at the second access check | 403 | HTML error page, the same for all three, that suggests a reload after 10 seconds to a person who signed in for the first time |
 | `GET /-/review/merge/confirm` without access to the repository, with no such repository, or with a forge client that may not act on it | 404 | HTML error page, the same for all three |
@@ -1960,6 +1999,21 @@ These are their replies once they are on.
 | `GET /-/review/merge/confirm` that takes longer than 60 seconds to prepare, or whose client has left | 503 | HTML error page |
 | `GET /-/review/merge/confirm` with no decision, or a page that can't be shown whole | 500 | HTML error page |
 | `GET /-/review/merge/confirm` | 200 | The page with the headers of Section 8.7, without a form if the person may not merge |
+| `POST /-/review/merge/confirm` that doesn't come from storage's own origin | 403 | HTML error page |
+| `POST /-/review/merge/confirm` with a query string, with a confirmation that is missing, repeated, invalid or revoked, or after the deadline | 400 | HTML error page that asks the person to start the merge again |
+| `POST /-/review/merge/confirm` with a body that isn't the form or isn't complete within its 30 seconds, or a form of another confirmation | 400 | HTML error page that asks the person to open the link again |
+| `POST /-/review/merge/confirm` with no account, one that doesn't accept the sign-in, or another account at a later access check | 403 | HTML error page, the same for all three |
+| `POST /-/review/merge/confirm` without access to the repository, with no such repository, or with a forge client that may not act on it | 404 | HTML error page, the same for all three |
+| `POST /-/review/merge/confirm` for a version that isn't registered | 404 | HTML error page that says so, only after the access check has passed |
+| `POST /-/review/merge/confirm` where the registration, the marker or the account gives another digest than the ticket's | 409 | HTML error page with the reason |
+| `POST /-/review/merge/confirm` that a rule for merges refuses, for a patch that the page can't show, or with an operation ID that the forge client used for another merge | 409 | HTML error page with the reason |
+| `POST /-/review/merge/confirm` where review is off or has ended, with no room in the manifest, or after other writes won every attempt | 409 | HTML error page |
+| `POST /-/review/merge/confirm` without a read slot in time | 429 | HTML error page, `Retry-After: 10`, `Connection: close` |
+| `POST /-/review/merge/confirm` with an unknown outcome | 503 | HTML error page that says that the merge is still pending and asks the person to send the form again |
+| `POST /-/review/merge/confirm` that a time limit ended after the body was complete and before a compare-and-swap was sent, or whose client left in that time | 503 | HTML error page |
+| `POST /-/review/merge/confirm` with no decision | 500 | HTML error page |
+| `POST /-/review/merge/confirm` that merged the version, now or earlier | 200 | HTML page with the sequence of the merge and the link to the pull request |
+| `POST /-/review/merge/confirm` for a merge that was cancelled first | 200 | HTML page that says so, with the sequence of the cancellation and the link to the pull request |
 
 ## 11. Security considerations
 

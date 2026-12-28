@@ -380,3 +380,79 @@ func TestReviewMergeConfirm(t *testing.T) {
 		t.Errorf("grants %v, want one for each callback", g)
 	}
 }
+
+// alice follows the forge's ticket, signs in, reads the page and presses its button. The
+// merge is hers, under the credential of the one grant. Pressing it again gives the first
+// receipt.
+func TestReviewMergeFlow(t *testing.T) {
+	h := newReviewHost(t, "alice")
+	var f *authSetup
+	var cfg storageapi.Config
+	o := h.options(h.b, h.st, func(c *storageapi.Config) { cfg = *c })
+	setup := o.setup
+	o.setup = func(s *authSetup) {
+		setup(s)
+		f = s
+	}
+	policyPod(t, h.idp, h.st, o)
+
+	// The forge knows alice's account from her sign-in there.
+	h.idp.subject = func(string) string { return "alice" }
+	newWriteSession(t, h.srv, h.idp, true)
+	alice, account := authn.HumanSubject(h.idp.URL, "alice"), h.binding("alice").GetAccountId()
+	h.serveMerges(f, cfg, "web-1")
+
+	callback := h.followTicket(h.repo, "web-1", time.Now().Add(15*time.Minute), reviewdigest.Merge(&margitv1.MergeBinding{
+		OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA3", Marker: sessionMarker, ForgeClientId: "web-1",
+		RepoId: h.repo, PullRequestId: "01ARYZ6S41TSV4RRFFQ69G5FA1", VersionId: "01ARYZ6S41TSV4RRFFQ69G5FA2",
+		SourceRef: []byte("refs/heads/dev"), TargetRef: []byte("refs/heads/main"), SourceOid: h.dev, TargetOid: h.main, MergeBase: h.main,
+		ActorAccountId: account, ActorSubject: alice,
+	}))
+	c := replyCookie(callback, mergeCookie)
+	if callback.status != http.StatusSeeOther || c == nil {
+		t.Fatalf("callback: %d with %v\n%s", callback.status, callback.cookies, callback.body)
+	}
+	page := h.get(h.srv.URL+callback.location, c)
+	form := approvalFields(page)
+	if page.status != http.StatusOK || len(form) == 0 || h.target() != h.main {
+		t.Fatalf("page: %d with main at %s\n%s", page.status, h.target(), page.body)
+	}
+	press := func(origin, site string) reply {
+		req := newRequest(t, http.MethodPost, h.srv.URL+callback.location, form)
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Sec-Fetch-Site", site)
+		req.AddCookie(c)
+		return send(t, h.srv, req)
+	}
+	before := h.read()
+	if r := press(reviewForge, "cross-site"); r.status != http.StatusForbidden || h.read().Version != before.Version {
+		t.Errorf("from the forge: %d, want 403 and no commit\n%s", r.status, r.body)
+	}
+
+	first := press("null", "same-origin")
+	after := h.read()
+	if first.status != http.StatusOK || !strings.Contains(first.body, "<h1>Merge committed</h1>") || len(first.cookies) != 0 ||
+		h.target() != h.dev || after.Manifest.GetSeq() != before.Manifest.GetSeq()+1 {
+		t.Fatalf("merge: %d with %v, main at %s and seq %d after %d\n%s", first.status, first.cookies, h.target(), after.Manifest.GetSeq(), before.Manifest.GetSeq(), first.body)
+	}
+	entries := after.Manifest.GetEntries()
+	_, e, err := wal.Read(t.Context(), h.st, signingtest.Verifier(t, fake.New(nil)), h.repo, entries[len(entries)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := h.grants()
+	if len(g) != 1 || e.GetPush().GetMerge().GetOperationId() != "01ARYZ6S41TSV4RRFFQ69G5FA3" ||
+		e.GetActor() != alice || e.GetActorAccountId() != account || e.GetActorTokenId() != g[0].GetTokenId() {
+		t.Errorf("entry %v and grants %v, want alice's merge under her one grant", e, g)
+	}
+
+	if again := press("null", "same-origin"); again.status != http.StatusOK || again.body != first.body {
+		t.Errorf("again: %d, want the first answer\n%s", again.status, again.body)
+	}
+	if r := h.get(h.srv.URL+callback.location, c); !strings.Contains(r.body, "already ended") || strings.Contains(r.body, "<form") {
+		t.Errorf("page after the merge: %d\n%s", r.status, r.body)
+	}
+	if h.read().Version != after.Version || len(h.grants()) != 1 {
+		t.Error("the second form or the page changed the manifest or wrote a grant")
+	}
+}

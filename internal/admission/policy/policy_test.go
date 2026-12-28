@@ -60,8 +60,8 @@ func TestAdmitAllows(t *testing.T) {
 func TestAdmitDenies(t *testing.T) {
 	var calls []call
 	err := policy.New(recorder(false, nil, &calls)).Admit(t.Context(), request())
-	if !errors.Is(err, admission.ErrDenied) {
-		t.Fatalf("got %v, want ErrDenied", err)
+	if !errors.Is(err, admission.ErrDenied) || !errors.Is(err, admission.ErrNoAccess) {
+		t.Fatalf("got %v, want ErrDenied and ErrNoAccess", err)
 	}
 	if got, want := err.Error(), "admission: denied: no write access to acme/app"; got != want {
 		t.Errorf("got %q, want %q", got, want)

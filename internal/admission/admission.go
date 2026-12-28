@@ -5,6 +5,7 @@ package admission
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -48,3 +49,8 @@ type Approvals func(ctx context.Context) (int, error)
 
 // ErrDenied means policy refused the push or merge.
 var ErrDenied = errors.New("admission: denied")
+
+// ErrNoAccess is the ErrDenied of a caller who may not write to the repository. An error
+// that wraps it can name the repository, so a page that must not name it can tell this
+// denial from the others.
+var ErrNoAccess = fmt.Errorf("%w: no write access", ErrDenied)

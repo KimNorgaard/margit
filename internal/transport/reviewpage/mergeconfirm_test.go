@@ -59,6 +59,19 @@ func newMergeConfirmPod(t *testing.T) *pod {
 	return p
 }
 
+// mergeBinding is bob's merge of the registered version, with its digest.
+func (p *pod) mergeBinding() *margitv1.MergeBinding {
+	b := &margitv1.MergeBinding{
+		OperationId: opID, Marker: marker, ForgeClientId: forgeClient,
+		RepoId: repoID, PullRequestId: pullID, VersionId: versionID,
+		SourceRef: []byte("refs/heads/dev"), TargetRef: []byte("refs/heads/main"),
+		SourceOid: p.source, TargetOid: p.base, MergeBase: p.base,
+		ActorAccountId: accountID, ActorSubject: subject,
+	}
+	b.RequestDigest = reviewdigest.Merge(b)
+	return b
+}
+
 // mergeConfirmation is the value of bob's cookie for his merge of the registered version.
 // edit, if set, changes it before it is sealed.
 func (p *pod) mergeConfirmation(edit func(*margitv1.MergeConfirmation)) string {
@@ -70,14 +83,7 @@ func (p *pod) mergeConfirmation(edit func(*margitv1.MergeConfirmation)) string {
 		MergeTicket: &margitv1.MergeTicket{
 			SchemaVersion: token.MergeTicketSchemaVersion, Org: "acme", Repo: "web.app",
 			RepoId: repoID, PullRequestId: pullID, VersionId: versionID, OperationId: opID, ForgeClientId: forgeClient,
-			Deadline: timestamppb.New(now.Add(15 * time.Minute)),
-			RequestDigest: reviewdigest.Merge(&margitv1.MergeBinding{
-				OperationId: opID, Marker: marker, ForgeClientId: forgeClient,
-				RepoId: repoID, PullRequestId: pullID, VersionId: versionID,
-				SourceRef: []byte("refs/heads/dev"), TargetRef: []byte("refs/heads/main"),
-				SourceOid: p.source, TargetOid: p.base, MergeBase: p.base,
-				ActorAccountId: accountID, ActorSubject: subject,
-			}),
+			Deadline: timestamppb.New(now.Add(15 * time.Minute)), RequestDigest: p.mergeBinding().GetRequestDigest(),
 		},
 		Subject: subject, TokenId: id, IssuedAt: timestamppb.New(ulid.Time(id)),
 		FormToken: base64.RawURLEncoding.EncodeToString(make([]byte, 32)), Scope: "acme/web.app:write",
@@ -333,7 +339,7 @@ func TestConfirmMergeBusy(t *testing.T) {
 	}
 }
 
-// Every method but GET is refused before the cookie is opened, also the POST of the form.
+// Every method but GET and POST is refused before the cookie is opened.
 func TestConfirmMergeMethod(t *testing.T) {
 	p := newMergeConfirmPod(t)
 	v := p.mergeConfirmation(nil)
@@ -341,15 +347,15 @@ func TestConfirmMergeMethod(t *testing.T) {
 		t.Error("the handler opened the confirmation")
 		return nil, errors.New("not opened")
 	}
-	for _, m := range []string{http.MethodHead, http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodOptions} {
+	for _, m := range []string{http.MethodHead, http.MethodPut, http.MethodDelete, http.MethodOptions} {
 		r := httptest.NewRequestWithContext(t.Context(), m, mergeConfirm, nil)
 		r.Header.Set("Cookie", mergeCookie+"="+v)
 		r.Header.Set("Origin", publicURL)
 		w := httptest.NewRecorder()
 		p.unchanged(func() { reviewpage.NewHandler(p.cfg).ServeHTTP(w, r) })
 		refusedMerge(t, w, http.StatusMethodNotAllowed, "merged nothing")
-		if allow := w.Header().Get("Allow"); allow != http.MethodGet {
-			t.Errorf("%s: Allow %q, want GET", m, allow)
+		if allow := w.Header().Get("Allow"); allow != "GET, POST" {
+			t.Errorf("%s: Allow %q, want GET, POST", m, allow)
 		}
 	}
 }

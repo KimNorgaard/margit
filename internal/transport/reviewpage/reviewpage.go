@@ -180,18 +180,18 @@ func render(w http.ResponseWriter, v view) error {
 
 	// A ref can hold bytes that aren't UTF-8, which a form can't send.
 	v.Fields = append(v.Fields,
-		field{"form_token", v.FormToken},
-		field{"operation_id", v.OperationID},
-		field{"marker", v.Marker},
-		field{"account_id", v.AccountID},
+		field{formTokenName, v.FormToken},
+		field{operationIDName, v.OperationID},
+		field{markerName, v.Marker},
+		field{accountIDName, v.AccountID},
 		field{repositoryIDName, v.RepoID},
 		field{pullRequestIDName, v.PullRequestID},
 		field{versionIDName, v.VersionID},
-		field{"source_ref_raw", base64.StdEncoding.EncodeToString([]byte(v.SourceRef))},
-		field{"target_ref_raw", base64.StdEncoding.EncodeToString([]byte(v.TargetRef))},
-		field{"source_oid", v.SourceOID},
-		field{"target_oid", v.TargetOID},
-		field{"merge_base", v.MergeBase},
+		field{sourceRefName, base64.StdEncoding.EncodeToString([]byte(v.SourceRef))},
+		field{targetRefName, base64.StdEncoding.EncodeToString([]byte(v.TargetRef))},
+		field{sourceOIDName, v.SourceOID},
+		field{targetOIDName, v.TargetOID},
+		field{mergeBaseName, v.MergeBase},
 	)
 	for _, f := range v.Fields {
 		if f.Value == "" {

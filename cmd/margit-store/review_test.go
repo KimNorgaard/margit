@@ -502,6 +502,11 @@ func TestReviewMergeOff(t *testing.T) {
 		if r := p.get(p.srv.URL + "/-/review/merge/confirm"); r.status != http.StatusNotFound || len(r.cookies) != 0 {
 			t.Errorf("forge URL %q: page %d with %v, want 404", forgeURL, r.status, r.cookies)
 		}
+		req := newRequest(t, http.MethodPost, p.srv.URL+"/-/review/merge/confirm", url.Values{"form_token": {"x"}})
+		req.Header.Set("Origin", p.srv.URL)
+		if r := send(t, p.srv, req); r.status != http.StatusNotFound || len(r.cookies) != 0 {
+			t.Errorf("forge URL %q: form %d with %v, want 404", forgeURL, r.status, r.cookies)
+		}
 	}
 }
 
