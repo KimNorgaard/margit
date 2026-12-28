@@ -44,7 +44,7 @@ func TestEnableReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec, found, err := reviewindex.Lookup(t.Context(), s, repoID, r.GetRoot(), 3, key); err != nil || !found || rec.Seq != 3 {
+	if rec, found, err := reviewindex.Lookup(t.Context(), s, reviewindex.Tree{RepoID: repoID, ManifestVersion: got.Manifest.GetSchemaVersion(), Review: r}, key); err != nil || !found || rec.Seq != 3 {
 		t.Errorf("record of the ref = %v, %t, %v, want seq 3", rec, found, err)
 	}
 }
@@ -159,7 +159,7 @@ func TestReportCheck(t *testing.T) {
 		if !proto.Equal(m, want) || m.GetSchemaVersion() != version || r.GetMarker() != marker || r.GetThroughSeq() != m.GetSeq() {
 			t.Errorf("version %d: manifest = %v, want %v with a complete index", version, m, want)
 		}
-		rec, found, err := reviewindex.Lookup(t.Context(), s, repoID, r.GetRoot(), r.GetThroughSeq(), key)
+		rec, found, err := reviewindex.Lookup(t.Context(), s, reviewindex.Tree{RepoID: repoID, ManifestVersion: m.GetSchemaVersion(), Review: r}, key)
 		if err != nil || !found || rec.Seq != m.GetSeq() {
 			t.Fatalf("version %d: record = %v, %t, %v, want seq %d", version, rec, found, err, m.GetSeq())
 		}
@@ -193,7 +193,7 @@ func TestAddReviewRecord(t *testing.T) {
 	if !proto.Equal(m, want) || r.GetThroughSeq() != m.GetSeq() {
 		t.Errorf("manifest = %v, want %v with a complete index", m, want)
 	}
-	rec, found, err := reviewindex.Lookup(t.Context(), s, repoID, r.GetRoot(), r.GetThroughSeq(), key)
+	rec, found, err := reviewindex.Lookup(t.Context(), s, reviewindex.Tree{RepoID: repoID, ManifestVersion: m.GetSchemaVersion(), Review: r}, key)
 	if err != nil || !found || rec.Seq != m.GetSeq() || string(rec.UncheckedValue) != "garbage" {
 		t.Errorf("record = %v, %t, %v, want garbage at seq %d", rec, found, err, m.GetSeq())
 	}

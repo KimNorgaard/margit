@@ -328,13 +328,13 @@ type introducer struct {
 
 func (e *env) checkIntroducers(m *margitv1.Manifest, want []introducer) {
 	e.t.Helper()
-	r := m.GetReview()
+	tree := reviewindex.Tree{RepoID: e.id, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}
 	for _, w := range want {
 		key, err := reviewindex.IntroducerKey(w.oid, w.account)
 		if err != nil {
 			e.t.Fatal(err)
 		}
-		if rec, found, err := reviewindex.Lookup(e.t.Context(), e.s, e.id, r.GetRoot(), r.GetThroughSeq(), key); err != nil || found != (w.seq > 0) || rec.Seq != w.seq {
+		if rec, found, err := reviewindex.Lookup(e.t.Context(), e.s, tree, key); err != nil || found != (w.seq > 0) || rec.Seq != w.seq {
 			e.t.Errorf("commit %.7s by %s: seq %d, %t, %v, want seq %d", w.oid, w.account, rec.Seq, found, err, w.seq)
 		}
 	}

@@ -86,7 +86,7 @@ func TestLookup(t *testing.T) {
 	root := putTree(t, s)[0]
 	for i := range treeThrough + 3 {
 		g := &getter{Getter: s}
-		r, found, err := reviewindex.Lookup(t.Context(), g, idA, root, treeThrough, numberedKey(i))
+		r, found, err := reviewindex.Lookup(t.Context(), g, tree(root, treeThrough), numberedKey(i))
 		if err != nil {
 			t.Fatalf("key %d: %v", i, err)
 		}
@@ -113,11 +113,11 @@ func TestLookupRootLeaf(t *testing.T) {
 	full := putNode(t, s, leaf(refRecord(refKey1), record(pullRequest, 0, "opaque")))
 	empty := putNode(t, s, leaf())
 
-	r, found, err := reviewindex.Lookup(t.Context(), s, idA, full, 1, pullRequest)
+	r, found, err := reviewindex.Lookup(t.Context(), s, tree(full, 1), pullRequest)
 	if err != nil || !found || !bytes.Equal(r.Key, pullRequest) || r.Seq != 0 || string(r.UncheckedValue) != "opaque" {
 		t.Errorf("pull request: got %+v, %t, %v", r, found, err)
 	}
-	if r, found, err := reviewindex.Lookup(t.Context(), s, idA, empty, 1, pullRequest); found || err != nil {
+	if r, found, err := reviewindex.Lookup(t.Context(), s, tree(empty, 1), pullRequest); found || err != nil {
 		t.Errorf("empty index: got %+v, %t, %v", r, found, err)
 	}
 }
@@ -159,7 +159,9 @@ func TestLookupInvalidInput(t *testing.T) {
 		"malformed key":   {idA, good, 1, refKey1[:48], reviewindex.ErrKey},
 	} {
 		g := &getter{Getter: s}
-		_, found, err := reviewindex.Lookup(t.Context(), g, tt.repo, tt.root, tt.through, tt.key)
+		tr := tree(tt.root, tt.through)
+		tr.RepoID = tt.repo
+		_, found, err := reviewindex.Lookup(t.Context(), g, tr, tt.key)
 		if found || !errors.Is(err, tt.want) {
 			t.Errorf("%s: got %t, %v, want %v", name, found, err, tt.want)
 		}
@@ -189,7 +191,7 @@ func TestLookupUnreadableNode(t *testing.T) {
 			// Key 3 is absent, and the leaf that would hold it is the first one.
 			for _, i := range []int{2, 3} {
 				g := &getter{Getter: s}
-				_, found, err := reviewindex.Lookup(t.Context(), g, idA, path[0], treeThrough, numberedKey(i))
+				_, found, err := reviewindex.Lookup(t.Context(), g, tree(path[0], treeThrough), numberedKey(i))
 				if found || !errors.Is(err, tt.want) {
 					t.Errorf("%s at depth %d, key %d: got %t, %v, want %v", name, depth, i, found, err, tt.want)
 					continue
@@ -211,7 +213,7 @@ func TestLookupUnreadableNode(t *testing.T) {
 	root := putTree(t, s)[0]
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, found, err := reviewindex.Lookup(ctx, s, idA, root, treeThrough, numberedKey(2)); found || !errors.Is(err, context.Canceled) {
+	if _, found, err := reviewindex.Lookup(ctx, s, tree(root, treeThrough), numberedKey(2)); found || !errors.Is(err, context.Canceled) {
 		t.Errorf("canceled: got %t, %v", found, err)
 	}
 }
@@ -246,7 +248,7 @@ func TestLookupMalformedNode(t *testing.T) {
 		"seq too high in child":   {over(1, leaf(record(refKey1, 5, ""), record(refKey2, 6, ""))), 2},
 	} {
 		g := &getter{Getter: s}
-		_, found, err := reviewindex.Lookup(t.Context(), g, idA, tt.root, 5, refKey1)
+		_, found, err := reviewindex.Lookup(t.Context(), g, tree(tt.root, 5), refKey1)
 		if found || !errors.Is(err, reviewindex.ErrNode) {
 			t.Errorf("%s: got %t, %v, want ErrNode", name, found, err)
 		}
@@ -285,7 +287,7 @@ var _ io.ReadCloser = (*endless)(nil)
 func TestLookupBody(t *testing.T) {
 	e := &endless{}
 	ref := &margitv1.ObjectRef{Key: nodePrefix + idB, Size: 100, Sha384: make([]byte, 48)}
-	_, found, err := reviewindex.Lookup(t.Context(), e, idA, ref, 1, refKey1)
+	_, found, err := reviewindex.Lookup(t.Context(), e, tree(ref, 1), refKey1)
 	if found || !errors.Is(err, reviewindex.ErrNode) {
 		t.Errorf("got %t, %v, want ErrNode", found, err)
 	}
@@ -294,8 +296,136 @@ func TestLookupBody(t *testing.T) {
 	}
 
 	e = &endless{err: io.ErrUnexpectedEOF}
-	_, found, err = reviewindex.Lookup(t.Context(), e, idA, ref, 1, refKey1)
+	_, found, err = reviewindex.Lookup(t.Context(), e, tree(ref, 1), refKey1)
 	if found || !errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, reviewindex.ErrNode) || !e.closed {
 		t.Errorf("lost connection: got %t, %v, closed = %t", found, err, e.closed)
+	}
+}
+
+// The manifest's version decides which keys a lookup takes and which nodes it
+// accepts.
+func TestLookupManifestVersion(t *testing.T) {
+	s := fake.New(nil)
+	automatic := automaticVersionRecord(marshal(t, automaticVersion()))
+	mixed := putNode(t, s, leaf(refRecord(refKey1), record(automatic.Key, automatic.Seq, string(automatic.UncheckedValue))))
+	old := putNode(t, s, leaf(refRecord(refKey1)))
+
+	for name, tt := range map[string]struct {
+		version uint32
+		root    *margitv1.ObjectRef
+		key     []byte
+		found   bool
+		want    error
+		gets    int
+	}{
+		"automatic version":            {5, mixed, automatic.Key, true, nil, 1},
+		"ref beside it":                {5, mixed, refKey1, true, nil, 1},
+		"absent automatic version":     {5, old, automatic.Key, false, nil, 1},
+		"unknown kind":                 {5, mixed, []byte("\x0c" + idC), false, reviewindex.ErrKey, 0},
+		"version 3, automatic version": {3, old, automatic.Key, false, reviewindex.ErrKey, 0},
+		"version 4, automatic version": {4, old, automatic.Key, false, reviewindex.ErrKey, 0},
+		"version 3, ref beside it":     {3, mixed, refKey1, false, reviewindex.ErrNode, 1},
+		"version 4, ref beside it":     {4, mixed, refKey1, false, reviewindex.ErrNode, 1},
+		"version 4":                    {4, old, refKey1, true, nil, 1},
+		"no version":                   {0, old, refKey1, false, reviewindex.ErrNode, 0},
+		"version without an index":     {2, old, refKey1, false, reviewindex.ErrNode, 0},
+		"unknown version":              {6, old, refKey1, false, reviewindex.ErrNode, 0},
+	} {
+		g := &getter{Getter: s}
+		tr := tree(tt.root, 7)
+		tr.ManifestVersion = tt.version
+		r, found, err := reviewindex.Lookup(t.Context(), g, tr, tt.key)
+		if found != tt.found || !errors.Is(err, tt.want) || found && !bytes.Equal(r.Key, tt.key) {
+			t.Errorf("%s: got %+v, %t, %v, want %t, %v", name, r, found, err, tt.found, tt.want)
+		}
+		if g.gets != tt.gets {
+			t.Errorf("%s: %d requests, want %d", name, g.gets, tt.gets)
+		}
+	}
+}
+
+func TestLookupVersion(t *testing.T) {
+	person := record(made(reviewindex.VersionKey(idC, idB)).key, 7, string(marshal(t, version())))
+	key := automaticVersionRecord(nil).Key
+	automatic := record(key, 7, string(marshal(t, automaticVersion())))
+	badPerson, badAutomatic := record(person.GetKey(), 7, "garbage"), record(key, 7, "garbage")
+
+	for name, tt := range map[string]struct {
+		version uint32
+		records []*margitv1.ReviewRecord
+		found   *margitv1.ReviewRecord
+		want    error
+		gets    int
+	}{
+		"version 3, person":        {3, []*margitv1.ReviewRecord{person}, person, nil, 1},
+		"version 4, person":        {4, []*margitv1.ReviewRecord{person}, person, nil, 1},
+		"version 5, person":        {5, []*margitv1.ReviewRecord{person}, person, nil, 2},
+		"version 5, automatic":     {5, []*margitv1.ReviewRecord{automatic}, automatic, nil, 2},
+		"version 4, neither":       {4, nil, nil, nil, 1},
+		"version 5, neither":       {5, nil, nil, nil, 2},
+		"version 4, automatic":     {4, []*margitv1.ReviewRecord{automatic}, nil, reviewindex.ErrNode, 1},
+		"version 5, both":          {5, []*margitv1.ReviewRecord{person, automatic}, nil, reviewindex.ErrRecord, 2},
+		"version 4, bad person":    {4, []*margitv1.ReviewRecord{badPerson}, nil, reviewindex.ErrRecord, 1},
+		"version 5, bad person":    {5, []*margitv1.ReviewRecord{badPerson}, nil, reviewindex.ErrRecord, 1},
+		"version 5, bad automatic": {5, []*margitv1.ReviewRecord{badAutomatic}, nil, reviewindex.ErrRecord, 2},
+	} {
+		s := fake.New(nil)
+		g := &getter{Getter: s}
+		tr := tree(putNode(t, s, leaf(tt.records...)), 7)
+		tr.ManifestVersion = tt.version
+		r, found, err := reviewindex.LookupVersion(t.Context(), g, tr, idC, idB)
+		if found != (tt.found != nil) || !errors.Is(err, tt.want) || !bytes.Equal(r.Key, tt.found.GetKey()) || !bytes.Equal(r.UncheckedValue, tt.found.GetValue()) {
+			t.Errorf("%s: got %+v, %t, %v, want %v, %v", name, r, found, err, tt.found, tt.want)
+		}
+		if g.gets != tt.gets {
+			t.Errorf("%s: %d requests, want %d", name, g.gets, tt.gets)
+		}
+	}
+
+	g := &getter{Getter: fake.New(nil)}
+	for name, ids := range map[string][2]string{"pull request ID": {"", idB}, "version ID": {idC, ""}} {
+		if _, found, err := reviewindex.LookupVersion(t.Context(), g, tree(nil, 7), ids[0], ids[1]); found || !errors.Is(err, reviewindex.ErrKey) || g.gets != 0 {
+			t.Errorf("invalid %s: %t, %v after %d requests, want ErrKey and none", name, found, err, g.gets)
+		}
+	}
+}
+
+// An intact record of one kind doesn't hide that the path to the other can't be
+// read.
+func TestLookupVersionUnreadablePath(t *testing.T) {
+	personKey := made(reviewindex.VersionKey(idC, idB)).key
+	automatic := automaticVersionRecord(marshal(t, automaticVersion()))
+	absentKey := []byte("\x0a" + idC + idA)
+	value := string(marshal(t, version()))
+
+	for name, tt := range map[string]struct {
+		person, automatic *margitv1.ReviewRecord
+	}{
+		"person":    {record(personKey, 7, value), record(absentKey, 7, "x")},
+		"automatic": {refRecord(refKey1), record(automatic.Key, 7, string(automatic.UncheckedValue))},
+	} {
+		for damaged := range 2 {
+			for fault, want := range map[string]error{"missing": objectstore.ErrNotFound, "flipped": reviewindex.ErrNode} {
+				s := fake.New(nil)
+				root := branch(1, tt.person.GetKey(), tt.automatic.GetKey())
+				for i, r := range []*margitv1.ReviewRecord{tt.person, tt.automatic} {
+					root.GetChildren()[i].Node = putNode(t, s, leaf(r))
+				}
+				tr := tree(putNode(t, s, root), 7)
+				tr.ManifestVersion = 5
+				if _, found, err := reviewindex.LookupVersion(t.Context(), s, tr, idC, idB); !found || err != nil {
+					t.Fatalf("%s, intact: %t, %v", name, found, err)
+				}
+
+				f := fake.Corrupt()
+				if fault == "missing" {
+					f = fake.Fail(objectstore.ErrNotFound)
+				}
+				s.Add(fake.Rule{Op: fake.OpGet, Key: root.GetChildren()[damaged].GetNode().GetKey(), Fault: f})
+				if r, found, err := reviewindex.LookupVersion(t.Context(), s, tr, idC, idB); found || r.Key != nil || !errors.Is(err, want) {
+					t.Errorf("%s, leaf %d %s: got %+v, %t, %v, want %v", name, damaged, fault, r, found, err, want)
+				}
+			}
+		}
 	}
 }

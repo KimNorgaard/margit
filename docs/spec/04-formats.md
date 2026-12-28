@@ -1189,7 +1189,18 @@ The rule of Section 3.5.8 for a key of another kind applies here too.
 A valid record shows only that its fields are well formed.
 It doesn't show that the previous version is registered, that the branch moved at `source_seq` or that the commits exist.
 Section 4.13 defines the entry that registers an automatic version.
-The commit that writes these records, and how a reader finds a version of either kind, are not specified yet.
+The commit that writes these records is not specified yet.
+
+A version ID alone doesn't say who registered the version, and the two kinds have different keys.
+A reader that looked only for a version record would report an automatic version as unregistered.
+If it took the two answers from different manifests, a commit between them could make its result wrong for both.
+
+- A reader that looks for a version in the index of a version `5` manifest MUST look up its ID as both an automatic version and a version record, in the index that this one manifest names.
+- It MUST refuse the operation if a node on either path is missing, cannot be read or is refused, if a record it finds is invalid, or if the index holds the ID as both kinds.
+  One record that was found doesn't make up for a path that can't be read, because that path could hold the second record.
+  No commit registers an ID as both kinds, so an index that has both is corrupt, and nothing says which one is right.
+
+The index of a version `3` or `4` manifest can't hold an automatic version, so there a reader looks up only the version record.
 
 ### 3.6. Ref policy
 

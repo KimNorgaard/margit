@@ -281,7 +281,7 @@ func replayDecisions(ctx context.Context, s objectstore.Getter, v Verifier, m *m
 		if err != nil {
 			return nil, err
 		}
-		rec, found, err := reviewindex.Lookup(ctx, s, reviewRepo, m.GetReview().GetRoot(), m.GetReview().GetThroughSeq(), key)
+		rec, found, err := reviewindex.Lookup(ctx, s, reviewTree(reviewRepo, m), key)
 		if err != nil {
 			return nil, err
 		}

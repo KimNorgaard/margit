@@ -47,7 +47,7 @@ func (e *env) reportIn(repo string, c *margitv1.RequiredCheck, oid string, state
 	index := snap.Manifest.GetReview()
 
 	// Without a current result, Seq is 0, which is also the After of a first report.
-	current, _, err := reviewindex.Lookup(e.t.Context(), e.s, repo, index.GetRoot(), index.GetThroughSeq(), key)
+	current, _, err := reviewindex.Lookup(e.t.Context(), e.s, reviewindex.Tree{RepoID: repo, ManifestVersion: snap.Manifest.GetSchemaVersion(), Review: index}, key)
 	if err != nil {
 		e.t.Fatal(err)
 	}

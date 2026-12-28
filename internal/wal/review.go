@@ -49,7 +49,7 @@ const (
 	// maxRegisterOverflow bounds the overflow of a registration, whose caller can
 	// look up any number of keys, and of an approval, a withdrawal, a merge or a merge
 	// cancellation. It has room for seven paths of 9 full nodes. A registration changes
-	// at most two, and the others look up at most three, or five for a merge in the
+	// at most two, and the others look up at most four, or five for a merge in the
 	// browser, which reads the registration too.
 	maxRegisterOverflow = 1 << 20
 )
@@ -366,12 +366,30 @@ func (w *Writer) ReviewReads() *ReviewReads {
 func (r *ReviewReads) Lookup(ctx context.Context, repoID string, m *margitv1.Manifest, key []byte) (reviewindex.Record, bool, error) {
 	r.setLookingUp(true)
 	defer r.setLookingUp(false)
-	rec, found, err := reviewindex.Lookup(ctx, r, repoID, m.GetReview().GetRoot(), m.GetReview().GetThroughSeq(), key)
+	rec, found, err := reviewindex.Lookup(ctx, r, reviewTree(repoID, m), key)
 	if err != nil {
 		r.drop()
 		r.release()
 	}
 	return rec, found, err
+}
+
+// LookupVersion is reviewindex.LookupVersion in the index of m. It keeps and drops
+// nodes as Lookup does.
+func (r *ReviewReads) LookupVersion(ctx context.Context, repoID string, m *margitv1.Manifest, pullRequestID, versionID string) (reviewindex.Record, bool, error) {
+	r.setLookingUp(true)
+	defer r.setLookingUp(false)
+	rec, found, err := reviewindex.LookupVersion(ctx, r, reviewTree(repoID, m), pullRequestID, versionID)
+	if err != nil {
+		r.drop()
+		r.release()
+	}
+	return rec, found, err
+}
+
+// reviewTree returns the index of m, the manifest of repoID.
+func reviewTree(repoID string, m *margitv1.Manifest) reviewindex.Tree {
+	return reviewindex.Tree{RepoID: repoID, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}
 }
 
 // ReviewHash returns the SHA-384 of the review state in m, the manifest of
