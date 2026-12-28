@@ -1566,7 +1566,10 @@ It also shows that margit refuses a backup in the wrong order and a manifest tha
 It does the same with a ref policy, and shows that the restored rules and revision stay as they were in the backup.
 `TestRefPolicyRestore` in `internal/transport/storageapi` runs the steps of [Renew the ref policy](#renew-the-ref-policy) with a lost reply, and delivers an older request before, between and after them.
 `TestRefPolicyRestoreManifestTooLarge` there restores a full manifest, expects both requests to be refused, makes room and renews the policy.
-Both run in one process against an in-memory bucket.
+`TestRequiredChecksRestore` there restores a manifest with the largest policy and a success for every check required by the release branch, and starts a pod with a `restored-` marker.
+It renews the policy with the unchanged result of the GET, and expects a report from before the restore and a fast-forward push to be refused.
+After an admin removes the checks, the same push works.
+All three run in one process against an in-memory bucket.
 The `curl` commands, [closing storage](#close-storage-for-a-restore) on a real network, its check with a storage pod or a stand-in, and [stopping it](#stop-storage-for-a-restore) with a provider's confirmation and a new marker file were not run.
 The [order of a restore](#order-of-a-restore) was not rehearsed as a whole on any path.
 `TestRestoreGapS3` replaces only the storage writers, and doesn't rehearse stopping pods or the provider's confirmation.

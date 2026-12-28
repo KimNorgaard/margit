@@ -566,17 +566,17 @@ func TestRefPolicyRechecksAccess(t *testing.T) {
 	}
 }
 
-// The policy that takes the most bytes, with the most distinct checks, can be sent back
-// as GET returned it, also with names that aren't UTF-8 or that JSON escapes.
-func TestRefPolicyRoundTrip(t *testing.T) {
-	refs := []string{"refs/heads/m\xff\xfe", "refs/heads/<&>\u2028\"q"}
+// largestRules returns the rules that take the most bytes, with the most distinct checks,
+// all by ci. The rule for releaseRef has 20 of them and needs no approvals.
+func largestRules() []*margitv1.RefPolicyRule {
+	refs := []string{"refs/heads/m\xff\xfe", "refs/heads/<&>\u2028\"q", releaseRef}
 	for i := len(refs); i < manifest.MaxRefPolicyRules-1; i++ {
 		refs = append(refs, fmt.Sprintf("refs/heads/%03d", i))
 	}
 	checks := func(from int) []*margitv1.RequiredCheck {
 		out := make([]*margitv1.RequiredCheck, 20)
 		for i := range out {
-			out[i] = &margitv1.RequiredCheck{Context: fmt.Sprintf("<&>\u2028\"%03d", from+i), Reporter: "serviceaccount:ci"}
+			out[i] = &margitv1.RequiredCheck{Context: fmt.Sprintf("<&>\u2028\"%03d", from+i), Reporter: ciSubject}
 		}
 		return out
 	}
@@ -584,6 +584,9 @@ func TestRefPolicyRoundTrip(t *testing.T) {
 		out := make([]*margitv1.RefPolicyRule, 0, len(refs)+1)
 		for i, ref := range append(slices.Clone(refs), "refs/heads/"+strings.Repeat("a", pad)) {
 			r := &margitv1.RefPolicyRule{Ref: []byte(ref), RequiredApprovals: 100}
+			if ref == releaseRef {
+				r.RequiredApprovals = 0
+			}
 			if i < 5 {
 				r.RequiredChecks = checks(i * 20)
 			}
@@ -599,9 +602,14 @@ func TestRefPolicyRoundTrip(t *testing.T) {
 	// A byte more in a ref can add 5 bytes, because ref_raw is base64. A byte more in a
 	// context adds one, so it fills the rest.
 	pad := sort.Search(manifest.MaxRefPolicyJSON, func(n int) bool { return refused(n+1, 0) })
-	contextPad := sort.Search(10, func(n int) bool { return refused(pad, n+1) })
+	return rules(pad, sort.Search(10, func(n int) bool { return refused(pad, n+1) }))
+}
+
+// The policy that takes the most bytes, with the most distinct checks, can be sent back
+// as GET returned it, also with names that aren't UTF-8 or that JSON escapes.
+func TestRefPolicyRoundTrip(t *testing.T) {
 	e, id := newPolicyEnv(t)
-	if _, err := e.w.SetRefPolicy(t.Context(), wal.Actor{}, id, read(t, e, id), "", rules(pad, contextPad)); err != nil {
+	if _, err := e.w.SetRefPolicy(t.Context(), wal.Actor{}, id, read(t, e, id), "", largestRules()); err != nil {
 		t.Fatal(err)
 	}
 	stored := read(t, e, id).Manifest.GetRefPolicy()
@@ -610,9 +618,9 @@ func TestRefPolicyRoundTrip(t *testing.T) {
 	var p storageapiv1.RefPolicy
 	r.decode(t, http.StatusOK, &p)
 	if !slices.ContainsFunc(p.Rules, func(r storageapiv1.RefPolicyRule) bool {
-		return *r.Ref == "refs/heads/m\uFFFD" && string(r.RefRaw) == refs[0]
+		return *r.Ref == "refs/heads/m\uFFFD" && string(r.RefRaw) == "refs/heads/m\xff\xfe"
 	}) {
-		t.Errorf("no rule for %q with its replaced name", refs[0])
+		t.Error("no rule for the name that isn't UTF-8 with its replaced name")
 	}
 
 	// The limit measures the rules as this encoder writes them. It escapes U+2028, which

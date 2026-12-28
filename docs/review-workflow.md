@@ -840,6 +840,11 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
   [#40], ADR [0098].
     - Needs C2, C5, R2, R3, R4, R8 and S9.
       M is N, so this is the same release as R5.
+    - Evidence so far, for the restore test of ADR 0098: `TestRequiredChecksRestore` in `internal/transport/storageapi`, with an object store in memory.
+      It restores a manifest with the largest policy and gives the repository a `restored-` marker.
+      It then sends the GET result back, and expects a delayed `success` to be refused before and after that.
+      A fast-forward push with a git client to the release branch is refused although every check required by that branch has a `success`, and works after an admin removes the checks.
+      R4 owns the rehearsal of the runbook.
     - Done when the release is published, and its notes tell the operator to run every pod on M or later before using checks, and never to go back to before M.
       Before that, [performance.md](performance.md) holds a `just perf` result with 20 reports per push, the [formal model](../model/README.md) covers checks, and [threat-model.md](threat-model.md) covers a leaked reporter token.
       [recovery.md](recovery.md) says that a restored branch with checks can't move until an admin removes them, and the restore test of ADR 0098 passes.

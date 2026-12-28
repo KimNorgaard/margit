@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/org"
 	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/transport/hook"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
 	"github.com/KimNorgaard/margit/internal/usecases/createrepo"
@@ -40,7 +42,14 @@ import (
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
-func TestMain(m *testing.M) { gitexectest.Main(m) }
+// TestMain makes the test binary the pre-receive hook command and the git-sandbox
+// subcommand.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == "hook" && os.Args[2] == "pre-receive" {
+		os.Exit(hook.Run(context.Background(), os.Stdin, os.Stderr, os.Getenv)) //nolint:forbidigo // the test binary is the hook process here
+	}
+	gitexectest.Main(m)
+}
 
 // tokens maps a bearer token to its principal, so a test picks the principal
 // per request. A request without a token is anonymous.
