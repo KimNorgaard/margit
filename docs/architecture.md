@@ -1383,8 +1383,18 @@ It also lets the author of an automatic version be null.
 Publishing a registration writes `org` and `repo`.
 `pulls.ReserveAutomaticVersion` reads them and writes `automatic_version_requests`, and `pulls.ClaimAutomaticSend` updates that table.
 `pulls.PublishAutomaticVersion` updates it too, and writes `automatic_source_seq`, which reading a version uses.
-`pulls.EndAutomaticRequest` updates only the state of a request.
-Nothing that a build runs calls any of the four yet.
+`pulls.EndAutomaticRequest` updates only the state of a request, and `pulls.PendingAutomaticRequests` only reads.
+Nothing that a build runs calls any of the five yet.
+Version 14 adds the partial index `automatic_version_requests_pending_idx` on `forge_client_id`, `repository_id`, `pull_request_id` and `version_id` of the pending requests, for `pulls.PendingAutomaticRequests`.
+It also adds the partial index `pull_requests_open_idx` on `repository_id` and `id` of the open pull requests that have a repository name, so that a page of them doesn't have to read the closed and merged ones.
+No query is written for that index yet.
+The partial index `pull_request_registrations_opening_idx` on `repository_id` and `pull_request_id` holds only the published registrations without an `expected_version_id`.
+Through it, a query finds the opening of a pull request and its marker without reading the registrations of all refreshes.
+It isn't unique, so the table still accepts two published openings of one pull request.
+The partial index `merge_operations_canceled_idx` on `repository_id`, `pull_request_id` and `version_id` holds only the cancelled merge operations.
+Through it, a query counts the cancelled merges of one version without reading the other merges of the repository.
+A publication can compare that count with the one at the claim of the send, and so find a merge that was cancelled in between, without a lock during the request to storage.
+No query is written for that index yet either.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -1526,6 +1536,7 @@ Nothing that a build runs calls any of the four yet.
   `pulls.ClaimAutomaticSend` also needs `UPDATE` of `retry_wait_seconds` and `next_send_at`.
   `pulls.PublishAutomaticVersion` needs `UPDATE` of `state` there and `INSERT` on `automatic_source_seq` of `pull_request_versions`, besides those to reserve.
   `pulls.EndAutomaticRequest` needs only `SELECT` and `UPDATE` of `state` on that table, besides the grants to register.
+  `pulls.PendingAutomaticRequests` needs only `SELECT` on that table, besides the grants to read pull requests.
   A build that calls them must document those grants for the forge that has automatic versions turned on, and for no other role.
 - Registering needs more privileges, which come with the flag for the forge's credential.
   They include `INSERT` and `UPDATE` of `org` and `repo`, but not `SELECT`, because nothing that a build runs reads the name yet.
@@ -1868,7 +1879,35 @@ Refreshing adds a version, with these rules:
   A pod can claim a send and pause while another pod ends the request, and storage can still register the version when the first pod sends it.
   `pulls.PublishAutomaticVersion` then refuses to publish that version.
 
-No code that a build runs calls any of these functions, and none polls storage, sends a request or lists the pending ones yet.
+`pulls.PendingAutomaticRequests` lists the pending requests that a forge has to continue, for example after a restart, with these rules:
+
+- It returns a page of at most the given number of requests of one forge client, from every repository.
+  A poll therefore needs no list of repositories, and finds the requests of a repository without an open pull request too.
+- The repository ID in a request says which repository it belongs to.
+  The recorded name selects nothing, because it can lead to another repository by now.
+  Another client's requests are left out, because that client alone can get storage's first answer again.
+- The pages are in descending order of repository ID, pull request ID and version ID.
+  Within one client, `automatic_version_requests_pending_idx` has these columns in ascending order, so PostgreSQL can scan it backward from the cursor and read a page without a sort.
+  In a round, the cursor strictly decreases, so every round ends, and a request that stays pending delays none after it.
+  A page that isn't full ends the round with an empty cursor, and the next call starts a new one.
+  If the last page is full, its cursor isn't empty, and one more call that returns no requests ends the round.
+  If the read fails, the cursor stays where it was.
+- The query also limits the repository ID and ID of the pull requests by the cursor, so PostgreSQL can start an index scan of the pull requests at the cursor, in a merge join too.
+  The planner can still choose another plan, such as a hash join or a sequential scan, which can read the rows before the cursor again.
+- `automatic_version_requests_pending_idx` covers only pending requests, so a page doesn't have to read the whole history of published and ended ones, which are never deleted.
+  The index entry of a request that was published or ended can remain until a vacuum.
+  A poll can visit such an entry, which takes time but doesn't change the result.
+  The planner can still choose another plan, such as a scan of the table when it is small.
+- Each item has the whole recorded request, the current version, the state of the pull request and whether the stored wait has passed, all from one statement.
+  For an open pull request, the caller asks storage about the current version, which can be another one than the request names.
+  If an automatic version for a later move was published under the marker of the request, no report is needed, because `pulls.EndAutomaticRequest` finds that version itself.
+  The list doesn't tell which requests are covered.
+- It includes requests of closed and merged pull requests, whatever their wait, because only `pulls.EndAutomaticRequest` ends them, and that needs nothing from storage.
+  It also includes those that wait for a pending merge or for the next send, so the caller can skip them without a call to storage.
+- It takes no row locks and claims no request, so two pods can get the same one, and the functions above check everything again.
+  Like every transaction here, it shares the migrator's advisory lock, so a migration waits for it.
+
+No code that a build runs calls any of these functions, and none polls storage or sends a request yet.
 
 `pulls.PendingMerges` lists the pending operations that recovery has to finish, with these rules:
 

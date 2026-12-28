@@ -1841,6 +1841,16 @@ Nothing writes the new table or `automatic_source_seq` yet.
 Until a build uses them, don't grant anything on the table, and don't grant `INSERT` on `automatic_source_seq`.
 The role of the pull request API keeps `SELECT` on the whole `pull_request_versions` table, because every route that returns a pull request reads `automatic_source_seq`.
 An existing role of `serve` can already insert `automatic_source_seq` through its old grant, so [take that back](#take-back-insert-on-whole-versions).
+Version 14 adds the index `automatic_version_requests_pending_idx`, which holds only the pending rows of `automatic_version_requests`, so that looking for them doesn't have to read the whole history of published and ended ones.
+It also adds the index `pull_requests_open_idx`, which holds only the open rows of `pull_requests` that have a repository name.
+No build looks for pending requests or uses the second index yet.
+The index `pull_request_registrations_opening_idx` holds only the published row that opened each pull request in `pull_request_registrations`, so that finding it doesn't have to read the rows of all refreshes.
+The index `merge_operations_canceled_idx` holds only the cancelled rows of `merge_operations`, so that counting those of one version doesn't have to read every merge of the repository.
+No build counts them yet.
+Version 14 changes no row and needs no new grant.
+The migration blocks writes to all four tables while it builds the indexes.
+The entry of a row that no longer belongs in one of the first two indexes can remain until a vacuum.
+A scan can visit such an entry, which takes time but doesn't change the result.
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after the migration, before you start the new `serve` pods.
 Also run it if the schema already has version 9 or later but an earlier build served the API, because older blocks have no grants on the reviewer tables.
@@ -2227,7 +2237,7 @@ The API needs all of these:
 - [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open, refresh, describe or close a pull request, comment or use the reviewer routes.
 - The same reviewer secret on every storage pod, in the flag of the same name on `margit-store serve`.
   While storage has no secret or another one, every attempt to open, refresh, describe or close a pull request or to comment is 503, and so is every reviewer route.
-- The [forge database](#forge-database) at schema version 13.
+- The [forge database](#forge-database) at schema version 14.
 - These grants besides those for [profiles](#database-role), for a new role and for one from an earlier version.
   Run the block as the owner of the tables, which is the role that ran the migrations:
 
@@ -2548,7 +2558,7 @@ Turn registration on in this order:
 1. Upgrade every storage pod to a build that has the registration routes and returns the review marker in a comparison.
    With an older pod, opening a pull request is 503 once the forge has the flag.
 1. Add the forge to [`-forge-clients-file`](#forge-clients) on storage, with the ID of every repository where review will be enabled, and roll out storage.
-1. [Migrate the forge database](#forge-database) to version 13, and then run the [block of grants of the API](#pull-request-api).
+1. [Migrate the forge database](#forge-database) to version 14, and then run the [block of grants of the API](#pull-request-api).
    Do both before you start the new forge pods, because they read `pull_request_registrations` even without the flag.
    Without the grants, every route that returns a pull request or a diff is 503.
 1. Upgrade every forge pod to a build that has the flag, because an older one exits on it.
@@ -2676,7 +2686,7 @@ It lists only privileges beyond the blocks, so it doesn't show that one is missi
 
 To add the grants to a role that already registers:
 
-1. [Migrate the forge database](#forge-database) to version 13, which has the table and the column.
+1. [Migrate the forge database](#forge-database) to version 14, which has the table and the column.
 1. If the role still has the old grant on versions, [take it back](#take-back-insert-on-whole-versions).
 1. Run only the block above.
    It takes nothing back, so the grants to register stay.
@@ -2745,7 +2755,7 @@ Without `UPDATE` on `state` of `merge_operations`, recovery still reads the pend
 
 Turn recovery on in this order, before any forge pod can reserve a merge:
 
-1. [Migrate the forge database](#forge-database) to version 13.
+1. [Migrate the forge database](#forge-database) to version 14.
 1. If the role still has the old grant on versions, [take it back](#take-back-insert-on-whole-versions).
 1. Run the block above as the owner of the tables, and then both queries.
 1. Upgrade every forge pod to a build that has the flag, because an older one exits on it.

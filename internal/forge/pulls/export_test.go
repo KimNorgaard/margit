@@ -12,6 +12,7 @@ var (
 
 const (
 	SelectPending           = selectPending
+	SelectPendingAutomatic  = selectPendingAutomatic
 	SelectCoveringAutomatic = selectCoveringAutomatic
 	AccessReserve           = accessReserve
 	PageReserve             = pageReserve

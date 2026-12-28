@@ -583,6 +583,39 @@ ALTER TABLE margit_collaboration.pull_request_versions
 		REFERENCES margit_collaboration.automatic_version_requests
 			(repository_id, pull_request_id, version_id, source_seq);
 `},
+
+	// The published and ended requests stay. Without the first index, a poll for pending
+	// ones can read the whole history of all repositories, above all when it finds none
+	// and so never fills its page. A poll is for one forge client, and the other columns
+	// are its order and cursor.
+	//
+	// Closed and merged pull requests stay too, so the second index does the same for a
+	// page of the open ones. It leaves out those without a repository name, because
+	// storage's paths need one. Nothing reads it yet.
+	//
+	// The third index finds the published opening of a pull request, whose marker automatic
+	// versions need, without reading the registrations of all its refreshes. It isn't
+	// unique, because a constraint here could fail the migration on existing rows.
+	//
+	// The fourth index counts the canceled merges of one version without reading the
+	// other merges of the repository. Settled operations stay, and no lock can be held
+	// while a request to storage runs. So a publication has to compare the count with the
+	// one at the claim to find a merge that was canceled in between. Nothing reads it yet.
+	{name: "index pending automatic version requests, open pull requests, published openings and canceled merges", sql: `
+CREATE INDEX automatic_version_requests_pending_idx
+	ON margit_collaboration.automatic_version_requests
+		(forge_client_id, repository_id, pull_request_id, version_id)
+	WHERE state = 'pending';
+CREATE INDEX pull_requests_open_idx
+	ON margit_collaboration.pull_requests (repository_id, id)
+	WHERE state = 'open' AND org IS NOT NULL;
+CREATE INDEX pull_request_registrations_opening_idx
+	ON margit_collaboration.pull_request_registrations (repository_id, pull_request_id)
+	WHERE expected_version_id IS NULL AND state = 'published';
+CREATE INDEX merge_operations_canceled_idx
+	ON margit_collaboration.merge_operations (repository_id, pull_request_id, version_id)
+	WHERE state = 'cancelled';
+`},
 }
 
 // Bootstrap creates the current schema in a database that has none, in one

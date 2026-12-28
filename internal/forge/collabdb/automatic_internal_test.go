@@ -94,6 +94,77 @@ SELECT (SELECT count(*) FROM margit_collaboration.automatic_version_requests)
 	}
 }
 
+// The upgrade changes no request or merge operation in any state, no registration and no
+// pull request, and adds the partial indexes on pending requests, on open pull requests
+// with a repository name, on published openings and on canceled merges.
+func TestUpgradeKeepsAutomaticRequests(t *testing.T) {
+	db := newDatabase(t)
+	ctx := t.Context()
+	old := schema[:13]
+	wantErr(t, "create version 13", old.create(ctx, db), nil)
+	p, v := newPull(testPull, testVersion)
+	wantErr(t, "populate", old.run(ctx, db, false, func(tx *sql.Tx) error { return insertPull(t, tx, p, v) }), nil)
+	opening := newRegistration(testPull, testVersion, nil)
+	opening.state = "published"
+	wantErr(t, "opening", addRegistration(t, db, opening), nil)
+	wantErr(t, "refresh", addRegistration(t, db, newRegistration(testPull, "01JV0000000000000000000004", testVersion)), nil)
+	wantErr(t, "published request", addAutomatic(t, db, newAutomatic(testNextVersion, "2")), nil)
+	_, next := newPull(testPull, testNextVersion)
+	next.account, next.subject = nil, nil
+	wantErr(t, "automatic version", addAutomaticVersion(t, db, next, "2"), nil)
+	wantErr(t, "ended request", addAutomatic(t, db, newAutomatic("01JV0000000000000000000002", "3")), nil)
+	wantErr(t, "pending request", addAutomatic(t, db, newAutomatic("01JV0000000000000000000003", testMaxSeq)), nil)
+	exec(t, db, `
+UPDATE margit_collaboration.automatic_version_requests
+SET state = CASE source_seq WHEN 2 THEN 'published' ELSE 'ended' END
+WHERE source_seq <= 3`)
+	exec(t, db, `UPDATE margit_collaboration.pull_requests SET org = 'acme', repo = 'app'`)
+	for _, m := range []struct{ id, version, state string }{
+		{testOperation, testVersion, "cancelled"},                    //nolint:misspell // The receipt's spelling.
+		{"01JQ0000000000000000000001", testVersion, "cancelled"},     //nolint:misspell // The receipt's spelling.
+		{"01JQ0000000000000000000002", testNextVersion, "cancelled"}, //nolint:misspell // The receipt's spelling.
+		{"01JQ0000000000000000000003", testNextVersion, "committed"},
+		{"01JQ0000000000000000000004", testNextVersion, "pending"},
+	} {
+		merge := newMerge(m.id, testPull, m.version)
+		merge.state = m.state
+		wantErr(t, m.state+" merge", addMerge(t, db, merge), nil)
+	}
+
+	const rows = `
+SELECT concat(
+	(SELECT p::text FROM margit_collaboration.pull_requests p),
+	(SELECT string_agg(v::text, ', ' ORDER BY id) FROM margit_collaboration.pull_request_versions v),
+	(SELECT string_agg(r::text, ', ' ORDER BY version_id) FROM margit_collaboration.pull_request_registrations r),
+	(SELECT string_agg(r::text, ', ' ORDER BY version_id) FROM margit_collaboration.automatic_version_requests r),
+	(SELECT string_agg(o::text, ', ' ORDER BY operation_id) FROM margit_collaboration.merge_operations o),
+	(SELECT string_agg(m::text, ', ' ORDER BY version) FROM margit_collaboration.schema_migrations m WHERE version <= 13))`
+	before := query[string](t, db, rows)
+	wantErr(t, "Read before", Read(ctx, db, noQuery), ErrOutdated)
+	wantErr(t, "Migrate", Migrate(ctx, db), nil)
+	wantErr(t, "Check", Check(ctx, db), nil)
+	wantErr(t, "version 13 read after", old.run(ctx, db, true, noQuery), ErrIncompatible)
+	wantErr(t, "version 13 write after", old.run(ctx, db, false, noQuery), ErrIncompatible)
+	if after := query[string](t, db, rows); after != before {
+		t.Errorf("rows changed from %s to %s", before, after)
+	}
+
+	for name, want := range map[string]string{
+		"automatic_version_requests_pending_idx": "CREATE INDEX automatic_version_requests_pending_idx ON margit_collaboration.automatic_version_requests" +
+			" USING btree (forge_client_id, repository_id, pull_request_id, version_id) WHERE (state = 'pending'::text)",
+		"pull_requests_open_idx": "CREATE INDEX pull_requests_open_idx ON margit_collaboration.pull_requests" +
+			" USING btree (repository_id, id) WHERE ((state = 'open'::text) AND (org IS NOT NULL))",
+		"pull_request_registrations_opening_idx": "CREATE INDEX pull_request_registrations_opening_idx ON margit_collaboration.pull_request_registrations" +
+			" USING btree (repository_id, pull_request_id) WHERE ((expected_version_id IS NULL) AND (state = 'published'::text))",
+		"merge_operations_canceled_idx": "CREATE INDEX merge_operations_canceled_idx ON margit_collaboration.merge_operations" +
+			" USING btree (repository_id, pull_request_id, version_id) WHERE (state = 'cancelled'::text)",
+	} {
+		if got := query[string](t, db, `SELECT pg_get_indexdef('margit_collaboration.`+name+`'::regclass)`); got != want {
+			t.Errorf("the index is %s, want %s", got, want)
+		}
+	}
+}
+
 func TestRepositoryNameConstraints(t *testing.T) {
 	db := bootstrapped(t)
 	p, v := newPull(testPull, testVersion)
