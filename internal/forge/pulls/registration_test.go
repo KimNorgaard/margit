@@ -28,7 +28,7 @@ func opens(t *testing.T, db *sql.DB, r pulls.OpenRequest) attempt {
 		start:  func() (pulls.Registration, error) { return pulls.StartOpenRegistration(t.Context(), db, r, marker) },
 		load:   func() (pulls.Registration, error) { return pulls.LoadOpenRegistration(t.Context(), db, r) },
 		publish: func(got storageapiv1.Registration) (pulls.PullRequest, error) {
-			return pulls.PublishOpen(t.Context(), db, r, got)
+			return pulls.PublishOpen(t.Context(), db, r, pulls.Publication{Registration: got, Org: "acme", Repo: "app"})
 		},
 	}
 }
@@ -42,7 +42,7 @@ func refreshes(t *testing.T, db *sql.DB, r pulls.RefreshRequest) attempt {
 		},
 		load: func() (pulls.Registration, error) { return pulls.LoadRefreshRegistration(t.Context(), db, r) },
 		publish: func(got storageapiv1.Registration) (pulls.PullRequest, error) {
-			return pulls.PublishRefresh(t.Context(), db, r, got)
+			return pulls.PublishRefresh(t.Context(), db, r, pulls.Publication{Registration: got, Org: "acme", Repo: "app"})
 		},
 	}
 }

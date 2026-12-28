@@ -1834,16 +1834,19 @@ Nothing writes any of them yet, so no role needs a new grant for them.
 A later build that merges needs the [grants to merge](#grants-to-merge).
 Version 13 adds the `automatic_version_requests` table, the columns `org` and `repo` to `pull_requests`, and the column `automatic_source_seq` to `pull_request_versions`, for versions that the forge will register by itself.
 The columns are null on every existing row, and existing versions keep their author.
-Nothing writes any of them yet, so no role needs a new grant for them.
-Until a build uses them, don't grant anything on the new table or on `org` and `repo`, and don't grant `INSERT` on `automatic_source_seq`.
+Only a forge that [registers](#register-pull-requests-in-storage) writes `org` and `repo`, and its role needs new grants for them.
+Run the block to register again after the migration, before you start the new `serve` pods, also if an earlier build already migrated to version 13.
+Without them, opening and refreshing where review is enabled are 503 after storage has registered the version, and the same request finishes once the grants are there.
+Nothing writes the new table or `automatic_source_seq` yet.
+Until a build uses them, don't grant anything on the table, and don't grant `INSERT` on `automatic_source_seq`.
 The role of the pull request API keeps `SELECT` on the whole `pull_request_versions` table, which lets it read `automatic_source_seq`.
 An existing role of `serve` can already insert `automatic_source_seq` through its old grant, so [take that back](#take-back-insert-on-whole-versions).
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after the migration, before you start the new `serve` pods.
 Also run it if the schema already has version 9 or later but an earlier build served the API, because older blocks have no grants on the reviewer tables.
 Run it again if the schema already has version 11 too, because older blocks have no grants for registrations.
-Skip that last case for a role that already has the [grants to register](#register-pull-requests-in-storage), because the block would take one of them back.
-Run only the [block for versions](#take-back-insert-on-whole-versions) for such a role.
+Skip that last case for a role that already has the [grants to register](#register-pull-requests-in-storage), because the block would take some of them back.
+For such a role, run only the [block for versions](#take-back-insert-on-whole-versions) and the block to register.
 
 - Earlier instructions granted `SELECT` and `INSERT` on the whole `pull_requests` table, and such a grant also covers columns added later.
   Until you revoke it, the role can insert a pull request that is already closed and name anyone as its closer.
@@ -2268,7 +2271,7 @@ The API needs all of these:
   COMMIT;
   ```
 
-  The role can't use `automatic_version_requests`, or `org` and `repo` of `pull_requests`.
+  The role can't use `automatic_version_requests`, or `org` and `repo` of `pull_requests`, which only a forge that registers writes.
   It can't insert `automatic_source_seq` either, so it can't add an automatic version, even for a pending row in that table.
   The role can't insert `state` or the closer columns, so every pull request it creates is open and has no closer.
   Closing needs `UPDATE` on those three columns and sets them together.
@@ -2501,6 +2504,7 @@ Give them only to the role of a forge that registers, and run this as the owner 
 ```sql
 BEGIN;
 GRANT INSERT (created_at) ON margit_collaboration.pull_requests TO forge_serve;
+GRANT INSERT (org, repo), UPDATE (org, repo) ON margit_collaboration.pull_requests TO forge_serve;
 GRANT
   SELECT,
   INSERT (repository_id, pull_request_id, version_id, author_account_id, author_subject,
@@ -2510,8 +2514,15 @@ GRANT
 COMMIT;
 ```
 
-- Run this block again each time after the block above, whose first `REVOKE` also takes back the grant on `created_at`.
+- Run this block again each time after the block above, whose first `REVOKE` also takes back `INSERT` on `created_at`, `org` and `repo`.
   If the role is to keep the [grants to merge](#grants-to-merge), run that block again too.
+- The role stores the repository's name on a pull request when it publishes a registered version, for a later build that looks for new commits without a person.
+  It can't read the name.
+  The name is only for that lookup, and `repository_id` still says which repository the pull request belongs to.
+  A pull request that was opened with registration before the upgrade has no name until somebody refreshes it with registration.
+  One that was opened without registration never gets a name, also when the forge registers now.
+  The API still refreshes it without registration, and the [forms](#forms-to-open-and-refresh) refuse to.
+  Don't fill in a name by hand.
 - The role can't change what a registration names, insert one that is already published, or delete one.
   It still has no `UPDATE` on `idempotency_keys`.
 - Whoever has the role's credentials can mark a pending registration as published, which makes `independent_review_eligible` true.
@@ -2522,6 +2533,8 @@ It must return no rows:
 
 ```sql
     ('pull_requests', 'INSERT', '{created_at}'),
+    ('pull_requests', 'INSERT', '{org, repo}'),
+    ('pull_requests', 'UPDATE', '{org, repo}'),
     ('pull_request_registrations', 'SELECT', '{*}'),
     ('pull_request_registrations', 'INSERT',
       '{repository_id, pull_request_id, version_id, author_account_id, author_subject,
@@ -2571,7 +2584,7 @@ Three 409s don't count, because the registration can still be pending after them
 | The role lacks `INSERT` or the additional `SELECT` on `pull_request_registrations` | `pulls: the database failed` | Not recorded |
 | The role lacks `UPDATE` on `pull_request_registrations` | The same | Pending, and not sent to storage |
 | Storage doesn't accept the credential, or the client's list lacks the repository | `a registration is pending after status 403 and code "invalid_forge_client" from storage` | Pending |
-| The role lacks `INSERT` on `created_at` | `pulls: the database failed` | Pending, and storage has it |
+| The role lacks `INSERT` on `created_at`, or `INSERT` or `UPDATE` on `org` and `repo` | `pulls: the database failed` | Pending, and storage has it |
 
 Correct the cause, and send the same request with the same key again.
 If a branch has moved before storage registered the version, the request can stay 503, because storage refuses the recorded commits and the forge can't rule out that an earlier attempt registers them.
@@ -2597,6 +2610,7 @@ Then take the grants to register back:
 ```sql
 BEGIN;
 REVOKE INSERT (created_at) ON margit_collaboration.pull_requests FROM forge_serve;
+REVOKE INSERT (org, repo), UPDATE (org, repo) ON margit_collaboration.pull_requests FROM forge_serve;
 REVOKE SELECT, INSERT, UPDATE ON margit_collaboration.pull_request_registrations FROM forge_serve;
 GRANT SELECT (repository_id, pull_request_id, version_id, state)
   ON margit_collaboration.pull_request_registrations TO forge_serve;
@@ -2664,7 +2678,7 @@ To add the grants to a role that already registers:
 1. If the role still has the old grant on versions, [take it back](#take-back-insert-on-whole-versions).
 1. Run only the block above.
    It takes nothing back, so the grants to register stay.
-   Don't run the block of the pull request API for this, because it takes back `INSERT` on `created_at` and `SELECT` on `merge_operation_id`.
+   Don't run the block of the pull request API for this, because it takes back `INSERT` on `created_at`, `org` and `repo`, and `SELECT` on `merge_operation_id`.
 1. Run the query with both sets of lines.
 
 If you run the block of the pull request API later for another reason, run the block to register and then this one again after it.
@@ -2719,7 +2733,7 @@ For the other rows, run these as the owner of the tables, and then both queries 
 | Missing on | Run |
 |---|---|
 | `schema margit_collaboration` or `schema_migrations` | The block of the [database role](#database-role) |
-| `pull_requests` | The block of the [pull request API](#pull-request-api), and then the one to [register](#register-pull-requests-in-storage), because the first takes back `INSERT` on `created_at` |
+| `pull_requests` | The block of the [pull request API](#pull-request-api), and then the one to [register](#register-pull-requests-in-storage), because the first takes back `INSERT` on `created_at`, `org` and `repo` |
 | `merge_operations` | The block above |
 
 The block of the pull request API also takes back `SELECT` on `merge_operation_id`.
@@ -3112,7 +3126,7 @@ To turn the forms on, or to upgrade from a build without them with both flags se
       Then set `-browser-pull-requests` if it isn't set yet.
     - If it is set and the role has the grants from those steps, upgrade every forge pod to a build with the forms, and set `-browser-pull-requests` if it isn't set yet.
       Don't repeat those steps, because the forms need no other grants.
-      The [block of grants of the API](#pull-request-api) takes back `INSERT` on `created_at`, and until the block for registration runs again, opening a pull request where review is enabled is 503 after storage has registered it.
+      The [block of grants of the API](#pull-request-api) takes back `INSERT` on `created_at`, `org` and `repo`, and until the block for registration runs again, opening a pull request where review is enabled is 503 after storage has registered it.
 
 A form has these time limits:
 

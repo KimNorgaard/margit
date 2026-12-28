@@ -37,8 +37,9 @@ func documentedSQL(t *testing.T, role, text string) string {
 
 // A role that registers on version 11, with the grant on the whole versions table
 // of that time, keeps every privilege through the migration. The block that
-// narrows that grant takes back only automatic versions. With the grants to merge
-// added, the role merges a version that it registered before, and still registers.
+// narrows that grant takes back only automatic versions, and running the grants to
+// register again doesn't return them. With the grants to merge added, the role
+// merges a version that it registered before, and still registers.
 func TestUpgradeKeepsRegisteringRole(t *testing.T) {
 	db := collabdb.NewDatabase(t)
 	ctx := t.Context()
@@ -71,9 +72,17 @@ func TestUpgradeKeepsRegisteringRole(t *testing.T) {
 			}
 		}
 	})
-	for _, block := range []string{"profiles TO forge_serve", "reviewer_listings TO forge_serve", "GRANT INSERT (created_at)"} {
+	for _, block := range []string{"profiles TO forge_serve", "reviewer_listings TO forge_serve"} {
 		exec(db, documentedSQL(t, role, block))
 	}
+
+	// Version 11 has no columns for the repository's name.
+	register := documentedSQL(t, role, "GRANT INSERT (created_at)")
+	names := "GRANT INSERT (org, repo), UPDATE (org, repo) ON margit_collaboration.pull_requests TO " + role + ";\n"
+	if !strings.Contains(register, names) {
+		t.Fatalf("the grants to register lack %s", names)
+	}
+	exec(db, strings.Replace(register, names, "", 1))
 	exec(db, "GRANT SELECT, INSERT ON margit_collaboration.pull_request_versions TO "+role)
 	cfg, err := pgx.ParseConfig(os.Getenv("MARGIT_TEST_POSTGRES_DSN"))
 	if err != nil {
@@ -166,6 +175,10 @@ VALUES ('`+repo+`', '`+pull+`', '`+automatic+`', 'refs/heads/topic', 'refs/heads
 	if after := text(privileges); after != before {
 		t.Errorf("narrowing the grant changed the other privileges from %s to %s", before, after)
 	}
+	exec(db, register)
+	if pgErr, ok := errors.AsType[*pgconn.PgError](addAutomatic()); !ok || pgErr.Code != "42501" {
+		t.Errorf("automatic version with the grants to register: got %v, want insufficient_privilege", pgErr)
+	}
 	exec(db, documentedSQL(t, role, "merge_operations TO forge_serve"))
 
 	// The documented query, with both sets of lines, lists nothing else.
@@ -209,12 +222,18 @@ VALUES ('`+repo+`', '`+pull+`', '`+automatic+`', 'refs/heads/topic', 'refs/heads
 	if err != nil {
 		t.Fatalf("StartOpenRegistration: %v", err)
 	}
-	if _, err := pulls.PublishOpen(ctx, serve, open, storageapiv1.Registration{
+	if _, err := pulls.PublishOpen(ctx, serve, open, pulls.Publication{Org: "acme", Repo: "app", Registration: storageapiv1.Registration{
 		RepositoryId: repo, Marker: marker, PullRequestId: reg.PullRequestID, VersionId: reg.Version.ID, FirstVersionId: reg.Version.ID,
 		OpenerAccountId: account, OpenerSubject: subject, AuthorAccountId: account, AuthorSubject: subject,
 		SourceRef: open.SourceRef, SourceRefRaw: []byte(open.SourceRef), TargetRef: open.TargetRef, TargetRefRaw: []byte(open.TargetRef),
 		SourceOid: source, TargetOid: target, MergeBase: target,
-	}); err != nil {
+	}}); err != nil {
 		t.Errorf("PublishOpen: %v", err)
+	}
+
+	// The upgrade fills in no name for the pull request from before it.
+	if got := text(`SELECT string_agg(coalesce(org || '/' || repo, 'unknown'), ', ' ORDER BY title)
+FROM margit_collaboration.pull_requests`); got != "acme/app, unknown" {
+		t.Errorf("the repository names are %s, want acme/app, unknown", got)
 	}
 }

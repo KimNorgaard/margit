@@ -184,7 +184,11 @@ func (x posting) fails(t *testing.T, v visitor, status int, reason error) {
 func TestPostRegisters(t *testing.T) {
 	eachPosting(t, func(t *testing.T, x posting) {
 		t.Helper()
+		setRepositoryName(t, x.db, nil, nil)
 		id := x.must(t, aliceSession, "key-1")
+		if got := repositoryName(t, x.db, id); got != "acme/app" {
+			t.Errorf("repository name %q, want acme/app", got)
+		}
 		send := "register-pull-request"
 		if x.before != "" {
 			send = "register-version"

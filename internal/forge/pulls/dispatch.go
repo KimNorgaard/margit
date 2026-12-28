@@ -34,10 +34,11 @@ type Dispatcher struct {
 	// and Refresh only read what became of the attempt.
 	Credential string
 
+	// Org and Repo are the repository's name, which a publication stores.
 	Org, Repo string
 
 	// CheckWrite asks storage again whether the person may write to the
-	// repository, and that its name still leads to the same ID. It runs after
+	// repository, and that Org and Repo still lead to the same ID. It runs after
 	// storage has answered with the registration and before the publication.
 	CheckWrite func(context.Context) error
 }
@@ -87,7 +88,7 @@ func (d Dispatcher) Open(ctx context.Context, db *sql.DB, r OpenRequest) (PullRe
 		return r.keyUse().outcome(ctx, db, "", func(tx *sql.Tx) (PullRequest, error) { return byKey(ctx, tx, r) })
 	}
 	return d.dispatch(ctx, db, r.keyUse(), r.Opener, func(got storageapiv1.Registration) (PullRequest, error) {
-		return PublishOpen(ctx, db, r, got)
+		return PublishOpen(ctx, db, r, Publication{got, d.Org, d.Repo})
 	})
 }
 
@@ -118,7 +119,7 @@ func (d Dispatcher) Refresh(ctx context.Context, db *sql.DB, r RefreshRequest) (
 		return outcome()
 	}
 	pr, err := d.dispatch(ctx, db, r.keyUse(), r.Author, func(got storageapiv1.Registration) (PullRequest, error) {
-		return PublishRefresh(ctx, db, r, got)
+		return PublishRefresh(ctx, db, r, Publication{got, d.Org, d.Repo})
 	})
 	if errors.Is(err, ErrUnpublished) {
 		// If this read fails, the retry that ErrUnpublished allows makes it again.

@@ -665,7 +665,7 @@ Only a forge with `-forge-credential-file` writes that table and the two columns
 From version 12, there is also the `merge_operations` table, `idempotency_keys` can name a merge operation, and a pull request can be `merging` or `merged`.
 From version 13, there is also the `automatic_version_requests` table, `pull_requests` has columns for the name of the repository, and a version can name a source move in place of an author.
 With `-recover-merges`, the forge settles a pending merge operation, which changes the state of the operation and of its pull request.
-Nothing writes what version 13 adds yet.
+Of what version 13 adds, only the name of the repository is written yet, by a forge that registers.
 [ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions, comments, reviewer listings and assignments.
 The forge writes profiles only with [handle assignment](deployment.md#profiles) on, and everything else only with the [pull request API](deployment.md#pull-request-api) on.
 Neither the bucket nor a projection rebuild can recreate them.

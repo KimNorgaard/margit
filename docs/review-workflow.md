@@ -560,7 +560,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Built so far: [deployment.md](deployment.md#grants-to-merge) has the additional grants for a role that merges, with the lines for the check query and the upgrade order.
       `TestMergeWithDocumentedGrants` in `internal/forge/pulls` reserves, retries, reads and settles merges with only the documented grants, still registers a version, and checks what the role can't do.
       `TestDocumentedGrants` there checks that a role without them can't use the table, and `TestServeRegisters` in `cmd/margit-forge` runs the check query.
-      `TestUpgradeKeepsRegisteringRole` in `internal/forge/collabdb` upgrades a populated version 11 whose role registers, and adds only the grants to merge.
+      `TestUpgradeKeepsRegisteringRole` in `internal/forge/collabdb` upgrades a populated version 11 whose role registers, runs the block of grants to register again for `org` and `repo`, and then adds the grants to merge.
       `TestTakeBackMergeGrants` in `internal/forge/pulls` takes the grants back with a merge pending, and then still registers a version.
       `TestServeRegisters` runs the check query after each step.
     - Built so far: the page after a refused close or refresh in the browser names a pending or finished merge.

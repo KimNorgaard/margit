@@ -220,6 +220,8 @@ func TestDispatchOutcomes(t *testing.T) {
 			eachDispatch(t, func(t *testing.T, db *sql.DB, _ attempt, x dispatch) {
 				t.Helper()
 				x.answers = []http.HandlerFunc{tt.answer}
+				setRepositoryName(t, db, "old", "name")
+				before := repositoryName(t, db, x.reg.PullRequestID)
 				ended := tt.sends == "refused 0"
 				want := pulls.ErrUnpublished
 				if ended {
@@ -228,6 +230,9 @@ func TestDispatchOutcomes(t *testing.T) {
 				x.fails(t, "first try", want)
 				wantSends(t, db, "first try", x.reg, tt.sends)
 				wantHidden(t, db, x.reg)
+				if got := repositoryName(t, db, x.reg.PullRequestID); got != before {
+					t.Errorf("first try: repository name %q, want %q", got, before)
+				}
 				if ended {
 					x.fails(t, "second try", want)
 					x.want("second try", 0, 1, 0)
@@ -582,6 +587,70 @@ func TestDispatchAccessLost(t *testing.T) {
 	})
 }
 
+// setRepositoryName changes the stored name on every pull request, and nil makes it
+// unknown.
+func setRepositoryName(t *testing.T, db *sql.DB, org, name any) {
+	t.Helper()
+	exec(t, db, `UPDATE margit_collaboration.pull_requests SET org = $1, repo = $2`, org, name)
+}
+
+// repositoryName returns the stored name, or "" if it is unknown or there is no such
+// pull request.
+func repositoryName(t *testing.T, db *sql.DB, id string) string {
+	t.Helper()
+	var name string
+	if err := db.QueryRowContext(t.Context(), `
+SELECT coalesce(max(org || '/' || repo), '') FROM margit_collaboration.pull_requests
+WHERE repository_id = $1 AND id = $2`, repo, id).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+// Only a new publication stores the name, after the last write check. A retry with
+// the same key doesn't change it, so it can't bring back an older name.
+func TestDispatchRepositoryName(t *testing.T) {
+	eachDispatch(t, func(t *testing.T, db *sql.DB, _ attempt, x dispatch) {
+		t.Helper()
+		setRepositoryName(t, db, nil, nil)
+		want := func(name, want string) {
+			t.Helper()
+			if got := repositoryName(t, db, x.reg.PullRequestID); got != want {
+				t.Errorf("%s: repository name %q, want %q", name, got, want)
+			}
+		}
+		lost := errors.New("access lost")
+		revoked := x
+		revoked.d.CheckWrite = func(context.Context) error {
+			want("before the write check", "")
+			return lost
+		}
+		revoked.fails(t, "access lost", lost)
+		want("access lost", "")
+
+		x.must(t, db)
+		want("published", "acme/app")
+		setRepositoryName(t, db, "new", "name")
+		x.must(t, db)
+		want("retry", "new/name")
+	})
+}
+
+// Only registration confirms where the name leads, so opening and refreshing without it
+// leave the name as it is.
+func TestUnregisteredRepositoryName(t *testing.T) {
+	db, _ := newDatabase(t)
+	pr := mustOpen(t, db, request())
+	if got := repositoryName(t, db, pr.ID); got != "" {
+		t.Errorf("open: repository name %q, want none", got)
+	}
+	setRepositoryName(t, db, "old", "name")
+	mustRefresh(t, db, refreshing(pr))
+	if got := repositoryName(t, db, pr.ID); got != "old/name" {
+		t.Errorf("refresh: repository name %q, want the earlier one", got)
+	}
+}
+
 // Another pod changes the row while this one waits to count its send. The other
 // pod's send commits and loses its reply, so this one has to look it up and send
 // nothing.
@@ -882,8 +951,12 @@ func TestDispatchSuperseded(t *testing.T) {
 		}
 		x.commit(w, req)
 	}}
+	setRepositoryName(t, db, "old", "name")
 	x.fails(t, "closed during the send", pulls.ErrSuperseded)
 	x.fails(t, "retry", pulls.ErrSuperseded)
+	if got := repositoryName(t, db, pr.ID); got != "old/name" {
+		t.Errorf("superseded: repository name %q, want the earlier one", got)
+	}
 	x.want("retry", 0, 1, 1)
 	if got := mustGet(t, db, pr.ID); got.Version != pr.Version || got.State != "closed" {
 		t.Errorf("got %+v, want the closed pull request at its first version", got)
