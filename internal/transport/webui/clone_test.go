@@ -65,11 +65,11 @@ func TestPushCommands(t *testing.T) {
 func TestNotFoundSignIn(t *testing.T) {
 	e := newAuthEnv(t)
 	pod := e.pod(e.auth)
-	const hint = `<a href="/-/login">sign in</a> to see it.`
+	const hint = `sign in</a> to see it.`
 	private, body := get(t, pod, "/acme/secret")
 	missing, other := get(t, pod, "/acme/nothing")
-	contains(t, body, hint)
-	if body != other || private.Code != http.StatusNotFound || missing.Code != http.StatusNotFound {
+	contains(t, body, hint, `<a href="/-/login?to=%2Facme%2Fsecret">sign in</a>`)
+	if body != strings.ReplaceAll(other, "nothing", "secret") || private.Code != http.StatusNotFound || missing.Code != http.StatusNotFound {
 		t.Errorf("status %d and %d, and the pages differ: %v", private.Code, missing.Code, body != other)
 	}
 	b := browser{}

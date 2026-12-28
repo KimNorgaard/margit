@@ -206,7 +206,7 @@ func TestReviewersPageRefused(t *testing.T) {
 				w, body := e.b.get(t, e.pod, reviewersPath+query)
 				e.check(t, w, body, tt.status)
 				contains(t, body, tt.want)
-				e.checkReviewersPrivate(t, body)
+				e.checkReviewersPrivate(t, withoutReturn(t, body, reviewersPath+query))
 			}
 		})
 	}

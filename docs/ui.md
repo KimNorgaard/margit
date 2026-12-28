@@ -10,7 +10,9 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 - The header has a Sign in link, or a Sign out button for a signed-in user.
   Without the sign-in flags it has neither.
 - With [profiles](deployment.md#profiles) on, the header also links a signed-in user to a page with their own handle.
-- After sign-in the user lands on the front page.
+- After sign-in the user returns to the page with the link that they used ([ADR 0121](adr/0121-return-after-sign-in.md)), also when it said "Not found" or "Session ended".
+  They land on the front page if that page has a very long address or was the answer to a form.
+  Marked lines are lost, because the server never sees that part of an address.
 - The front page lists the repositories that the visitor may read, grouped by organization ([ADR 0118](adr/0118-repository-list.md)).
   Visitors who aren't signed in see the public ones.
   A label marks the private ones, and the name of an organization links to its own page.

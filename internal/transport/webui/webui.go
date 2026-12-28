@@ -165,6 +165,9 @@ type view struct {
 	CSRF        string
 	OfferSignIn bool
 
+	// Login is the link to sign in, which leads back to the page.
+	Login string
+
 	// NoForms leaves out the sign-out form and its token, on the answer to a form
 	// from another site or to a stale form to list oneself as a reviewer.
 	NoForms bool
@@ -1737,10 +1740,11 @@ func (h *handler) render(w http.ResponseWriter, r *http.Request, status int, v *
 	if r.Method != http.MethodPost {
 		v.ReturnTo = returnPath(r)
 		if v.Template == errorPage {
-			v.ReturnTo = "/" // An error page repeats nothing of the request.
+			v.ReturnTo = "/"
 		}
 	}
 	if h.auth != nil {
+		v.Login = loginURL(r)
 		v.PullsLink = h.auth.ListPulls != nil
 		if s, _ := h.session(r); s != nil {
 			if !v.NoForms {

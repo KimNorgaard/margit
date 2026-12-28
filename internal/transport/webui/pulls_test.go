@@ -352,7 +352,8 @@ func TestPullsNeedSignIn(t *testing.T) {
 		if w.Code != http.StatusUnauthorized {
 			t.Errorf("%s: status %d, want 401", path, w.Code)
 		}
-		contains(t, body, "Sign-in required", `href="/-/login"`)
+		contains(t, body, "Sign-in required", `href="/-/login?to=`)
+		body = withoutReturn(t, body, path)
 		if want == "" {
 			want = body
 		}
