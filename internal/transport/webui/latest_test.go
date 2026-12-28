@@ -31,7 +31,16 @@ func TestLatestCommit(t *testing.T) {
 		}
 	}
 
+	// The permalink has the commit, and keeps the page with the source of Markdown.
+	for query, want := range map[string]string{"": `"`, "?plain=1": `&amp;plain=1"`} {
+		_, body := get(t, h, "/acme/app/blob/README.md"+query)
+		contains(t, body, `data-copy="/acme/app/blob/README.md?ref=`+oid(9)+want)
+	}
+
 	delete(s.heads, "acme/app "+mainRef)
+	if _, body := get(t, h, "/acme/app/blob/README.md"); strings.Contains(body, "data-copy") {
+		t.Errorf("a permalink without a commit:\n%s", body)
+	}
 	w, body := get(t, h, "/acme/app/tree/src")
 	if w.Code != http.StatusOK || strings.Contains(body, "Move the parser") {
 		t.Errorf("status %d:\n%s", w.Code, body)

@@ -168,10 +168,11 @@
 
 {{define "file"}}{{template "head" .}}
 {{template "path" .}}
-{{template "latest" .}}<p class="notice muted">{{.Size}}{{if .SourceURL}} · <a href="{{.SourceURL}}">Source</a>{{end}}{{if .FormattedURL}} · <a href="{{.FormattedURL}}">Formatted</a>{{end}}</p>
+{{template "latest" .}}<p class="notice muted">{{.Size}}{{if .SourceURL}} · <a href="{{.SourceURL}}">Source</a>{{end}}{{if .FormattedURL}} · <a href="{{.FormattedURL}}">Formatted</a>{{end}}{{if .Permalink}} <button type="button" class="copy" data-copy="{{.Permalink}}" title="Copy a link to this version of the file and the selected lines" hidden>{{template "icon" "Copy"}} Permalink</button>{{end}}</p>
+<p class="unseen" role="status" id="copy-status"></p>
 {{if .Message}}<p>{{.Message}}</p>
 {{else if .Markdown}}<section class="md" dir="auto">{{.Markdown}}</section>
-{{else if .Text}}<div class="code"><pre aria-hidden="true">{{.Lines}}</pre><pre tabindex="0" role="region" aria-label="File content"><code>{{if .Code}}{{.Code}}{{else}}{{.Text}}{{end}}</code></pre></div>
+{{else if .Text}}<div class="code"><pre aria-hidden="true">{{.Lines}}</pre><i class="mark" hidden></i><pre tabindex="0" role="region" aria-label="File content"><code>{{if .Code}}{{.Code}}{{else}}{{.Text}}{{end}}</code></pre></div>
 {{else}}<p>This file is empty.</p>
 {{end}}{{template "foot" .}}{{end}}
 

@@ -301,6 +301,11 @@ type view struct {
 	Markdown, Code          template.HTML
 	SourceURL, FormattedURL string
 
+	// Permalink is the page of the file at the last commit that changed it, or empty
+	// if that commit can't be read. The content is the same as here, unless a push
+	// changed the file between the two reads.
+	Permalink string
+
 	// HasBidi is set when direction controls were replaced on the page.
 	HasBidi bool
 
@@ -861,17 +866,19 @@ func count(n int, more bool, one, many string) string {
 }
 
 // toolbar adds the menu of refs and the last commit to v, the page of a directory
-// or a file.
-func (h *handler) toolbar(ctx context.Context, v *view, repo *storageapiv1.Repository, at place) {
+// or a file, and returns the ID of that commit, or "" if it can't be read.
+func (h *handler) toolbar(ctx context.Context, v *view, repo *storageapiv1.Repository, at place) string {
 	var latest *storageapiv1.Commit
 	var wg sync.WaitGroup
 	wg.Go(func() { latest = h.latest(ctx, repo, at) })
 	h.menu(ctx, v, repo, at)
 	wg.Wait()
-	if latest != nil {
-		row := v.commitRow(repo, *latest)
-		v.Latest, v.LatestAge = &row, age(time.Now(), latest.Author.Time)
+	if latest == nil {
+		return ""
 	}
+	row := v.commitRow(repo, *latest)
+	v.Latest, v.LatestAge = &row, age(time.Now(), latest.Author.Time)
+	return latest.Oid
 }
 
 // latest reads the last commit that changed at. The page is useful without it, so a
@@ -1406,8 +1413,14 @@ func (h *handler) file(ctx context.Context, r *http.Request) (*view, error) {
 	}
 	v.setText(blob)
 	v.Lines = lineNumbers(v.Text)
-	h.toolbar(ctx, v, repo, place{viewFile, ref, path})
+	commit := h.toolbar(ctx, v, repo, place{viewFile, ref, path})
 	markdown, plain := isMarkdown(path), r.URL.Query().Get("plain") == "1"
+	if commit != "" {
+		v.Permalink = pageURL(repo, "blob", commit, path)
+		if plain {
+			v.Permalink += "&plain=1"
+		}
+	}
 	if markdown && !plain {
 		v.formatFile(repo, ref, path)
 		return v, nil
