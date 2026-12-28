@@ -105,11 +105,13 @@ func (h *handler) nameSigners(ctx context.Context, v *view) {
 	}
 }
 
-// refList is a page of refs. signed holds the results for the signatures of tags by
-// full name, and commits the commits at the tips of branches by ID.
+// refList is a page of refs. signed holds the results for the signatures of tags and
+// taggers the people who made them, by full name, and commits the commits at the tips of
+// branches by ID.
 type refList struct {
 	*client.RefPage
 	signed  map[string]storageapiv1.SignatureResult
+	taggers map[string]storageapiv1.Signature
 	commits map[string]storageapiv1.Commit
 }
 
@@ -124,10 +126,13 @@ func (h *handler) listRefs(ctx context.Context, repo *storageapiv1.Repository, q
 		failure = "read signatures of tags"
 		var tags *client.TagPage
 		if tags, err = h.client.ListTags(detailsCtx, repo.Org, repo.Name, q); err == nil {
-			list := &refList{RefPage: &client.RefPage{Next: tags.Next}, signed: make(map[string]storageapiv1.SignatureResult, len(tags.Tags))}
+			list := &refList{RefPage: &client.RefPage{Next: tags.Next}, signed: make(map[string]storageapiv1.SignatureResult, len(tags.Tags)), taggers: map[string]storageapiv1.Signature{}}
 			for _, t := range tags.Tags {
 				list.Refs = append(list.Refs, storageapiv1.Ref{Name: t.Name, NameRaw: t.NameRaw, Oid: t.Oid})
 				list.signed[string(t.NameRaw)] = t.Signature
+				if t.Tagger != nil {
+					list.taggers[string(t.NameRaw)] = *t.Tagger
+				}
 			}
 			return list, nil
 		}

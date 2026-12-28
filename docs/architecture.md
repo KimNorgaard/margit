@@ -2607,7 +2607,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   The page then reads storage's list of repositories, and shows only pull requests whose repository ID is in it.
   So a repository that turned private during the query, or that another one replaced, shows nothing.
   If the first part fails, the page has a message in place of the section and still lists the repositories, unless storage refused the session.
-- One small script filters the lists of repositories and the names in the menu of branches and tags, finds files, copies the clone URL, commit IDs, files and links to them, marks lines, and switches the theme without a new page.
+- One small script filters the lists of repositories and the names in the menu of branches and tags, finds files, copies the clone URL, commands, commit IDs, files and links to them, marks lines, and switches the theme without a new page.
   It builds no HTML of its own, and takes the files from the page that the search form opens without it ([ADR 0117](adr/0117-page-updates.md)).
   Only copying, the filter of the menu and marking lines need it.
   A content security policy on every response blocks inline scripts, inline styles and other origins.

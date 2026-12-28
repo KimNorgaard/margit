@@ -166,7 +166,10 @@ h1 code:where(:not(.md *)){font-size:16px;font-weight:500}
 dl:where(:not(.md *)){display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:0 0 16px;padding:12px;border:1px solid var(--line);border-radius:6px;background:var(--soft);overflow-wrap:anywhere}
 dt:where(:not(.md *)){color:var(--muted)}
 dd:where(:not(.md *)){margin:0}
-.message{margin:0;padding:8px 12px;border:1px solid var(--line);border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
+.push{margin-top:16px}
+.push>pre:where(:not(.md *)){margin:8px 0;overflow-x:auto}
+.message,.push>pre:where(:not(.md *)){padding:8px 12px;border:1px solid var(--line);border-radius:6px}
+.message{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
 .comments{margin:0;padding:0;list-style:none}
 .comments>li{margin-bottom:12px;border:1px solid var(--line);border-radius:6px}
 .comments>li:target{border-color:var(--link)}

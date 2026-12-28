@@ -118,8 +118,8 @@ type PullComment struct {
 
 // pullRow is a pull request in a list.
 type pullRow struct {
-	Title, URL, State, Date string
-	Source, Target          branch
+	Title, URL, State, Date, Age string
+	Source, Target               branch
 }
 
 // branch is the name of a branch or a changed file. Quoted is as in refRow.
@@ -185,8 +185,8 @@ type reviewCommit struct {
 }
 
 type commentRow struct {
-	ID, Text, Date string
-	HTML           template.HTML // Text as formatted Markdown, or empty
+	ID, Text, Date, Age string
+	HTML                template.HTML // Text as formatted Markdown, or empty
 
 	// Parent is the comment that this one replies to. Its name is empty if there is
 	// none, and its URL if the parent isn't on this page.
@@ -340,7 +340,7 @@ func movementNotices(pr *PullDetails) []string {
 func (v *view) comments(comments []PullComment) {
 	v.Pull.Comments = make([]commentRow, len(comments))
 	for i, c := range comments {
-		row := commentRow{ID: c.ID, Text: v.plain(c.Body), Date: date(c.CreatedAt.Unix(), ""), Parent: crumb{Name: c.ParentID}}
+		row := commentRow{ID: c.ID, Text: v.plain(c.Body), Date: date(c.CreatedAt.Unix(), ""), Age: age(time.Now(), c.CreatedAt.Unix()), Parent: crumb{Name: c.ParentID}}
 
 		// The parent can be on another page, or come after its reply.
 		if c.ParentID != "" && slices.ContainsFunc(comments, func(p PullComment) bool { return p.ID == c.ParentID }) {
@@ -447,6 +447,7 @@ func (v *view) pullRow(repo *storageapiv1.Repository, pr PullRequest) pullRow {
 		URL:    pullURL(repo, pr.ID),
 		State:  stateLabel(pr.State),
 		Date:   date(pr.CreatedAt.Unix(), ""),
+		Age:    age(time.Now(), pr.CreatedAt.Unix()),
 		Source: v.branch(pr.SourceRef),
 		Target: v.branch(pr.TargetRef),
 	}

@@ -89,16 +89,25 @@ func TestPullPages(t *testing.T) {
 	_, body := b.get(t, pod, "/acme/secret")
 	contains(t, body, `<a href="/acme/secret/pulls">Pull requests</a>`)
 
+	s.list[0].CreatedAt = time.Now().Add(-49 * time.Hour)
+	_, body = b.get(t, pod, "/acme/secret/pulls")
+	contains(t, body, `">2 days ago</span></span></li>`)
+	s.list[0].CreatedAt = s.details.CreatedAt
 	w, body := b.get(t, pod, "/acme/secret/pulls")
 	if w.Code != http.StatusOK {
 		t.Errorf("list: status %d", w.Code)
 	}
 	contains(t, body, `<span class="tag">Open</span> <a href="/acme/secret/pulls/`+pullID+`"><bdi>Add search</bdi></a>`,
-		`<span class="muted"><bdi>topic</bdi> into <bdi>main</bdi> · 2026-12-23 12:00`)
+		`<span class="muted"><bdi>topic</bdi> into <bdi>main</bdi> · <span title="2026-12-23 12:00 &#43;0000">`)
 	if strings.Contains(body, `aria-label="Pages of`) {
 		t.Errorf("one page has links to others:\n%s", body)
 	}
 
+	opened, commented := s.details.CreatedAt, s.details.Comments[0].CreatedAt
+	s.details.CreatedAt, s.details.Comments[0].CreatedAt = time.Now().Add(-73*time.Hour), time.Now().Add(-49*time.Hour)
+	_, body = b.get(t, pod, "/acme/secret/pulls/"+pullID)
+	contains(t, body, `">3 days ago</span></span>`, `">2 days ago</span> · <a href="#comment-`)
+	s.details.CreatedAt, s.details.Comments[0].CreatedAt = opened, commented
 	w, body = b.get(t, pod, "/acme/secret/pulls/"+pullID)
 	if w.Code != http.StatusOK {
 		t.Errorf("pull request: status %d", w.Code)

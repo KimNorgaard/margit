@@ -1,5 +1,5 @@
 // Closes the menus, filters the repositories, branches and tags, finds files while the visitor types,
-// copies the clone URL, commit IDs, files and links to them, marks the lines in the
+// copies the clone URL, commands, commit IDs, files and links to them, marks the lines in the
 // address, and changes the theme without a new page, which would lose a comment that isn't
 // sent. The server rendered every name and link, and the script only hides or shows them,
 // or takes them from the page that the form for files opens.
