@@ -87,8 +87,7 @@ func (w *Writer) ApproveWithReads(ctx context.Context, a Actor, repoID string, s
 		if _, _, err := reads.Lookup(ctx, repoID, snap.Manifest, key); err != nil {
 			return fmt.Errorf("wal: look up the approval: %w", err)
 		}
-		review := snap.Manifest.GetReview()
-		return reviewindex.CheckEligible(ctx, reads, repoID, review.GetRoot(), review.GetThroughSeq(), a.AccountID, r, commits)
+		return reviewindex.CheckEligible(ctx, reads, reviewTree(repoID, snap.Manifest), a.AccountID, r, commits)
 	}
 	return w.decide(ctx, a, repoID, snap, marker, &margitv1.Entry{Body: &margitv1.Entry_Approve{Approve: r}}, eligible, reads)
 }
@@ -248,8 +247,7 @@ func CheckMergeable(ctx context.Context, reads *ReviewReads, repoID string, m *m
 	if _, _, err := reads.Lookup(ctx, repoID, m, key); err != nil {
 		return fmt.Errorf("wal: look up the target branch: %w", err)
 	}
-	review := m.GetReview()
-	return reviewindex.CheckMergeVersion(ctx, reads, repoID, review.GetRoot(), review.GetThroughSeq(), b)
+	return reviewindex.CheckMergeVersion(ctx, reads, reviewTree(repoID, m), b)
 }
 
 // mergeBinding returns the binding in e if e is a merge or its cancellation, or nil.

@@ -1202,6 +1202,11 @@ If it took the two answers from different manifests, a commit between them could
 
 The index of a version `3` or `4` manifest can't hold an automatic version, so there a reader looks up only the version record.
 
+Sections 3.5.13 and 3.5.14 apply to an automatic version too, and what they say about the version record then holds for the automatic version record.
+Its `seq` decides whether the version is stale, and `source_seq` doesn't, because storage takes both tips from the manifest that the registration replaces.
+The reader takes both paths down from the root together with the others that those sections need.
+The forge client is no account, so it excludes nobody, and the opener and the introducers stay excluded.
+
 ### 3.6. Ref policy
 
 A ref policy protects branches of one repository ([ADR 0093](../adr/0093-ref-policy.md)).

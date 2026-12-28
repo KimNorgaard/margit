@@ -39,11 +39,11 @@ func newMergeCase(tb testing.TB) *mergeCase {
 }
 
 func (c *mergeCase) evaluate(g objectstore.Getter, root *margitv1.ObjectRef) (reviewindex.MergeReview, error) {
-	return reviewindex.EvaluateMerge(c.tb.Context(), g, idA, root, c.seq()-1, c.b, c.commits)
+	return reviewindex.EvaluateMerge(c.tb.Context(), g, c.tree(root), c.b, c.commits)
 }
 
 func (c *mergeCase) checkVersion(g objectstore.Getter, root *margitv1.ObjectRef) error {
-	return reviewindex.CheckMergeVersion(c.tb.Context(), g, idA, root, c.seq()-1, c.b)
+	return reviewindex.CheckMergeVersion(c.tb.Context(), g, c.tree(root), c.b)
 }
 
 func reviewers(r reviewindex.MergeReview) []string {
@@ -431,7 +431,7 @@ func TestEvaluateMergeDamaged(t *testing.T) {
 	// A record from after the end of the index.
 	s := fake.New(nil)
 	root := c.updated(s)
-	if _, err := reviewindex.EvaluateMerge(t.Context(), s, idA, root, c.seq()-2, c.b, c.commits); !errors.Is(err, reviewindex.ErrNode) {
+	if _, err := reviewindex.EvaluateMerge(t.Context(), s, tree(root, c.seq()-2), c.b, c.commits); !errors.Is(err, reviewindex.ErrNode) {
 		t.Errorf("index that ends too early: got %v, want ErrNode", err)
 	}
 }
@@ -457,7 +457,7 @@ func TestCheckMergeVersionReads(t *testing.T) {
 			t.Errorf("damaged %s: got %v, want ErrNode", key, err)
 		}
 	}
-	if err := reviewindex.CheckMergeVersion(t.Context(), s, idA, root, 0, c.b); !errors.Is(err, reviewindex.ErrNode) {
+	if err := reviewindex.CheckMergeVersion(t.Context(), s, tree(root, 0), c.b); !errors.Is(err, reviewindex.ErrNode) {
 		t.Errorf("index that ends too early: got %v, want ErrNode", err)
 	}
 }
@@ -499,7 +499,7 @@ func TestKeepOnlyIntactNodes(t *testing.T) {
 			return err
 		},
 		"approval": func(g objectstore.Getter, root *margitv1.ObjectRef) error {
-			return reviewindex.CheckEligible(t.Context(), g, idA, root, seq, account(4), c.approve, c.commits)
+			return reviewindex.CheckEligible(t.Context(), g, tree(root, seq), account(4), c.approve, c.commits)
 		},
 		"merge approvals": func(g objectstore.Getter, root *margitv1.ObjectRef) error {
 			_, err := c.evaluate(g, root)
@@ -511,11 +511,11 @@ func TestKeepOnlyIntactNodes(t *testing.T) {
 			return err
 		},
 		"introducers": func(g objectstore.Getter, root *margitv1.ObjectRef) error {
-			_, err := reviewindex.CountIntroducers(t.Context(), g, idA, root, seq, c.commits, 100)
+			_, err := reviewindex.CountIntroducers(t.Context(), g, tree(root, seq), c.commits, 100)
 			return err
 		},
 		"introducers past the limit": func(g objectstore.Getter, root *margitv1.ObjectRef) error {
-			_, err := reviewindex.CountIntroducers(t.Context(), g, idA, root, seq, c.commits, 0)
+			_, err := reviewindex.CountIntroducers(t.Context(), g, tree(root, seq), c.commits, 0)
 			return err
 		},
 		"update": func(g objectstore.Getter, root *margitv1.ObjectRef) error {

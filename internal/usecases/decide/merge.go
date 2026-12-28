@@ -177,8 +177,7 @@ func (m Merger) checkRules(ctx context.Context, r MergeRequest, snap manifest.Sn
 		})
 		return ok, err
 	}
-	index := snap.Manifest.GetReview()
-	tree := reviewindex.Tree{RepoID: r.RepoID, ManifestVersion: snap.Manifest.GetSchemaVersion(), Review: index}
+	tree := reviewindex.Tree{RepoID: r.RepoID, ManifestVersion: snap.Manifest.GetSchemaVersion(), Review: snap.Manifest.GetReview()}
 	succeeded := func(ctx context.Context, oid string, c *margitv1.RequiredCheck) (bool, error) {
 		key, err := reviewindex.CheckResultKey(oid, c.GetContext(), c.GetReporter())
 		if err != nil {
@@ -202,7 +201,7 @@ func (m Merger) checkRules(ctx context.Context, r MergeRequest, snap manifest.Sn
 		if err != nil {
 			return 0, err
 		}
-		review, err := reviewindex.EvaluateMerge(ctx, reads, r.RepoID, index.GetRoot(), index.GetThroughSeq(), b, commits)
+		review, err := reviewindex.EvaluateMerge(ctx, reads, tree, b, commits)
 		if err != nil {
 			return 0, err
 		}

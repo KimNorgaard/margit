@@ -64,8 +64,8 @@ func (d Decider) checkPatchShown(ctx context.Context, accountID, repoID string, 
 
 	// The writer checks this again. Here it keeps git from a merge base that isn't the
 	// registered one.
-	review := snap.Manifest.GetReview()
-	if err := reviewindex.CheckEligible(ctx, reads, repoID, review.GetRoot(), review.GetThroughSeq(), accountID, r, commits); err != nil {
+	tree := reviewindex.Tree{RepoID: repoID, ManifestVersion: snap.Manifest.GetSchemaVersion(), Review: snap.Manifest.GetReview()}
+	if err := reviewindex.CheckEligible(ctx, reads, tree, accountID, r, commits); err != nil {
 		return err
 	}
 	_, err = d.approvalPatch(ctx, repoID, snap, approved(r), r.GetMergeBase(), reviewindex.ErrApprovalRefused)

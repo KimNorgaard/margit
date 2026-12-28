@@ -43,18 +43,18 @@ func TestCountIntroducersBoundaries(t *testing.T) {
 
 		l := &keyLog{Getter: s}
 		input := slices.Clone(all)
-		if n, err := reviewindex.CountIntroducers(t.Context(), l, idA, root, 1, input, 6); err != nil || n != 6 {
+		if n, err := reviewindex.CountIntroducers(t.Context(), l, tree(root, 1), input, 6); err != nil || n != 6 {
 			t.Errorf("cuts %b: got %d, %v, want 6", cuts, n, err)
 		}
 		if !slices.Equal(input, all) {
 			t.Errorf("cuts %b: the caller's OIDs changed", cuts)
 		}
 		checkReads(t, l)
-		if n, err := reviewindex.CountIntroducers(t.Context(), s, idA, root, 1, all, 5); err != nil || n <= 5 {
+		if n, err := reviewindex.CountIntroducers(t.Context(), s, tree(root, 1), all, 5); err != nil || n <= 5 {
 			t.Errorf("cuts %b: got %d, %v, want more than the limit of 5", cuts, n, err)
 		}
 		for _, oid := range all {
-			if n, err := reviewindex.CountIntroducers(t.Context(), s, idA, root, 1, []string{oid}, 6); err != nil || n != want[oid] {
+			if n, err := reviewindex.CountIntroducers(t.Context(), s, tree(root, 1), []string{oid}, 6); err != nil || n != want[oid] {
 				t.Errorf("cuts %b, commit %s: got %d, %v, want %d", cuts, oid, n, err, want[oid])
 			}
 		}
@@ -66,28 +66,43 @@ func TestCountIntroducersTree(t *testing.T) {
 	s := fake.New(nil)
 	root, _, _ := putCommits(t, s)
 	l := &keyLog{Getter: s}
-	if n, err := reviewindex.CountIntroducers(t.Context(), l, idA, root, 1, manyCommits(), 60); err != nil || n != 60 {
+	if n, err := reviewindex.CountIntroducers(t.Context(), l, tree(root, 1), manyCommits(), 60); err != nil || n != 60 {
 		t.Errorf("all commits: got %d, %v, want 60", n, err)
 	}
 	if n := checkReads(t, l); n != 63 {
 		t.Errorf("all commits: %d requests, want the 63 nodes", n)
 	}
 	shared := []string{commit(leafCommit(sharedFirst))}
-	if n, err := reviewindex.CountIntroducers(t.Context(), s, idA, root, 1, shared, 60); err != nil || n != sharedLast-sharedFirst+1 {
+	if n, err := reviewindex.CountIntroducers(t.Context(), s, tree(root, 1), shared, 60); err != nil || n != sharedLast-sharedFirst+1 {
 		t.Errorf("shared commit: got %d, %v, want %d", n, err, sharedLast-sharedFirst+1)
 	}
 
 	// Without commits, not even the root is read.
-	if n, err := reviewindex.CountIntroducers(t.Context(), nil, idA, root, 1, nil, 0); err != nil || n != 0 {
+	if n, err := reviewindex.CountIntroducers(t.Context(), nil, tree(root, 1), nil, 0); err != nil || n != 0 {
 		t.Errorf("no commits: got %d, %v", n, err)
 	}
-	if n, err := reviewindex.CountIntroducers(t.Context(), s, idA, root, 1, []string{"main"}, 60); n != 0 || !errors.Is(err, reviewindex.ErrKey) {
+	if n, err := reviewindex.CountIntroducers(t.Context(), s, tree(root, 1), []string{"main"}, 60); n != 0 || !errors.Is(err, reviewindex.ErrKey) {
 		t.Errorf("malformed OID: got %d, %v, want 0 and ErrKey", n, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if n, err := reviewindex.CountIntroducers(ctx, s, idA, root, 1, shared, 60); n != 0 || !errors.Is(err, context.Canceled) {
+	if n, err := reviewindex.CountIntroducers(ctx, s, tree(root, 1), shared, 60); n != 0 || !errors.Is(err, context.Canceled) {
 		t.Errorf("canceled: got %d, %v, want 0 and context.Canceled", n, err)
+	}
+}
+
+// The tree of a version 5 manifest can have automatic versions, which change no count.
+func TestCountIntroducersManifestVersion(t *testing.T) {
+	introducer := made(reviewindex.IntroducerKey(oid, idA)).key
+	automatic := automaticVersionRecord(marshal(t, automaticVersion()))
+	s := fake.New(nil)
+	tr := tree(putNode(t, s, leaf(refRecord(introducer), record(automatic.Key, automatic.Seq, string(automatic.UncheckedValue)))), 7)
+	for version, want := range map[uint32]error{3: reviewindex.ErrNode, 4: reviewindex.ErrNode, 5: nil, 6: reviewindex.ErrNode} {
+		tr.ManifestVersion = version
+		n, err := reviewindex.CountIntroducers(t.Context(), s, tr, []string{oid}, 60)
+		if !errors.Is(err, want) || (n == 1) != (want == nil) {
+			t.Errorf("version %d: got %d, %v, want %v", version, n, err, want)
+		}
 	}
 }
 
@@ -118,7 +133,7 @@ func TestCountIntroducersDamagedLeaf(t *testing.T) {
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					n, err := reviewindex.CountIntroducers(t.Context(), g, idA, root, 1, manyCommits(), 60)
+					n, err := reviewindex.CountIntroducers(t.Context(), g, tree(root, 1), manyCommits(), 60)
 					if n != 0 || !errors.Is(err, tt.want) {
 						t.Errorf("got %d, %v, want 0 and %v", n, err, tt.want)
 					}
@@ -154,7 +169,7 @@ func TestCountIntroducersConcurrency(t *testing.T) {
 			g := &gate{Getter: s}
 			done := make(chan error, 1)
 			go func() {
-				n, err := reviewindex.CountIntroducers(t.Context(), g, idA, root, 1, manyCommits(), limit)
+				n, err := reviewindex.CountIntroducers(t.Context(), g, tree(root, 1), manyCommits(), limit)
 				if (n > limit) != (limit == 0) {
 					t.Errorf("limit %d: got %d", limit, n)
 				}

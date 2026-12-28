@@ -375,8 +375,8 @@ func (r Registrar) check(ctx context.Context, reads *wal.ReviewReads, repoID str
 		return refused("the branches have another merge base, or none")
 	}
 
-	review := snap.Manifest.GetReview()
-	n, err := reviewindex.CountIntroducers(ctx, reads, repoID, review.GetRoot(), review.GetThroughSeq(), commits, maxIntroducers)
+	tree := reviewindex.Tree{RepoID: repoID, ManifestVersion: snap.Manifest.GetSchemaVersion(), Review: snap.Manifest.GetReview()}
+	n, err := reviewindex.CountIntroducers(ctx, reads, tree, commits, maxIntroducers)
 	if err != nil {
 		return fmt.Errorf("register: count introducers: %w", err)
 	}
