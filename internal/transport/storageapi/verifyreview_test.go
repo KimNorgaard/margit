@@ -74,7 +74,7 @@ func newReviewVerify(t *testing.T, through uint64, fold bool) *reviewVerify {
 		}
 		records[i] = reviewindex.Record{Key: key, Seq: through}
 	}
-	root, nodes, err := reviewindex.Update(t.Context(), v.s, v.id, empty, through-1, records)
+	root, nodes, err := reviewindex.Update(t.Context(), v.s, reviewindex.Tree{RepoID: v.id, ManifestVersion: manifest.ReviewSchemaVersion, Review: &margitv1.ReviewState{Root: empty, ThroughSeq: through - 1}}, records)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -519,7 +519,7 @@ func TestKeepOnlyIntactNodes(t *testing.T) {
 			return err
 		},
 		"update": func(g objectstore.Getter, root *margitv1.ObjectRef) error {
-			_, _, err := reviewindex.Update(t.Context(), g, idA, root, seq, []reviewindex.Record{{Key: c.key(reviewindex.RefKey([]byte("refs/heads/main"))), Seq: seq + 1}})
+			_, _, err := reviewindex.Update(t.Context(), g, tree(root, seq), []reviewindex.Record{{Key: c.key(reviewindex.RefKey([]byte("refs/heads/main"))), Seq: seq + 1}})
 			return err
 		},
 	} {

@@ -127,7 +127,7 @@ func (c *approvalCase) updated(s *fake.Store) *margitv1.ObjectRef {
 	c.tb.Helper()
 	root := putNode(c.tb, s, leaf())
 	for i, records := range c.history {
-		next, nodes, err := reviewindex.Update(c.tb.Context(), s, idA, root, uint64(i)+1, records)
+		next, nodes, err := reviewindex.Update(c.tb.Context(), s, tree(root, uint64(i)+1), records)
 		if err != nil {
 			c.tb.Fatal(err)
 		}

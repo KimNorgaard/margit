@@ -31,28 +31,31 @@ type NewNode struct {
 	Bytes []byte
 }
 
-// Update prepares the commit after throughSeq, which adds records to the index
-// of repoID or replaces those with the same keys. An introducer that the index
-// already holds keeps its sequence, which is that of the first push, and a pull
-// request or version that it already holds is refused. Update returns the new root
-// and every new node, children before their parents. It uploads nothing, and the
-// nodes under root stay as they are. Without records, it returns root itself and
-// reads nothing.
+// Update prepares the commit after t's through_seq, which adds records to t or
+// replaces those with the same keys. An introducer that t already holds keeps its
+// sequence, which is that of the first push, and a pull request or version that it
+// already holds is refused. Update returns the new root and every new node,
+// children before their parents. It uploads nothing, and the nodes of t stay as
+// they are. Without records, it returns t's root itself and reads nothing.
+//
+// The new nodes belong in a manifest of t's version. In version 5, they keep the
+// automatic versions and source moves of the nodes they replace. Update refuses
+// such a record in records in every version, because nothing writes one yet.
 //
 // Update reads each node on the paths to the records once, up to maxRequests at
-// a time, so g must allow concurrent calls. The caller has authenticated root
-// and throughSeq, and ctx bounds the requests.
+// a time, so g must allow concurrent calls. ctx bounds the requests.
 //
 // Any error means no nodes. ErrKey is for an invalid key or one given twice, and
-// ErrNode for an invalid record, a sequence other than throughSeq+1, a throughSeq
+// ErrNode for an invalid record, a sequence other than through_seq+1, a through_seq
 // that no sequence can follow, or an index that would need a level over maxLevel.
-// ErrRegistered is for a pull request or a version that the index already holds.
+// ErrRegistered is for a pull request or a version that t already holds.
 // A node that can't be read gives the same errors as in Lookup, and a canceled
 // ctx can give its cause.
-func Update(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64, records []Record) (*margitv1.ObjectRef, []NewNode, error) { //nolint:revive // argument-limit: the arguments of Lookup, with records for the key
+func Update(ctx context.Context, g objectstore.Getter, t Tree, records []Record) (*margitv1.ObjectRef, []NewNode, error) {
 	if len(records) == 0 {
-		return root, nil, nil
+		return t.Review.GetRoot(), nil, nil
 	}
+	throughSeq := t.Review.GetThroughSeq()
 	if throughSeq == math.MaxUint64 {
 		return nil, nil, fmt.Errorf("%w: no sequence left for another commit", ErrNode)
 	}
@@ -71,7 +74,7 @@ func Update(ctx context.Context, g objectstore.Getter, repoID string, root *marg
 		}
 	}
 
-	n, err := readRoot(ctx, g, repoID, root, throughSeq)
+	n, err := readTree(ctx, g, t)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -83,8 +86,7 @@ func Update(ctx context.Context, g objectstore.Getter, repoID string, root *marg
 
 	// A split root needs a new one above it, which can be too large itself.
 	for level := n.Level + 1; len(parts) > 1; level++ {
-		top := NewRoot(repoID)
-		top.Level, top.Children = level, parts
+		top := &Node{Level: level, Children: parts, repoID: t.RepoID, lastKind: n.lastKind}
 		var added []NewNode
 		if parts, added, err = top.packNew(); err != nil {
 			return nil, nil, err
@@ -196,9 +198,10 @@ func (u *updater) apply(ctx context.Context, n *Node, records []Record) ([]*marg
 }
 
 // packNew packs n and gives each part a fresh object key. The children name the
-// parts in the same order.
+// parts in the same order. It allows every kind that n could have when it was
+// decoded, because Update has already refused the new records that Pack would.
 func (n *Node) packNew() ([]*margitv1.ReviewChild, []NewNode, error) {
-	parts, err := n.Pack()
+	parts, err := n.packKinds(n.lastKind)
 	if err != nil {
 		return nil, nil, err
 	}

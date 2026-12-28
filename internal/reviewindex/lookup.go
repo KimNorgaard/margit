@@ -113,12 +113,6 @@ func LookupVersion(ctx context.Context, g objectstore.Getter, t Tree, pullReques
 	return automatic, true, nil
 }
 
-// readRoot is readTree for the callers that don't know the manifest's version.
-// They refuse the records that only a version 5 manifest can have.
-func readRoot(ctx context.Context, g objectstore.Getter, repoID string, root *margitv1.ObjectRef, throughSeq uint64) (*Node, error) {
-	return readTree(ctx, g, Tree{RepoID: repoID, ManifestVersion: 4, Review: &margitv1.ReviewState{Root: root, ThroughSeq: throughSeq}})
-}
-
 // readTree reads and checks the root of t. It refuses an invalid reference before
 // it sends a request.
 func readTree(ctx context.Context, g objectstore.Getter, t Tree) (*Node, error) {

@@ -190,7 +190,7 @@ func TestRecordedCommitsAfterUpdate(t *testing.T) {
 	for i := range 1000 {
 		add(1001, fmt.Sprintf("%026d", i))
 	}
-	root, nodes, err := reviewindex.Update(t.Context(), s, idA, putNode(t, s, leaf()), 1, records)
+	root, nodes, err := reviewindex.Update(t.Context(), s, tree(putNode(t, s, leaf()), 1), records)
 	if err != nil {
 		t.Fatal(err)
 	}

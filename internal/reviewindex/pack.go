@@ -32,7 +32,15 @@ func NewRoot(repoID string) *Node {
 // reader would refuse any of the nodes, or if a key is outside the range that n
 // had when it was decoded. Only a node on the path of first children from the
 // root takes a key before its first one.
+//
+// Pack also refuses automatic versions and source moves in every node, even in one
+// below the root of a version 5 manifest. Only Update keeps those.
 func (n *Node) Pack() ([]PackedNode, error) {
+	return n.packKinds(kindCheckResult)
+}
+
+// packKinds is Pack for an index whose highest record kind is lastKind.
+func (n *Node) packKinds(lastKind byte) ([]PackedNode, error) {
 	// A split reads only the field that belongs to the level, so it would drop
 	// the other one.
 	if n.Level == 0 && len(n.Children) > 0 {
@@ -68,7 +76,7 @@ func (n *Node) Pack() ([]PackedNode, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: part %d can't be encoded", ErrNode, i)
 		}
-		d, err := decode(b, n.repoID, end, kindCheckResult)
+		d, err := decode(b, n.repoID, end, lastKind)
 		if err != nil {
 			return nil, fmt.Errorf("part %d: %w", i, err)
 		}

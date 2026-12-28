@@ -49,8 +49,9 @@ func EnableReview(tb testing.TB, s Store, signer wal.Signer, repoID, marker stri
 		}
 		records[i] = reviewindex.Record{Key: key, Seq: next.GetSeq()}
 	}
-	root = update(tb, s, repoID, &margitv1.ReviewState{ThroughSeq: snap.Manifest.GetSeq(), Root: root}, records)
 	next.SchemaVersion = max(next.GetSchemaVersion(), manifest.ReviewSchemaVersion)
+	next.Review = &margitv1.ReviewState{ThroughSeq: snap.Manifest.GetSeq(), Root: root}
+	root = update(tb, s, repoID, next, records)
 	next.Review = &margitv1.ReviewState{Marker: marker, ThroughSeq: next.GetSeq(), Root: root}
 	return commit(tb, s, signer, repoID, snap, next, &margitv1.Entry{
 		Body: &margitv1.Entry_EnableReview{EnableReview: &margitv1.EnableReview{Marker: marker}},
@@ -90,7 +91,7 @@ func ReportCheck(tb testing.TB, s Store, signer wal.Signer, repoID string, e *ma
 	if err != nil {
 		tb.Fatal(err)
 	}
-	r.Root = update(tb, s, repoID, r, []reviewindex.Record{rec})
+	r.Root = update(tb, s, repoID, next, []reviewindex.Record{rec})
 	r.ThroughSeq = next.GetSeq()
 	return commit(tb, s, signer, repoID, snap, next, e)
 }
@@ -106,18 +107,18 @@ func AddReviewRecord(tb testing.TB, s Store, signer wal.Signer, repoID string, r
 		tb.Fatalf("review state %v at seq %d, want a complete index", r, snap.Manifest.GetSeq())
 	}
 	rec.Seq = next.GetSeq()
-	r.Root = update(tb, s, repoID, r, []reviewindex.Record{rec})
+	r.Root = update(tb, s, repoID, next, []reviewindex.Record{rec})
 	r.ThroughSeq = next.GetSeq()
 	return commit(tb, s, signer, repoID, snap, next, &margitv1.Entry{
 		Body: &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{Old: next.GetVisibility(), New: next.GetVisibility()}},
 	})
 }
 
-// update stores the nodes that add records to the index of r and returns the new
+// update stores the nodes that add records to the index of m and returns the new
 // root.
-func update(tb testing.TB, s Store, repoID string, r *margitv1.ReviewState, records []reviewindex.Record) *margitv1.ObjectRef {
+func update(tb testing.TB, s Store, repoID string, m *margitv1.Manifest, records []reviewindex.Record) *margitv1.ObjectRef {
 	tb.Helper()
-	root, nodes, err := reviewindex.Update(tb.Context(), s, repoID, r.GetRoot(), r.GetThroughSeq(), records)
+	root, nodes, err := reviewindex.Update(tb.Context(), s, reviewindex.Tree{RepoID: repoID, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}, records)
 	if err != nil {
 		tb.Fatal(err)
 	}

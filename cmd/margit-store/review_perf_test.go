@@ -236,7 +236,7 @@ func TestCountReviewRecords(t *testing.T) {
 	key, err := reviewindex.RefKey([]byte("refs/heads/main"))
 	add(reviewindex.Record{Key: key, Seq: 2}, err)
 
-	root, nodes, err := reviewindex.Update(t.Context(), s, markerRepo, root, 1, records)
+	root, nodes, err := reviewindex.Update(t.Context(), s, reviewindex.Tree{RepoID: markerRepo, ManifestVersion: manifest.ReviewSchemaVersion, Review: &margitv1.ReviewState{Root: root, ThroughSeq: 1}}, records)
 	if err != nil {
 		t.Fatal(err)
 	}
