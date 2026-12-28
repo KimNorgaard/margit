@@ -2000,6 +2000,7 @@ Releases don't include it, so build it with `just build`.
   A branch or tag page makes two Storage API calls, the first page of a history four, a file page five, and a repository or directory page six.
   The root directory of a repository makes one more if it has a README.
   A commit page makes two, or one for an initial commit.
+  A search for files makes two, each time the visitor stops typing, and needs storage with the `paths` route.
   A tag page makes one more if storage can't answer with the signatures, and a branch page if it can't answer with the commits.
   An organization page makes one for every 30 repositories.
   Each of these pages makes one more call when the visitor is signed in, which reads two objects from the bucket.

@@ -269,6 +269,9 @@ type view struct {
 	Search  string
 	All     string
 
+	// Find is the search for files, on directory and file pages and on its own.
+	Find *finder
+
 	Crumbs  []crumb
 	Entries []entry
 
@@ -441,6 +444,7 @@ func New(c *client.Client, auth *Auth, format Formatter, cloneOrigin string, log
 	mux.HandleFunc("GET /{org}/{repo}", h.page((*handler).tree))
 	mux.HandleFunc("GET /{org}/{repo}/tree/{path...}", h.page((*handler).tree))
 	mux.HandleFunc("GET /{org}/{repo}/blob/{path...}", h.page((*handler).file))
+	mux.HandleFunc("GET /{org}/{repo}/find", h.page((*handler).find))
 	mux.HandleFunc("GET /{org}/{repo}/image/{path...}", h.image)
 	mux.HandleFunc("GET /{org}/{repo}/raw/{path...}", h.raw)
 	mux.HandleFunc("GET /{org}/{repo}/commits/{path...}", h.page((*handler).history))
@@ -886,6 +890,7 @@ func (h *handler) toolbar(ctx context.Context, v *view, repo *storageapiv1.Repos
 	wg.Go(func() { latest = h.latest(ctx, repo, at) })
 	h.menu(ctx, v, repo, at)
 	wg.Wait()
+	v.Find = v.newFinder(repo, at.ref)
 	if latest == nil {
 		return ""
 	}

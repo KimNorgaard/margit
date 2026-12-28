@@ -31,6 +31,13 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 - Directory and file pages and the first page of a history have a menu of branches and tags that opens the same page at another one.
   Typing in it filters the names, and Search finds names that aren't in the menu by how they start.
   Without JavaScript, only the filter is missing.
+- Directory and file pages have a search for files, which the `t` key opens.
+  It finds files by any part of their path in the whole repository, at the branch, tag or commit of the page.
+  Results appear while the visitor types, Enter opens the first one, and Find files opens a page with them.
+  If the search fails or the session has ended, it says so, and Find files opens the page with the reason.
+  Without JavaScript, Enter opens a page with the results.
+  A branch or tag whose name isn't UTF-8 or has bidirectional control characters has no search.
+  At most 100 files are listed, those with the text in their name first, and the page says when a repository has too many files to search them all.
 - The page of branches shows the subject and age of the last commit on each branch.
   If the commits can't be read, the names are still there.
 - A directory shows the subject and age of the last commit that changed each entry.

@@ -42,7 +42,7 @@ header:has(+.tabs){border-bottom:0}
 .tabs a:hover{color:var(--text);text-decoration:none}
 .tabs a[aria-current]{color:var(--text);border-color:var(--accent)}
 main{padding:8px 24px 48px}
-.bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;min-height:56px;padding:12px 0}
+.bar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;min-height:56px;padding:12px 0}
 .unseen{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .ref{color:var(--muted);overflow-wrap:anywhere}
 .ref bdi{color:var(--text)}
@@ -61,7 +61,8 @@ h1:not(.unseen)+.links{margin-left:auto}
 .menu summary::-webkit-details-marker{display:none}
 .menu summary:hover{background:var(--soft)}
 .menu summary .ref{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.menu summary>svg{flex:none;margin-left:auto}
+.menu summary>svg{flex:none}
+.menu summary>svg:last-child:not(:first-child){margin-left:auto}
 .menu>div{position:absolute;z-index:1;top:calc(100% + 4px);left:0;width:min(360px,calc(100vw - 32px));max-height:min(480px,70vh);overflow-y:auto;background:var(--bg);border:1px solid var(--control);border-radius:5px;box-shadow:0 8px 24px #0003}
 .menu form{padding:12px;border-bottom:1px solid var(--line)}
 .menu input{width:100%}
@@ -81,6 +82,15 @@ h1:not(.unseen)+.links{margin-left:auto}
 .clone button{flex:none;height:32px;padding:0 8px}
 .clone p{padding:0}
 .clone p:not(:empty){margin-top:8px}
+.goto{position:static;margin-left:auto}
+.goto+.clone{margin-left:0}
+.goto>div{top:calc(100% - 8px);right:0;left:auto;width:min(560px,calc(100vw - 32px))}
+.goto form{flex-wrap:nowrap}
+.goto button{flex:none;height:32px}
+.goto>div .repos{border:0;padding:8px 0 0}
+.goto [role=status]:empty{display:none}
+h1:has(~.goto){flex-grow:1}
+.goto>form+p{margin-top:16px}
 .path{white-space:pre-wrap}
 .files+:is(p,pre){margin-top:12px}
 [aria-current]{font-weight:600}
@@ -272,7 +282,6 @@ main>.summary{max-width:none}
   .review>section{position:static;max-height:none}
 }
 @media(max-width:860px){
-  .bar{position:relative}
   .menu{position:static}
   .menu>div{top:calc(100% - 8px)}
   .review .diff:has(>.tree>[open]),
@@ -287,6 +296,7 @@ main>.summary{max-width:none}
   .files th:last-child{width:84px}
   .files .last,.latest>bdi,.latest code,.latest code+i{display:none}
   h1:not(.unseen)+.links{margin-left:0}
+  h1:has(~.goto){flex-grow:0}
   .menu,.menu summary,.menu>div{width:100%;max-width:none}
   .files th.age{width:116px}
   .commits .last{flex-basis:100%}

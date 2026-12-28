@@ -225,6 +225,7 @@ func newAuthEnv(t *testing.T) *authEnv {
 	private.heads["acme/secret "+mainRef] = oid(1)
 	private.logs["acme/secret "+oid(1)+" "] = private.logs["acme/app "+oid(1)+" "]
 	private.refs["acme/secret"] = []string{mainRef, "refs/tags/private-tag"}
+	private.paths = map[string][]string{"acme/secret " + mainRef: {"plan.txt"}}
 
 	e := &authEnv{
 		store: &sessionStore{public: newStorage(), private: private, now: now, lifetime: 8 * time.Hour, digests: map[string]string{}, ended: map[string]bool{}, writable: map[string]bool{}},
@@ -353,6 +354,9 @@ func TestSessionAcrossPods(t *testing.T) {
 		if w, body := old.get(t, pod, "/acme/secret"); w.Code != http.StatusUnauthorized || strings.Contains(body, "plan.txt") {
 			t.Errorf("pod %d: the old cookie gets status %d\n%s", i, w.Code, body)
 		}
+		if w, body := old.get(t, pod, "/acme/secret/find?q=plan"); w.Code != http.StatusUnauthorized || strings.Contains(body, "plan.txt") {
+			t.Errorf("the search with a session that ended: status %d\n%s", w.Code, body)
+		}
 		if w, _ := b.get(t, pod, "/acme/secret"); w.Code != http.StatusNotFound {
 			t.Errorf("pod %d: signed out, status %d", i, w.Code)
 		}
@@ -393,6 +397,7 @@ func TestPrivateNavigation(t *testing.T) {
 		"/acme/secret/commits/":         "first commit",
 		"/acme/secret/branches/":        "<bdi>main</bdi>",
 		"/acme/secret/tags/":            "private-tag",
+		"/acme/secret/find?q=plan":      "<bdi>plan.txt</bdi>",
 		"/acme/secret/commit/" + oid(5): "new mode 100755",
 	}
 	for target, want := range pages {
