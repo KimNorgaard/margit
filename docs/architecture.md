@@ -1254,7 +1254,7 @@ The record format in the [review index](adr/0089-review-index.md) and the WAL en
 
 An automatic version is one that the forge registers by itself after a source branch moved ([ADR 0112](adr/0112-automatic-pull-request-versions.md)).
 Only the formats of its two review index records and of its WAL entry exist, with their validation and the decoding of index nodes that hold the records (`internal/reviewindex`, `internal/wal`).
-Nothing registers such a version, and no manifest version for it exists.
+Nothing registers such a version, and no pod accepts the manifest version for it.
 
 - One record holds the forge client, the previous version, the `seq` of the source move, both tips and the merge base.
   The other holds the last source move of a pull request that has an automatic version.
@@ -1290,6 +1290,9 @@ Nothing registers such a version, and no manifest version for it exists.
   In version 5 it keeps both records in the nodes it builds, also when a node splits or the tree gets a new root.
   In versions 3 and 4 it refuses a node that has one, and in every version it refuses to add or replace one.
   The exported `Pack` refuses both records in every node.
+- `wal.ReviewHash` gives a version 5 manifest a hash with a prefix of its own ([ADR 0114](adr/0114-version-five-review-hash.md)).
+  A version 5 manifest that a bucket writer stores as version 3 or 4 then doesn't match its head entry, and the guard refuses it.
+  `CheckReviewHash` accepts a manifest without review state only in versions 1, 2 and 4.
 - No pod reads a version 5 manifest yet, so none of these readers and writers accepts such an index outside the tests.
 - A `RegisterAutomaticVersion` entry holds both IDs and the value of the first record.
   Its actor is the forge client, and it names no token or account.
