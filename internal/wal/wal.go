@@ -173,7 +173,7 @@ func checkStored(b []byte) error {
 	if err := checkStoredReport(b); err != nil {
 		return fmt.Errorf("report check: %w", err)
 	}
-	return nil
+	return refuseStoredAutomatic(b)
 }
 
 // Field numbers of the two places in an Entry that hold a merge binding.
@@ -255,7 +255,7 @@ func needsCreation(e *margitv1.Entry) bool {
 		return b != nil && b.Push.GetMerge() != nil
 	case *margitv1.Entry_EnableReview, *margitv1.Entry_RegisterPullRequest, *margitv1.Entry_RegisterVersion,
 		*margitv1.Entry_Approve, *margitv1.Entry_Withdraw, *margitv1.Entry_CancelMerge,
-		*margitv1.Entry_SetRefPolicy, *margitv1.Entry_ReportCheck:
+		*margitv1.Entry_SetRefPolicy, *margitv1.Entry_ReportCheck, *margitv1.Entry_RegisterAutomaticVersion:
 		return true
 	}
 	return false
@@ -263,13 +263,12 @@ func needsCreation(e *margitv1.Entry) bool {
 
 // checkBody returns an error if e has a review or check body with invalid values,
 // sets a ref policy that checkSetRefPolicy refuses, has one of these bodies below
-// sequence 2, or has the actor of a merge cancellation without being one. A merge
-// is a review body. It accepts every other body, unknown ones included.
+// sequence 2, or has a forge client as its actor and is neither a merge
+// cancellation nor an automatic version. A merge is a review body. It accepts
+// every other body, unknown ones included.
 func checkBody(e *margitv1.Entry) error {
-	// WAL read hides the client ID only in a cancellation, so any other entry
-	// would show it.
-	if _, ok := e.GetBody().(*margitv1.Entry_CancelMerge); !ok && strings.HasPrefix(e.GetActor(), forgePrefix) {
-		return errors.New("the actor is a forge client, and the entry is no merge cancellation")
+	if err := checkForgeActor(e); err != nil {
+		return err
 	}
 
 	if needsCreation(e) && e.GetSeq() < 2 {
@@ -336,6 +335,27 @@ func checkBody(e *margitv1.Entry) error {
 		if err := checkReportCheck(e, b.ReportCheck); err != nil {
 			return fmt.Errorf("report check: %w", err)
 		}
+	case *margitv1.Entry_RegisterAutomaticVersion:
+		if b == nil {
+			return errors.New("register automatic version: nil body")
+		}
+		if err := checkRegisterAutomaticVersion(e, b.RegisterAutomaticVersion); err != nil {
+			return fmt.Errorf("register automatic version: %w", err)
+		}
+	}
+	return nil
+}
+
+// checkForgeActor returns an error if e has a forge client as its actor and a
+// body that can't have one. WAL read hides the client ID only in a cancellation,
+// so any other entry would show it. checkStored refuses every automatic version.
+func checkForgeActor(e *margitv1.Entry) error {
+	switch e.GetBody().(type) {
+	case *margitv1.Entry_CancelMerge, *margitv1.Entry_RegisterAutomaticVersion:
+		return nil
+	}
+	if strings.HasPrefix(e.GetActor(), forgePrefix) {
+		return errors.New("the actor is a forge client, and the entry is no merge cancellation")
 	}
 	return nil
 }
@@ -367,9 +387,9 @@ func checkMerge(e *margitv1.Entry, p *margitv1.Push) error {
 	return nil
 }
 
-// forgePrefix starts the actor of a merge cancellation, before the forge's
-// client ID. No principal has such a subject, and checkBody refuses it in every
-// other entry.
+// forgePrefix starts the actor of a merge cancellation or an automatic version,
+// before the forge's client ID. No principal has such a subject, and checkBody
+// refuses it in every other entry.
 const forgePrefix = "forge:"
 
 // checkCancelMerge checks that the entry names the forge client in the binding

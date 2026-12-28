@@ -28,7 +28,8 @@ message Entry {
   google.protobuf.Timestamp time = 2;
   string repo_id = 3;
   // The subject of the principal that caused the entry, or forge:<client-id> in
-  // a CancelMerge. Empty in entries written before margit recorded it.
+  // a CancelMerge or RegisterAutomaticVersion. Empty in entries written before
+  // margit recorded it.
   string actor = 4;
   // The ID of the token the actor authenticated with, or empty.
   string actor_token_id = 5;
@@ -60,6 +61,7 @@ message Entry {
     CancelMerge cancel_merge = 25;
     SetRefPolicy set_ref_policy = 26;
     ReportCheck report_check = 27;
+    RegisterAutomaticVersion register_automatic_version = 28;
   }
 }
 
@@ -202,4 +204,19 @@ message ReportCheck {
   // The value of the check result record. Its reporter_subject and token_id are
   // the entry's actor and actor_token_id.
   ReviewCheckResult result = 2;
+}
+
+// RegisterAutomaticVersion registers a version of a pull request that a forge
+// client asked for after the source branch moved. The entry's actor is
+// forge:<client-id>, with the client in version. It has a request ID, but no
+// token ID or account ID, because no person made the request. Nothing writes it
+// yet, and readers refuse every entry that holds one. See
+// docs/adr/0112-automatic-pull-request-versions.md.
+message RegisterAutomaticVersion {
+  // The IDs of the pull request and the new version, both ULIDs.
+  string pull_request_id = 1;
+  string version_id = 2;
+  // The value of the automatic version record. Its source_seq is also the value
+  // of the source move record.
+  ReviewAutomaticVersion version = 3;
 }
