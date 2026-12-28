@@ -263,8 +263,36 @@ Of several pods that publish the same answer, one publishes the version and the 
 So does a pod that repeats a publication after it lost the reply of its database.
 Approvals stay in storage, each with the version that it was given to.
 
-How a forge polls storage, sends a request and ends one that it can't publish is not specified yet.
-No forge records a request, claims a send or publishes an automatic version yet either, because nothing starts one.
+A request that can never be published has to end, or a forge would send it for as long as its database exists.
+Three things end it.
+The pull request is closed or merged, storage refuses the request as `superseded`, or a published version was registered after the move and so already has it.
+The first needs nothing from storage.
+The second is final because `seq` only grows.
+The third can be shown in two ways.
+The request of a published automatic version holds the `seq` of its move.
+Storage registers a version only for the last move, so a later `seq` than the one in the pending request shows that the version came after that move.
+This stays true when the source branch moves again or is deleted, and when another version becomes the current one, for example because a person refreshes.
+A version that a person requested records no move, and neither its ID nor its time shows whether storage registered it after one.
+For the current version, whoever requested it, storage can also report that the source branch hasn't moved since it registered the version, and that the last move before that is the one in the request or a later one.
+
+- A forge MUST end a request only while it is pending, and MUST NOT change a published one, because its version is already shown.
+- It MUST check the state of the pull request in the same atomic step that ends the request, and MUST NOT end it while a merge is pending, because the merge can still be cancelled.
+- It MUST NOT end the request of an open pull request because of an unknown outcome or a refusal other than `superseded`, because the same request can succeed later.
+- It MUST NOT end a request because of a version unless that version was published for the same pull request, was registered with the marker of the request, and is shown by its own request or, if it is the current version, by a report from storage to have been registered after the move, because the commits of the move could otherwise be in no version.
+- It MUST NOT use a report for this unless storage made it to the client of the request, and it says that the source branch hasn't moved since the registration and last moved at the `seq` in the request or later, because any other report leaves open which came first.
+- It MUST NOT end a request because of an automatic version that its records also name as registered by a person, in whatever state that registration is, because storage keeps only one kind under an ID and the forge can't tell which.
+
+A refusal because the manifest is too large ends nothing, because compaction can make room.
+A report that the source has moved again since the current version ends nothing by itself either, even if its `seq` is later than the one in the request.
+It doesn't say whether the move in the request came before or after the registration.
+A close, a merge or a refresh doesn't end the request itself, so a request can stay pending for a while after one.
+
+Ending a request prevents later claims and its publication, but it can't take back a send.
+A pod can claim a send and pause while another pod ends the request.
+If the first pod then sends it, storage can still register the version, and no forge publishes it.
+
+How a forge polls storage, sends a request and finds the ones to end is not specified yet.
+No forge records, claims, publishes or ends a request yet either, because nothing starts one.
 
 ## 6. Pull requests
 

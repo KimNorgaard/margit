@@ -1372,7 +1372,8 @@ It also lets the author of an automatic version be null.
 Publishing a registration writes `org` and `repo`.
 `pulls.ReserveAutomaticVersion` reads them and writes `automatic_version_requests`, and `pulls.ClaimAutomaticSend` updates that table.
 `pulls.PublishAutomaticVersion` updates it too, and writes `automatic_source_seq`, which reading a version uses.
-Nothing that a build runs calls any of the three yet.
+`pulls.EndAutomaticRequest` updates only the state of a request.
+Nothing that a build runs calls any of the four yet.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -1513,6 +1514,7 @@ Nothing that a build runs calls any of the three yet.
 - `pulls.ReserveAutomaticVersion` needs `SELECT` and `INSERT` on that table and `SELECT` of `org` and `repo`, besides the grants to register.
   `pulls.ClaimAutomaticSend` also needs `UPDATE` of `retry_wait_seconds` and `next_send_at`.
   `pulls.PublishAutomaticVersion` needs `UPDATE` of `state` there and `INSERT` on `automatic_source_seq` of `pull_request_versions`, besides those to reserve.
+  `pulls.EndAutomaticRequest` needs only `SELECT` and `UPDATE` of `state` on that table, besides the grants to register.
   A build that calls them must document those grants for the forge that has automatic versions turned on, and for no other role.
 - Registering needs more privileges, which come with the flag for the forge's credential.
   They include `INSERT` and `UPDATE` of `org` and `repo`, but not `SELECT`, because nothing that a build runs reads the name yet.
@@ -1820,10 +1822,42 @@ Refreshing adds a version, with these rules:
   If the report names a later move, the caller reserves a request for that one and doesn't publish the earlier request.
   The function can't detect a report from before the cancellation.
 - A close, a finished merge or another current version refuses it too, and the request also stays `pending`.
-  No code changes a request to `ended` yet.
+  Only `pulls.EndAutomaticRequest` ends it.
 - A person's refresh that is still being registered gets a conflict once the automatic version is current, as after another refresh.
 
-No code that a build runs calls any of these functions, and none polls storage or sends a request yet.
+`pulls.EndAutomaticRequest` changes a request from `pending` to `ended`, so that no later call claims a send of it or publishes it, with these rules:
+
+- It is a transaction of its own, which no close, merge or refresh by a person calls.
+  It locks the row of the pull request like the functions above, and changes only the state of the request.
+- Its caller passes the whole request, which must equal the recorded one.
+- A closed or merged pull request ends the request without evidence from storage.
+- While a merge is pending it changes nothing, whatever the evidence, because the merge can be cancelled.
+- For an open pull request, one of three things ends the request.
+  The caller passes what storage said for the first and the last:
+    - Storage refused exactly this request with the code `superseded`.
+      Every other code leaves it `pending`, `manifest_too_large` included, because compaction can make room.
+      So does an unknown outcome.
+    - An automatic version of the pull request was published for a later move, so storage registered it after the move in the request.
+      The recorded `automatic_source_seq` shows this without a report, also after the source branch was deleted or a person's refresh replaced the version.
+      It must equal the `source_seq` of that version's own request, which must be `published`.
+      That request and the published registration of the opening must both have the request's marker.
+      A version that also has a row in `pull_request_registrations`, in any state, shows nothing, because the two records contradict each other.
+      The search reads the later requests of the pull request in the order of their `source_seq` from the unique index on it, and stops at the first match.
+      Without a match it reads all of them.
+    - Storage reports that the source hasn't moved since it registered the current version, and that the last move before that is the one in the request or a later one.
+      The report must have the request's marker and forge client, and that version must be published with a registration under that marker.
+- A person's version ends the request only through that report, because it records no move.
+  The times and IDs of versions don't show when storage registered them.
+- A report that the source has moved since then ends nothing by itself, even if it names a later move, because it doesn't say on which side of the registration the move in the request was.
+  A report with an earlier `seq` ends nothing either, because storage made it before the move.
+- A report that the version in `previous_version_id` already had the move is an error, because the request exists only because storage reported the opposite.
+- It never changes a published request, and succeeds without a change if the request has already ended.
+  A retry after a lost reply to the commit is therefore safe.
+- It can't stop a send that was claimed before.
+  A pod can claim a send and pause while another pod ends the request, and storage can still register the version when the first pod sends it.
+  `pulls.PublishAutomaticVersion` then refuses to publish that version.
+
+No code that a build runs calls any of these functions, and none polls storage, sends a request or lists the pending ones yet.
 
 `pulls.PendingMerges` lists the pending operations that recovery has to finish, with these rules:
 
