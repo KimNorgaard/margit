@@ -252,6 +252,7 @@ func (x route) wantUnseen(t *testing.T, db *sql.DB) {
 func TestHandlerRegisters(t *testing.T) {
 	eachRoute(t, func(t *testing.T, db *sql.DB, x route) {
 		t.Helper()
+		setRepositoryName(t, db, nil, nil)
 		first := x.a.want(x.post(aliceToken, "key-1"), http.StatusCreated)
 		if calls := map[string]int{"caller": 1, "repo": 2, "active": 3, "compare": 1, "review": 1}; !maps.Equal(x.a.calls, calls) {
 			t.Errorf("storage calls %v, want %v", x.a.calls, calls)
@@ -259,6 +260,9 @@ func TestHandlerRegisters(t *testing.T) {
 		x.s.want("first try", 0, 1)
 		x.wantAttempts(t, db, "first try", "published 1")
 		id, version := idsOf(t, first)
+		if got := repositoryName(t, db, id); got != "acme/app" {
+			t.Errorf("repository name %q, want acme/app", got)
+		}
 		pr := mustGet(t, db, id)
 		if reg := x.s.versions[version]; pr.Version.ID != version || reg.PullRequestId != id || reg.SourceOid != pr.Version.SourceOID ||
 			reg.TargetOid != pr.Version.TargetOID || reg.MergeBase != pr.Version.MergeBaseOID {
@@ -936,6 +940,9 @@ FROM margit_collaboration.pull_request_registrations`).Scan(&states); err != nil
 		"insert a closed state":       `INSERT INTO margit_collaboration.pull_requests (state) VALUES ('closed')`,
 		"change the time of a pull":   `UPDATE margit_collaboration.pull_requests SET created_at = now()`,
 		"change the opener":           `UPDATE margit_collaboration.pull_requests SET opener_subject = opener_subject`,
+		"read a repository name":      `SELECT org, repo FROM margit_collaboration.pull_requests`,
+		"insert an automatic request": `INSERT INTO margit_collaboration.automatic_version_requests (version_id) VALUES ('x')`,
+		"insert an automatic version": `INSERT INTO margit_collaboration.pull_request_versions (automatic_source_seq) VALUES (2)`,
 		"change a version":            `UPDATE margit_collaboration.pull_request_versions SET source_oid = target_oid`,
 		"change a key's registration": `UPDATE margit_collaboration.idempotency_keys SET registration_version_id = NULL`,
 		"change a key's version":      `UPDATE margit_collaboration.idempotency_keys SET version_id = NULL`,

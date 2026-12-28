@@ -1354,7 +1354,7 @@ Version 12 adds `merge_operations`, `merge_operation_id` to `idempotency_keys`, 
 No route that a build serves reaches either yet, and `serve -recover-merges` reaches only `SettleMerge`.
 Version 13 adds `automatic_version_requests`, `org` and `repo` to `pull_requests`, and `automatic_source_seq` to `pull_request_versions`, for [automatic versions](adr/0112-automatic-pull-request-versions.md#forge).
 It also lets the author of an automatic version be null.
-Nothing writes any of these yet.
+Publishing a registration writes `org` and `repo`, and nothing writes the rest yet.
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -1440,10 +1440,14 @@ Nothing writes any of these yet.
       Code must set the deadline to 15 minutes ahead, compute the digest and settle only a pending operation.
 - A key with `merge_operation_id` belongs to a merge operation by the same account, and an operation has at most one key.
   As for a registration, the key never changes and has no result of its own, and code must insert both in one transaction.
-- `org` and `repo` of a pull request are the repository's name when a person last opened or refreshed it, for a forge that polls storage without a person.
+- `org` and `repo` of a pull request are the repository's name when a registered version was last published, for a forge that polls storage without a person.
   They follow the [name rules of storage](spec/06-names.md#2-name-rules), and are both set or both null.
-  Null means that the name is unknown, as on every pull request from before version 13, and such a pull request waits for its next refresh.
+  Null means that the name is unknown.
+  A pull request that an earlier build opened with registration gets its name at its next refresh with registration.
+  One that was opened without registration never gets a name, because storage refuses to register a later version of it.
+  The API still refreshes such a pull request without registration, and the browser forms refuse to.
   Never fill them in from other data.
+  The name can lead to another repository later, so code must check that it still leads to `repository_id`, which alone says where the pull request belongs.
 - An automatic version has `automatic_source_seq`, the `seq` of the source move that it was made for, and no author.
   Every other version has an author and a null `automatic_source_seq`.
     - A foreign key requires a request for the same pull request, version and move.
@@ -1482,10 +1486,11 @@ Nothing writes any of these yet.
   To stop merging but not recovery, the operator takes back [only `INSERT` and `SELECT` of `merge_operation_id`](deployment.md#keep-only-the-grants-to-recover-merges).
   Without `INSERT` the role can reserve nothing, but still settles what is pending.
   Its `UPDATE` of `state` on `pull_requests` also covers `merging` and `merged`.
-- The role needs no privilege on `automatic_version_requests`, or on `org` and `repo` of `pull_requests`, because nothing uses them yet.
-  Without `INSERT` on `automatic_source_seq` it can't add an automatic version, even for a pending request.
+- The role needs no privilege on `automatic_version_requests`, because nothing uses it yet, or on `org` and `repo` of `pull_requests` unless it registers.
+  Without `INSERT` on `automatic_source_seq` it can't add an automatic version, even for a pending request, and the grants to register don't include it.
   A role from before version 13 has `INSERT` on the whole table, which the operator [takes back](deployment.md#take-back-insert-on-whole-versions).
 - Registering needs more privileges, which come with the flag for the forge's credential.
+  They include `INSERT` and `UPDATE` of `org` and `repo`, but not `SELECT`, because nothing reads the name yet.
   `UPDATE` on `idempotency_keys` must not be one of them.
   Publication doesn't need it, and with it the role could make a retry return another pull request.
 - A listing and an assignment name the reviewer by account ID, with a foreign key to `profiles`, so a listed or assigned person always has a handle and a changed handle changes neither.
@@ -1971,6 +1976,8 @@ One transaction publishes a registration, once storage has answered with it ([AD
   A difference changes nothing, and the registration stays pending.
 - The transaction inserts the pull request, or makes the version the current one, and then inserts the version and sets the state to `published`, which gives the key its result.
   No other transaction sees any of it before the commit.
+- The statement that inserts or changes the pull request also stores the `org` and `repo` of the request, which the write check has resolved to the repository ID right before.
+  A retry of a published request, a refusal, a superseded refresh and a pull request or version without registration leave the stored name as it is.
 - The pull request and the version take `created_at` from the registration, because their IDs are from its start too.
   A publication that was delayed therefore doesn't contradict the order of the list, which is by ID.
 - For a refresh, the statement that changes the current version requires an open pull request at the expected version.

@@ -178,6 +178,9 @@ A retry continues the attempt without a comparison, and gets the commits that th
   A merge that is reserved during a send doesn't change what storage's answer to it proves.
   An unknown outcome is still 503, and a refusal that no other try can overcome still ends the attempt if no other send can commit it.
 - It MUST NOT publish before storage has answered with every recorded value and the checks of write access and the repository ID have passed again after that answer, because registering can take long enough for the caller to lose access.
+- It MUST record the organization and repository name of the request with the pull request in the same transaction that publishes, and MUST NOT change that name for a retry of a published request, an attempt that ends without a publication or a version without registration, because only then has storage confirmed where the name leads.
+  The name is for finding the repository later without a person ([ADR 0112](../adr/0112-automatic-pull-request-versions.md#forge)), and no response holds it.
+  The repository ID alone still says which repository the pull request belongs to, because a name can later lead to another one.
 - It MUST NOT end an attempt because of a refusal while another send of the same registration can still commit.
 - It MUST NOT show an unpublished registration or its IDs in any response, because the forge may never publish it.
 - It MUST resolve the repository again (section 4) before it sends a 409 of this section, because each one tells the caller about the repository.

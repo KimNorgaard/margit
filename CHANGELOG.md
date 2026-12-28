@@ -22,14 +22,20 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   A later build that merges needs the [grants to merge](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#grants-to-merge).
   If you add them early, do it after the migration and only for a role that has the grants to register, which stay in place.
   [Take them back](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#take-back-the-grants-to-merge) before you turn registration off.
-  Version 13 adds `automatic_version_requests`, the columns `org` and `repo` to `pull_requests` and `automatic_source_seq` to `pull_request_versions`, which nothing writes yet, and needs no new grant.
-  Until a build uses them, don't grant anything on that table or on `org` and `repo`, and don't grant `INSERT` on `automatic_source_seq`.
+  Version 13 adds `automatic_version_requests`, the columns `org` and `repo` to `pull_requests` and `automatic_source_seq` to `pull_request_versions`.
+  A forge with `-forge-credential-file` now stores the repository's name in `org` and `repo` when it opens or refreshes a pull request with registration.
+  Its role needs new grants for that, so run the [block to register](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#register-pull-requests-in-storage) again after the migration and before you start the new forge pods, also if the schema already had version 13.
+  Without them, opening or refreshing a pull request where review is enabled is 503 after storage has registered it.
+  An existing pull request that was opened with registration has no name until its next refresh with registration.
+  One that was opened without registration never gets a name, because no refresh can register it.
+  Nothing writes the table or `automatic_source_seq` yet.
+  Until a build uses them, don't grant anything on the table, and don't grant `INSERT` on `automatic_source_seq`.
   The role of the pull request API keeps `SELECT` on the whole `pull_request_versions` table, which lets it read `automatic_source_seq`.
   If the pull request API was ever on, its role has `INSERT` on the whole `pull_request_versions` table, which covers the new column and would let the role add automatic versions.
   [Take that grant back](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#take-back-insert-on-whole-versions), also for a role that has the grants to register.
   If the pull request API is on, run the [updated SQL block for the role of `margit-forge serve`](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#pull-request-api) after the migration.
   Skip the block, here and wherever this entry says to run it again, if the role already has the [grants to register pull requests](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#register-pull-requests-in-storage).
-  Such a role has every grant of the block, and the block would take back `INSERT` on `created_at` of `pull_requests`.
+  Such a role has every grant of the block, and the block would take back `INSERT` on `created_at`, `org` and `repo` of `pull_requests`.
   Opening a pull request where review is enabled would then be 503 after storage has registered it.
   The block replaces the grant on the whole `pull_requests` table with grants on single columns.
   The old grant lets the role insert pull requests that are already closed, with a forged closer.
