@@ -117,6 +117,28 @@ func FuzzParseLookUp(f *testing.F) {
 	})
 }
 
+// FuzzParseHasCommit checks that cat-file's answer about one object is taken only if it is
+// one whole line about that object. Another answer read as absent would refuse a report,
+// and one read as present would record a result for a commit that the repository lacks.
+func FuzzParseHasCommit(f *testing.F) {
+	for _, answer := range []string{
+		testOID + " commit\n", testOID + " missing\n", testOID + " tree\n", testOID + " blob\n", testOID + " tag\n",
+		testOID + " commit", testOID + " commit\r\n", testOID + " commit\n\n", testOID + " commit 42\n",
+		testOID + " commit\n" + testOID + " commit\n", testOID + " ambiguous\n",
+		strings.Repeat("2", 40) + " commit\n", " commit\n", "\n", "",
+	} {
+		f.Add([]byte(answer))
+	}
+	line := regexp.MustCompile(`\A` + testOID + ` (commit|missing|tree|blob|tag)\n\z`)
+	f.Fuzz(func(t *testing.T, b []byte) {
+		m := line.FindSubmatch(b)
+		want := m != nil && string(m[1]) == "commit"
+		if got, err := parseHasCommit(b, testOID); got != want || (err == nil) != (m != nil) {
+			t.Fatalf("%q read as %t, %v, want %t and an error %t", b, got, err, want, m == nil)
+		}
+	})
+}
+
 // FuzzParseMergeBase checks that merge-base's answer is taken only if it is one
 // whole commit ID with status 0, or silence with status 1. A wrong answer would
 // give a merge base that git didn't find, or hide that git failed.

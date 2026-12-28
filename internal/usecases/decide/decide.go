@@ -1,6 +1,7 @@
-// Package decide approves registered pull request versions, withdraws approvals, and
-// merges versions or cancels their merges. See docs/adr/0086-approval-attestations.md
-// and docs/adr/0087-review-storage.md.
+// Package decide approves registered pull request versions, withdraws approvals, merges
+// versions or cancels their merges, and reports and reads check results. See
+// docs/adr/0086-approval-attestations.md, docs/adr/0087-review-storage.md and
+// docs/adr/0098-required-status-checks.md.
 package decide
 
 import (
@@ -30,7 +31,8 @@ var (
 	ErrNoAccount = errors.New("decide: the caller has no human account")
 
 	// ErrNoIssueTime means that the ID of the caller's token isn't a ULID, so an
-	// approval can't record when the credential was issued.
+	// approval can't record when the credential was issued, or a check report which
+	// token sent it.
 	ErrNoIssueTime = errors.New("decide: the caller's token has no issue time")
 
 	// ErrOtherCaller means that Caller.Authorize returned someone else, or another
@@ -59,7 +61,8 @@ const (
 
 // Caller is who sends a decision.
 type Caller struct {
-	// Actor comes from authentication, and becomes the reviewer or the withdrawer.
+	// Actor comes from authentication, and becomes the reviewer, the withdrawer or the
+	// reporter.
 	Actor wal.Actor
 
 	// Authorize checks the caller's credential and account again, and that they may
@@ -90,7 +93,7 @@ type Target struct {
 	RepositoryID, Marker string
 }
 
-// Decider commits approvals, withdrawals and merge cancellations.
+// Decider commits approvals, withdrawals, merge cancellations and check reports.
 type Decider struct {
 	// Guard is the pod's one Guard, which WAL and Cache use too.
 	Guard *wal.Guard

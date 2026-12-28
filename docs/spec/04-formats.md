@@ -532,6 +532,7 @@ A registration MAY keep the nodes of its own lookups for its commit in the same 
 Past the 16 MiB, it holds at most 1 MiB more, the nodes that its lookups read first, until its commit has prepared the change.
 The commit changes at most two of these paths, and 1 MiB has room for at least seven.
 An approval, a withdrawal, a merge and a merge cancellation keep the nodes of their lookups in the same way, from the first lookup of the receipt to the last attempt.
+A check report does so from the first lookup of the current result.
 An approval can read 1,000 paths to introducer records, so the writer first looks up the operation record and the approval record.
 Their paths are the ones that the commit changes, so an attempt reads each node on them once, even if the 16 MiB are full.
 Nodes past both limits aren't kept, and the commit reads those it needs from the store again.
@@ -567,7 +568,7 @@ An index is useful only while it is complete, so a commit can extend it only if 
 - If `through_seq` equals the `seq` of the manifest that a commit replaces and the writer holds no `restored-` marker for the repository, the writer MUST refuse the commit unless the marker it holds equals `marker` in `review`.
   This includes a writer that holds no marker or a malformed one.
   It can't tell whether a restore dropped records, and a commit that left `review` as it is would end review in the repository for good.
-  The rule covers `SetDefaultBranch`, `SetVisibility`, `SetRefPolicy`, `RegisterPullRequest`, `RegisterVersion`, `Approve`, `Withdraw` and `CancelMerge` entries as well as pushes.
+  The rule covers `SetDefaultBranch`, `SetVisibility`, `SetRefPolicy`, `RegisterPullRequest`, `RegisterVersion`, `Approve`, `Withdraw`, `CancelMerge` and `ReportCheck` entries as well as pushes.
 - A writer that changes `review` MUST set `through_seq` to the `seq` of its own commit, which MUST be one more than the `seq` of the manifest that the commit replaces.
   If a number were skipped, `through_seq` would vouch for a commit whose records nobody checked.
 - A writer that raises `through_seq` for a push MUST write a ref record for every ref in `Push.updates`, deleted ones included, and MUST refuse a push without updates.
@@ -598,6 +599,11 @@ An index is useful only while it is complete, so a commit can extend it only if 
   A merge introduces no commit, so it has no other records.
 - A writer MUST refuse to commit a merge if it may not raise `through_seq` under the rules above.
   Another push commits without its records in such a repository, but nobody could find out whether such a merge committed.
+- A writer that raises `through_seq` for a `ReportCheck` entry MUST write the check result record of its commit, check name and reporter (Section 3.5.12), with the values of the entry, in the same commit.
+  A merge reads only the record, so a report without one would leave the earlier result in force.
+  The entry moves no ref and introduces no commit, so it has no other records.
+- A writer MUST refuse to commit a `ReportCheck` entry if it may not raise `through_seq` under the rules above.
+  A failure in the log and in no index would not stop a merge that an earlier success allows.
 - A writer MUST NOT raise `through_seq` for an entry whose `body` it has no rule for here.
 
 A push introduces every commit that its new ref targets reach and that no ref in the manifest it replaces reached ([ADR 0086](../adr/0086-approval-attestations.md#who-introduced-a-commit)).
@@ -683,7 +689,8 @@ A root that names a missing node would make every later change on that path fail
 
 The nodes that were stored before such a failure stay in the bucket, and no committed manifest reaches them.
 Once every node is stored, the commit uploads its signed entry and then sends the manifest compare-and-swap ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.2).
-Only pushes, registrations, approvals, withdrawals, merges and merge cancellations can add records so far, and only in a repository whose manifest already has `review`, which no operation adds yet (Section 3.5).
+Enabling review creates the index, with a ref record for every ref in the manifest (Section 4.7).
+After that, only pushes, registrations, approvals, withdrawals, merges, merge cancellations and check reports can add or replace records so far, and only in a repository whose manifest already has `review`.
 
 #### 3.5.7. Observations
 
@@ -1045,7 +1052,7 @@ A secret in the path of the link, in the value of an allowed parameter, under a 
 A refused record is not an absent one.
 A rule names the checks it requires as Section 3.6 describes.
 [Spec 9, Authentication and authorization](09-auth.md), section 9.2, defines how a merge uses the required results.
-How storage accepts, orders and limits reports is not specified yet, and no commit writes these records yet.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.9, specifies how a writer orders and limits reports and commits these records.
 
 #### 3.5.13. Checking an approval
 
@@ -1911,8 +1918,7 @@ Refs, default branch, visibility and ref policy stay as they are.
 
 These rules look at one entry.
 They don't show that the repository has the commit, that the reporter was allowed to report or that `after` names the result that was replaced.
-No server writes this entry yet.
-The commit that does is not specified yet.
+The writer checks all three before it commits the entry ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.9).
 
 ### 4.13. RegisterAutomaticVersion
 

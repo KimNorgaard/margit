@@ -197,6 +197,9 @@ func validOID(oid string) bool {
 	return len(oid) == oidSize && strings.Trim(oid, "0123456789abcdef") == "" && strings.Trim(oid, "0") != ""
 }
 
+// ValidCommit reports whether oid has the form of a commit ID in a record.
+func ValidCommit(oid string) bool { return validOID(oid) }
+
 // ValidClientID reports whether id is a forge client ID, 1 to 64 bytes of a-z,
 // 0-9 and -.
 func ValidClientID(id string) bool {

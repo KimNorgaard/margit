@@ -53,10 +53,10 @@ const (
 	maxPushOverflow = (8*MaxIntroduced + 1) * maxReviewNode
 
 	// maxRegisterOverflow bounds the overflow of a registration, whose caller can
-	// look up any number of keys, and of an approval, a withdrawal, a merge or a merge
-	// cancellation. It has room for seven paths of 9 full nodes. A registration looks up
-	// at most three, and the others at most four, or six for a merge in the browser,
-	// which reads the registration too.
+	// look up any number of keys, and of an approval, a withdrawal, a merge, a merge
+	// cancellation or a check report. It has room for seven paths of 9 full nodes. A
+	// registration looks up at most three, a check report one, and the others at most
+	// four, or six for a merge in the browser, which reads the registration too.
 	maxRegisterOverflow = 1 << 20
 )
 
@@ -414,8 +414,8 @@ func (r *reviewReads) drop() {
 	r.nodes, r.size = nil, 0
 }
 
-// ReviewReads reads review nodes for one registration, approval, withdrawal, merge or
-// merge cancellation, from its checks to its commit, and again if the caller retries, or
+// ReviewReads reads review nodes for one registration, approval, withdrawal, merge, merge
+// cancellation or check report, from its checks to its commit, and again if the caller retries, or
 // for all lookups of one request that only reads. Every Get has its own timeout, and nodes
 // are kept as for a push. It must not outlive the request.
 type ReviewReads struct{ reviewReads }
@@ -602,8 +602,8 @@ func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest
 // introduced commit, under the account in e or Unattributed if e has none. A
 // registration has those of its pull request and version, an approval or a
 // withdrawal its own and its receipt, a merge that of its target branch and its
-// receipt, a merge cancellation only its receipt, and a settings change none. Any
-// other body is refused, because its records would be lost, and so are more than
+// receipt, a merge cancellation only its receipt, a check report its result, and a
+// settings change none. Any other body is refused, because its records would be lost, and so are more than
 // MaxIntroduced commits.
 func reviewRecords(e *margitv1.Entry, b *reviewBatch) ([]reviewindex.Record, error) {
 	introduced := b.introduced
@@ -630,6 +630,15 @@ func reviewRecords(e *margitv1.Entry, b *reviewBatch) ([]reviewindex.Record, err
 			return nil, fmt.Errorf("%w: introduced commits without a push", errReviewBatch)
 		}
 		return decisionRecords(e, b.entryKey)
+	case *margitv1.Entry_ReportCheck:
+		if len(introduced) > 0 {
+			return nil, fmt.Errorf("%w: introduced commits without a push", errReviewBatch)
+		}
+		r, err := reviewindex.CheckResultRecord(e.GetReportCheck().GetCommit(), e.GetSeq(), e.GetReportCheck().GetResult())
+		if err != nil {
+			return nil, err
+		}
+		return []reviewindex.Record{r}, nil
 	default:
 		return nil, fmt.Errorf("%w: unsupported entry body %T", errReviewBatch, e.GetBody())
 	}
