@@ -1129,6 +1129,7 @@ The source move record remembers the last move that has an automatic version, so
 Only the index of a version `5` manifest can hold either record.
 A pod that knows only version records would take the ID of an automatic version for an unused one and could register it again.
 Only a manifest version that such a pod refuses may therefore name an index with these records.
+Section 4.2 defines the hash of its review state.
 The rest of version `5` is not specified yet, and no reader accepts such a manifest.
 This section defines the two records and the nodes that hold them, so that a release can read them before any release writes them (Section 6.2).
 
@@ -1501,7 +1502,7 @@ Entries written before this field existed leave it empty.
 `review_sha384` ties `Manifest.review` to the signed log in the same way ([ADR 0089](../adr/0089-review-index.md)).
 It is SHA-384 over these bytes, in order:
 
-1. The 16 ASCII bytes `margit.v1.Review`.
+1. The ASCII bytes of the prefix for the manifest's `schema_version`, from the table below.
 1. One zero byte (`0x00`).
 1. `marker`, as a 4-byte big-endian length followed by its bytes.
 1. `through_seq`, as 8 big-endian bytes.
@@ -1509,8 +1510,19 @@ It is SHA-384 over these bytes, in order:
 1. The `size` of `root`, as 8 big-endian bytes.
 1. The 48 raw bytes of the `sha384` of `root`.
 
+| `schema_version` | Prefix |
+| --- | --- |
+| `3`, and `4` with `review` | `margit.v1.Review` (16 bytes) |
+| `5` | `margit.v1.ReviewV5` (18 bytes) |
+
 The root's digest covers the digests of its children, so one hash covers the whole index.
 
+Nothing signs `schema_version` itself.
+A bucket writer could store a version `5` manifest as version `3` or `4` with a new checksum, and a pod that reads it as such could register the ID of an automatic version again (Section 3.5.15).
+The prefix of version `5` makes the hashes differ, so the entry doesn't match the copy ([ADR 0114](../adr/0114-version-five-review-hash.md)).
+Other versions can't have `review`, so they have no hash.
+
+- A reader MUST compare `review_sha384` only with the hash that uses the prefix for the manifest's own `schema_version`, and MUST NOT accept a hash that uses another prefix.
 - A writer MUST set `review_sha384` to the hash of `review` in the manifest that the entry's compare-and-swap writes, including when it retries on a newer manifest, and MUST leave it empty when that manifest has no `review`.
 
 A hash left over from an earlier attempt would make every pod refuse the manifest that the retry commits.
@@ -2374,6 +2386,7 @@ This document relies on the BCP 14 requirement keywords and references the compa
 - [ADR 0094, Retention of review nodes](../adr/0094-review-node-retention.md).
 - [ADR 0098, Required status checks](../adr/0098-required-status-checks.md).
 - [ADR 0112, Automatic pull request versions](../adr/0112-automatic-pull-request-versions.md).
+- [ADR 0114, Review hash of manifest version 5](../adr/0114-version-five-review-hash.md).
 
 ## Appendix A. Protobuf definitions
 

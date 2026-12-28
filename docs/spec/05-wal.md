@@ -78,6 +78,7 @@ A pod checks a manifest in these steps:
 1. It refuses the manifest if its `review`, or its absence, doesn't match the entry's `review_sha384` ([Spec 4, Data formats](04-formats.md), section 4.2), also when the entry has no `state_sha384`.
    A manifest with `review`, which has version `3` or `4`, needs an entry that signs its hash, and any other manifest needs one with an empty `review_sha384`.
    A bucket writer can produce a mismatch by removing `review` and storing the manifest as version `2` with a new checksum.
+   Storing a version `5` manifest as version `3` or `4` gives one too, because the hash depends on the version.
 1. It refuses the manifest if its `ref_policy`, or its absence, doesn't match the entry's `ref_policy_sha384` in the same way, also when the entry has no `state_sha384`.
    A version `4` manifest needs an entry that signs the hash of its `ref_policy`, and any other manifest needs one with an empty `ref_policy_sha384`.
 1. It accepts the manifest, raises the high-water `seq` to the manifest's `seq` when that is higher, and records the manifest's version.

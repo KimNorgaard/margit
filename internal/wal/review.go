@@ -20,8 +20,19 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// reviewPrefix separates review hashes from other SHA-384 digests.
-const reviewPrefix = "margit.v1.Review\x00"
+// The prefixes separate review hashes from other SHA-384 digests, and those of a
+// version 5 manifest from those of versions 3 and 4. A version 5 manifest stored
+// as an older version therefore doesn't match its head entry. See
+// docs/adr/0114-version-five-review-hash.md.
+const (
+	reviewPrefix   = "margit.v1.Review\x00"
+	reviewV5Prefix = "margit.v1.ReviewV5\x00"
+)
+
+// automaticSchemaVersion is the schema version of a manifest whose index can hold
+// automatic versions. It always has review state. The manifest package doesn't
+// know it yet, so no pod reads or commits such a manifest.
+const automaticSchemaVersion = 5
 
 // maxReviewUploads is how many review nodes one commit attempt uploads at a
 // time. See docs/adr/0089-review-index.md.
@@ -392,9 +403,27 @@ func reviewTree(repoID string, m *margitv1.Manifest) reviewindex.Tree {
 	return reviewindex.Tree{RepoID: repoID, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}
 }
 
+// reviewHashPrefix returns the prefix of the review hash of a manifest with the
+// given schema version, or an error if that version can't have review state.
+func reviewHashPrefix(version uint32) (string, error) {
+	switch version {
+	case manifest.ReviewSchemaVersion, manifest.RefPolicySchemaVersion:
+		return reviewPrefix, nil
+	case automaticSchemaVersion:
+		return reviewV5Prefix, nil
+	default:
+		return "", fmt.Errorf("no review hash in manifest version %d", version)
+	}
+}
+
 // ReviewHash returns the SHA-384 of the review state in m, the manifest of
-// repoID, or ErrReviewState. See docs/adr/0089-review-index.md.
+// repoID, or ErrReviewState. The hash depends on m's schema version. See
+// docs/adr/0089-review-index.md and docs/adr/0114-version-five-review-hash.md.
 func ReviewHash(repoID string, m *margitv1.Manifest) ([]byte, error) {
+	prefix, err := reviewHashPrefix(m.GetSchemaVersion())
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrReviewState, err)
+	}
 	if err := manifest.CheckReview(repoID, m); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrReviewState, err)
 	}
@@ -402,7 +431,7 @@ func ReviewHash(repoID string, m *margitv1.Manifest) ([]byte, error) {
 	r := m.GetReview()
 	root := r.GetRoot()
 	h := sha512.New384()
-	h.Write([]byte(reviewPrefix))
+	h.Write([]byte(prefix))
 	if err := writeField(h, []byte(r.GetMarker()), math.MaxUint32); err != nil {
 		return nil, fmt.Errorf("marker: %w", err)
 	}
@@ -416,15 +445,21 @@ func ReviewHash(repoID string, m *margitv1.Manifest) ([]byte, error) {
 }
 
 // CheckReviewHash returns an error unless e, the entry at m's seq, signs the
-// review state in m, or signs none and m has none. The error completes a
-// sentence that starts with the entry.
+// review state in m with the hash of m's schema version, or signs none and m has
+// none and a version that allows that. The error completes a sentence that starts
+// with the entry.
 func CheckReviewHash(repoID string, m *margitv1.Manifest, e *margitv1.Entry) error {
 	signed := e.GetReviewSha384()
 	if m.GetReview() == nil {
 		if len(signed) > 0 {
 			return errors.New("signs review state, and the manifest has none")
 		}
-		return nil
+		switch v := m.GetSchemaVersion(); v {
+		case 1, manifest.SchemaVersion, manifest.RefPolicySchemaVersion:
+			return nil
+		default:
+			return fmt.Errorf("signs no review state, which manifest version %d doesn't allow", v)
+		}
 	}
 	if len(signed) == 0 {
 		return errors.New("signs no review state, and the manifest has some")

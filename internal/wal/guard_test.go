@@ -343,6 +343,57 @@ func TestGuardRefusesDowngrade(t *testing.T) {
 	}
 }
 
+// A version 5 manifest stored as version 3 or 4 has the same refs, review state and
+// ref policy, so only the review hash of its head entry shows the change. The entry
+// is an ordinary push, which every release can decode.
+func TestGuardRefusesVersion5StoredLower(t *testing.T) {
+	for _, tc := range []struct {
+		version, signed uint32
+		refused         bool
+	}{
+		{manifest.ReviewSchemaVersion, manifest.ReviewSchemaVersion, false},
+		{manifest.ReviewSchemaVersion, 5, true},
+		{manifest.RefPolicySchemaVersion, manifest.RefPolicySchemaVersion, false},
+		{manifest.RefPolicySchemaVersion, 5, true},
+	} {
+		t.Run(fmt.Sprintf("version %d signed as %d", tc.version, tc.signed), func(t *testing.T) {
+			s, _ := seeded(t)
+			snap := waltest.EnableReview(t, s, signingtest.Signer(), repo, "initial-01ARYZ6S41TSV4RRFFQ69G5FAV")
+			if tc.version == manifest.RefPolicySchemaVersion {
+				snap = waltest.SetRefPolicy(t, s, signingtest.Signer(), repo, threeRules())
+			}
+			m := proto.CloneOf(snap.Manifest)
+			if m.GetSchemaVersion() != tc.version {
+				t.Fatalf("stored version %d, want %d", m.GetSchemaVersion(), tc.version)
+			}
+			m.SchemaVersion = tc.signed
+			hash, err := wal.ReviewHash(repo, m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resign(t, s, func(e *margitv1.Entry) {
+				e.Body = &margitv1.Entry_Push{Push: &margitv1.Push{Updates: []*margitv1.RefUpdate{{Ref: []byte("refs/heads/dev"), NewOid: oidA}}}}
+				e.ReviewSha384 = hash
+			})
+
+			g, refusals := newGuard(t, s)
+			_, err = g.Read(t.Context(), repo)
+			if !tc.refused {
+				if err != nil || refusals.Value() != 0 {
+					t.Errorf("Read = %v with %v refusals, want none", err, refusals.Value())
+				}
+				return
+			}
+			if !errors.Is(err, wal.ErrStateRefused) || !strings.Contains(err.Error(), "signs other review state") {
+				t.Errorf("Read = %v, want a refusal for the review hash", err)
+			}
+			if refusals.Value() != 1 || g.HighWater(repo) != 0 {
+				t.Errorf("%v refusals and high-water seq %d, want 1 and 0", refusals.Value(), g.HighWater(repo))
+			}
+		})
+	}
+}
+
 // signReview sets a review hash, as the entry of a repository with review
 // enabled has.
 func signReview(e *margitv1.Entry) { e.ReviewSha384 = bytes.Repeat([]byte{8}, 48) }

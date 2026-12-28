@@ -92,14 +92,14 @@ func newReviewVerify(t *testing.T, through uint64, fold bool) *reviewVerify {
 
 	v.m = proto.CloneOf(read(t, v.env, v.id).Manifest)
 	review := &margitv1.ReviewState{Marker: "initial-01JF000000000000000000000M", ThroughSeq: through, Root: root}
-	v.m.Review = review
+	v.m.SchemaVersion, v.m.Review = manifest.ReviewSchemaVersion, review
 	hash, err := wal.ReviewHash(v.id, v.m)
 	if err != nil {
 		t.Fatal(err)
 	}
 	v.resign(t, 0, func(e *margitv1.Entry) { e.ReviewSha384 = hash })
 	if fold {
-		v.m.Review = nil
+		v.m.SchemaVersion, v.m.Review = manifest.SchemaVersion, nil
 		v.putManifest(t, v.m)
 		if _, err := compact.New(v.s, gitexectest.Runner(), t.TempDir(), time.Now).Compact(t.Context(), v.id, v.m.GetSeq(), true); err != nil {
 			t.Fatal(err)
@@ -108,9 +108,8 @@ func newReviewVerify(t *testing.T, through uint64, fold bool) *reviewVerify {
 		if n := len(v.m.GetEntries()); n != 0 {
 			t.Fatalf("%d entries left in the manifest, want none", n)
 		}
-		v.m.Review = review
+		v.m.SchemaVersion, v.m.Review = manifest.ReviewSchemaVersion, review
 	}
-	v.m.SchemaVersion = manifest.ReviewSchemaVersion
 	return v
 }
 
@@ -323,7 +322,8 @@ func TestVerifyReviewNode(t *testing.T) {
 
 // TestVerifyReviewManifestVersion checks an index that has the source move of a
 // pull request. Only version 5 allows it, and no stored manifest can have that
-// version yet.
+// version yet. If the head entry signs a hash with the other prefix, or the
+// manifest's version has no hash, verify reports that entry and reads no node.
 func TestVerifyReviewManifestVersion(t *testing.T) {
 	v := newReviewVerify(t, 8, false)
 	move, err := reviewindex.SourceMoveRecord("01JF000000000000000000000Q", 8, &margitv1.ReviewSourceMove{SourceSeq: 2})
@@ -354,26 +354,38 @@ func TestVerifyReviewManifestVersion(t *testing.T) {
 		{FirstKey: refs, Node: first},
 	}})
 	v.m.Review.Root = root
-	hash, err := wal.ReviewHash(v.id, v.m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	v.resign(t, 0, func(e *margitv1.Entry) { e.ReviewSha384 = hash })
 
 	both := []string{first.GetKey(), root.GetKey()}
-	for version, want := range map[uint32]struct{ nodes, problems []string }{
-		3: {both, []string{first.GetKey()}},
-		4: {both, []string{first.GetKey()}},
-		5: {both, nil},
-		6: {[]string{root.GetKey()}, []string{root.GetKey()}},
+	for _, tc := range []struct {
+		version, signed uint32
+		nodes, problems []string // The head entry is the only problem if nodes is nil.
+	}{
+		{3, 3, both, []string{first.GetKey()}},
+		{4, 4, both, []string{first.GetKey()}},
+		{5, 5, both, nil},
+		{version: 3, signed: 5},
+		{version: 4, signed: 5},
+		{version: 5, signed: 3},
+		{version: 5, signed: 4},
+		{version: 6, signed: 5},
 	} {
-		v.m.SchemaVersion = version
-		nodes, _, entries, problems, err := v.chain(t)
-		if got := problemKeys(problems); err != nil || entries != 8 || !slices.Equal(got, want.problems) {
-			t.Errorf("version %d: %d entries, problems %v, error %v, want 8 and problems %q", version, entries, problems, err, want.problems)
+		v.m.SchemaVersion = tc.signed
+		hash, err := wal.ReviewHash(v.id, v.m)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if !slices.Equal(nodes, want.nodes) {
-			t.Errorf("version %d: read nodes %q, want each of %q once", version, nodes, want.nodes)
+		head := v.resign(t, 0, func(e *margitv1.Entry) { e.ReviewSha384 = hash })
+		if tc.nodes == nil {
+			tc.problems = []string{head}
+		}
+
+		v.m.SchemaVersion = tc.version
+		nodes, _, entries, problems, err := v.chain(t)
+		if got := problemKeys(problems); err != nil || entries != 8 || !slices.Equal(got, tc.problems) {
+			t.Errorf("version %d, signed as %d: %d entries, problems %v, error %v, want 8 and problems %q", tc.version, tc.signed, entries, problems, err, tc.problems)
+		}
+		if !slices.Equal(nodes, tc.nodes) {
+			t.Errorf("version %d, signed as %d: read nodes %q, want each of %q once", tc.version, tc.signed, nodes, tc.nodes)
 		}
 	}
 }
