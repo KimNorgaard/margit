@@ -1,6 +1,6 @@
 # 0112. Automatic pull request versions
 
-- Status: accepted
+- Status: accepted, the rule in "Consequences" that release N+1 is the first that writes version 5, only for commits to and compaction of a manifest that already has it, superseded by [0114](0114-version-five-review-hash.md)
 - Date: 2026-12-27
 - Feature: [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51) and [Web UI #53](https://github.com/KimNorgaard/margit/issues/53), for [#1122](https://github.com/KimNorgaard/margit/issues/1122) and [#1123](https://github.com/KimNorgaard/margit/issues/1123)
 - Supersedes, only for the two routes and automatic versions below:

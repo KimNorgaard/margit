@@ -1,6 +1,6 @@
 # 0089. Review index format
 
-- Status: accepted, schema version 3 for a manifest with `review` in a repository with a ref policy superseded by [0093](0093-ref-policy.md), the eight record kinds in "Nodes and records" superseded by [0098](0098-required-status-checks.md), schema version 3 for a manifest with `review`, in a repository with an automatic version, superseded by [0112](0112-automatic-pull-request-versions.md)
+- Status: accepted, schema version 3 for a manifest with `review` in a repository with a ref policy superseded by [0093](0093-ref-policy.md), the eight record kinds in "Nodes and records" superseded by [0098](0098-required-status-checks.md), schema version 3 for a manifest with `review`, in a repository with an automatic version, superseded by [0112](0112-automatic-pull-request-versions.md), the bytes that `wal.ReviewHash` covers in "Signed root", only for a version 5 manifest, superseded by [0114](0114-version-five-review-hash.md)
 - Date: 2026-12-23
 - Feature: [Approval attestations #39](https://github.com/KimNorgaard/margit/issues/39), for [Forge API #50](https://github.com/KimNorgaard/margit/issues/50) and [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51)
 
