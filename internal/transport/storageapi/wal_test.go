@@ -293,7 +293,7 @@ func TestWALRegister(t *testing.T) {
 			}
 
 			// An exact set of fields, so a new one can't carry the body.
-			if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, []string{"actor", "actor_token_id", "key_ids", "request_id", "seq", "time"}) {
+			if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, []string{"actor", "actor_token_id", "entry_id", "key_ids", "repository_id", "request_id", "seq", "time"}) {
 				t.Errorf("%s: entry %d has fields %v, want no body", route, seq, keys)
 			}
 		}
@@ -342,7 +342,7 @@ func TestWALMerge(t *testing.T) {
 		}
 		routes[caller+", list"], routes[caller+", single"] = list.Entries, single[:]
 	}
-	meta := []string{"actor", "actor_token_id", "key_ids", "request_id", "seq", "time"}
+	meta := []string{"actor", "actor_token_id", "entry_id", "key_ids", "repository_id", "request_id", "seq", "time"}
 	push := map[string]any{"updates": []any{map[string]any{
 		"ref": "refs/heads/main", "ref_raw": "cmVmcy9oZWFkcy9tYWlu", "old_oid": target, "new_oid": b.GetSourceOid(),
 	}}}
@@ -508,7 +508,7 @@ func TestWALReportCheck(t *testing.T) {
 				}
 
 				// An exact set of fields, so a new one can't carry the report.
-				if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, []string{"actor", "actor_token_id", "key_ids", "request_id", "seq", "time"}) {
+				if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, []string{"actor", "actor_token_id", "entry_id", "key_ids", "repository_id", "request_id", "seq", "time"}) {
 					t.Errorf("%s: entry has fields %v, want no body", route, keys)
 				}
 			}
@@ -532,7 +532,7 @@ func TestWALSetRefPolicy(t *testing.T) {
 
 	var got map[string]any
 	v.do("GET", fmt.Sprintf("/-/api/v1/repos/acme/app/wal/%d", policy.GetSeq()), "appreader", "").decode(t, http.StatusOK, &got)
-	if keys := slices.Sorted(maps.Keys(got)); got["actor"] != policy.GetActor() || !slices.Equal(keys, []string{"actor", "actor_token_id", "key_ids", "request_id", "seq", "time"}) {
+	if keys := slices.Sorted(maps.Keys(got)); got["actor"] != policy.GetActor() || !slices.Equal(keys, []string{"actor", "actor_token_id", "entry_id", "key_ids", "repository_id", "request_id", "seq", "time"}) {
 		t.Errorf("entry = %v, want its metadata and no body", got)
 	}
 }

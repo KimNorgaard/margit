@@ -1,6 +1,7 @@
 {
   "actor": "",
   "actor_token_id": "",
+  "entry_id": "<entry-id>",
   "key_ids": [
     "<key-id>",
     "<key-id>"
@@ -15,6 +16,7 @@
       }
     ]
   },
+  "repository_id": "<ulid>",
   "request_id": "",
   "seq": 2,
   "time": "2026-01-02T03:04:05.12Z"

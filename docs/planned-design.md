@@ -219,7 +219,11 @@ The Storage API gains rename, transfer, provenance, ref policy, getting and list
   It updates derived indexes and cursors in a separate schema.
   Replaying an entry twice has the same effect as replaying it once.
   After a restore, the same sequence can name a different entry.
+  The projector therefore stores the `repository_id`, `seq` and `entry_id` that [WAL read returns](spec/13-storage-api.md#91-entry-ids) with its cursor, and compares the entry there before it applies newer ones ([ADR 0115](adr/0115-wal-entry-id.md)).
+  Every storage pod must run a release with both ID fields before the projector is turned on.
+  If the repository ID and the entry ID both match, the projector continues with the newer entries.
   On rewind or entry identity mismatch, block affected collaboration operations and reconcile with storage before rebuilding the projection.
+  On any other answer, such as only a 404, it keeps its cursor, applies nothing and reports the failure.
 - Before restoring either store, even one repository manifest, stop affected collaboration writes and drain in-flight operations.
   After the restore, reconcile identities, versions and operation outcomes before reopening affected records.
   Keep disputed results blocked.

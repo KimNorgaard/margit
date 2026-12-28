@@ -10,6 +10,30 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
+// The IDs were computed outside margit, with Python's hashlib. Stored cursors hold
+// such IDs, so a change that breaks one needs a new version and an ADR.
+func TestEntryID(t *testing.T) {
+	for name, tc := range map[string]struct {
+		values []string
+		want   string
+	}{
+		"two signatures":    {[]string{"first", "second"}, "dd165dcaee866a5585f59822fe6de0f07d6430df056865a679071e91d6db4d4999247264fe6a903cb3c971795ea89741"},
+		"reordered":         {[]string{"second", "first"}, "b78eb61cf470613dac3408b08e8361f9ea3a9222d083b6bee1f2e410f14ca4f0fa63bf6cd52249151a6653c32e65ea2f"},
+		"moved boundary":    {[]string{"firsts", "econd"}, "32cf868806190bacee4a5d2a7669efd63061645d43eec6faddbc2ac43e6b453b2b7c6cbd64f537f6941468c5f0c035d5"},
+		"empty third value": {[]string{"first", "second", ""}, "f6e30808062ca787cec356b78a3b16877a5599275788d68f44a14609fa403aa28bbcb918d4c4d1adfc61c3310f2af4f4"},
+		"two-byte length":   {[]string{strings.Repeat("a", 300), "b"}, "dc33be9d417c0c1eb6ea5f106146ec6ff28746e3c20d979e14b116dd93170247e3037638549e96c07a8723ea0c712796"},
+	} {
+		// The payload, algorithm and key ID aren't part of the ID.
+		se := &margitv1.SignedEntry{Entry: []byte(name)}
+		for _, v := range tc.values {
+			se.Signatures = append(se.Signatures, &margitv1.Signature{Algorithm: name, KeyId: name, Value: []byte(v)})
+		}
+		if got := entryID(se); got != "v1:"+tc.want {
+			t.Errorf("%s: %s, want v1:%s", name, got, tc.want)
+		}
+	}
+}
+
 // The log shows that a forge registered a version, but not which forge or which
 // version. No manifest version that a pod reads can have the entry, so no route
 // returns it yet.
@@ -43,7 +67,7 @@ func TestAutomaticVersionWALEntry(t *testing.T) {
 	}
 
 	// An exact set of fields, so a new one can't carry the body.
-	if keys := slices.Sorted(maps.Keys(fields)); !slices.Equal(keys, []string{"actor", "actor_token_id", "key_ids", "request_id", "seq", "time"}) {
+	if keys := slices.Sorted(maps.Keys(fields)); !slices.Equal(keys, []string{"actor", "actor_token_id", "entry_id", "key_ids", "repository_id", "request_id", "seq", "time"}) {
 		t.Errorf("fields %v, want no body", keys)
 	}
 	for _, hidden := range []string{

@@ -3,10 +3,12 @@
     {
       "actor": "serviceaccount:acmeadmin",
       "actor_token_id": "<ulid>",
+      "entry_id": "<entry-id>",
       "key_ids": [
         "<key-id>",
         "<key-id>"
       ],
+      "repository_id": "<ulid>",
       "request_id": "<ulid>",
       "seq": 5,
       "set_visibility": {
@@ -18,10 +20,12 @@
     {
       "actor": "serviceaccount:acmeadmin",
       "actor_token_id": "<ulid>",
+      "entry_id": "<entry-id>",
       "key_ids": [
         "<key-id>",
         "<key-id>"
       ],
+      "repository_id": "<ulid>",
       "request_id": "<ulid>",
       "seq": 4,
       "set_default_branch": {
@@ -33,6 +37,7 @@
     {
       "actor": "",
       "actor_token_id": "",
+      "entry_id": "<entry-id>",
       "key_ids": [
         "<key-id>",
         "<key-id>"
@@ -47,6 +52,7 @@
           }
         ]
       },
+      "repository_id": "<ulid>",
       "request_id": "",
       "seq": 3,
       "time": "2026-01-02T03:04:05.12Z"
@@ -54,6 +60,7 @@
     {
       "actor": "",
       "actor_token_id": "",
+      "entry_id": "<entry-id>",
       "key_ids": [
         "<key-id>",
         "<key-id>"
@@ -68,6 +75,7 @@
           }
         ]
       },
+      "repository_id": "<ulid>",
       "request_id": "",
       "seq": 2,
       "time": "2026-01-02T03:04:05.12Z"
@@ -80,10 +88,12 @@
         "name": "app",
         "org": "acme"
       },
+      "entry_id": "<entry-id>",
       "key_ids": [
         "<key-id>",
         "<key-id>"
       ],
+      "repository_id": "<ulid>",
       "request_id": "<ulid>",
       "seq": 1,
       "time": "2026-01-02T03:04:05.12Z"

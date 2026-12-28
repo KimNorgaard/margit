@@ -1336,6 +1336,9 @@ Nothing registers such a version or raises a manifest to version 5.
 - The entry that cancels a merge names the forge client, as `forge:<client-id>`, and no token or account ([ADR 0101](adr/0101-forge-cancellation-actor.md)).
   WAL read shows only `forge`, because any signed-in reader of the repository can read the log.
   `Decider.CancelMerge` in `internal/usecases/decide` writes it.
+- WAL read gives each entry an `entry_id`, a hash of its stored signatures, and the signed `repository_id` ([ADR 0115](adr/0115-wal-entry-id.md)).
+  They let a consumer notice after a restore that another entry has the `seq` of its cursor.
+  The ID stays the same across compaction, key rotation and endorsements, and `entryID` in `internal/transport/storageapi` computes it on each read.
 - A host action, such as issuing a token or creating an organization, is a signed event under `audit/`.
   The event is written before the action, and a failed write stops the action.
   Publishing a pod's new signing key is the exception, because its event is signed with that key.
