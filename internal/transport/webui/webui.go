@@ -285,6 +285,11 @@ type view struct {
 	// Find is the search for files, on directory and file pages and on its own.
 	Find *finder
 
+	// Compare is the page that compares two revisions, and CompareURL the link to it on a
+	// branch or tag page.
+	Compare    *comparison
+	CompareURL string
+
 	Crumbs  []crumb
 	Entries []entry
 
@@ -410,6 +415,9 @@ type refMenu struct {
 type refGroup struct {
 	Heading string
 	Refs    []refRow
+
+	// prefix starts the full names of the refs.
+	prefix string
 }
 
 // commitRow is one commit in a history.
@@ -463,17 +471,7 @@ func New(c *client.Client, auth *Auth, format Formatter, cloneOrigin string, log
 	mux.HandleFunc("GET /{$}", h.home)
 	mux.HandleFunc("POST /-/theme", h.postTheme)
 	mux.HandleFunc("GET /{org}", h.page((*handler).repos))
-	mux.HandleFunc("GET /{org}/{repo}", h.page((*handler).tree))
-	mux.HandleFunc("GET /{org}/{repo}/tree/{path...}", h.page((*handler).tree))
-	mux.HandleFunc("GET /{org}/{repo}/blob/{path...}", h.page((*handler).file))
-	mux.HandleFunc("GET /{org}/{repo}/find", h.page((*handler).find))
-	mux.HandleFunc("GET /{org}/{repo}/image/{path...}", h.image)
-	mux.HandleFunc("GET /{org}/{repo}/raw/{path...}", h.raw)
-	mux.HandleFunc("GET /{org}/{repo}/commits/{path...}", h.page((*handler).history))
-	mux.HandleFunc("GET /{org}/{repo}/branches/{path...}", h.page((*handler).branches))
-	mux.HandleFunc("GET /{org}/{repo}/tags/{path...}", h.page((*handler).tags))
-	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}", h.page((*handler).commit))
-	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}/diff", h.oldDiff)
+	h.repoRoutes(mux)
 	// A wildcard for the file would conflict with /{org}/{repo}/pulls.
 	for name := range assetTypes {
 		mux.HandleFunc("GET /-/assets/"+name, h.asset)
@@ -537,6 +535,22 @@ func New(c *client.Client, auth *Auth, format Formatter, cloneOrigin string, log
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// repoRoutes adds the pages of a repository that need only the public APIs.
+func (h *handler) repoRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /{org}/{repo}", h.page((*handler).tree))
+	mux.HandleFunc("GET /{org}/{repo}/tree/{path...}", h.page((*handler).tree))
+	mux.HandleFunc("GET /{org}/{repo}/blob/{path...}", h.page((*handler).file))
+	mux.HandleFunc("GET /{org}/{repo}/find", h.page((*handler).find))
+	mux.HandleFunc("GET /{org}/{repo}/image/{path...}", h.image)
+	mux.HandleFunc("GET /{org}/{repo}/raw/{path...}", h.raw)
+	mux.HandleFunc("GET /{org}/{repo}/commits/{path...}", h.page((*handler).history))
+	mux.HandleFunc("GET /{org}/{repo}/branches/{path...}", h.page((*handler).branches))
+	mux.HandleFunc("GET /{org}/{repo}/tags/{path...}", h.page((*handler).tags))
+	mux.HandleFunc("GET /{org}/{repo}/compare", h.page((*handler).compare))
+	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}", h.page((*handler).commit))
+	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}/diff", h.oldDiff)
 }
 
 // page adapts fn, which builds the page of an organization or a repository. It
@@ -637,13 +651,19 @@ func (h *handler) open(ctx context.Context, r *http.Request) (*storageapiv1.Repo
 	return repo, ref, v, nil
 }
 
+// headsPrefix and tagsPrefix start the full names of branches and tags.
+const (
+	headsPrefix = "refs/heads/"
+	tagsPrefix  = "refs/tags/"
+)
+
 // splitRef returns the kind of a full ref name or object ID, as in
 // view.RefKind, and the name without the prefix of that kind.
 func splitRef(ref string) (kind, name string) {
-	if name, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+	if name, ok := strings.CutPrefix(ref, headsPrefix); ok {
 		return "Branch", name
 	}
-	if name, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
+	if name, ok := strings.CutPrefix(ref, tagsPrefix); ok {
 		return "Tag", name
 	}
 	if objectID.MatchString(ref) {
@@ -707,11 +727,11 @@ func (v *view) linkRefs(repo *storageapiv1.Repository, kind, ref, path string) {
 }
 
 func (h *handler) branches(ctx context.Context, r *http.Request) (*view, error) {
-	return h.refs(ctx, r, "refs/heads/")
+	return h.refs(ctx, r, headsPrefix)
 }
 
 func (h *handler) tags(ctx context.Context, r *http.Request) (*view, error) {
-	return h.refs(ctx, r, "refs/tags/")
+	return h.refs(ctx, r, tagsPrefix)
 }
 
 // refs shows one page of the refs that start with prefix. Each links to the
@@ -746,6 +766,10 @@ func (h *handler) refs(ctx context.Context, r *http.Request, prefix string) (*vi
 	}
 
 	v.linkRefs(repo, kind, ref, path)
+	v.CompareURL = compareURL(repo, "", "")
+	if ref != repo.DefaultBranch && v.plain(display(ref)) == ref {
+		v.CompareURL = compareURL(repo, repo.DefaultBranch, ref)
+	}
 	v.Template, v.Heading = "refs", "Branches"
 	first := v.Branches
 	if k, _ := splitRef(prefix); k == "Tag" {
@@ -817,7 +841,7 @@ type place struct{ kind, ref, path string }
 func (h *handler) menu(ctx context.Context, v *view, repo *storageapiv1.Repository, at place) {
 	readCtx, cancel := context.WithTimeout(ctx, menuTimeout)
 	defer cancel()
-	prefixes := [...]string{"refs/heads/", "refs/tags/"}
+	prefixes := [...]string{headsPrefix, tagsPrefix}
 	var pages [len(prefixes)]*client.RefPage
 	var errs [len(prefixes)]error
 	var wg sync.WaitGroup
@@ -864,7 +888,7 @@ func (h *handler) menu(ctx context.Context, v *view, repo *storageapiv1.Reposito
 			}
 		}
 		m.More = m.More || pages[i].Next != ""
-		group := refGroup{Heading: [...]string{"Branches", "Tags"}[i]}
+		group := refGroup{Heading: [...]string{"Branches", "Tags"}[i], prefix: prefix}
 		remaining := menuBytes / len(prefixes)
 		for _, name := range names {
 			row := v.refRow(repo, at, name)
@@ -1203,7 +1227,7 @@ func (h *handler) commit(ctx context.Context, r *http.Request) (*view, error) {
 		if r.Context().Err() == nil {
 			h.log.WarnContext(ctx, "read diff", "error", err)
 		}
-		v.Message = "The diff can't be read right now. Reload the page to try again."
+		v.Message = diffUnreadable
 	default:
 		v.setPatch(patch, "This commit changes no files compared with its first parent.")
 		v.linkFiles(repo, v.Commit.OID)
@@ -1234,6 +1258,8 @@ func (h *handler) oldDiff(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Location", commitURL(&storageapiv1.Repository{Org: org, Name: name}, oid))
 	w.WriteHeader(http.StatusSeeOther)
 }
+
+const diffUnreadable = "The diff can't be read right now. Reload the page to try again."
 
 var diffTooLarge = "This diff is larger than " + size(client.PreviewLimit) + ", so it isn't shown. Use git to read it."
 

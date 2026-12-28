@@ -38,7 +38,7 @@
 </form></details>{{end}}
 
 {{define "tabs"}}{{if and .Repo .PullsLink (ne .Template "error")}}<nav class="tabs" aria-label="Repository">
-  <a href="{{template "files-url" .}}"{{if eq .Template "repo" "file"}} aria-current="page"{{else if eq .Template "history" "commit" "refs" "find"}} aria-current="true"{{end}}>Files</a>
+  <a href="{{template "files-url" .}}"{{if eq .Template "repo" "file"}} aria-current="page"{{else if eq .Template "history" "commit" "refs" "find" "compare"}} aria-current="true"{{end}}>Files</a>
   <a href="/{{.Org}}/{{.Repo}}/pulls"{{if eq .Template "pulls" "pull" "versions" "changes" "reviewers" "listing"}} aria-current="page"{{end}}>Pull requests</a>
 </nav>
 {{end}}{{end}}
@@ -177,7 +177,7 @@
 {{template "foot" .}}{{end}}
 
 {{define "refs"}}{{template "head" .}}
-<div class="bar"><h1>{{.Heading}}</h1><span class="links">{{if eq .Heading "Tags"}}<a href="{{.Branches}}">{{template "icon" "Branch"}} Branches</a>{{else}}<a href="{{.Tags}}">{{template "icon" "Tag"}} Tags</a>{{end}}</span></div>
+<div class="bar"><h1>{{.Heading}}</h1><span class="links">{{if eq .Heading "Tags"}}<a href="{{.Branches}}">{{template "icon" "Branch"}} Branches</a>{{else}}<a href="{{.Tags}}">{{template "icon" "Tag"}} Tags</a>{{end}} <a href="{{.CompareURL}}">Compare</a></span></div>
 {{template "bidi" .}}<p class="notice">Selected: {{template "ref" .}}{{if .Current}} · <a href="{{.Current}}">Back to it</a>{{end}}</p>
 {{if .Search}}<p class="notice">Names that start with <bdi>{{.Search}}</bdi> · <a href="{{.All}}">Show all</a></p>
 {{end}}{{if .Path}}<p class="notice">Each name opens <bdi>{{.Path}}</bdi>, which may not exist there. Root opens the top directory.</p>
@@ -236,13 +236,15 @@
 {{template "path" .}}
 {{if .Unborn}}<p>The default branch has no commits yet.</p>
 {{else if .Commits}}<ol class="commits" aria-label="Commits, newest first">
-{{range .Commits}}  <li><a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a>{{template "signature" .Signature}} <span class="muted"><bdi>{{.Author.Name}}</bdi> · {{template "when" .Author}}</span>
-  <span class="actions"><a href="{{.URL}}"><code>{{.ShortOID}}</code></a> <button type="button" class="copy" data-copy="{{.OID}}" aria-label="Copy commit ID" title="Copy commit ID" hidden>{{template "icon" "Copy"}}</button> <a href="{{.Files}}" aria-label="Browse files at this commit" title="Browse files at this commit">{{template "icon" "Files"}}</a></span></li>
-{{end}}</ol>
+{{range .Commits}}{{template "commit-row" .}}{{end}}</ol>
 <p class="unseen" role="status" id="copy-status"></p>
 {{else}}<p>No commits found.</p>
 {{end}}{{if or .First .Next}}<nav class="bar" aria-label="History pages">{{if .First}}<a href="{{.First}}">Newest</a>{{end}}{{if .Next}} <a href="{{.Next}}" rel="next">Older</a>{{end}}</nav>
 {{end}}{{template "foot" .}}{{end}}
+
+{{define "commit-row"}}  <li><a href="{{.URL}}"><bdi>{{.Subject}}</bdi></a>{{template "signature" .Signature}} <span class="muted"><bdi>{{.Author.Name}}</bdi> · {{template "when" .Author}}</span>
+  <span class="actions"><a href="{{.URL}}"><code>{{.ShortOID}}</code></a> <button type="button" class="copy" data-copy="{{.OID}}" aria-label="Copy commit ID" title="Copy commit ID" hidden>{{template "icon" "Copy"}}</button> <a href="{{.Files}}" aria-label="Browse files at this commit" title="Browse files at this commit">{{template "icon" "Files"}}</a></span></li>
+{{end}}
 
 {{define "when"}}<span title="{{.Date}}">{{or .Age .Date}}</span>{{end}}
 
@@ -265,6 +267,27 @@
 {{if gt (len .Commit.Parents) 1}}<p class="notice"><strong>Merge commit.</strong> The diff compares it with its first parent only.</p>
 {{else if not .Commit.Parents}}<p>This is an initial commit, so it has no parent to compare with. <a href="{{.Files}}">Browse its files</a> instead.</p>
 {{end}}{{template "patch" .}}{{template "foot" .}}{{end}}
+
+{{define "compare"}}{{template "head" .}}
+<div class="bar"><h1>Compare</h1></div>
+{{template "bidi" .}}{{with .Compare}}<form class="compare" action="{{.URL}}" method="get">
+  <label>From <input name="base" value="{{.Base.Text}}" list="names" required autocapitalize="none" autocomplete="off" spellcheck="false"></label>
+  <label>To <input name="head" value="{{.Head.Text}}" list="names" required autocapitalize="none" autocomplete="off" spellcheck="false"></label>
+  <button type="submit">Compare</button>
+  {{- if .Swap}} <a href="{{.Swap}}">Swap</a>{{end}}
+  <datalist id="names">{{range .Names}}<option value="{{.}}"></option>{{end}}</datalist>
+</form>
+{{if .Problem}}<p class="error" role="alert">{{.Problem}}</p>
+{{else if not .Done}}<p class="muted">Enter branches, tags or full commit IDs to see what To adds since it split from From.</p>
+{{else}}<p class="summary"><span><bdi>{{.Head.Text}}</bdi> at <a href="{{.Head.Commit.URL}}"><code>{{.Head.Commit.Name}}</code></a> is {{.Ahead}} ahead of and {{.Behind}} behind <bdi>{{.Base.Text}}</bdi> at <a href="{{.Base.Commit.URL}}"><code>{{.Base.Commit.Name}}</code></a></span>
+  <span class="muted">Merge base <a href="{{.MergeBase.URL}}"><code>{{.MergeBase.Name}}</code></a></span></p>
+{{if .Commits}}<ol class="commits select" aria-label="Commits, newest first">
+{{range .Commits}}{{template "commit-row" .}}{{end}}</ol>
+{{if .More}}<p class="notice">{{.More}} older commit{{if ne .More 1}}s aren't{{else}} isn't{{end}} listed.</p>
+{{end}}<p class="unseen" role="status" id="copy-status"></p>
+{{template "patch" $}}{{else if .More}}<p>The commits are too large to list.</p>
+{{template "patch" $}}{{else}}<p>There is nothing to show, because <bdi>{{.Base.Text}}</bdi> has every commit of <bdi>{{.Head.Text}}</bdi>.</p>
+{{end}}{{end}}{{end}}{{template "foot" .}}{{end}}
 
 {{define "counts"}}{{if .Additions}} <span class="plus">+{{.Additions}}</span>{{end}}{{if .Deletions}} <span class="minus">−{{.Deletions}}</span>{{end}}{{end}}
 

@@ -33,6 +33,7 @@ func TestTabs(t *testing.T) {
 		"/acme/app/commit/" + oid(1):  {"Files", "/acme/app/tree/?ref=" + oid(1)},
 		"/acme/app/branches/src" + v1: {"Files", "/acme/app/tree/" + v1},
 		"/acme/app/tags/x?view=file":  {"Files", "/acme/app"},
+		"/acme/app/compare":           {"Files", "/acme/app"},
 		"/acme/empty":                 {"Files", "/acme/empty"},
 		"/acme/secret/pulls":          {"Pull requests", "/acme/secret"},
 		secretPull:                    {"Pull requests", "/acme/secret"},

@@ -122,7 +122,7 @@ func (h *handler) listRefs(ctx context.Context, repo *storageapiv1.Repository, q
 	defer cancel()
 	var err error
 	failure := "read commits of branches"
-	if strings.HasPrefix(q.Prefix, "refs/tags/") {
+	if strings.HasPrefix(q.Prefix, tagsPrefix) {
 		failure = "read signatures of tags"
 		var tags *client.TagPage
 		if tags, err = h.client.ListTags(detailsCtx, repo.Org, repo.Name, q); err == nil {

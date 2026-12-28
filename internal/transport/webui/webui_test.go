@@ -53,8 +53,10 @@ type storage struct {
 	logs    map[string][]storageapiv1.Commit
 	commits map[string]storageapiv1.Commit
 
-	// patches maps "<base ID> <head ID>" to the patch between them.
-	patches map[string]string
+	// patches maps "<base ID> <head ID>" to the patch between them, and comparisons
+	// "<base> <head>" to a comparison.
+	patches     map[string]string
+	comparisons map[string]storageapiv1.Comparison
 
 	// refs maps "<org>/<repo>" to the full names of its refs, in byte order.
 	refs map[string][]string
@@ -257,6 +259,10 @@ func (s *storage) compare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	if comparison, ok := s.comparisons[q.Get("base")+" "+q.Get("head")]; ok && r.Header.Get("Accept") != "text/plain" {
+		s.write(w, comparison)
+		return
+	}
 	patch, ok := s.patches[q.Get("base")+" "+q.Get("head")]
 	switch {
 	case s.patchStatus != 0:
@@ -266,6 +272,8 @@ func (s *storage) compare(w http.ResponseWriter, r *http.Request) {
 	case r.Header.Get("Accept") != "text/plain":
 		s.write(w, storageapiv1.Comparison{})
 	default:
+		w.Header().Set("Margit-Merge-Base", q.Get("base"))
+		w.Header().Set("Margit-Head-Oid", q.Get("head"))
 		s.text(w, patch)
 	}
 }
