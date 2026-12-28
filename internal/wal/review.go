@@ -348,9 +348,9 @@ func (r *reviewReads) drop() {
 }
 
 // ReviewReads reads review nodes for one registration, approval, withdrawal, merge or
-// merge cancellation, from its checks to its commit, and again if the caller retries. Every
-// Get has its own timeout, and nodes are kept as for a push. It must not outlive the
-// request.
+// merge cancellation, from its checks to its commit, and again if the caller retries, or
+// for all lookups of one request that only reads. Every Get has its own timeout, and nodes
+// are kept as for a push. It must not outlive the request.
 type ReviewReads struct{ reviewReads }
 
 // ReviewReads returns a ReviewReads that has read nothing yet.

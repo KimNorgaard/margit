@@ -323,6 +323,31 @@ A request to read a registration names the repository ID, the marker and both ID
 The answer comes from the current index and holds the pull request and the version, or says that they aren't registered.
 The version can be one that a person registered or an automatic one, and the answer says which.
 
+#### 3.4.4. Reading branch movement
+
+A forge that wants to register a version by itself needs to know whether a branch has moved since the last one ([ADR 0112](../adr/0112-automatic-pull-request-versions.md)).
+Equal tips don't tell it, because a branch can move away and back.
+The review index does, because every update and deletion of a ref replaces its record with one that holds the new `seq` ([Spec 4, Data formats](04-formats.md), section 3.5.1).
+
+A reader answers for a list of registered versions, each named by its pull request ID and version ID.
+For the source and the target branch of each, the answer holds whether the branch has moved and the `seq` of its ref record.
+If the branch hasn't moved since review was enabled, that is the `seq` at which it was enabled.
+No route returns this answer yet.
+
+- A reader MUST take every value of one answer from the index that one manifest names, and MUST make the checks of the repository ID, the marker and `through_seq` in Section 3.4.1 on that manifest.
+  Values from two manifests could describe branches that never existed at the same time.
+- It MUST refuse a request that lists no version.
+  Each listed version comes with the repository ID and the marker to check, so an empty list would get an answer even after a restore or from an incomplete index.
+- It MUST report a branch as moved if the `seq` of its ref record is greater than that of the version's record, and as not moved if it is smaller.
+  For an automatic version ([Spec 4, Data formats](04-formats.md), section 3.5.15) this is the `seq` of the record and not `source_seq`, because its tips come from the manifest that the registration replaced.
+- It MUST refuse the whole request if a version isn't registered, if a record is missing or invalid, or if a node that it needs can't be read.
+  An unknown answer must not look like a branch that stayed where it was.
+- It MUST also refuse the whole request if a ref record has the same `seq` as the version's record, or if a branch that hasn't moved isn't at the version's commit in the manifest.
+  A registration moves no branch and commits only while both are at its commits, so such an index is damaged.
+- If the source branch of an automatic version hasn't moved, it MUST also refuse the whole request unless the `seq` of the ref record is the `source_seq` of the version.
+  An automatic version registers the last move of its source branch ([ADR 0112](../adr/0112-automatic-pull-request-versions.md#storage-routes)), so any other value means that one of the two records is wrong.
+- An answer MUST NOT hold a ref name, a commit ID, an account ID, a subject or a forge client ID, because the forge that asks presents no person's credentials.
+
 ### 3.5. Approvals and withdrawals
 
 An approval that arrives late must not undo a withdrawal, and a client that lost a reply must not record its decision twice ([ADR 0086](../adr/0086-approval-attestations.md#withdrawal-replay-and-races)).

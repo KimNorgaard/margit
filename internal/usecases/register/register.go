@@ -108,6 +108,9 @@ type Registration struct {
 	// GetWithReads return one. It names the client, which no answer may show. See
 	// docs/adr/0112-automatic-pull-request-versions.md.
 	Automatic *margitv1.ReviewAutomaticVersion
+
+	// seq is the commit that registered the version. Only lookUp sets it.
+	seq uint64
 }
 
 // Comparison returns the commits of the version, whoever registered it.
@@ -167,8 +170,9 @@ func (r Registrar) Get(ctx context.Context, repoID string, m *margitv1.Manifest,
 	return r.GetWithReads(ctx, r.WAL.ReviewReads(), repoID, m, id)
 }
 
-// GetWithReads is Get for a caller that commits a review operation on m. reads are those
-// of all its lookups for the request, so that a kept node is not read again.
+// GetWithReads is Get for a caller that looks up more in m, or commits a review operation
+// on it. reads are those of all its lookups for the request, so that a kept node is not
+// read again.
 func (r Registrar) GetWithReads(ctx context.Context, reads *wal.ReviewReads, repoID string, m *margitv1.Manifest, id ID) (Registration, error) {
 	if err := checkRepository(repoID, id); err != nil {
 		return Registration{}, err
@@ -367,6 +371,7 @@ func (r Registrar) lookUp(ctx context.Context, reads *wal.ReviewReads, repoID st
 	if err != nil {
 		return Registration{}, fmt.Errorf("register: look up the version: %w", err)
 	}
+	got.seq = rec.Seq
 
 	// No commit writes a version without its pull request, so this index is damaged and
 	// can't show that the version isn't registered.
