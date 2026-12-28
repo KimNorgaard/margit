@@ -729,7 +729,7 @@ The Storage API has a route for each, `getMerge` and `listMerges` in `internal/t
 
 `pkg/client` has a method for each of the two routes for receipts, one for the cancellation, one for the merge itself and one for the ticket.
 In the forge, `pulls.RecoverMerge` calls the get and the cancellation, and the merge route, which no build serves yet, calls `SubmitMerge` ([Forge pull requests](#forge-pull-requests)).
-Nothing calls `IssueMergeTicket` yet.
+Only `pulls.MergeTicket` calls `IssueMergeTicket`, and no build calls that yet.
 
 - `GetMergeReceipt` takes the whole binding that the caller recorded before it sent the merge, and returns a receipt only if storage holds every value of it.
   Another binding under the same operation ID is `ErrReceiptMismatch`.
@@ -1657,6 +1657,14 @@ It compares the account ID, the subject and the deadline, by the database's cloc
 A merge that the API reserved is therefore not found.
 Its caller has to check write access, and must not show the operation ID.
 
+`pulls.MergeTicket` asks storage for the ticket of that operation ([Spec 14](spec/14-forge-api.md#6242-continuing-to-storage)), with these rules:
+
+- It confirms write access with the visitor's session, finds the operation with `PendingBrowserMerge` and compares the continuation in the link with the value for that operation.
+  A wrong value gets the same 404 as no operation.
+- The names, the binding and the deadline of the request come only from the row, and it writes nothing.
+- A refusal of the forge's own credential is an outage and not a refusal of the visitor.
+- Its errors hold neither the ticket nor the operation ID.
+
 `pulls.RecoverMerge` makes one attempt to end one pending operation ([ADR 0092](adr/0092-browser-merge.md#recovery)), with these rules:
 
 - It takes only the repository ID and the operation ID from its caller and reads the binding, the names and the deadline from the row.
@@ -2133,6 +2141,10 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   `Auth.MergePull` is meant for `pulls.PostMerge`, and must not be set without `-recover-merges`, because nothing else ends a merge that nobody confirms.
   Unlike the other forms, this one is refused without `Sec-Fetch-Site`, also with the forge's own `Origin`.
   It reserves the merge and redirects to the pull request, never to storage.
+- `continueMerge` there handles the GET of the [link to storage](spec/14-forge-api.md#6242-continuing-to-storage), and has a route only if `Auth.MergePull`, `Auth.MergeTicket` and `Auth.StorageOrigin` are set.
+  `margit-forge` doesn't set `Auth.MergeTicket` yet, which is meant for `pulls.MergeTicket`, and no page has the link.
+  It needs one `Sec-Fetch-Site` header with `same-origin` or `none`, and refuses a query.
+  The ticket goes only into the `Location` header of an answer without a body, so it doesn't use `http.Redirect`, which writes the target into the body.
 - `-browser-pull-requests` also turns on a page per repository on which a writer lists themselves as a reviewer, renews or withdraws ([ADR 0095](adr/0095-browser-reviewer-assignment.md), [Spec 14](spec/14-forge-api.md#615-the-forms-of-the-listing-page)).
   Its forms call `reviewers.PostListing` and `reviewers.PostWithdrawal` in the same process, which make the checks of the API routes with the session's write access route.
   The form token takes the place of the consent value, because both depend on the CSRF key.

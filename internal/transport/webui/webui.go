@@ -453,6 +453,9 @@ func New(c *client.Client, auth *Auth, format Formatter, cloneOrigin string, log
 				mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/description", h.postDescription)
 				if auth.MergePull != nil {
 					mux.HandleFunc("POST /{org}/{repo}/pulls/{id}/merge", h.postMerge)
+					if auth.MergeTicket != nil && auth.StorageOrigin != "" {
+						mux.HandleFunc("GET /{org}/{repo}/pulls/{id}/merge/{continuation}", h.continueMerge)
+					}
 				}
 				if auth.OpenPull != nil {
 					mux.HandleFunc("POST /{org}/{repo}/pulls", h.postOpen)

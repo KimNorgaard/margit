@@ -2014,6 +2014,9 @@ To go back to a storage build without `/-/sessions`, turn sign-in off first.
 - Pass the `Cookie`, `Origin` and `Sec-Fetch-Site` headers through unchanged, because sign-out and the [pull request forms](#pull-request-forms) check them.
 - Leave the query string of `/-/callback` out of the ingress's access log, because it holds the login code.
   The forge's own log leaves it out.
+- Don't log the `Location` header of the forge's answers.
+  The answer that sends a person to storage to confirm a merge has the merge ticket there ([ADR 0113](adr/0113-browser-merge-handoff.md#the-ticket)).
+  No release serves that route yet.
 - The forge connects to `-storage-url`, the issuer, and the token and JWKS endpoints that the issuer's discovery document names, all over HTTPS.
 - Only the forge calls `/-/sessions`.
   If it reaches storage through an internal HTTPS origin, block that path at the public ingress.

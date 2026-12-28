@@ -131,8 +131,10 @@ type Auth struct {
 	ListVersions func(ctx context.Context, c *client.Client, org, repo, id, cursor string) (VersionPage, error)
 
 	// StorageOrigin is storage's public origin, as https://host[:port], and "" for no
-	// links to its approval page. It is only the target of links and never of the
-	// forge's requests. See docs/adr/0091-browser-approval.md.
+	// links to its approval page and no way to confirm a merge. It is only the target
+	// of links and of the redirect with a merge ticket, and never of the forge's
+	// requests. See docs/adr/0091-browser-approval.md and
+	// docs/adr/0113-browser-merge-handoff.md.
 	StorageOrigin string
 
 	// ReadChanges and ReadFilePatch read the changes in the recorded version that
@@ -202,6 +204,14 @@ type Auth struct {
 	// person has to decide again on the page of the pull request, even if the form could
 	// succeed once storage confirms the registration.
 	MergePull func(ctx context.Context, c *client.Client, p MergePost) error
+
+	// MergeTicket returns storage's ticket for the merge that MergePull reserved and
+	// that p names, and changes nothing. It is used only together with MergePull and
+	// StorageOrigin. The rules for access and errors are those of ListPulls, and the
+	// visitor needs write access. Status 404 means that p names no pending merge that
+	// this visitor can confirm, and 409 that storage refused the ticket. Its errors
+	// never hold the ticket or the ID of the operation.
+	MergeTicket func(ctx context.Context, c *client.Client, p MergeContinuation) (ticket string, err error)
 
 	// ListReviewer lists the visitor as a reviewer in a repository or renews the
 	// listing, and WithdrawReviewer removes it. They are set or nil together with
