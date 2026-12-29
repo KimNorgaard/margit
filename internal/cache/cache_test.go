@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/cache"
@@ -501,15 +502,27 @@ func TestRepoIDRefused(t *testing.T) {
 	}
 }
 
-// counter counts manifest reads.
+// counter counts manifest reads, and calls after, when set, at the end of each
+// that succeeds. The read then fails with the error of after.
 type counter struct {
 	objectstore.Getter
 	reads atomic.Int64
+	after func() error
 }
 
 func (g *counter) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
 	if key == manifest.Key(repoID) {
 		g.reads.Add(1)
+		if g.after != nil {
+			obj, err := g.Getter.Get(ctx, key, v)
+			if err != nil {
+				return nil, err
+			}
+			if err := g.after(); err != nil {
+				return nil, errors.Join(err, obj.Body.Close())
+			}
+			return obj, nil
+		}
 	}
 	return g.Getter.Get(ctx, key, v)
 }
@@ -647,6 +660,90 @@ func TestSameSeqNewVersionEndsRead(t *testing.T) {
 	}
 	if got.Version != e.snap.Version {
 		t.Fatalf("Read saw version %q, want %q", got.Version, e.snap.Version)
+	}
+}
+
+// Reads that queue behind a Write all miss the forgotten snapshot, and each
+// checks the cache again before it reads the manifest. See
+// docs/adr/0123-queued-cache-reads.md.
+func TestQueuedReadsShareReconcile(t *testing.T) {
+	const readers = 8
+	for _, tt := range []struct {
+		name string
+
+		// queued runs once every reader waits. push commits to main and raises
+		// the high-water seq.
+		queued func(e *env, g *counter, push func() error)
+		want   int64
+	}{
+		{"current target", func(*env, *counter, func() error) {}, 1},
+
+		// The version at the target's seq can be older or newer than the target.
+		{"target from before a compaction", func(e *env, _ *counter, _ func() error) {
+			e.rewrite(func(*margitv1.Manifest) {})
+		}, readers},
+
+		// The pod commits after the first reconcile read the manifest, so that
+		// snapshot matches every target but is below the high-water seq.
+		{"high-water seq rises during the wait", func(_ *env, g *counter, push func() error) {
+			g.after = sync.OnceValue(push)
+		}, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e, g := newCountingEnv(t)
+			guard := wal.NewGuard(g, signingtest.Verifier(t, fake.New(time.Now)))
+			e.c = cache.New(e.dir, g, guard, cache.Options{})
+			c1 := e.commit()
+			e.push("refs/heads/main", "", c1, c1)
+			target := e.current()
+
+			// A reader runs push under the exclusive lock, where a t.Fatal
+			// would strand the other readers, so push returns its error.
+			c2 := e.commit()
+			data, index := e.pack(c2, "^"+c1)
+			push := func() error {
+				snap, err := e.w.Push(e.t.Context(), wal.Actor{}, repoID, e.snap,
+					[]*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), OldOid: c1, NewOid: c2}},
+					&wal.Pack{Data: bytes.NewReader(data), Index: bytes.NewReader(index)}, nil)
+				if err != nil {
+					return err
+				}
+				e.snap = snap
+				guard.Committed(repoID, snap.Manifest.GetSeq())
+				return nil
+			}
+
+			synctest.Test(t, func(t *testing.T) {
+				var wg sync.WaitGroup
+				if err := e.c.Write(t.Context(), repoID, func(string, manifest.Snapshot) error {
+					for range readers {
+						wg.Go(func() {
+							if err := e.c.Read(t.Context(), repoID, target, func(_ context.Context, _ string, s manifest.Snapshot) error {
+								if s.Version != e.snap.Version {
+									t.Errorf("Read saw version %q, want %q", s.Version, e.snap.Version)
+								}
+								return nil
+							}); err != nil {
+								t.Error(err)
+							}
+						})
+					}
+
+					// Every reader now waits for the shared lock. The end of
+					// the Write grants it to all of them at once.
+					synctest.Wait()
+					g.reads.Store(0)
+					tt.queued(e, g, push)
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				wg.Wait()
+			})
+			if n := g.reads.Load(); n != tt.want {
+				t.Fatalf("%d queued reads made %d manifest reads, want %d", readers, n, tt.want)
+			}
+		})
 	}
 }
 

@@ -1,7 +1,7 @@
 # 8. Git over HTTP
 
 - Status: draft
-- Updated: 2026-12-27
+- Updated: 2026-12-29
 
 ## Abstract
 
@@ -157,7 +157,10 @@ The target of an advertisement is the manifest the pod read in step 3 of Section
 Reusing the step 3 read saves a store request on every advertisement, and serves the same freshness, because both reads happen after the request arrived.
 If the cache holds a snapshot with the target's version or a higher `seq`, and that snapshot's `seq` is at or above the pod's high-water `seq` ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 2.1), the pod runs Git directly.
 A cached snapshot below the high-water `seq` is older than a manifest this pod has already committed or accepted.
-Otherwise it releases the shared lock, acquires the exclusive lock, reconciles, adopts the reconciled snapshot as the new target, releases the exclusive lock, and checks again under the shared lock.
+Otherwise it releases the shared lock, acquires the exclusive lock, and makes the same check again with the high-water `seq` of that moment.
+If the check still fails, it reconciles and adopts the reconciled snapshot as the new target.
+In both cases it then releases the exclusive lock and starts over under the shared lock.
+Requests that queue behind a push all find the snapshot forgotten, and the second check lets one reconciliation serve every request whose target it satisfies.
 A different version at the same `seq` still triggers reconciliation, because compaction rewrites the live pack set without advancing `seq` ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
 
 For a push, the pod acquires the exclusive lock, reconciles, runs `git receive-pack` until it exits, forgets the cached snapshot, deletes everything in `objects/` except `objects/pack/`, and releases the lock.

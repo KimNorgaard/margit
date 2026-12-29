@@ -159,7 +159,12 @@ GetManifest(i) ==
      \/ x \in Compactions /\ Settled(x) /\ CompReadBack(x)
   /\ Take(i) /\ UNCHANGED extra
 
-\* A reader got the cache's lock.
+\* A reader got the cache's lock, and the cache still isn't current. The model
+\* has no such step once another reader's reconcile made it current, so a history
+\* where a queued reader reads the manifest anyway is rejected. A reader that
+\* starts over instead sends nothing. The trace needs no step for that, because a
+\* snapshot at or above the pod's high-water seq is also at or above the one the
+\* reader noted, so SilentRead can serve it.
 LockAndGet(i) ==
   LET r == Log[i] x == r.actor IN
   /\ r.op = "get manifest" /\ IsCurrent(r) /\ x \in Readers

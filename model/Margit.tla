@@ -408,20 +408,24 @@ ReadHighWater(x) ==
   /\ UNCHANGED <<now, obj, man, net, push, comp, gc, hw, top, acc, cache, restarts, forges, viol, hist, named>>
 
 \* Serves the cached snapshot if it is current, or takes the lock, which no other
-\* reader on the pod may hold, and reads the manifest for a reconcile. A reader
-\* that waited for the lock reads the manifest even if the cache is current by then.
+\* reader on the pod may hold. A reader that waits for the lock stays in this step.
+\* Under the lock it checks the cache again, with the high-water seq of that
+\* moment. It starts over if the cache is current by then, and otherwise reads the
+\* manifest for a reconcile.
 ReadServe(x) ==
   /\ reader[x].pc = "serve"
   /\ LET p == reader[x].pod
          s == cache[p]
-         current == /\ s # NoMan
-                    /\ s.seq >= reader[x].note \/ Broken = "staleCache"
-                    /\ s = reader[x].m \/ s.seq > reader[x].m.seq
-     IN \/ /\ current
+         Current(note) == /\ s # NoMan
+                          /\ s.seq >= note \/ Broken = "staleCache"
+                          /\ s = reader[x].m \/ s.seq > reader[x].m.seq
+     IN \/ /\ Current(reader[x].note)
            /\ SetReader(x, Idle(x))
            /\ viol' = IF s.seq < reader[x].floor THEN viol \cup {"stale"} ELSE viol
         \/ /\ \A y \in Readers : reader[y].pod = p => reader[y].pc # "lock"
-           /\ SetReader(x, [reader[x] EXCEPT !.pc = "lock", !.note = hw[p], !.floor = top[p], !.m = man, !.at = now])
+           /\ SetReader(x, IF Current(hw[p])
+                           THEN [reader[x] EXCEPT !.pc = "try", !.note = 0, !.floor = 0]
+                           ELSE [reader[x] EXCEPT !.pc = "lock", !.note = hw[p], !.floor = top[p], !.m = man, !.at = now])
            /\ UNCHANGED viol
   /\ UNCHANGED <<now, obj, man, net, push, comp, gc, hw, top, acc, cache, restarts, forges, hist, named>>
 
