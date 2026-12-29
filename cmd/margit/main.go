@@ -32,11 +32,13 @@ type env struct {
 	configDir      func() (string, error)
 	// idpTransport replaces the IdP client's transport in tests.
 	idpTransport http.RoundTripper
+	// forgeTransport replaces the forge client's transport in tests.
+	forgeTransport http.RoundTripper
 }
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	code := run(ctx, os.Args[1:], env{os.Stdin, os.Stdout, os.Stderr, os.Getenv, os.UserConfigDir, nil})
+	code := run(ctx, os.Args[1:], env{os.Stdin, os.Stdout, os.Stderr, os.Getenv, os.UserConfigDir, nil, nil})
 	stop()
 	os.Exit(code)
 }
@@ -88,6 +90,7 @@ func newRoot(e env, ran *bool) *cobra.Command {
 		adminCmd(g),
 		authCmd(g),
 		signerKeyCmd(g),
+		prCmd(g),
 	)
 	return root
 }

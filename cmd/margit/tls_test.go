@@ -18,6 +18,7 @@ import (
 func TestTLS(t *testing.T) {
 	for name, c := range map[string]*http.Client{
 		"api": newHTTPClient(0), "login": hostClient(), "identity provider": (&globals{}).idpClient(),
+		"forge": (&globals{}).forgeHTTPClient(),
 	} {
 		t.Run(name, func(t *testing.T) {
 			var hello atomic.Pointer[tls.ClientHelloInfo]

@@ -554,8 +554,8 @@ A pod opens these connections:
 - `git` processes can open no network socket ([Git sandbox](#git-sandbox)).
 - `margit-store token` and `margit-store key revoke` open the object store connections only.
   `margit-store review enable` also connects to the backup bucket of the account directory.
-- The `margit` CLI connects to margit and, for login and token refresh, to the IdP.
-  Both use HTTPS, except that the CLI accepts `http` for a margit host on a loopback address.
+- The `margit` CLI connects to storage, for login and token refresh to the IdP, and for `margit pr reviewer` to the forge.
+  All use HTTPS, except that the CLI accepts `http` for a storage host on a loopback address.
 
 The NetworkPolicy above restricts ingress only.
 To restrict egress as well, add `Egress` to its `policyTypes` and allow the rows that apply.
@@ -1533,6 +1533,7 @@ So drain the sign-ins and fence every old pod first, for a switch in either dire
 ## Operator tasks
 
 Operators use the `margit` CLI, which calls the Storage API ([ADR 0040](adr/0040-cli-commands-and-client.md)).
+Only the [reviewer commands](#reviewers) call the forge, and the host and token rules below don't apply to them.
 Releases publish it as `margit_<version>_<os>_<arch>.tar.gz` for Linux and macOS on `amd64` and `arm64`.
 
 | Command | Needs |
@@ -3113,7 +3114,35 @@ Both values below depend on the CSRF key, so a [restore](recovery.md#restore-wit
 | `POST {repo}/pulls/{id}/reviewers` and `DELETE {repo}/pulls/{id}/reviewers/{handle}` | `Margit-Write-Intent` | `GET {repo}/write-intent` |
 
 Before you list yourself, note that every writer of the repository can then find your handle and assign you, and that assignments stay visible to writers after the listing ends.
-Get the consent value first, decide, and then send it with a new idempotency key:
+
+People list themselves and withdraw with the `margit` CLI ([ADR 0124](adr/0124-cli-forge-destination.md)):
+
+1. Sign in at `https://<forge host>/-/login` in a browser, and check that `/-/profile` there shows a handle.
+   Without a profile, the forge refuses the opt-in with 422.
+1. Open `https://<storage host>/-/auth/login`, on the storage that the forge uses, and sign in as the same person.
+   Storage shows an access token once, which works for 8 hours.
+1. Give the CLI that token and the forge's host, and run the command:
+
+   ```sh
+   read -rs MARGIT_FORGE_TOKEN
+   export MARGIT_FORGE_TOKEN MARGIT_FORGE_HOST=forge.example.com
+   margit pr reviewer opt-in acme/app
+   ```
+
+`margit pr reviewer opt-out acme/app` withdraws the listing.
+
+- Both variables are required, and the host must use HTTPS, also on a loopback address.
+  The commands refuse `--host`, and never use `MARGIT_HOST`, `MARGIT_TOKEN` or a stored login.
+- The CLI can't check that `MARGIT_FORGE_HOST` is your forge.
+  A wrong value gives your token, with all its scopes, to that host.
+- A token from `margit admin token issue` gets 403, because it belongs to a service account.
+- Once the forge has answered, the command shows a new code, and you type it back exactly as shown to confirm.
+  Any other answer sends nothing, no flag skips the question, and `yes` piped to the command doesn't confirm it.
+- After a lost reply it repeats the same request, up to three sends in all.
+  If it then reports that you may be listed or not, run it again to decide anew.
+  An earlier request can still arrive after that.
+
+Without the CLI, get the consent value first, decide, and then send it with a new idempotency key:
 
 ```sh
 curl --fail-with-body -H @auth-header \

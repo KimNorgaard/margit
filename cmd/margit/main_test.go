@@ -95,7 +95,7 @@ type invocation struct {
 func invoke(t *testing.T, in invocation, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errb bytes.Buffer
-	e := env{strings.NewReader(in.stdin), &out, &errb, func(k string) string { return in.vars[k] }, func() (string, error) { return in.dir, nil }, in.idp}
+	e := env{strings.NewReader(in.stdin), &out, &errb, func(k string) string { return in.vars[k] }, func() (string, error) { return in.dir, nil }, in.idp, nil}
 	code = run(context.Background(), args, e)
 	return code, out.String(), errb.String()
 }
