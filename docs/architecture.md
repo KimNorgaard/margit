@@ -2561,6 +2561,9 @@ Other failures after sending give `ErrOutcomeUnknown`.
 `Forge.AssignReviewer` accepts a 201 for a new [assignment](spec/14-forge-api.md#614-assigning-and-removing-reviewers) or a 200 for an existing one, both with the requested handle.
 `Forge.RemoveReviewer` sends DELETE with `{}` to prevent transport retries and accepts only an empty 204.
 
+`Forge.OpenPullRequest` requires a 201 with the requested title and branch refs, and at revision 1 the submitted description.
+`Forge.RefreshPullRequest` requires a 201 with a new version ID even if the commits are unchanged.
+Both check for state `open` because a replay returns the original version and state.
 `Forge.ClosePullRequest` checks that the response shows the requested version [closed](spec/14-forge-api.md#67-closing).
 `Forge.EditDescription` checks for a higher [description revision](spec/14-forge-api.md#618-editing-the-description).
 The next revision must hold the submitted text, but a replay can return a later edit.
@@ -2989,7 +2992,9 @@ It calls the Storage API and the Forge API through `pkg/client` and links no ser
 - `margit pr view <org>/<repo> <pull-request-id>` also shows the description and its revision, the recorded comparison and what the forge knows about the branches now.
   It shows missing or null movement and fast-forward results as unknown.
   Neither command decides whether a merge is allowed.
-- `margit pr comment` posts a comment on a version or replies to another comment on it ([ADR 0128](adr/0128-cli-write-retries.md)).
+- `margit pr open` opens a pull request between two branches of one repository ([ADR 0128](adr/0128-cli-write-retries.md)).
+  `margit pr refresh` adds a version if the named version is still current.
+  `margit pr comment` posts a comment on a version or replies to another comment on it.
   `margit pr assign` and `unassign` change the reviewers of a pull request by exact handle.
   `margit pr close` ends a pull request at the named version without merging it.
   `margit pr edit` replaces its description.
@@ -3004,8 +3009,10 @@ It calls the Storage API and the Forge API through `pkg/client` and links no ser
     - A retry of a pending request sends the saved key, body and intent even if the checked GET returned a different intent.
       Only a [stale refusal on retry](recovery.md#retry-a-pull-request-change) allows a later confirmation to replace the intent.
       A stale edit always stops because a restore can put different text under the same revision.
-      A lost reply, failed output, 404 or 409 for a pending merge leaves the request pending.
-      The CLI removes the record after successful output or after reporting a terminal refusal of the first send.
+      A lost reply, failure to print a success, 404 or 422 comparing branches leaves the request pending.
+      So does a 409 when a merge blocks the change or registration needs the original login.
+      The CLI removes the record after printing a success or reporting a terminal refusal of the first send.
+      It also removes it after reporting a [registration refusal or superseded refresh](spec/14-forge-api.md#52-registering-in-storage) on retry, because neither can publish under that key.
 - `margit pr reviewer opt-in` and `opt-out` list the user as a reviewer in a repository and withdraw the listing, through the [Forge API](#forge-reviewer-listings).
     - Each gets the consent value, waits for it, and only then asks the user to confirm.
       No flag skips the question.

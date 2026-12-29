@@ -1312,7 +1312,7 @@ The new CSRF key applies to every repository, also after a restore of one manife
 
 #### Retry a pull request change
 
-After an interruption or an unknown outcome, use the command that [`margit pr comment`, `assign`, `unassign`, `close` or `edit`](deployment.md#change-a-pull-request-with-the-cli) printed before sending.
+After an interruption or an unknown outcome, use the command that [`margit pr open`, `refresh`, `comment`, `assign`, `unassign`, `close` or `edit`](deployment.md#change-a-pull-request-with-the-cli) printed before sending.
 If you lost the command, find the saved request in `margit/pr-writes` under the user's configuration directory.
 Set `KEY` to its filename without `.json`.
 Use the original storage host in place of `git.example.com`, the original forge and the same account.
@@ -1324,8 +1324,9 @@ margit pr retry "$KEY" --host https://git.example.com
 - A `pending` request may already have committed.
   Confirm the saved inputs to send the same request and key again.
   For an edit the CLI shows the current description but sends the saved text and revision without reading the file again.
-  A 404 on removal leaves the outcome unknown.
-  If a pending merge blocks a close, assignment or removal, wait for the merge to finish before retrying.
+  A 404 on removal or 422 comparing branches leaves the outcome unknown.
+  If registration needs the original login, use that login of the same account on the forge.
+  If a pending merge blocks a refresh, close, assignment or removal, wait for the merge to finish before retrying.
   A stale intent on the first send stops the request.
 - A stale intent on retry leaves the earlier outcome unknown.
   For an edit the CLI stops, because the same revision can have different text after a restore.
@@ -1335,7 +1336,10 @@ margit pr retry "$KEY" --host https://git.example.com
   After checking both hosts and IDs and asking again, the CLI saves the new intent as `pending` before sending.
   A restore that lost the key can let a retry duplicate a comment or assign a reviewer who was removed.
 - A `stopped` record repeats the refusal locally.
-  A refusal on retry, including a version or description conflict, leaves the earlier outcome unknown.
+  A [registration refusal or superseded refresh](spec/14-forge-api.md#52-registering-in-storage) settles the key even on retry.
+  The CLI removes the record after reporting it.
+  Neither answer rules out a change lost in a restore.
+  Other refusals on retry, including a version or description conflict, leave the earlier outcome unknown.
   Deleting the record abandons recovery and cancels nothing.
 
 A crash can leave private `.pr-write-*` files containing the intent and inputs, including a comment, description or handle.

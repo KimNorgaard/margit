@@ -557,7 +557,7 @@ A pod opens these connections:
   `margit-store review enable` also connects to the backup bucket of the account directory.
 - The `margit` CLI connects to storage, to the IdP for login and token refresh, and to the forge for `margit pr` commands.
   All use HTTPS, except that the CLI accepts `http` for storage on a loopback address.
-  `margit pr comment`, `assign`, `unassign`, `close`, `edit` and `retry` require HTTPS for both hosts even on loopback.
+  `margit pr open`, `refresh`, `comment`, `assign`, `unassign`, `close`, `edit` and `retry` require HTTPS for both hosts even on loopback.
 
 The NetworkPolicy above restricts ingress only.
 To restrict egress as well, add `Egress` to its `policyTypes` and allow the rows that apply.
@@ -2866,8 +2866,24 @@ Set `MARGIT_FORGE_HOST` and `MARGIT_FORGE_TOKEN` as [above](#read-pull-requests-
 Use a [storage login](#operator-tasks) for the same human account with read access to the repository.
 `--host` selects storage only.
 
+To open a pull request, name two different branches in the repository by their full refs.
+Use a title of 1 to 256 characters.
+The optional `--description-file` takes UTF-8 text.
+The 16 KiB limit covers the entire JSON request, including escapes.
+
+```sh
+margit pr open acme/app --title 'Add search' --source-ref refs/heads/topic --target-ref refs/heads/main --description-file description.txt --host https://git.example.com
+```
+
 Set `PULL_ID` and `VERSION_ID` to the IDs of the pull request and the version you reviewed.
-Write the comment in UTF-8 in `comment.txt`.
+Any writer can refresh an open pull request at its current version.
+This records a new version even if neither branch moved.
+
+```sh
+margit pr refresh acme/app "$PULL_ID" "$VERSION_ID" --host https://git.example.com
+```
+
+For a comment, write UTF-8 text in `comment.txt`.
 
 ```sh
 margit pr comment acme/app "$PULL_ID" "$VERSION_ID" --body-file comment.txt --host https://git.example.com
@@ -2902,7 +2918,7 @@ margit pr edit acme/app "$PULL_ID" --host https://git.example.com
 For `edit`, read the current description and revision on stderr before entering the path to the replacement file.
 An empty file clears the description.
 The same UTF-8 and size limits apply as for a comment.
-Both commands print the pull request and version IDs.
+`open`, `refresh`, `close` and `edit` print the pull request and version IDs.
 `--json` prints the pull request without a branch comparison.
 A replay returns the original version with the current description fields and, for an edit, the current state.
 

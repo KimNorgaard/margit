@@ -48,7 +48,7 @@ var ErrTooLarge = errors.New("client: response too large")
 // ErrOutcomeUnknown when the response doesn't settle the outcome, and so it can
 // from RegisterPullRequest, RegisterVersion, SubmitMerge, ApproveVersion,
 // ReportCheck, AddReviewerSelf, RemoveReviewerSelf, AddComment, AssignReviewer, RemoveReviewer,
-// ClosePullRequest and EditDescription.
+// OpenPullRequest, RefreshPullRequest, ClosePullRequest and EditDescription.
 type Error struct {
 	StatusCode int
 
@@ -129,7 +129,7 @@ type Client struct {
 //     Margit-Reviewer-Client header.
 //   - log or export Margit-Expected-Account-ID, Margit-Expected-Repository-ID,
 //     Margit-Write-Intent, Idempotency-Key, a checked intent response, a comment or
-//     a pull request description.
+//     the body of a pull request or its answer.
 //   - log or export the handle in an assignment request or response body or in
 //     the last path segment of a RemoveReviewer request.
 //   - log or export the operation ID in the URL of a merge receipt request. It is the

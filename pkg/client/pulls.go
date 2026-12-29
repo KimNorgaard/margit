@@ -57,6 +57,7 @@ type PullComparison struct {
 }
 
 const (
+	pullOpen      = "open"
 	pullPageLimit = 2 << 20
 	pullViewLimit = 256 << 10
 )
@@ -231,7 +232,7 @@ func decodePull(raw []byte, p *PullRequest, shape pullShape) bool {
 		return false
 	}
 	switch p.State {
-	case "open", "merging", "merged", "closed":
+	case pullOpen, "merging", "merged", "closed":
 	default:
 		return false
 	}

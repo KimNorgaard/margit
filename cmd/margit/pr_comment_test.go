@@ -38,6 +38,9 @@ type commentOutput struct {
 }
 
 func (o commentOutput) Write(p []byte) (int, error) {
+	if (o.fault == "registration" || o.fault == "superseded") && bytes.Contains(p, []byte(" refused: ")) {
+		return 0, io.ErrClosedPipe
+	}
 	notice := bytes.Contains(p, []byte("margit pr retry "))
 	if o.fault == "notice" && notice || o.fault == "prompt" && bytes.Contains(p, []byte(" to confirm: ")) {
 		return 0, io.ErrClosedPipe
@@ -80,7 +83,7 @@ func TestPRCommentProcess(t *testing.T) {
 		e.stdout = commentOutput{e.stdout, fault}
 	case "failed output":
 		e.stdout = failWriter{}
-	case "before send", "prompt", "notice":
+	case "before send", "prompt", "notice", "registration", "superseded":
 		e.stderr = commentOutput{e.stderr, fault}
 	}
 	code := run(t.Context(), append([]string{"pr"}, os.Args[3:]...), e)
@@ -186,18 +189,21 @@ func (c *commentCLI) writeForge(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	wantID := []byte(strconv.Quote(pullID))
 	switch c.args[0] {
+	case prOpen:
+		wantID = nil
+		if r.Method != http.MethodPost || r.RequestURI != pullPath {
+			c.t.Errorf("unexpected forge request %s %s", r.Method, r.URL)
+		}
 	case prAssign, prUnassign:
 		c.checkAssignment(r)
-	case prEdit, prClose:
+	case prEdit, prClose, prRefresh:
 		if c.args[0] == prEdit && r.Method == http.MethodGet && r.RequestURI == pullPath+"/"+pullID {
 			c.readEdit(w)
 			return
 		}
-		suffix := "/close"
-		if c.args[0] == prEdit {
-			suffix = "/description"
-		}
+		suffix := map[string]string{prClose: "/close", prEdit: "/description", prRefresh: "/versions"}[c.args[0]]
 		if r.Method != http.MethodPost || r.RequestURI != pullPath+"/"+pullID+suffix {
 			c.t.Errorf("unexpected forge request %s %s", r.Method, r.URL)
 		}
@@ -216,7 +222,7 @@ func (c *commentCLI) writeForge(w http.ResponseWriter, r *http.Request) {
 	var rec prWriteRecord
 	saved, readErr := os.ReadFile(c.path(p.key))
 	if err != nil || readErr != nil || json.Unmarshal(saved, &rec) != nil ||
-		rec.Command != c.args[0] || rec.PullRequestID != pullID || rec.Key != p.key || rec.Intent != p.intent || rec.Body != p.body || rec.State["kind"] != prPending ||
+		rec.Command != c.args[0] || !bytes.Equal(rec.PullRequestID, wantID) || rec.Key != p.key || rec.Intent != p.intent || rec.Body != p.body || rec.State["kind"] != prPending ||
 		bytes.Contains(saved, []byte(forgeToken)) || bytes.Contains(saved, []byte("mgt_xQ")) {
 		c.t.Errorf("wrong record at send: body %v, record %v", err, readErr)
 	}
@@ -239,6 +245,8 @@ func (c *commentCLI) writeForge(w http.ResponseWriter, r *http.Request) {
 			c.answerAssignment(w)
 		case prEdit, prClose:
 			c.answerPullChange(w)
+		case prOpen, prRefresh:
+			c.answerOpenRefresh(w)
 		default:
 			w.WriteHeader(201)
 			writeTestJSON(w, commentReply())

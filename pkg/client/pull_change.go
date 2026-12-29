@@ -37,7 +37,7 @@ type EditRequest struct {
 // CheckClose validates r and returns the exact JSON body for ClosePullRequest.
 // It makes no access check.
 func CheckClose(org, repo string, r CloseRequest) ([]byte, error) {
-	_, b, err := prepareClose(org, repo, r)
+	_, b, err := prepareVersion(org, repo, "/close", r)
 	return b, err
 }
 
@@ -48,15 +48,18 @@ func CheckEdit(org, repo string, r EditRequest) ([]byte, error) {
 	return b, err
 }
 
+func (h writeHeaders) valid() bool {
+	return forgeMACForm.MatchString(h.intent) && len(h.key) <= maxIdempotencyKey && visibleASCII(h.key)
+}
+
 func changePath(org, repo, repositoryID, pullID string, h writeHeaders) (string, error) {
-	if !ulidForm.MatchString(repositoryID) || !ulidForm.MatchString(pullID) ||
-		!forgeMACForm.MatchString(h.intent) || len(h.key) > maxIdempotencyKey || !visibleASCII(h.key) {
+	if !ulidForm.MatchString(repositoryID) || !ulidForm.MatchString(pullID) || !h.valid() {
 		return "", ErrForgeRequest
 	}
 	return forgePathFor(org, repo, "/pulls/"+pullID)
 }
 
-func prepareClose(org, repo string, r CloseRequest) (string, []byte, error) {
+func prepareVersion(org, repo, suffix string, r CloseRequest) (string, []byte, error) {
 	if !ulidForm.MatchString(r.VersionID) {
 		return "", nil, ErrForgeRequest
 	}
@@ -64,7 +67,7 @@ func prepareClose(org, repo string, r CloseRequest) (string, []byte, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	return path + "/close", []byte(`{"version_id":"` + r.VersionID + `"}`), nil
+	return path + suffix, []byte(`{"version_id":"` + r.VersionID + `"}`), nil
 }
 
 func prepareEdit(org, repo string, r EditRequest) (string, []byte, error) {
@@ -93,7 +96,7 @@ func prepareEdit(org, repo string, r EditRequest) (string, []byte, error) {
 // ErrPullClosed, ErrPullMerged and ErrVersionChanged. These refusals don't
 // settle an earlier send.
 func (f *Forge) ClosePullRequest(ctx context.Context, org, repo string, r CloseRequest) (*PullRequest, error) {
-	path, body, err := prepareClose(org, repo, r)
+	path, body, err := prepareVersion(org, repo, "/close", r)
 	if err != nil {
 		return nil, err
 	}
@@ -121,9 +124,10 @@ func (f *Forge) EditDescription(ctx context.Context, org, repo string, r EditReq
 	return editAnswer(status, b, r)
 }
 
+// Only an opening has no pull request ID to match.
 func changedPull(b []byte, repositoryID, pullID string) *PullRequest {
 	var p PullRequest
-	if len(b) > pullViewLimit || !decodePull(b, &p, pullPost) || p.RepositoryID != repositoryID || p.ID != pullID {
+	if len(b) > pullViewLimit || !decodePull(b, &p, pullPost) || p.RepositoryID != repositoryID || pullID != "" && p.ID != pullID {
 		return nil
 	}
 	return &p
@@ -137,21 +141,25 @@ func closeAnswer(status int, b []byte, r CloseRequest) (*PullRequest, error) {
 		}
 		return p, nil
 	}
-	message := writeMessage(b)
+	return nil, versionFailure(status, writeMessage(b))
+}
+
+// A close and a refresh have the same preconditions on the current version.
+func versionFailure(status int, message string) error {
 	if status == http.StatusConflict {
 		e := statusError(status, nil)
 		switch message {
 		case "the pull request is already closed":
-			return nil, fmt.Errorf("%w: %w", ErrPullClosed, e)
+			return fmt.Errorf("%w: %w", ErrPullClosed, e)
 		case "the pull request is already merged":
-			return nil, fmt.Errorf("%w: %w", ErrPullMerged, e)
+			return fmt.Errorf("%w: %w", ErrPullMerged, e)
 		case "version_id is not the current version of the pull request":
-			return nil, fmt.Errorf("%w: %w", ErrVersionChanged, e)
+			return fmt.Errorf("%w: %w", ErrVersionChanged, e)
 		case "a merge of the pull request is pending":
-			return nil, fmt.Errorf("%w: %w: %w", ErrOutcomeUnknown, ErrMergePending, e)
+			return fmt.Errorf("%w: %w: %w", ErrOutcomeUnknown, ErrMergePending, e)
 		}
 	}
-	return nil, writeFailure(status, message)
+	return writeFailure(status, message)
 }
 
 func editAnswer(status int, b []byte, r EditRequest) (*PullRequest, error) {
