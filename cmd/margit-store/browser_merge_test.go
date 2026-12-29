@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
@@ -18,6 +19,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/webui"
 	"github.com/KimNorgaard/margit/internal/wal"
+	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
@@ -48,6 +50,20 @@ func withoutQuery(location string) string {
 // the policies here. No failure prints a page, a ticket or the value of a cookie.
 // See docs/adr/0092-browser-merge.md and docs/adr/0113-browser-merge-handoff.md.
 func TestBrowserMergeRoundTrip(t *testing.T) {
+	testBrowserMerge(t, false)
+}
+
+// While alice has storage's page open, an admin requires a check on main through the
+// Storage API. It then stops her merge until its reporter has reported a success for the
+// source commit. See docs/adr/0098-required-status-checks.md.
+func TestBrowserMergeRequiredCheck(t *testing.T) {
+	testBrowserMerge(t, true)
+}
+
+// testBrowserMerge merges a pull request in the browser. With requireCheck, main gets its
+// first ref policy after storage has shown the form to merge.
+func testBrowserMerge(t *testing.T, requireCheck bool) {
+	t.Helper()
 	db := newForgeDatabase(t)
 	h := newReviewHost(t, "alice")
 	h.idp.subject = func(string) string { return "alice" }
@@ -56,7 +72,7 @@ func TestBrowserMergeRoundTrip(t *testing.T) {
 	// and serveMerges the sign-in and the page to another.
 	f, cfg := h.mergeSetup(h.b)
 	credential := "forge:" + forgeSecret(7)
-	storage := client.New(h.srv.URL, nil, h.srv.Client())
+	api, storage := h.srv, client.New(h.srv.URL, nil, h.srv.Client())
 	pr := h.openRegistered(db)
 	pull := "/acme/app/pulls/" + pr.ID
 	forge, sent := registeringForge(t, h.registerPod, db, [32]byte{2}, func(a *webui.Auth) {
@@ -195,11 +211,76 @@ func TestBrowserMergeRoundTrip(t *testing.T) {
 	}
 	unmerged("storage's page")
 
-	req := newRequest(t, http.MethodPost, h.srv.URL+callback.location, confirm)
-	req.Header.Set("Origin", "null")
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	req.AddCookie(c)
-	merged := send(t, h.srv, req)
+	press := func() reply {
+		t.Helper()
+		req := newRequest(t, http.MethodPost, h.srv.URL+callback.location, confirm)
+		req.Header.Set("Origin", "null")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.AddCookie(c)
+		return send(t, h.srv, req)
+	}
+	tickets := []string{ticketRequest}
+	if requireCheck {
+		admin, _ := accountToken(t, adminAccount, time.Now(), "acme/app:admin")
+		put, err := http.NewRequestWithContext(t.Context(), http.MethodPut, api.URL+"/-/api/v1/repos/acme/app/ref-policy", strings.NewReader(
+			`{"revision": "", "rules": [{"ref_raw": "cmVmcy9oZWFkcy9tYWlu", "required_approvals": 0, "required_checks": [{"context": "ci/build", "reporter": "serviceaccount:ci"}]}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		put.Header.Set("Authorization", "Bearer "+admin)
+		put.Header.Set("Content-Type", "application/json")
+		if r := send(t, api, put); r.status != http.StatusOK {
+			t.Fatalf("set the ref policy: %d %s", r.status, r.body)
+		}
+		before = h.read()
+
+		// blocked fails unless the check stops both the form that alice has and a new page.
+		blocked := func(name string) {
+			t.Helper()
+			const reason = `"refs/heads/main" requires the check "ci/build", and "serviceaccount:ci" has reported no success for the source commit`
+			if r := press(); r.status != http.StatusConflict || !strings.Contains(html.UnescapeString(r.body), reason) {
+				t.Errorf("%s: confirm: %d, want 409 for the missing check", name, r.status)
+			}
+			r := h.get(h.srv.URL+callback.location, c)
+			if r.status != http.StatusOK || strings.Contains(r.body, "<form") || !strings.Contains(html.UnescapeString(r.body), reason) {
+				t.Errorf("%s: storage's page: %d with a form: %t, want none for the missing check", name, r.status, strings.Contains(r.body, "<form"))
+			}
+			unmerged(name)
+		}
+		ci, _ := accountToken(t, "serviceaccount:ci", time.Now(), "acme/app:check")
+		succeed := func(id, commit string) {
+			t.Helper()
+			if _, err := storage.WithToken(ci).ReportCheck(t.Context(), "acme", "app", storageapiv1.CheckReport{
+				RepositoryId: h.repo, Marker: sessionMarker, Commit: commit, Context: "ci/build", State: storageapiv1.CheckStateSuccess, Id: id, After: new(uint64),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			before = h.read()
+		}
+		blocked("no result")
+		succeed("01ARYZ6S41TSV4RRFFQ69G5FC1", h.main)
+		blocked("success for the target commit")
+		succeed("01ARYZ6S41TSV4RRFFQ69G5FC2", h.dev)
+		unmerged("success for the source commit")
+
+		// alice follows the link again, which gives her a new ticket, sign-in and form.
+		target, ok = strings.CutPrefix(checked("link after the check", follow(link), http.StatusSeeOther).Result().Header.Get("Location"), storageOrigin)
+		if !ok {
+			t.Fatal("link after the check: the redirect leaves storage's origin")
+		}
+		callback = h.followApproval(h.srv.URL+target, h.srv)
+		if c = replyCookie(callback, mergeCookie); callback.status != http.StatusSeeOther || c == nil {
+			t.Fatalf("callback after the check: %d with the cookie: %t", callback.status, c != nil)
+		}
+		shown = h.get(h.srv.URL+callback.location, c)
+		if confirm, ok = submittedForm(shown.body, callback.location, "Merge this version"); shown.status != http.StatusOK || !ok {
+			t.Fatalf("storage's page after the check: %d with the form to merge: %t", shown.status, ok)
+		}
+		unmerged("storage's page after the check")
+		tickets = append(tickets, ticketRequest)
+	}
+
+	merged := press()
 	after := h.read()
 	if merged.status != http.StatusOK || merged.location != "" || !strings.Contains(merged.body, "<h1>Merge committed</h1>") ||
 		!strings.Contains(merged.body, `<a href="`+reviewForge+pull+`">`) || h.target() != h.dev || after.Manifest.GetSeq() != before.Manifest.GetSeq()+1 {
@@ -230,5 +311,5 @@ func TestBrowserMergeRoundTrip(t *testing.T) {
 	if to := checked("old link", follow(link), http.StatusNotFound).Result().Header.Get("Location"); to != "" {
 		t.Errorf("old link: redirect to %q, want none", withoutQuery(to))
 	}
-	wantSent("old link", ticketRequest)
+	wantSent("old link", tickets...)
 }
