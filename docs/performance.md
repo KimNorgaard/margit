@@ -190,7 +190,8 @@ The fixture has these limits:
 `TestReviewLeafPlan` checks how the test picks leaves and commits, on a small index in memory.
 It needs no servers, and measures nothing.
 
-The GC run that [ADR 0094](adr/0094-review-node-retention.md#consequences) requires hasn't been measured yet.
+[ADR 0094](adr/0094-review-node-retention.md#consequences) requires a GC run with pushes and a pod restart.
+[Results](#review-gc-cost) has one run of it.
 Its fixture stores a review index, unreachable nodes and an observation whose ULIDs are 8 to 20 days old.
 GC takes the age of an object from the `LastModified` in a listing, which an S3 client can't set, so the proxy that injects the latency also replaces it.
 
@@ -805,7 +806,7 @@ The conflict count alone misses most of the contention.
 The test doesn't time the retries separately, so it can't say how much they contribute to the p95.
 
 The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
-The burst misses its criterion, and the remaining workloads include GC during pushes.
+The burst misses its criterion.
 
 #### Heap during the burst
 
@@ -909,6 +910,71 @@ The results have these limits:
 - They ran on one machine, and its other load wasn't recorded.
 
 The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
+
+### Review GC cost
+
+One full run of `TestPerfReviewGC` on 2026-12-29 passed all its checks ([what it measures](#review-storage)).
+The measured tree is identical to `3b7a6660`, the branch head of [#1279](https://github.com/KimNorgaard/margit/pull/1279), and the machine was an Apple M3 Pro.
+The store was an isolated local SeaweedFS 4.58 with the settings and the pinned image of `compose.yaml`, on a random loopback port.
+The proxies added 20 ms to every store request of the pods.
+The seeding and the final check of the nodes and indexes accessed the store directly, without that delay.
+
+The setup stored 1,100,000 live and 432,000 unreachable nodes in 11 minutes and 11 seconds.
+Before that, the repository was compacted to 1 pack and no WAL entries, and its index had 1,000 pull requests and 2 introducer records.
+These aren't the counts at the start of GC, because the setup then committed a ref policy and the bots' branches, and the seeded index added 160 introducer records for almost every leaf.
+
+| Pass | Pod | Seconds | Seeded unreachable nodes deleted | Finished |
+|---|---|---|---|---|
+| 1 | 0 | 1873.6 | 1,027 | No, stopped by the restart |
+| 2 | 1 | 13530.9 | 430,973 | Yes, in 2 batches |
+
+- From the start of the first pass to the end of the second, GC took 15,467.4 seconds, about 4 hours and 18 minutes.
+- Pod 0 exited within 0.1 seconds of the signal, and pod 1 started the second pass 62.9 seconds after the signal.
+  Pod 1 also served bots.
+- **Garbage left.**
+  None of the 432,000 seeded unreachable nodes was left.
+  Another 139,351 stored nodes weren't in the current index, which had 1,100,000 nodes, as did the observed one.
+  They include nodes that the pushes of this run replaced.
+  GC has to keep them until the [retention rules](adr/0094-review-node-retention.md#deletion) allow their deletion, so they aren't garbage that this pass missed.
+
+Four bots pushed through the two pods that didn't run the first pass:
+
+| Updates due | Accepted before the stop | Updates/s | Not started | Retries | Gave up | 429 | Due to accepted p95 ms |
+|---|---|---|---|---|---|---|---|
+| 15,529 | 15,527 | 1.000 | 0 | 112 | 0 | 0 | 1394 |
+
+The other 2 updates were accepted after the bots were told to stop, so every due update was accepted.
+Every update started less than 7 ms after it was due.
+
+| Stage | Count | p50 ms | p95 ms | Max ms |
+|---|---|---|---|---|
+| `git fetch` | 15,641 | 468 | 607 | 1232 |
+| Local preparation | 15,641 | 65 | 78 | 4472 |
+| `git push`, accepted | 15,529 | 706 | 839 | 1249 |
+| `git push`, failed | 112 | 736 | 844 | 889 |
+| Backoff | 112 | 137 | 224 | 244 |
+
+The sampled Go heap objects of each pod:
+
+| Pod | Role | Sampled peak MiB | Samples | Longest gap s |
+|---|---|---|---|---|
+| 0 | First pass, until the restart | 121.7 | 1,941 | 1.0 |
+| 1 | Bots, and the second pass | 121.8 | 15,510 | 1.1 |
+| 2 | Bots | 7.9 | 15,508 | 1.1 |
+| 3 | Started after the restart | 5.0 | 13,567 | 1.0 |
+
+The largest resident memory sampled was 179 MiB for a pod alone and 227 MiB for a pod with its git processes.
+Higher peaks between two samples would not show.
+
+The results have these limits:
+
+- Other local builds and small relay tests overlapped part of the first pass.
+  The times and latencies therefore aren't a baseline for an otherwise idle machine.
+- It is one run on one machine with a local store, so it doesn't show the variation between runs or the cost on a cloud store.
+- The p95 is for 1 update per second from 4 bots.
+  It says nothing about the [burst of 20 writers](#review-storage-under-load), which still misses the push criterion.
+
+The [performance gate](review-workflow.md#production-rollout) (R2) stays open because of that burst.
 
 ### Check report cost
 
