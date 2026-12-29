@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/refname"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
@@ -128,6 +129,10 @@ type Writer struct {
 
 	// reviewMarkers maps repository IDs to the pod's markers.
 	reviewMarkers map[string]string
+
+	// Set by WithMetrics.
+	publishSeconds *metrics.Histogram
+	cas            *metrics.Counter
 }
 
 // NewWriter returns a Writer that writes to s, reads manifests back through
@@ -173,7 +178,7 @@ func (w *Writer) Push(ctx context.Context, a Actor, repoID string, snap manifest
 // introduces. Each attempt asks review again for the manifest it replaces. If
 // that fails, the first attempt has uploaded nothing, not even the pack, and a
 // retry returns ErrConflict. See docs/adr/0086-approval-attestations.md.
-func (w *Writer) PushReview(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, updates []*margitv1.RefUpdate, pack *Pack, recheck Recheck, review Review) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as Push, ADR 0086 adds the review.
+func (w *Writer) PushReview(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, updates []*margitv1.RefUpdate, pack *Pack, recheck Recheck, review Review) (_ manifest.Snapshot, err error) { //nolint:revive // argument-limit: as Push, ADR 0086 adds the review.
 	if err := checkVersion(repoID, snap); err != nil {
 		return manifest.Snapshot{}, err
 	}
@@ -205,12 +210,14 @@ func (w *Writer) PushReview(ctx context.Context, a Actor, repoID string, snap ma
 		}
 	}
 	now := w.now()
+	pub := &publication{retries: true}
+	defer func() { w.published(pub, err) }()
 
 	// Pack uploads use the caller's context, because large packs take longer
 	// than CommitTimeout.
 	if pack != nil {
 		id := ulid.New(now)
-		if body.Pack, err = pack.Upload(ctx, w.s, "repos/"+repoID+"/packs/"+id); err != nil {
+		if body.Pack, err = pack.Upload(ctx, timedPut{w.s, pub.uploading}, "repos/"+repoID+"/packs/"+id); err != nil {
 			return manifest.Snapshot{}, err
 		}
 		next.Packs = append(next.Packs, body.GetPack())
@@ -221,15 +228,14 @@ func (w *Writer) PushReview(ctx context.Context, a Actor, repoID string, snap ma
 	// compaction's margin.
 	ctx, cancel := context.WithTimeout(ctx, CommitTimeout)
 	defer cancel()
-	var first time.Time
 	left := func() time.Duration {
 		if ctx.Err() != nil {
 			return 0
 		}
-		return retryWindow - Elapsed(first, w.now())
+		return retryWindow - Elapsed(pub.entry, w.now())
 	}
 	for retries := 0; ; retries++ {
-		got, back, err := w.attempt(ctx, a, repoID, snap, next, now, e, newEntryKey(repoID, next.GetSeq(), now), nodes, &first, true)
+		got, back, err := w.attempt(ctx, a, repoID, snap, next, now, e, newEntryKey(repoID, next.GetSeq(), now), nodes, pub, true)
 		if recheck == nil || !errors.Is(err, ErrConflict) || retries == conflictRetries {
 			return got, err
 		}
@@ -449,14 +455,20 @@ func (w *Writer) commitEntryAt(ctx context.Context, a Actor, repoID string, snap
 }
 
 // attempt is commitEntry under the caller's deadline. On ErrConflict it also
-// returns the newer snapshot it read back. firstEntry is passed to publish.
+// returns the newer snapshot it read back. pub is the publication of a caller that
+// makes several attempts, or nil.
 // capped applies MaxManifestSize after the uploads, for pushes, registrations and
 // approvals. A merge, a merge cancellation, a ref policy change and a check report are
 // always measured, before them.
 //
 // nodes are the nodes that next's review state needs and that prepareAttempt
 // built. key is the entry's, from newEntryKey, and no other attempt may use it.
-func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, key string, nodes []reviewindex.NewNode, firstEntry *time.Time, capped bool) (got, back manifest.Snapshot, err error) { //nolint:revive // argument-limit: as commitEntry, ADR 0050 adds capped, ADR 0089 the nodes.
+func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, start time.Time, e *margitv1.Entry, key string, nodes []reviewindex.NewNode, pub *publication, capped bool) (got, back manifest.Snapshot, err error) { //nolint:revive // argument-limit: as commitEntry, ADR 0050 adds capped, ADR 0089 the nodes.
+	if pub == nil {
+		pub = &publication{}
+		defer func() { w.published(pub, err) }()
+	}
+	pub.operation = casOperation(e)
 	seq := next.GetSeq()
 	e.Seq, e.RepoId, e.Time = seq, repoID, timestamppb.New(start)
 	e.Actor, e.ActorTokenId, e.RequestId, e.ActorAccountId = a.Subject, a.TokenID, a.RequestID, a.AccountID
@@ -491,7 +503,7 @@ func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manif
 		}
 	}
 
-	got, err = w.publish(ctx, repoID, snap, next, key, eb, nodes, start, firstEntry, capped)
+	got, err = w.publish(ctx, repoID, snap, next, key, eb, nodes, start, pub, capped)
 	if errors.Is(err, ErrConflict) {
 		return manifest.Snapshot{}, got, err
 	}
@@ -501,18 +513,19 @@ func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manif
 // publish uploads nodes, then the encoded entry eb at key, names the entry in
 // next and commits next on top of snap. A failed upload stops it before the
 // next step. The caller picks key, because a review record in nodes can name
-// it. It sets a zero *firstEntry to the time before the entry upload, so that a
-// retry keeps the first one. It returns what commit returns.
-func (w *Writer) publish(ctx context.Context, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, key string, eb []byte, nodes []reviewindex.NewNode, start time.Time, firstEntry *time.Time, capped bool) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as attempt, ADR 0089 adds the key and nodes.
+// it. It records the first uploads in pub. It returns what commit returns.
+func (w *Writer) publish(ctx context.Context, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, key string, eb []byte, nodes []reviewindex.NewNode, start time.Time, pub *publication, capped bool) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as attempt, ADR 0089 adds the key and nodes.
 	if len(nodes) > 0 {
-		if err := w.uploadReviewNodes(ctx, nodes); err != nil {
+		if err := w.uploadReviewNodes(ctx, nodes, pub); err != nil {
 			return manifest.Snapshot{}, err
 		}
 	}
 
-	if firstEntry != nil && firstEntry.IsZero() {
-		*firstEntry = w.now()
+	// A retry keeps the first one.
+	if pub.retries && pub.entry.IsZero() {
+		pub.entry = w.now()
 	}
+	pub.uploading()
 	rctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	entry, err := w.upload(rctx, key, bytes.NewReader(eb))
 	cancel()
@@ -525,7 +538,7 @@ func (w *Writer) publish(ctx context.Context, repoID string, snap manifest.Snaps
 			return manifest.Snapshot{}, err
 		}
 	}
-	return w.commit(ctx, repoID, snap, next, key, start)
+	return w.commit(ctx, repoID, snap, next, key, start, pub.operation)
 }
 
 // apply checks updates against m and returns the next manifest, without its
@@ -616,7 +629,7 @@ func (w *Writer) upload(ctx context.Context, key string, body io.ReadSeeker) (*m
 
 // commit sends the manifest CAS and resolves a 412 or a lost reply by reading
 // the manifest back. With ErrConflict it returns the snapshot it read back.
-func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, entryKey string, start time.Time) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0029 adds the start.
+func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapshot, next *margitv1.Manifest, entryKey string, start time.Time, operation string) (manifest.Snapshot, error) { //nolint:revive // argument-limit: ADR 0029 adds the start, and operation is a label value.
 	mb, err := manifest.Encode(repoID, next)
 	if err != nil {
 		return manifest.Snapshot{}, err
@@ -647,6 +660,7 @@ func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapsh
 		rctx, cancel := context.WithTimeout(ctx, requestTimeout)
 		v, err := w.s.Put(rctx, key, bytes.NewReader(mb), int64(len(mb)), cond)
 		cancel()
+		CountCAS(w.cas, operation, err)
 		if err == nil {
 			w.guard.Committed(repoID, next.GetSeq())
 			return manifest.Snapshot{Manifest: next, Version: v}, nil

@@ -11,8 +11,11 @@ import (
 	"os/exec"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
+
+	"github.com/KimNorgaard/margit/internal/metrics"
 )
 
 const maxStderr = 64 << 10
@@ -67,6 +70,47 @@ type Runner struct {
 	// MaxCPU and MaxMemory are git's RLIMIT_CPU and RLIMIT_DATA.
 	MaxCPU    time.Duration
 	MaxMemory uint64
+
+	// Seconds records how long each git process that started ran, with the label
+	// command.
+	Seconds *metrics.Histogram
+}
+
+// Cmd is a git process from Runner.Command. Run it with Run, or with its Start and
+// then Wait of this package.
+type Cmd struct {
+	*exec.Cmd
+	seconds *metrics.Histogram
+	label   string
+	started time.Time
+}
+
+// Start starts git.
+func (c *Cmd) Start() error {
+	c.started = time.Now()
+	return c.Cmd.Start()
+}
+
+// commands are the git commands that get a label value of their own.
+var commands = []string{
+	"cat-file", "diff", "for-each-ref", "fsck", "index-pack", "last-modified", "log", "ls-tree", "merge-base",
+	"pack-objects", "receive-pack", "rev-list", "rev-parse", "upload-pack",
+}
+
+// commandLabel returns the git command in args as a label value, or other. It never
+// returns another argument, because those can hold paths and refs.
+func commandLabel(args []string) string {
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "-c":
+			i++
+		case slices.Contains(commands, args[i]):
+			return args[i]
+		case !strings.HasPrefix(args[i], "-"):
+			return "other"
+		}
+	}
+	return "other"
 }
 
 // Command returns a git command with args that may use dir with access. env
@@ -76,7 +120,7 @@ type Runner struct {
 // git runs in its own process group, and the whole group is killed when ctx
 // ends. Run and Wait also kill it after git exits. upload-pack starts
 // pack-objects, which must not outlive the cache lock.
-func (r *Runner) Command(ctx context.Context, dir string, access Access, env []string, args ...string) *exec.Cmd {
+func (r *Runner) Command(ctx context.Context, dir string, access Access, env []string, args ...string) *Cmd {
 	cpu := r.MaxCPU / time.Second
 	if r.MaxCPU%time.Second != 0 {
 		cpu++
@@ -103,13 +147,13 @@ func (r *Runner) Command(ctx context.Context, dir string, access Access, env []s
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = waitDelay
-	return cmd
+	return &Cmd{Cmd: cmd, seconds: r.Seconds, label: commandLabel(args)}
 }
 
 // Run runs cmd and kills its process group once git exits, so a child such as
 // pack-objects can't outlive a parent that died on its own. Its error holds the
 // first 64 KiB of git's stderr, unless the caller set cmd.Stderr to read it.
-func Run(cmd *exec.Cmd) error {
+func Run(cmd *Cmd) error {
 	var stderr capped
 	if cmd.Stderr == nil {
 		cmd.Stderr = &stderr
@@ -126,12 +170,15 @@ func Run(cmd *exec.Cmd) error {
 
 // Wait waits for a started cmd and then kills its process group, for a caller
 // that reads git's output itself.
-func Wait(cmd *exec.Cmd) error {
+func Wait(cmd *Cmd) error {
 	err := cmd.Wait()
+	ran := time.Since(cmd.started)
+
 	// ESRCH means the group is already gone. Wait has reaped git, so the ID
 	// is free once the group is empty, but another group can take it only
 	// after the PID space wraps between the reap and this kill.
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	cmd.seconds.Observe(ran.Seconds(), cmd.label)
 	return err
 }
 
@@ -211,7 +258,7 @@ func (b *Buffer) Bytes() []byte {
 // stdout. command must start git with the context it gets, because Capture ends
 // that context to stop git once the output passes limit. over is then true and err
 // is nil. With an error, out is the output before it.
-func Capture(ctx context.Context, limit int, command func(context.Context) *exec.Cmd) (out []byte, over bool, err error) {
+func Capture(ctx context.Context, limit int, command func(context.Context) *Cmd) (out []byte, over bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	p := &prefix{max: limit, stop: cancel}

@@ -114,6 +114,7 @@ type access struct {
 	maxPushes int
 	pushes    *metrics.Counter
 	retries   *metrics.Counter
+	recorded  recorded
 
 	// store, if set, is the handler's Store in place of the env's.
 	store objectstore.Getter
@@ -220,7 +221,9 @@ func (e *env) serve(a access) string {
 		Guard: wal.NewGuard(store, signingtest.Verifier(e.t, fake.New(time.Now))), Names: names.NewCache(store), Cache: cache.New(dir, e.s, wal.NewGuard(e.s, signingtest.Verifier(e.t, fake.New(time.Now))), cache.Options{MaxBytes: a.cacheMax}), WAL: e.w, Hooks: hooks, Git: git,
 		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Refs: policy.RefChecker{}, Log: log,
 		Committed: a.committed, MaxPushes: max(a.maxPushes, 1), Pushes: a.pushes, Retries: a.retries,
-		ReadSlots: cmp.Or(a.reads, make(chan struct{}, 16)),
+		ReadSlots:   cmp.Or(a.reads, make(chan struct{}, 16)),
+		PushSeconds: a.recorded.push, FetchSeconds: a.recorded.fetch,
+		PushTurns: a.recorded.turns, PushSlots: a.recorded.slots, ReadQueue: a.recorded.reads,
 	})
 	if a.wrap != nil {
 		h = a.wrap(h)
@@ -662,7 +665,9 @@ func gzipped(t *testing.T, b []byte) string {
 }
 
 func TestRequestBody(t *testing.T) {
-	e := newEnv(t, allow)
+	a := allow
+	a.recorded = newRecorded()
+	e := newEnv(t, a)
 	e.commit()
 	withEnc := func(enc string) http.Header {
 		h := post()
@@ -702,6 +707,10 @@ func TestRequestBody(t *testing.T) {
 			t.Errorf("%s: Content-Type %q", tc.name, ct)
 		}
 	}
+
+	// Every refused body arrived whole, so none counts as canceled.
+	a.recorded.fetched(t, "fetch", "rejected", 7)
+	a.recorded.fetched(t, "fetch", "canceled", 0)
 }
 
 // dial opens a raw connection to the env's server that fails reads and writes

@@ -139,6 +139,7 @@ func TestLargePush(t *testing.T) {
 func TestConcurrentPushes(t *testing.T) {
 	a := allow
 	a.pushes = metrics.NewRegistry().Counter("pushes_total", "Pushes.", "result")
+	a.recorded = newRecorded()
 	e := newEnv(t, a)
 	base := work(t, e.url+"/acme/widgets")
 	git(t, base, "checkout", "-q", "-b", "main")
@@ -172,6 +173,7 @@ func TestConcurrentPushes(t *testing.T) {
 	if c, n := a.pushes.Value("committed"), a.pushes.Value("conflict"); c != 2 || n != 1 {
 		t.Fatalf("pushes committed %v, conflict %v, want 2 and 1", c, n)
 	}
+	a.recorded.pushes(t, map[string]uint64{"committed": 2, "conflict": 1})
 	fresh := work(t, e.serve(allow)+"/acme/widgets")
 	if _, err := gitErr(t, fresh, "cat-file", "-e", loser); err == nil {
 		t.Fatal("a fresh clone holds the losing push's commit")

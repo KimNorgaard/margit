@@ -48,8 +48,12 @@ const (
 	maxAdvertisement = 16 << 20
 
 	v2Advertisement = "000eversion 2\n"
-	uploadPack      = "upload-pack"
-	receivePack     = "receive-pack"
+
+	// lsRefs follows the length of the first pkt-line in a protocol v2 request that
+	// only lists refs.
+	lsRefs      = "command=ls-refs"
+	uploadPack  = "upload-pack"
+	receivePack = "receive-pack"
 )
 
 // Variables, so tests can lower them.
@@ -109,10 +113,43 @@ type Config struct {
 	// on other refs and were checked again on the newer manifest. Retries
 	// hide contention from Pushes until they run out.
 	Retries *metrics.Counter
+
+	// PushSeconds records each push request that passed authorization, except git's
+	// probes, with the label result: those of Pushes, rejected or canceled.
+	PushSeconds *metrics.Histogram
+
+	// FetchSeconds records each upload-pack request that passed authorization, with
+	// the labels request (ls_refs or fetch) and result (ok, busy, rejected, canceled
+	// or error).
+	FetchSeconds *metrics.Histogram
+
+	// PushTurns, PushSlots and ReadQueue record the waits for a repository's push
+	// turn, a push slot and a read slot.
+	PushTurns, PushSlots, ReadQueue *metrics.Queue
 }
 
+// Results of PushSeconds and FetchSeconds. They are label values.
+const (
+	resultCommitted = "committed"
+	resultConflict  = "conflict"
+	resultDenied    = "denied"
+	resultBusy      = "busy"
+	resultUnknown   = "unknown_outcome"
+	resultError     = "error"
+	resultOK        = "ok"
+
+	// resultRejected is a request that margit or git refused before the commit step.
+	resultRejected = "rejected"
+
+	// resultCanceled is a client that left or stalled.
+	resultCanceled = "canceled"
+
+	// resultProbe is a push request without commands, which isn't recorded.
+	resultProbe = ""
+)
+
 // pushResults are the values of the Pushes label.
-var pushResults = []string{"committed", "conflict", "denied", "busy", "unknown_outcome", "error"}
+var pushResults = []string{resultCommitted, resultConflict, resultDenied, resultBusy, resultUnknown, resultError}
 
 type handler struct {
 	Config
@@ -159,6 +196,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if advertise {
 		r.Pattern = "GET /{org}/{repo}/info/refs"
 	}
+
+	// The copy keeps the pattern, and closeUnread logs the one of the original.
+	workload := metrics.WorkloadFetch
+	if service == receivePack {
+		workload = metrics.WorkloadPush
+	}
+	r = r.WithContext(metrics.WithWorkload(r.Context(), workload))
 	p, accountID, err := h.Authn.Authenticate(r)
 	if errors.Is(err, authn.ErrUnauthenticated) {
 		h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
@@ -378,16 +422,21 @@ func (h *handler) advertise(w http.ResponseWriter, r *http.Request, check func(m
 // free within readWait. The caller holds the repository's shared lock, so
 // waiting for the lock and reconciling take no slot.
 func (h *handler) read(r *http.Request, fn func() error) error {
+	waited := h.ReadQueue.Wait()
 	select {
 	case h.ReadSlots <- struct{}{}:
+		waited(metrics.Acquired)
 	default:
 		timer := time.NewTimer(readWait)
 		defer timer.Stop()
 		select {
 		case h.ReadSlots <- struct{}{}:
+			waited(metrics.Acquired)
 		case <-timer.C:
+			waited(metrics.TimedOut)
 			return errBusy
 		case <-r.Context().Done():
+			waited(metrics.Canceled)
 			return r.Context().Err()
 		}
 	}
@@ -412,15 +461,24 @@ func pktLine(s string) string {
 }
 
 func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, check func(manifest.Snapshot) error, repoID string) {
+	request, result := "fetch", resultError
+	defer func(start time.Time) {
+		h.FetchSeconds.Observe(time.Since(start).Seconds(), request, result)
+	}(time.Now())
 	rc := http.NewResponseController(w)
-	body, status, err := readBody(w, r, rc)
+	src := &idleReader{r: http.MaxBytesReader(w, r.Body, maxBody), rc: rc}
+	body, status, err := readBody(r, src)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
 	if status != http.StatusOK {
+		result = src.result()
 		http.Error(w, http.StatusText(status), status)
 		return
+	}
+	if len(body) > 4 && bytes.HasPrefix(body[4:], []byte(lsRefs)) {
+		request = "ls_refs"
 	}
 	if err := rc.SetReadDeadline(time.Time{}); err != nil {
 		h.fail(w, r, err)
@@ -431,6 +489,9 @@ func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, check func(
 	// be old by now. The recheck must see the visibility after the body.
 	target, err := h.Guard.Read(r.Context(), repoID)
 	if err != nil {
+		if r.Context().Err() != nil {
+			result = resultCanceled
+		}
 		h.fail(w, r, err)
 		return
 	}
@@ -450,21 +511,44 @@ func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, check func(
 			return h.git(r.WithContext(ctx), gitDir, bytes.NewReader(body), out, uploadPack, false, nil)
 		})
 	})
+	switch {
+	case err == nil:
+		result = resultOK
+	case errors.Is(err, errBusy):
+		result = resultBusy
+	case errors.Is(err, errUnauthorized), errors.Is(err, errForbidden):
+		result = resultRejected
+	case ctx.Err() != nil:
+		// A failed write to the client ends ctx too.
+		result = resultCanceled
+	}
 	if h.refused(w, r, err) || h.busy(w, r, repoID, err) {
 		return
 	}
 	h.finish(w, r, out, repoID, err)
 }
 
-// receivePack spools the body before it takes the exclusive lock, so a slow
-// client doesn't block fetches of the repository.
 func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Principal, accountID, org, repo, repoID string) { //nolint:revive // argument-limit: the request plus the account and the repository's names and ID
 	if r.Header.Get("Content-Type") != "application/x-git-receive-pack-request" || r.Header.Get("Content-Encoding") != "" {
 		http.Error(w, http.StatusText(http.StatusUnsupportedMediaType), http.StatusUnsupportedMediaType)
 		return
 	}
+	result := resultError
+	defer func(start time.Time) {
+		if result != resultProbe {
+			h.PushSeconds.Observe(time.Since(start).Seconds(), result)
+		}
+	}(time.Now())
+	h.runPush(w, r, p, accountID, org, repo, repoID, &result)
+}
+
+// runPush spools the body before it takes the exclusive lock, so a slow client doesn't
+// block fetches of the repository. It sets result, which starts as resultError, before
+// it answers, because finish can panic to cut the connection.
+func (h *handler) runPush(w http.ResponseWriter, r *http.Request, p authn.Principal, accountID, org, repo, repoID string, result *string) { //nolint:revive // argument-limit: those of receivePack plus the result
 	release, ok := h.acquire(r, repoID)
 	if !ok {
+		*result = resultBusy
 		w.Header().Set("Connection", "close")
 		w.Header().Set("Retry-After", "10")
 		http.Error(w, "too many pushes on this server, try again later", http.StatusTooManyRequests)
@@ -479,7 +563,8 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 	}
 	defer func() { _ = spool.Close(); _ = os.Remove(spool.Name()) }()
 	rc := http.NewResponseController(w)
-	if _, err := io.Copy(spool, &idleReader{r: http.MaxBytesReader(w, r.Body, maxPush), rc: rc}); err != nil {
+	src := &idleReader{r: http.MaxBytesReader(w, r.Body, maxPush), rc: rc}
+	if _, err := io.Copy(spool, src); err != nil {
 		// A spool write fails with a *fs.PathError, and a body read never
 		// does. A writer without a read deadline is a server fault too.
 		if _, ok := errors.AsType[*fs.PathError](err); ok || errors.Is(err, http.ErrNotSupported) {
@@ -487,6 +572,7 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 			return
 		}
 		status := bodyStatus(err)
+		*result = src.result()
 		w.Header().Set("Connection", "close")
 		http.Error(w, http.StatusText(status), status)
 		return
@@ -518,9 +604,10 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	out := &flushWriter{w: w, cancel: cancel}
+	var committed string
 	err = h.Cache.Write(r.Context(), repoID, func(gitDir string, snap manifest.Snapshot) error {
 		env, done := h.Hooks.Register(gitDir, func(quarantine string, updates []byte) hook.Response {
-			return h.commit(r, push.Request{
+			resp, res := h.commit(r, push.Request{
 				Git: h.Git,
 				WAL: h.WAL, Admit: h.Admit, Refs: h.Refs, Principal: p, AccountID: accountID,
 				Org: org, Repo: repo, RepoID: repoID,
@@ -528,6 +615,11 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 				Atomic: atomic, Retried: func() { h.Retries.Inc() },
 				AddPacks: func(ctx context.Context, m *margitv1.Manifest) error { return h.Cache.AddPacks(ctx, repoID, m) },
 			})
+			h.Pushes.Inc(res)
+
+			// done waits for this function, so nothing reads committed before it.
+			committed = res
+			return resp
 		})
 		err := h.git(r.WithContext(ctx), gitDir, spool, out, receivePack, false, env)
 		failpoint.Hit("push-received")
@@ -542,7 +634,24 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 		}
 		return err
 	})
+	*result = pushResult(ctx, committed, commands, err)
 	h.finish(w, r, out, repoID, err)
+}
+
+// pushResult returns the result of a push that git ran with err. committed is what
+// commit returned. It is empty if git didn't call the hook.
+func pushResult(ctx context.Context, committed string, commands bool, err error) string {
+	switch {
+	case committed != "":
+		return committed
+	case err == nil && commands:
+		return resultRejected
+	case err == nil:
+		return resultProbe
+	case ctx.Err() != nil:
+		return resultCanceled
+	}
+	return resultError
 }
 
 var errHookNotCalled = errors.New("receive-pack exited without calling the pre-receive hook")
@@ -614,24 +723,32 @@ func (h *handler) acquire(r *http.Request, repoID string) (release func(), ok bo
 	h.mu.Unlock()
 
 	refuse := func() (func(), bool) {
-		h.Pushes.Inc("busy")
+		h.Pushes.Inc(resultBusy)
 		h.Log.WarnContext(r.Context(), "push refused, no free slot", "route", r.Pattern, "repo", repoID)
 		return nil, false
 	}
 	timer := time.NewTimer(pushWait)
 	defer timer.Stop()
+	waited := h.PushTurns.Wait()
 	select {
 	case turn <- struct{}{}:
+		waited(metrics.Acquired)
 	case <-timer.C:
+		waited(metrics.TimedOut)
 		return refuse()
 	case <-r.Context().Done():
+		waited(metrics.Canceled)
 		return refuse()
 	}
+	waited = h.PushSlots.Wait()
 	select {
 	case h.slots <- struct{}{}:
+		waited(metrics.Acquired)
 		return func() { <-h.slots; <-turn }, true
 	case <-timer.C:
+		waited(metrics.TimedOut)
 	case <-r.Context().Done():
+		waited(metrics.Canceled)
 	}
 	<-turn
 	return refuse()
@@ -642,45 +759,55 @@ func (h *handler) acquire(r *http.Request, repoID string) (release func(), ok bo
 type idleReader struct {
 	r  io.Reader
 	rc *http.ResponseController
+
+	// err is the last read error except io.EOF.
+	err error
 }
 
 func (i *idleReader) Read(p []byte) (int, error) {
 	if err := i.rc.SetReadDeadline(time.Now().Add(readIdle)); err != nil {
 		return 0, err
 	}
-	return i.r.Read(p)
+	n, err := i.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		i.err = err
+	}
+	return n, err
+}
+
+// result returns the result of a request whose body was refused. A client that left or
+// stalled makes a read fail, and a body that is only malformed doesn't.
+func (i *idleReader) result() string {
+	if _, tooLarge := errors.AsType[*http.MaxBytesError](i.err); i.err == nil || tooLarge {
+		return resultRejected
+	}
+	return resultCanceled
 }
 
 // commit runs from the pre-receive hook. git shows the message as remote:
-// lines.
-func (h *handler) commit(r *http.Request, req push.Request) hook.Response {
+// lines. result is one of pushResults.
+func (h *handler) commit(r *http.Request, req push.Request) (resp hook.Response, result string) {
 	err := push.Commit(r.Context(), req)
 	repoID := req.RepoID
 	switch {
 	case err == nil:
 		failpoint.Hit("push-committed")
-		h.Pushes.Inc("committed")
 		if h.Committed != nil {
 			h.Committed(repoID, req.Org, req.Repo)
 		}
-		return hook.Response{}
+		return hook.Response{}, resultCommitted
 	case errors.Is(err, push.ErrRefused), errors.Is(err, admission.ErrDenied):
-		h.Pushes.Inc("denied")
-		return hook.Response{Exit: 1, Message: "margit: " + err.Error()}
+		return hook.Response{Exit: 1, Message: "margit: " + err.Error()}, resultDenied
 	case errors.Is(err, wal.ErrManifestTooLarge):
-		h.Pushes.Inc("denied")
-		return hook.Response{Exit: 1, Message: "margit: the push would grow the repository's manifest past 2 MiB"}
+		return hook.Response{Exit: 1, Message: "margit: the push would grow the repository's manifest past 2 MiB"}, resultDenied
 	case errors.Is(err, wal.ErrStale), errors.Is(err, wal.ErrConflict):
-		h.Pushes.Inc("conflict")
-		return hook.Response{Exit: 1, Message: "margit: the repository changed, so fetch and push again"}
+		return hook.Response{Exit: 1, Message: "margit: the repository changed, so fetch and push again"}, resultConflict
 	case errors.Is(err, wal.ErrUnknownOutcome):
-		h.Pushes.Inc("unknown_outcome")
 		h.Log.ErrorContext(r.Context(), "push outcome unknown", "repo", repoID, "error", err)
-		return hook.Response{Exit: 1, Message: "margit: the push may have succeeded, so fetch to check"}
+		return hook.Response{Exit: 1, Message: "margit: the push may have succeeded, so fetch to check"}, resultUnknown
 	default:
-		h.Pushes.Inc("error")
 		h.Log.ErrorContext(r.Context(), "push failed", "repo", repoID, "error", err)
-		return hook.Response{Exit: 1, Message: "margit: the push failed"}
+		return hook.Response{Exit: 1, Message: "margit: the push failed"}, resultError
 	}
 }
 
@@ -700,15 +827,15 @@ func (h *handler) finish(w http.ResponseWriter, r *http.Request, out *flushWrite
 }
 
 // readBody reads the whole request body, decompressed, and returns the status
-// to answer when it is refused. err is set only for a server fault.
-func readBody(w http.ResponseWriter, r *http.Request, rc *http.ResponseController) (b []byte, status int, err error) {
+// to answer when it is refused. err is set only for a server fault. src reads r.Body.
+func readBody(r *http.Request, src *idleReader) (b []byte, status int, err error) {
 	if r.Header.Get("Content-Type") != "application/x-git-upload-pack-request" {
 		return nil, http.StatusUnsupportedMediaType, nil
 	}
 
 	// The deadline sits under the decompressor, so it measures network
 	// progress.
-	var body io.Reader = &idleReader{r: http.MaxBytesReader(w, r.Body, maxBody), rc: rc}
+	var body io.Reader = src
 	switch r.Header.Get("Content-Encoding") {
 	case "":
 	case "gzip":

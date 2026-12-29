@@ -42,11 +42,12 @@ func (c *Cache) Check(ctx context.Context) error {
 		if err := c.checkMeta(ctx, id, r); err != nil {
 			return ignoreEnd(ctx, err)
 		}
-		if err := r.RLock(ctx); err != nil {
+		release, err := r.holdShared(ctx)
+		if err != nil {
 			return ignoreEnd(ctx, err)
 		}
 		packs := r.packs
-		r.RUnlock()
+		release()
 		for name, pack := range packs {
 			if err := c.checkPack(p, id, r, name, pack); err != nil {
 				return ignoreEnd(ctx, err)
@@ -73,7 +74,8 @@ func exhausted(err error) bool {
 // checkMeta compares the files next to the packs. Without a snapshot,
 // receive-pack may have changed them, and the next reconcile rewrites them.
 func (c *Cache) checkMeta(ctx context.Context, id string, r *repo) error {
-	if err := r.RLock(ctx); err != nil {
+	release, err := r.holdShared(ctx)
+	if err != nil {
 		return err
 	}
 	snap := r.snap
@@ -82,7 +84,7 @@ func (c *Cache) checkMeta(ctx context.Context, id string, r *repo) error {
 		for _, f := range metaFiles(snap.Manifest) {
 			b, err := os.ReadFile(filepath.Join(c.gitDir(id), f.name))
 			if exhausted(err) {
-				r.RUnlock()
+				release()
 				return fmt.Errorf("cache: check %s: %w", f.name, err)
 			}
 			if err != nil || !bytes.Equal(b, f.data) {
@@ -90,7 +92,7 @@ func (c *Cache) checkMeta(ctx context.Context, id string, r *repo) error {
 			}
 		}
 	}
-	r.RUnlock()
+	release()
 	if len(bad) == 0 {
 		return nil
 	}
@@ -117,12 +119,13 @@ func (c *Cache) checkPack(p *pacer, id string, r *repo, name string, pack *margi
 		path := filepath.Join(c.gitDir(id), file)
 
 		// The lock isn't held while hashing, so a large pack delays no push.
-		if err := r.RLock(p.ctx); err != nil {
+		release, err := r.holdShared(p.ctx)
+		if err != nil {
 			return err
 		}
 		f, err := os.Open(path) // #nosec G304 -- acquire and packNames allow only ULIDs in the path, and the bytes are only hashed.
 		cached := r.snap != nil && r.packs[name] != nil
-		r.RUnlock()
+		release()
 		if errors.Is(err, fs.ErrNotExist) && !cached {
 			continue
 		}

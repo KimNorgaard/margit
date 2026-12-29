@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
@@ -22,7 +23,11 @@ import (
 func TestBrowseTakesReadSlot(t *testing.T) {
 	defer storageapi.SetReadWait(200 * time.Millisecond)()
 	reads := make(chan struct{}, 1)
-	b := newBrowseEnvWith(t, func(c *storageapi.Config) { c.ReadSlots = reads })
+	reg := metrics.NewRegistry()
+	wait, depth := reg.Histogram("wait", "Wait.", metrics.DefBuckets, "queue", "result"), reg.Gauge("depth", "Depth.", "queue")
+	b := newBrowseEnvWith(t, func(c *storageapi.Config) {
+		c.ReadSlots, c.ReadQueue = reads, metrics.NewQueue("read_slot", wait, depth)
+	})
 	const path = "/-/api/v1/repos/acme/app/tree"
 
 	reads <- struct{}{}
@@ -51,6 +56,10 @@ func TestBrowseTakesReadSlot(t *testing.T) {
 	if n := len(reads); n != 0 {
 		t.Fatalf("%d read slots held after the browse finished", n)
 	}
+	if v, _ := depth.Value("read_slot"); v != 0 || wait.Count("read_slot", "timeout") != 1 || wait.Count("read_slot", "acquired") != 1 {
+		t.Errorf("depth %v after %d timeouts and %d acquired slots, want 0 after 1 and 1",
+			v, wait.Count("read_slot", "timeout"), wait.Count("read_slot", "acquired"))
+	}
 }
 
 func TestNewWithoutReadSlots(t *testing.T) {
@@ -78,8 +87,10 @@ func TestBrowseClientLeft(t *testing.T) {
 	waits := storageapi.ReadWaits(t)
 	reads := make(chan struct{}, 1)
 	var log lockedBuffer
+	reg := metrics.NewRegistry()
+	wait, depth := reg.Histogram("wait", "Wait.", metrics.DefBuckets, "queue", "result"), reg.Gauge("depth", "Depth.", "queue")
 	b := newBrowseEnvWith(t, func(c *storageapi.Config) {
-		c.ReadSlots = reads
+		c.ReadSlots, c.ReadQueue = reads, metrics.NewQueue("read_slot", wait, depth)
 		c.Log = slog.New(slog.NewTextHandler(&log, nil))
 	})
 	reads <- struct{}{}
@@ -111,6 +122,9 @@ func TestBrowseClientLeft(t *testing.T) {
 	}
 	if strings.Contains(log.String(), "level=ERROR") {
 		t.Errorf("logged as an error: %s", log.String())
+	}
+	if v, _ := depth.Value("read_slot"); v != 0 || wait.Count("read_slot", "canceled") != 1 {
+		t.Errorf("depth %v after %d canceled waits, want 0 after 1", v, wait.Count("read_slot", "canceled"))
 	}
 
 	// A client that closes only its sending side gets an error, not an empty

@@ -779,8 +779,9 @@ func unknownIntroducers(ctx context.Context, g objectstore.Getter, t reviewindex
 //
 // The first failure stops the rest, and no upload is sent twice. Nodes that
 // landed stay for GC. The caller's ctx bounds the attempt, and its start time
-// for MaxCommitDelay must be from before this call.
-func (w *Writer) uploadReviewNodes(ctx context.Context, nodes []reviewindex.NewNode) error {
+// for MaxCommitDelay must be from before this call. If ctx is already done, nothing is
+// sent and pub records no upload.
+func (w *Writer) uploadReviewNodes(ctx context.Context, nodes []reviewindex.NewNode, pub *publication) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	slots := make(chan struct{}, maxReviewUploads)
@@ -792,6 +793,9 @@ func (w *Writer) uploadReviewNodes(ctx context.Context, nodes []reviewindex.NewN
 		if ctx.Err() != nil {
 			break
 		}
+
+		// Only this goroutine touches pub, so it needs no lock.
+		pub.uploading()
 		wg.Go(func() {
 			defer func() { <-slots }()
 			rctx, rcancel := context.WithTimeout(ctx, requestTimeout)

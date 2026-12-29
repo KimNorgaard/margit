@@ -28,6 +28,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/clocktest"
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
@@ -932,5 +933,43 @@ func TestRollupLargeRepository(t *testing.T) {
 		}
 		live = slices.DeleteFunc(live, func(p *margitv1.Pack) bool { return slices.Contains(rollup, p) })
 		live = append(live, &margitv1.Pack{Data: &margitv1.ObjectRef{Key: fmt.Sprintf("m%04d", i), Size: total}})
+	}
+}
+
+// Each CAS of a compaction counts with the store's answer.
+func TestCASCounted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rule fake.Rule
+		push bool
+		want map[string]float64
+	}{
+		"committed":  {want: map[string]float64{"committed": 1}},
+		"lost CAS":   {push: true, want: map[string]float64{"committed": 1, "conflict": 1}},
+		"lost reply": {rule: fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 1, Fault: fake.DropResponse()}, want: map[string]float64{"unknown_outcome": 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.push()
+			if tc.rule.Op == fake.OpPut {
+				e.s.Add(tc.rule)
+			}
+			if tc.push {
+				e.h.before = func(key string) {
+					if strings.Contains(key, "/checkpoints/") {
+						e.h.before = nil
+						e.push()
+					}
+				}
+			}
+			cas := metrics.NewRegistry().Counter("cas", "CAS.", "operation", "result")
+			if _, err := e.compactor().WithMetrics(cas).Compact(t.Context(), repoID, 2, true); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range []string{"committed", "conflict", "unknown_outcome", "error"} {
+				if got := cas.Value("compaction", r); got != tc.want[r] {
+					t.Errorf("%v CASes with %s, want %v", got, r, tc.want[r])
+				}
+			}
+		})
 	}
 }

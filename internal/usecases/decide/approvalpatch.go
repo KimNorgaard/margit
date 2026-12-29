@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"strconv"
 	"strings"
 	"unicode"
@@ -85,7 +84,7 @@ func (d Decider) approvalPatch(ctx context.Context, repoID string, snap manifest
 	err := d.withGit(ctx, repoID, snap, func(ctx context.Context, gitDir string, _ *margitv1.Manifest) error {
 		diff := func(args ...string) ([]byte, bool, error) {
 			args = append(append([]string{"diff"}, args...), "--find-renames", "--end-of-options", mergeBase, c.sourceOID)
-			return gitexec.Capture(ctx, maxApprovalPatch, func(ctx context.Context) *exec.Cmd {
+			return gitexec.Capture(ctx, maxApprovalPatch, func(ctx context.Context) *gitexec.Cmd {
 				return d.Git.Command(ctx, gitDir, gitexec.Read, []string{"GIT_DIR=" + gitDir}, args...)
 			})
 		}

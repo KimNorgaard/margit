@@ -1,7 +1,7 @@
 # 12. Operations
 
 - Status: draft
-- Updated: 2026-12-28
+- Updated: 2026-12-29
 
 ## Abstract
 
@@ -101,6 +101,24 @@ A counter's series for a fixed label value SHOULD exist with the value 0 before 
 | `margit_eventbridge_sweep_duration_seconds` | histogram | none |
 | `margit_compaction_duration_seconds` | histogram | none |
 | `margit_manifest_refused_total` | counter | none |
+| `margit_push_duration_seconds` | histogram | `result` |
+| `margit_fetch_duration_seconds` | histogram | `request`, `result` |
+| `margit_queue_wait_seconds` | histogram | `queue`, `result` |
+| `margit_queue_depth` | gauge | `queue` |
+| `margit_cache_lock_wait_seconds` | histogram | `mode`, `result` |
+| `margit_cache_lock_hold_seconds` | histogram | `mode` |
+| `margit_cache_reconcile_duration_seconds` | histogram | `result` |
+| `margit_git_process_duration_seconds` | histogram | `command` |
+| `margit_wal_publish_duration_seconds` | histogram | `result` |
+| `margit_manifest_cas_attempts_total` | counter | `operation`, `result` |
+| `margit_store_operations_total` | counter | `operation`, `workload` |
+| `margit_review_request_duration_seconds` | histogram | `operation`, `result` |
+
+Every histogram from `margit_push_duration_seconds` on has the buckets 0.005, 0.025, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60 and 300 seconds.
+A histogram has no series for a label value until its first observation.
+
+Recording a metric MUST NOT send a request to the object store.
+A pod that measured the store by asking it would add to the traffic it reports.
 
 ### 5.3. Store requests
 
@@ -189,6 +207,192 @@ A corrupt manifest has no `seq` to log.
 
 margit never writes a manifest that a pod refuses.
 Any increase means something other than margit wrote the manifest, the store returned damaged bytes, or an operator restored it from a backup, which lowers its `seq` until the pods restart.
+
+### 5.9. Push and fetch time
+
+`margit_push_duration_seconds` records each push request, from the moment the client is authorized until the pod has written its answer.
+`margit_fetch_duration_seconds` does the same for each `git-upload-pack` request.
+Both include the transfer from and to the client, so a slow client makes them longer although the pod does no more work.
+Neither includes the ref advertisement that git asks for first, which is a request of its own.
+
+A push gets one of these results.
+
+| `result` | The push |
+| --- | --- |
+| `committed`, `conflict`, `denied`, `unknown_outcome`, `error` | ended as described in Section 5.4. `error` also covers a push that failed before the commit step. |
+| `busy` | got `429 Too Many Requests`, or its client left while it waited for its turn or a push slot. |
+| `rejected` | had a body over the size limit, or git refused every ref update before the commit step. |
+| `canceled` | had a client that left, or whose body stalled or ended early, before the commit step. |
+
+git sends an empty request ahead of a large push to test its credentials.
+That request is no push, and it is not recorded unless it fails.
+
+`request` is `ls_refs` for a protocol version 2 request that lists refs, and `fetch` for any other request.
+A request whose body the pod refused is always `fetch`, because the body says which one it is.
+
+| `result` | The fetch |
+| --- | --- |
+| `ok` | was answered. |
+| `busy` | got `429 Too Many Requests` because no read slot was free. |
+| `rejected` | had a body that the pod refuses, or lost its access while the body arrived. |
+| `canceled` | had a client that left, or whose body stalled or ended early. |
+| `error` | failed for any other reason. |
+
+### 5.10. Queues
+
+A request can wait in three queues.
+Pushes to one repository take turns, and a push whose turn it is then waits for one of the pod's push slots.
+Fetches, their ref advertisements and the requests of [Spec 13, Storage API](13-storage-api.md) that run git wait for a read slot, and so do the approval and merge pages.
+
+`queue` is `push_turn`, `push_slot` or `read_slot`.
+`margit_queue_depth` is the number of requests that wait in a queue at the time of the scrape.
+A request that waits leaves the count however its wait ends.
+`margit_queue_wait_seconds` records each wait, also one that found a free slot at once.
+
+| `result` | The wait |
+| --- | --- |
+| `acquired` | ended with the turn or the slot. |
+| `timeout` | ran out of time, and the request was refused. |
+| `canceled` | ended because the client left. |
+
+The wait for a turn and the wait for a push slot share one limit.
+A push that spent most of it on its turn can time out in `push_slot` soon after.
+
+### 5.11. Cache locks and reconciles
+
+Each cached repository has one lock.
+Reads hold it shared, and a push, a reconcile or an eviction holds it exclusive.
+`mode` is `shared` or `exclusive`.
+
+`margit_cache_lock_wait_seconds` records each wait for the lock, also one that got it at once.
+Its `result` is `acquired`, or `canceled` when the client left or the request ran out of time.
+`margit_cache_lock_hold_seconds` records how long each holder kept the lock.
+An eviction takes only a lock that is free, so it adds a hold and no wait.
+
+Two holds are longer than the work on the files.
+A fetch keeps the shared lock while it waits for a read slot and while git sends the pack to the client.
+A push keeps the exclusive lock from its reconcile until git has answered, commit included.
+
+`margit_cache_reconcile_duration_seconds` records each time a pod, under the exclusive lock, compared a cached repository with the manifest.
+
+| `result` | The reconcile |
+| --- | --- |
+| `current` | found nothing to change. |
+| `updated` | downloaded packs or rewrote the refs. |
+| `canceled` | ended because the client left or the request ran out of time. |
+| `error` | failed for any other reason. |
+
+A read of a repository that is current takes only the shared lock and records no reconcile.
+
+### 5.12. Git processes
+
+`margit_git_process_duration_seconds` records how long each git process ran, from its start until its exit, whether it succeeded or not.
+`command` is `cat-file`, `diff`, `for-each-ref`, `fsck`, `index-pack`, `last-modified`, `log`, `ls-tree`, `merge-base`, `pack-objects`, `receive-pack`, `rev-list`, `rev-parse`, `upload-pack` or `other`.
+The value never comes from another argument, because those name refs and paths.
+
+Processes that git starts itself, such as the `pack-objects` of a fetch, count as part of their parent.
+`upload-pack` streams to the client, so its time includes that transfer.
+`receive-pack` waits for the commit, so its time includes the other git processes of the push and the publication of its entry.
+Both commands also run for ref advertisements.
+
+### 5.13. Publications and manifest writes
+
+`margit_wal_publish_duration_seconds` records each commit to the write-ahead log, from its first upload until the pod knows the outcome or gives up on learning it.
+A commit that was refused before it uploaded anything is not recorded.
+Compaction writes no entry and is not recorded here.
+
+| `result` | The commit |
+| --- | --- |
+| `committed` | landed. |
+| `conflict` | lost to another write. |
+| `denied` | would have grown the manifest past the size cap of [Spec 5, The write-ahead log and commit protocol](05-wal.md). |
+| `unknown_outcome` | sent a manifest compare-and-swap and could not learn whether it landed. |
+| `error` | failed for any other reason. |
+
+A push is recorded once, with its retries under Section 6.1 of [Spec 5, The write-ahead log and commit protocol](05-wal.md).
+An approval, a withdrawal, a merge, a merge cancellation or a check report that loses to another write starts over, and each round is recorded.
+
+`margit_manifest_cas_attempts_total` counts each conditional write of a manifest that a pod sent.
+`operation` is `create_repository`, `push`, `merge`, `merge_cancellation`, `registration`, `approval`, `withdrawal`, `check_report`, `settings` or `compaction`.
+`settings` covers the default branch, the visibility, the ref policy and the start of review.
+
+| `result` | The store |
+| --- | --- |
+| `committed` | wrote the manifest. |
+| `conflict` | refused the write because the manifest had changed. |
+| `unknown_outcome` | gave no answer that says whether it wrote the manifest. |
+| `error` | failed in a way that rules out a write. |
+
+This counts what the store answered, and the pod can learn more afterwards by reading the manifest back.
+A write whose reply was lost counts as `unknown_outcome` here, and its publication as `committed` once the pod finds it.
+A resend after such an answer is another attempt.
+
+### 5.14. Store operations by workload
+
+`margit_store_operations_total` counts the reads, writes, listings and deletes that a pod asked of its store client, whether they succeeded or not.
+`operation` is `get`, `put`, `list` or `delete`.
+The client can send several HTTP requests for one of them, because it retries and because a listing has pages.
+Those requests are in `margit_store_request_duration_seconds`, so the two counts can differ.
+There is no duration here, because one per HTTP request already exists.
+
+`workload` says what the pod was doing.
+
+| `workload` | The work |
+| --- | --- |
+| `push` | Push requests and their ref advertisements. |
+| `fetch` | Fetch requests and their ref advertisements. |
+| `check_report` | Requests that report a check result. A pipeline's own clones and pushes count as `fetch` and `push`. |
+| `webhooks` | The event bridge, its sweeps and deliveries. |
+| `maintenance` | Compaction and garbage collection. |
+| `other` | Everything else, such as startup, sign-in, browsing, approvals and merges. |
+
+Authentication and authorization of a request count under its workload.
+The pod reads the account directory through a store client of its own, and neither metric covers those requests.
+
+### 5.15. Approvals and merges
+
+`margit_review_request_duration_seconds` records each approval, withdrawal, merge and merge cancellation, from the moment its request has been read and authenticated until its result is known.
+It includes every retry, the waits for the cache lock and a read slot, and git.
+A request with bad credentials or a malformed body is refused earlier and not recorded.
+
+`operation` is `approval`, `withdrawal`, `merge` or `merge_cancellation`.
+
+| `result` | The request |
+| --- | --- |
+| `committed` | committed its operation. |
+| `replayed` | found that its operation already had a result, and returned that. |
+| `denied` | was refused by a rule, by missing access, because the pull request no longer matches the request, or because the repository takes no review operations. |
+| `conflict` | lost to other writes until its retries ran out. |
+| `unknown_outcome` | sent a manifest compare-and-swap and could not learn whether it landed. |
+| `error` | failed for any other reason, such as no free read slot or a client that left. |
+
+A request that finds an earlier result of its operation MUST NOT count as `committed`.
+Clients repeat a request when they lose the reply, and each repeat would otherwise look like another merge.
+When the store's reply to a merge is lost, the pod reads the manifest back, and the merge counts as `committed` if the pod finds it there.
+If the pod can't learn the outcome, the request counts as `unknown_outcome`.
+When that merge did land, a repeated request finds its result and counts as `replayed`, so no request for it counts as `committed`.
+A cancellation that finds the merge already committed is `replayed` too.
+
+One merge that a person starts in a forge can be several requests here, because the forge asks again until it has a result.
+The forge's own count of merges is not specified yet.
+
+### 5.16. Durations that overlap
+
+The durations of a push nest, and adding them up counts the same seconds several times.
+
+- The push contains its wait for a turn, its wait for a slot, the transfer of its body, its wait for the exclusive lock, and its hold of that lock.
+- The hold contains the reconcile and the `receive-pack` process.
+- `receive-pack` contains the other git processes of the push and its publication.
+- The reconcile and the publication contain store requests.
+
+The durations of a fetch nest the same way.
+
+- The fetch contains the transfer of its request, its wait for the shared lock, any reconcile, and its hold of the shared lock.
+- The hold contains the wait for a read slot and the `upload-pack` process.
+- `upload-pack` contains the transfer of the pack to the client.
+
+The waits for a turn, for a slot and for the lock follow each other in a push, so those three can be added.
+Averages over the same period can be compared, but no metric ties them to one request.
 
 ## 6. The review marker file
 
