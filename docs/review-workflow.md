@@ -64,7 +64,7 @@ These items can proceed at the same time.
 
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
-| Review storage | R2, R3 and R4 | None | None |
+| Review storage | R2 and R3 | None | None |
 | Browser review and merge | B4 | B6 after B4 | None |
 | Reviewers | D1 | B9 | None |
 
@@ -142,7 +142,7 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
         - Crashes and races: the `review gc before observation`, `review gc after observation`, `review gc review`, `review gc retire` and `gc abandoned` cases of `TestCrash` in `cmd/margit-store`, and `TestLinearizableCompact` in `internal/wal`.
         - Formal model: `just model review/nodes review/two-gcs review/enable`.
 
-      R4 owns the rehearsed restore of a single node.
+      R4 has the rehearsed restore of a single node.
 - [x] **S8. Version 3 in production.** Every reader, push, settings change, compaction and GC run handles a manifest with review state.
   ADRs [0087], [0089] and [0094].
     - Evidence: PRs 961, 963, 964, 965, 966, 967 and 968.
@@ -174,7 +174,7 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
           A manifest from before enabling has no `review` and so no gap, and the test checks that `review` stays absent.
 
       `just e2e` runs `TestCrash` in `cmd/margit-store` and `TestRestoreGapS3`.
-      R3 owns the other failure tests of these ADRs, and R4 the rehearsal of the whole restore.
+      R3 owns the other failure tests of these ADRs, and R4 the rehearsed restore.
 - [x] **S9. Enable command.** `margit-store review enable` commits `EnableReview` with an `initial-` marker and a ref record for every live ref.
   ADRs [0087], [0089] and [0094].
     - Evidence: the tests in this pull request, against the fake store.
@@ -690,10 +690,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Merged so far: storage's active accounts route (PRs 790 and 807), the tables (PRs 906 and 921), listings with the consent value (PRs 908, 917 and 923), search (PR 919), storing, removing and reading assignments (PRs 925, 930 and 934), and the handlers that assign and remove with the intent value (PR 936).
       The pull request from branch `feat/serve-reviewers` serves all seven routes with the pull request API, and gives the database role its grants and [recovery.md](recovery.md#restore-with-the-pull-request-api) the restore steps.
     - Evidence so far: `TestServeReviewers`, `TestServeReviewersWithoutDatabase` and `TestWithAPI` in `cmd/margit-forge`, and in `internal/forge/reviewers` `TestListingAfterRestore`, `TestAssignmentAfterRestore`, `TestReplayAfterReplacement`, `TestSearchPagesPastSuspended`, `TestSearchPrefix`, `TestHandlerAssignRefused`, `TestHandlerAssignRefusedAlike`, `TestHandlerAssignmentAccess`, `TestHandlerAssignmentIntent`, `TestHandlerSelfConsent`, `TestAssignAfterWait`, `TestAssignLostReply` and `TestLostReply`.
-    - Left: two tests of ADR 0097, and D1 stays open until both pass.
-      One is what a client reports and sends after a stale value or a delayed GET.
+      The rehearsal of a database-only restore that stops without the provider's confirmation passed in the [local drill of 2026-12-29](recovery.md#what-is-tested).
+    - Left: one test of ADR 0097, and D1 stays open until it passes.
+      It covers what a client reports and sends after a stale value or a delayed GET.
       margit has no client of these routes, so it waits for the client in D10.
-      The other is the rehearsal of a database-only restore that stops without the provider's confirmation, which waits for the drill in R4.
     - Gate: no production build serves `POST` or `DELETE {repo}/reviewers/self` without the [consent value of ADR 0097](adr/0097-reviewer-consent-after-restore.md#api).
       Without it, a delayed opt-in request can bring back a listing that the person has withdrawn.
       It also serves neither assignment route without the [intent value of ADR 0099](adr/0099-forge-writes-after-restore.md#api), because a delayed request can assign a reviewer who was removed.
@@ -720,7 +720,8 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Evidence so far: `TestListingPage`, `TestListingPageRefused`, `TestListingPageDeadline`, `TestListingRetry`, `TestListingRetryAfterNewDecision`, `TestListingStaleToken`, `TestListingFormRefused`, `TestListingOriginAndPath` and `FuzzReadListingForm` in `internal/transport/webui`, `TestPostListing` and `TestPostListingRefused` in `internal/forge/reviewers`, and `TestServeListing` in `cmd/margit-forge`.
       For the reviewers page, `TestReviewersPage`, `TestReviewersPaging`, `TestReviewersPageRefused`, `TestReviewersLink` and `FuzzReadReviewerQuery` in `internal/transport/webui`, `TestReadSessionPage`, `TestReadSessionPageRefused` and `TestSearchWithoutAccountStates` in `internal/forge/reviewers`, and `TestServeReviewersPage` in `cmd/margit-forge`.
       For its forms, `TestReviewerForms`, `TestReviewerFormRetry`, `TestReviewerFormRetryStaleToken`, `TestReviewerFormStaleToken`, `TestReviewerFormRefused`, `TestReviewerFormOriginAndPath` and `FuzzReadReviewerForm` in `internal/transport/webui`, `TestPostAssignmentAndRemoval`, `TestPostAssignmentRefusedAlike`, `TestPostAssignmentAccessLost` and `TestPostAssignmentRefused` in `internal/forge/reviewers`, and `TestServeAssignment` in `cmd/margit-forge`.
-    - Left: the restore rehearsal, which waits for the drill in R4, and D1, which has to be checked first.
+      The rehearsal of a database-only restore that stops without the provider's confirmation passed in the [local drill of 2026-12-29](recovery.md#what-is-tested).
+    - Left: D1, which has to be checked first.
     - Done when the tests of ADR 0095 pass.
 - [ ] **B7. End-to-end run.** Show the result that the [Reviewed changes milestone](../README.md#status) describes.
   [#51], [#721], ADRs [0076] and [0084].
@@ -799,17 +800,20 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
     - Done when the kill, lost reply, restore, held CAS and mixed release tests of these ADRs pass, and the [formal model](../model/README.md) covers review state and node GC.
       Every entry type signs both hashes where they apply, and a policy PUT races a merge.
       Other items own the restore of a single review node (R4), the forge's pending operations after a restore (B5) and reconciliation (D7).
-- [ ] **R4. Restore runbook.** Update [recovery.md](recovery.md), [deployment.md](deployment.md) and [threat-model.md](threat-model.md), and rehearse the restore.
+- [x] **R4. Restore runbook.** Update [recovery.md](recovery.md), [deployment.md](deployment.md) and [threat-model.md](threat-model.md), and rehearse the restore.
   [#36], [#39], ADRs [0086], [0087], [0093], [0094] and [0097].
     - Needs S9, S14 and P3.
-    - Also runs the rehearsal that D1 waits for, a database-only restore without the provider's confirmation (ADR [0097]).
-    - Done when a rehearsal stops without the provider's confirmation, gives every affected repository a `restored-` marker, sets each policy again and shows that review stays refused.
-      ADR 0087 marks as unverified whether S3 and GCS give that confirmation, so the runbook must say what was found.
-      [Restore a write-once object](recovery.md#restore-a-write-once-object) must also give review nodes the [procedure of ADR 0094](adr/0094-review-node-retention.md#repairs-and-backups).
-      It stops every pod and other writer, gets the confirmation that no earlier request can still land, restores the node and starts the pods.
-      A test restores a node this way and expects it to stay.
-      Another holds a GC `DELETE` in the fault proxy across a restore without the drain, and expects the node to be lost.
-      `TestReviewNodesRestoredWhileStopped` and the `review gc review restore` cases of `TestCrash` cover both for unreferenced nodes, and the rehearsal is left.
+    - Evidence: the pull request that checks this box, with three [local drills on 2026-12-29](recovery.md#what-is-tested).
+        - A restore of only the database stopped without the confirmation, as ADR [0097] requires.
+        - A restore of the database and two manifests gave both repositories a `restored-` marker and renewed both policies.
+          Review stayed refused in the one that had it enabled, also after a restart.
+        - A live review leaf was restored with the [procedure of ADR 0094](adr/0094-review-node-retention.md#repairs-and-backups), which [Restore a write-once object](recovery.md#restore-a-write-once-object) gives, and stayed, with maintenance held off.
+    - Tests for unreferenced nodes: `TestReviewNodesRestoredWhileStopped` in `internal/gc` and the `review gc review restore drained` case of `TestCrash` in `cmd/margit-store` restore a node and expect it to stay.
+      The `review gc review restore undrained` case holds a GC `DELETE` in the fault proxy across a restore, and expects the node to be lost.
+    - Provider confirmation: whether AWS S3 and GCS give it is unverified, and [Stop storage for a restore](recovery.md#stop-storage-for-a-restore) says what their documentation covers.
+      Without it, the operator doesn't restore.
+    - Risk: [deployment.md](deployment.md#review-markers) warns that a marker doesn't stop a write that was already sent, and T3.18 in [threat-model.md](threat-model.md#b3-pod-to-object-store) accepts it.
+    - Limits: the drills ran on a local store, without a forge process or Kubernetes, and not in the whole order.
 - [ ] **R5. Release N+1.** The first release with `review enable` and PUT of a policy.
   [#36], [#39], ADRs [0087] and [0093].
     - Needs R1, R2, R3, R4, S9, S14 and P3.

@@ -3584,6 +3584,9 @@ With an `initial-` marker, hourly [GC](#maintenance) already checks the reposito
   ```
 
 - Never use a marker again or go back to an earlier one.
+- A new marker doesn't stop a write that a pod sent before a restore, because storage compares markers only before it sends one.
+  Such a write can land after the restore, so [stop storage and get the provider's confirmation](recovery.md#stop-storage-for-a-restore) first.
+  Without the confirmation, don't restore, and keep every storage pod stopped.
 - Keep the file with the deployment configuration, outside the bucket and the forge database.
   A restore of either would otherwise bring an old marker back.
 - The pod refuses to start, before it sends any request to the bucket, if the flag is empty, the file can't be read or is over 1 MiB, or it isn't a JSON object with at least one marker.
