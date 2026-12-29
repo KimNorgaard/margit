@@ -41,9 +41,9 @@ var sandbox = gitexectest.Runner()
 
 func TestMain(m *testing.M) { gitexectest.Main(m) }
 
-func git(t *testing.T, dir, stdin string, args ...string) string {
-	t.Helper()
-	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), "git", args...)
+func git(tb testing.TB, dir, stdin string, args ...string) string {
+	tb.Helper()
+	cmd := exec.CommandContext(context.WithoutCancel(tb.Context()), "git", args...)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(stdin)
 
@@ -55,7 +55,7 @@ func git(t *testing.T, dir, stdin string, args ...string) string {
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
+		tb.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 	return strings.TrimSpace(string(out))
 }
@@ -100,7 +100,7 @@ func TestGitIgnoresEnvironment(t *testing.T) {
 // env is a repository in a fake store with a cache, and a working repository
 // whose objects the tests push.
 type env struct {
-	t   *testing.T
+	t   testing.TB
 	s   *fake.Store
 	w   *wal.Writer
 	c   *cache.Cache
@@ -136,21 +136,21 @@ func (f admitFunc) Admit(ctx context.Context, req *margitv1.AdmissionRequest) er
 
 var alice = authn.Principal{Subject: "alice", Groups: []string{"dev"}, Scopes: []string{"acme/widgets:write"}, TokenID: "t1"}
 
-func newEnv(t *testing.T) *env {
-	t.Helper()
+func newEnv(tb testing.TB) *env {
+	tb.Helper()
 	s := fake.New(nil)
-	w := wal.NewWriter(s, wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), signingtest.Signer(), time.Now)
-	if _, err := createorg.Create(t.Context(), s, audit.NewWriter(s, signingtest.Signer(), time.Now), wal.Actor{}, "acme"); err != nil {
-		t.Fatal(err)
+	w := wal.NewWriter(s, wal.NewGuard(s, signingtest.Verifier(tb, fake.New(time.Now))), signingtest.Signer(), time.Now)
+	if _, err := createorg.Create(tb.Context(), s, audit.NewWriter(s, signingtest.Signer(), time.Now), wal.Actor{}, "acme"); err != nil {
+		tb.Fatal(err)
 	}
-	id, err := createrepo.Create(t.Context(), s, w, wal.Actor{}, "acme", "widgets", nil)
+	id, err := createrepo.Create(tb.Context(), s, w, wal.Actor{}, "acme", "widgets", nil)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
-	src := t.TempDir()
-	git(t, src, "", "init", "-q", "-b", "main")
+	src := tb.TempDir()
+	git(tb, src, "", "init", "-q", "-b", "main")
 	admitAll := func(context.Context, *margitv1.AdmissionRequest) error { return nil }
-	return &env{t: t, s: s, w: w, c: cache.New(t.TempDir(), s, wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now))), cache.Options{}), id: id, src: src, admit: admitAll, ctx: t.Context()}
+	return &env{t: tb, s: s, w: w, c: cache.New(tb.TempDir(), s, wal.NewGuard(s, signingtest.Verifier(tb, fake.New(time.Now))), cache.Options{}), id: id, src: src, admit: admitAll, ctx: tb.Context()}
 }
 
 func (e *env) commit() string {

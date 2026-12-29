@@ -54,14 +54,22 @@ func (e *env) lookUp(gitDir string, m *margitv1.Manifest, updates []*margitv1.Re
 	e.t.Helper()
 	var q string
 	if len(revs) > 0 {
-		q = filepath.Join(gitDir, "objects", "tmp_objdir-incoming-test")
-		if err := os.MkdirAll(filepath.Join(q, "pack"), 0o700); err != nil {
-			e.t.Fatal(err)
-		}
+		q = e.quarantine(gitDir, revs)
 		defer func() { _ = os.RemoveAll(q) }()
-		git(e.t, e.src, strings.Join(revs, "\n")+"\n", "pack-objects", "-q", "--revs", filepath.Join(q, "pack", "pack"))
 	}
 	return push.Review(push.Request{Git: e.runner(), GitDir: gitDir, Quarantine: q}).Introduced(e.ctx, m, updates)
+}
+
+// quarantine makes a quarantine in gitDir with a pack of revs, and returns its
+// path.
+func (e *env) quarantine(gitDir string, revs []string) string {
+	e.t.Helper()
+	q := filepath.Join(gitDir, "objects", "tmp_objdir-incoming-test")
+	if err := os.MkdirAll(filepath.Join(q, "pack"), 0o700); err != nil {
+		e.t.Fatal(err)
+	}
+	git(e.t, e.src, strings.Join(revs, "\n")+"\n", "pack-objects", "-q", "--revs", filepath.Join(q, "pack", "pack"))
+	return q
 }
 
 // inCache runs fn on the cache repository and the manifest it holds.

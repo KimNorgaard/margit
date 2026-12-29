@@ -789,7 +789,10 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
           [One local run](performance.md#heap-during-the-burst) of `TestPerfReview` with 20 writers sampled at most 9.3 MiB of Go heap objects per pod.
           That excludes other memory of the pod and its git processes.
           In the same run the p95 of an update was 12,061 ms, fetch, local commit and retries included, which misses the push criterion.
-          The run didn't report how long `git push` itself took, and the cost of index hashing and history walks isn't measured yet.
+          The run didn't report how long `git push` itself took.
+          [Local benchmarks](performance.md#introduced-commit-cost), separate from `just perf`, measured the pack index check and repeated history walks.
+          The check includes reading the indexes as well as hashing them, so its time isn't the cost of hashing alone.
+          The benchmarks run one attempt at a time without server traffic and don't measure the heap, so they don't cover the full concurrent burst.
 - [ ] **R3. Failure tests and formal model.** Cover the paths that cross several items.
   [#36], [#39], [#51], ADRs [0086], [0087], [0093] and [0094].
     - Needs S9, S14 and P3.
