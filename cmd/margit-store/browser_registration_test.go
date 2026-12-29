@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -78,20 +79,31 @@ func newForgeDatabase(t *testing.T) *sql.DB {
 // registerTransport carries the requests of one forge pod to storage. It counts the
 // registrations, records the lookups of one with their status, and loses the answer to
 // the next of either if lose is set. It also records every POST to a merge route, whatever
-// storage answers.
+// storage answers, and the bodies of the refusals.
 type registerTransport struct {
 	next    http.RoundTripper
 	sends   int
 	lookups []string
 	merges  []string
+	refused []string
 	lose    bool
 }
 
 func (rt *registerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/review/merge") {
+	merge := r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/review/merge")
+	if merge {
 		rt.merges = append(rt.merges, r.URL.Path)
 	}
 	res, err := rt.next.RoundTrip(r)
+	if merge && err == nil && res.StatusCode != http.StatusOK {
+		b, readErr := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		rt.refused = append(rt.refused, string(b))
+		res.Body = io.NopCloser(bytes.NewReader(b))
+	}
 	switch {
 	case strings.HasPrefix(r.URL.Path, "/-/sessions/register-"):
 		rt.sends++

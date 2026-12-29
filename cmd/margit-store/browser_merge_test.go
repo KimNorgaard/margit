@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"html"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,8 +18,11 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
+	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/transport/webui"
 	"github.com/KimNorgaard/margit/internal/wal"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
@@ -41,6 +47,37 @@ func submittedForm(body, path, button string) (url.Values, bool) {
 func withoutQuery(location string) string {
 	location, _, _ = strings.Cut(location, "?")
 	return location
+}
+
+// mergeTicketRoute is storage's route for the ticket of a merge in acme/app.
+const mergeTicketRoute = "/-/api/v1/repos/acme/app/review/merge-tickets"
+
+// mergingForge is registeringForge with the merge form and the link to confirm.
+func mergingForge(t *testing.T, p *registerPod, db *sql.DB, csrfKey [32]byte) (http.Handler, *registerTransport) {
+	t.Helper()
+	credential := "forge:" + forgeSecret(7)
+	return registeringForge(t, p, db, csrfKey, func(a *webui.Auth) {
+		a.MergePull = func(ctx context.Context, c *client.Client, p webui.MergePost) error {
+			return pulls.PostMerge(ctx, db, c, credential, pulls.MergePost(p))
+		}
+		a.MergeTicket = func(ctx context.Context, c *client.Client, p webui.MergeContinuation) (string, error) {
+			return pulls.MergeTicket(ctx, db, c, credential, pulls.MergeContinuation(p))
+		}
+		a.MergeLink = func(ctx context.Context, c *client.Client, p webui.MergeContinuation) (string, error) {
+			return pulls.MergeLink(ctx, db, c, pulls.MergeContinuation(p))
+		}
+	})
+}
+
+// followMergeLink requests target as a browser does for a link on the forge's own page.
+func followMergeLink(t *testing.T, forge http.Handler, target string, session *http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	r.AddCookie(session)
+	w := httptest.NewRecorder()
+	forge.ServeHTTP(w, r)
+	return w
 }
 
 // alice reserves a merge with the form on the forge's page, follows the link there through
@@ -75,17 +112,7 @@ func testBrowserMerge(t *testing.T, requireCheck bool) {
 	api, storage := h.srv, client.New(h.srv.URL, nil, h.srv.Client())
 	pr := h.openRegistered(db)
 	pull := "/acme/app/pulls/" + pr.ID
-	forge, sent := registeringForge(t, h.registerPod, db, [32]byte{2}, func(a *webui.Auth) {
-		a.MergePull = func(ctx context.Context, c *client.Client, p webui.MergePost) error {
-			return pulls.PostMerge(ctx, db, c, credential, pulls.MergePost(p))
-		}
-		a.MergeTicket = func(ctx context.Context, c *client.Client, p webui.MergeContinuation) (string, error) {
-			return pulls.MergeTicket(ctx, db, c, credential, pulls.MergeContinuation(p))
-		}
-		a.MergeLink = func(ctx context.Context, c *client.Client, p webui.MergeContinuation) (string, error) {
-			return pulls.MergeLink(ctx, db, c, pulls.MergeContinuation(p))
-		}
-	})
+	forge, sent := mergingForge(t, h.registerPod, db, [32]byte{2})
 	h.serveMerges(f, cfg, "forge")
 	session := signIn(t, forge, forge)
 	before := h.read()
@@ -105,14 +132,7 @@ func testBrowserMerge(t *testing.T, requireCheck bool) {
 		t.Helper()
 		return checked(name, browse(t, forge, pull, nil, session), http.StatusOK).Body.String()
 	}
-	follow := func(target string) *httptest.ResponseRecorder {
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
-		r.Header.Set("Sec-Fetch-Site", "same-origin")
-		r.AddCookie(session)
-		w := httptest.NewRecorder()
-		forge.ServeHTTP(w, r)
-		return w
-	}
+	follow := func(target string) *httptest.ResponseRecorder { return followMergeLink(t, forge, target, session) }
 
 	// wantSent fails unless the forge has sent storage these POSTs to merge or for a ticket.
 	wantSent := func(name string, want ...string) {
@@ -173,9 +193,8 @@ func testBrowserMerge(t *testing.T, requireCheck bool) {
 	}
 	wantSent("pending pull request")
 
-	const ticketRequest = "/-/api/v1/repos/acme/app/review/merge-tickets"
 	handoff := checked("link", follow(link), http.StatusSeeOther)
-	wantSent("link", ticketRequest)
+	wantSent("link", mergeTicketRoute)
 	header := handoff.Result().Header
 	target, ok := strings.CutPrefix(header.Get("Location"), storageOrigin)
 	if !ok || !strings.HasPrefix(target, "/-/review/merge?ticket=") || handoff.Body.Len() != 0 ||
@@ -219,7 +238,7 @@ func testBrowserMerge(t *testing.T, requireCheck bool) {
 		req.AddCookie(c)
 		return send(t, h.srv, req)
 	}
-	tickets := []string{ticketRequest}
+	tickets := []string{mergeTicketRoute}
 	if requireCheck {
 		admin, _ := accountToken(t, adminAccount, time.Now(), "acme/app:admin")
 		put, err := http.NewRequestWithContext(t.Context(), http.MethodPut, api.URL+"/-/api/v1/repos/acme/app/ref-policy", strings.NewReader(
@@ -277,7 +296,7 @@ func testBrowserMerge(t *testing.T, requireCheck bool) {
 			t.Fatalf("storage's page after the check: %d with the form to merge: %t", shown.status, ok)
 		}
 		unmerged("storage's page after the check")
-		tickets = append(tickets, ticketRequest)
+		tickets = append(tickets, mergeTicketRoute)
 	}
 
 	merged := press()
@@ -312,4 +331,142 @@ func testBrowserMerge(t *testing.T, requireCheck bool) {
 		t.Errorf("old link: redirect to %q, want none", withoutQuery(to))
 	}
 	wantSent("old link", tickets...)
+}
+
+// An operator restores the manifest from before alice reserved a merge, so storage has no
+// receipt of it. The new pod has a restored- marker, and the new forge pod another CSRF
+// key, as docs/recovery.md asks. Storage then refuses the ticket, and the cancellation
+// after the deadline, and the pull request stays merging. The test doesn't rehearse the
+// provider's confirmation. See docs/adr/0113-browser-merge-handoff.md.
+func TestBrowserMergeRestoredWithoutReceipt(t *testing.T) {
+	db := newForgeDatabase(t)
+	h := newReviewHost(t, "alice")
+	h.idp.subject = func(string) string { return "alice" }
+	h.srv.Close()
+	h.mergeSetup(h.b)
+	pr := h.openRegistered(db)
+	pull := "/acme/app/pulls/" + pr.ID
+
+	backup := h.read()
+	o, err := h.st.Get(t.Context(), manifest.Key(h.repo), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := io.ReadAll(o.Body)
+	_ = o.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	page := func(name string, forge http.Handler, session *http.Cookie) string {
+		t.Helper()
+		w := browse(t, forge, pull, nil, session)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: page %d, want 200", name, w.Code)
+		}
+		return w.Body.String()
+	}
+	link := func(name, body string) string {
+		t.Helper()
+		m := confirmMergeLink.FindStringSubmatch(body)
+		if m == nil || !strings.Contains(body, `<span class="tag">Merging</span>`) {
+			t.Fatalf("%s: has the link to confirm: %t, want it on a page that says Merging", name, m != nil)
+		}
+		return html.UnescapeString(m[1])
+	}
+
+	forge, sent := mergingForge(t, h.registerPod, db, [32]byte{2})
+	session := signIn(t, forge, forge)
+	form, ok := submittedForm(page("open pull request", forge, session), pull+"/merge", "Reserve merge")
+	if !ok {
+		t.Fatal("open pull request: no form to reserve a merge")
+	}
+	if w := browse(t, forge, pull+"/merge", form, session); w.Code != http.StatusSeeOther {
+		t.Fatalf("reserve: %d, want 303", w.Code)
+	}
+	op, err := pulls.PendingBrowserMerge(t.Context(), db, h.repo, pr.ID, pulls.Actor{AccountID: h.binding("alice").GetAccountId(), Subject: authn.HumanSubject(h.idp.URL, "alice")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The backup is of this same manifest, so only the restore can explain a later refusal.
+	before := link("pending pull request", page("pending pull request", forge, session))
+	if w := followMergeLink(t, forge, before, session); w.Code != http.StatusSeeOther || !slices.Equal(sent.merges, []string{mergeTicketRoute}) {
+		t.Fatalf("link before the restore: %d after the requests %q, want 303 with a ticket", w.Code, sent.merges)
+	}
+
+	// The restore has to drop this tag.
+	if _, err := h.moveTag("refs/tags/after-backup", "", h.main); err != nil {
+		t.Fatal(err)
+	}
+	lost := h.read()
+	if lost.Manifest.GetSeq() != backup.Manifest.GetSeq()+1 {
+		t.Fatalf("seq %d after the tag, want %d", lost.Manifest.GetSeq(), backup.Manifest.GetSeq()+1)
+	}
+
+	h.srv.Close()
+	if _, err := h.st.Put(t.Context(), manifest.Key(h.repo), bytes.NewReader(saved), int64(len(saved)), objectstore.IfMatch(lost.Version)); err != nil {
+		t.Fatal(err)
+	}
+	h.mergeSetup(h.b, func(c *storageapi.Config) {
+		c.WAL = wal.NewWriter(h.st, c.Guard, signingtest.Signer(), time.Now).WithReviewMarkers(map[string]string{h.repo: "restored-01JF000000000000000000000N"})
+	})
+	forge, sent = mergingForge(t, h.registerPod, db, [32]byte{3})
+	session = signIn(t, forge, forge)
+
+	query := recoveryGuideSQL(t)
+	unchanged := func(name string) {
+		t.Helper()
+		var merge, state string
+		if err := db.QueryRowContext(t.Context(), query, h.repo, op.Binding.OperationId).Scan(&merge, &state); err != nil {
+			t.Fatal(err)
+		}
+		if merge != "pending" || state != "merging" {
+			t.Errorf("%s: the rows are %s %s, want pending merging", name, merge, state)
+		}
+		if h.read().Version != backup.Version || h.target() != h.main {
+			t.Errorf("%s: the manifest isn't the restored one, with main at %s", name, h.target())
+		}
+	}
+
+	// wantRefused fails unless the forge sent storage only these POSTs since the restore, and
+	// storage refused all of them, the last because review is unavailable.
+	wantRefused := func(name string, posts ...string) {
+		t.Helper()
+		if !slices.Equal(sent.merges, posts) || len(sent.refused) != len(posts) {
+			t.Fatalf("%s: the forge sent %q with %d refusals, want %q, all refused", name, sent.merges, len(sent.refused), posts)
+		}
+		if got := sent.refused[len(posts)-1]; !strings.Contains(got, `"merge_refused"`) || !strings.Contains(got, "review is unavailable in this repository") {
+			t.Errorf("%s: storage answered %s, want merge_refused because review is unavailable", name, got)
+		}
+	}
+	unchanged("restore")
+
+	after := link("restored pull request", page("restored pull request", forge, session))
+	if w := followMergeLink(t, forge, after, session); w.Code != http.StatusConflict || w.Header().Get("Location") != "" {
+		t.Errorf("link after the restore: %d with a redirect: %t, want 409 without one", w.Code, w.Header().Get("Location") != "")
+	}
+	wantRefused("ticket", mergeTicketRoute)
+	unchanged("ticket")
+
+	storage := client.New(h.srv.URL, nil, &http.Client{Transport: sent})
+	recoverMerge := func(name, code string) {
+		t.Helper()
+		err := pulls.RecoverMerge(t.Context(), db, storage, "forge:"+forgeSecret(7), op)
+		if e, ok := errors.AsType[*client.Error](err); !ok || e.Code != code {
+			t.Errorf("%s: recovery: %v, want %s", name, err, code)
+		}
+	}
+	recoverMerge("before the deadline", client.CodeReceiptNotFound)
+	wantRefused("before the deadline", mergeTicketRoute)
+
+	if _, err := db.ExecContext(t.Context(), `UPDATE margit_collaboration.merge_operations SET deadline = now() - interval '1 second'`); err != nil {
+		t.Fatal(err)
+	}
+	recoverMerge("after the deadline", client.CodeMergeRefused)
+	wantRefused("after the deadline", mergeTicketRoute, "/-/api/v1/repos/acme/app/review/merge-cancellations")
+	unchanged("after the deadline")
+	if body := page("after the deadline", forge, session); !strings.Contains(body, `<span class="tag">Merging</span>`) || confirmMergeLink.MatchString(body) || strings.Contains(body, `action="`+pull+`/merge"`) {
+		t.Error("after the deadline: want a page that says Merging, with neither the form nor the link")
+	}
 }
