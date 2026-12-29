@@ -2,6 +2,7 @@ package storageapi
 
 import (
 	"context"
+	"testing"
 	"time"
 
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -81,6 +82,26 @@ func SetReadWait(d time.Duration) (restore func()) {
 	old := readWait
 	readWait = d
 	return func() { readWait = old }
+}
+
+// ReadWaits returns a channel that gets a value whenever a read finds no free
+// slot and starts to wait. Call it before starting the test's server, because
+// cleanups run in reverse order and the server must close before the timer is
+// restored.
+func ReadWaits(t *testing.T) <-chan struct{} {
+	t.Helper()
+	waits := make(chan struct{}, 1)
+	old := newReadTimer
+	newReadTimer = func(d time.Duration) *time.Timer {
+		timer := old(d)
+		select {
+		case waits <- struct{}{}:
+		default:
+		}
+		return timer
+	}
+	t.Cleanup(func() { newReadTimer = old })
+	return waits
 }
 
 // SetMaxWaiting changes the bound on the responses that wait for their clients
