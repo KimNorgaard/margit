@@ -137,7 +137,6 @@ Policy data comes from three places:
 The [ref policy](architecture.md#ref-policy) holds the checks that a rule requires, and pushes to a branch with such a rule are refused.
 A merge into it looks up the results.
 An admin sets such a rule through the Storage API.
-The Go client in `pkg/client` can't report or list results yet.
 
 - A rule names each required check and the service account that reports it.
 - A merge to a branch with required checks needs `success` from that account for the exact source commit.
@@ -197,7 +196,7 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
   The Forge API proxies them.
 - The forge reads the WAL through the Storage API and never reads the bucket.
   Its projector cursor lives in Postgres.
-- `margit status` and `margit approve` map to the Storage API and work without a forge.
+- `margit approve` maps to the Storage API and works without a forge.
 - `margit pr` maps to the Forge API.
   Only its [reviewer commands](architecture.md#cli) are built.
   How a command that needs both the forge and storage chooses its hosts and tokens needs its own decision ([ADR 0124](adr/0124-cli-forge-destination.md#commands-that-need-both-hosts)).

@@ -1339,7 +1339,8 @@ The Storage API has a route for each, `reportCheck` and `listChecks` in `interna
   A policy requires at most 100 checks, so a report reads at most 200 results, however many the commit has.
 
 `ReportCheck` and `ListChecks` in `pkg/client/checks.go` call the two routes with the client's token.
-No command calls them yet.
+`margit status` calls `ListChecks`.
+No command calls `ReportCheck` yet.
 
 - `ReportCheck` sends the caller's report once and never fills in or changes a value.
   A report without `after` is refused before anything is sent, because it would state that there is no result to replace.
@@ -2861,6 +2862,13 @@ It calls the Storage API through `pkg/client`, and the Forge API for the reviewe
 - `margit auth login` stores a token for both API calls and git's credential helper.
 - Tokens go in `hosts.json` in the user's config directory, with mode 0600, or in a Docker credential helper that the user names ([ADR 0041](adr/0041-cli-login-and-git-credentials.md)).
 - `margit org`, `margit repo`, `margit signer-key` and `margit admin` map to the Storage API.
+- `margit status <org>/<repo> <commit>` lists the current CI check results for a full commit ID through the Storage API.
+  It requires login, looks up the repository ID once and reads up to 100 pages before printing anything.
+  If a write invalidates the cursor, it starts over, with three attempts in all.
+  The table shows each check, reporter and state.
+  `--json` returns the review marker and all results.
+  Exit 0 means the list was read, even for failed checks or an empty list, which can also mean the commit is unknown.
+  The command doesn't decide whether a merge is allowed.
 - `margit signer-key add` runs `ssh-keygen` to prove that the user holds the key, over the URL that it connects to.
   It reads the `.pub` file and never the private key.
 - `margit admin account suspend` and `reactivate` send their request once, also when an HTTP/2 server refuses the stream.

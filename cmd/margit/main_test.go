@@ -173,6 +173,11 @@ func TestUsage(t *testing.T) {
 		{"repo", "view", "/app"},
 		{"repo", "create", "acme/"},
 		{"repo", "edit", "acme/app"},
+		{"status", "acme/app"},
+		{"status", "acme", strings.Repeat("a", 40)},
+		{"status", "acme/app", "abcdef"},
+		{"status", "acme/app", strings.Repeat("A", 40)},
+		{"status", "acme/app", strings.Repeat("0", 40)},
 		{"version", "x"},
 	} {
 		api := &fakeAPI{}
