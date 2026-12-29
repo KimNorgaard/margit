@@ -21,7 +21,7 @@ import (
 // the request path, which net/http bounds at 1 MiB with the other headers.
 const maxOutput = 2 << 20
 
-// Variables, so tests can lower them.
+// Variables, so tests can change them.
 var (
 	// gitTimeout bounds a request's git work, the cache's reconcile included.
 	gitTimeout = 30 * time.Second
@@ -29,6 +29,10 @@ var (
 	// readWait bounds the wait for a read slot, an account lookup slot or an
 	// account change slot.
 	readWait = 30 * time.Second
+
+	// newReadTimer makes the timer of a read that waits for a slot. Tests
+	// replace it to learn that a read waits.
+	newReadTimer = time.NewTimer
 )
 
 // errBusy means no slot came free within readWait.
@@ -108,7 +112,7 @@ func (h *handler) read(ctx context.Context, fn func() error) error {
 	select {
 	case h.ReadSlots <- struct{}{}:
 	default:
-		timer := time.NewTimer(readWait)
+		timer := newReadTimer(readWait)
 		defer timer.Stop()
 		select {
 		case h.ReadSlots <- struct{}{}:

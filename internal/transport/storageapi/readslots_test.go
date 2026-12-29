@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -60,8 +62,20 @@ func TestNewWithoutReadSlots(t *testing.T) {
 	storageapi.New(storageapi.Config{})
 }
 
-// A client that leaves while its read runs is no failure of the server.
+// awaitReadWait waits until a read waits for a slot.
+func awaitReadWait(t *testing.T, waits <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-waits:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no read waited for a slot within 10 seconds")
+	}
+}
+
+// A client that leaves while its read waits for a slot is no failure of the
+// server.
 func TestBrowseClientLeft(t *testing.T) {
+	waits := storageapi.ReadWaits(t)
 	reads := make(chan struct{}, 1)
 	var log lockedBuffer
 	b := newBrowseEnvWith(t, func(c *storageapi.Config) {
@@ -69,16 +83,26 @@ func TestBrowseClientLeft(t *testing.T) {
 		c.Log = slog.New(slog.NewTextHandler(&log, nil))
 	})
 	reads <- struct{}{}
-	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.srv.URL+"/-/api/v1/repos/acme/app/last-commits", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer appreader")
-	if res, err := http.DefaultClient.Do(req); err == nil {
-		_ = res.Body.Close()
-		t.Fatalf("status %d while every slot was held", res.StatusCode)
+	done := make(chan error, 1)
+	go func() {
+		res, err := http.DefaultClient.Do(req)
+		if err == nil {
+			_ = res.Body.Close()
+			err = fmt.Errorf("status %d", res.StatusCode)
+		}
+		done <- err
+	}()
+	awaitReadWait(t, waits)
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled while every slot was held: %v, want context.Canceled", err)
 	}
 	for end := time.Now().Add(5 * time.Second); !strings.Contains(log.String(), "client left"); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(end) {
@@ -99,7 +123,7 @@ func TestBrowseClientLeft(t *testing.T) {
 	if _, err := conn.Write([]byte("GET /-/api/v1/repos/acme/app/blob/README.md HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer appreader\r\n\r\n")); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond)
+	awaitReadWait(t, waits)
 	half, ok := conn.(*net.TCPConn)
 	if !ok {
 		t.Fatalf("connection is a %T", conn)
@@ -112,7 +136,11 @@ func TestBrowseClientLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = res.Body.Close() }()
-	if res.StatusCode != http.StatusServiceUnavailable {
-		t.Errorf("half-closed: status %d, want 503", res.StatusCode)
+	var e storageapiv1.Error
+	if err := json.NewDecoder(res.Body).Decode(&e); err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusServiceUnavailable || e.Message != "the read was interrupted, try again" {
+		t.Errorf("half-closed: status %d, message %q, want 503 for an interrupted read", res.StatusCode, e.Message)
 	}
 }
