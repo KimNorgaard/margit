@@ -60,7 +60,7 @@ It takes the caller's access token, asks storage what that token allows, and doe
 A diff needs the second check too, although storage authorizes the comparison itself.
 Its headers (section 6.5) hold the two branch names, which come from the forge's database and not from storage.
 
-A POST also needs a person with write access, and so does the GET of section 5.1.
+A POST and both GETs of section 5.1 also need a person with write access.
 
 - A server MUST answer 403 unless the caller's `kind` is `human` and `account_id` is not null.
 - A server MUST check the caller's write access with an empty list on the active accounts route ([Spec 13, Storage API](13-storage-api.md), section 4.2), because a readable repository says nothing about writing.
@@ -102,7 +102,7 @@ It could then repeat a comment, close a pull request that was open again, or ass
 Storage can't refuse it either, because these changes are only in the forge's database.
 
 Every POST of sections 6.1, 6.6 to 6.8, 6.14, 6.18 and 6.23 and the DELETE of section 6.14 therefore carry an intent value, which stops working when the operator replaces the forge's CSRF key, as a restore requires ([ADR 0099](../adr/0099-forge-writes-after-restore.md)).
-The client gets it from `GET /-/forge/v1/repos/{org}/{repo}/write-intent`, which answers 200 and `{"intent":"<value>"}`, and sends it in the header `Margit-Write-Intent`.
+The client gets the value from one of the two GETs below and sends it in the header `Margit-Write-Intent`.
 
 The value is HMAC-SHA-384 under the CSRF key, as 64 characters of unpadded base64url.
 It covers the text `margit-write-intent-v1`, the caller's account ID and the repository ID, separated by NUL.
@@ -111,7 +111,7 @@ One value serves any number of changes by the account in the repository, on ever
 The routes of section 6.11 and the forms of the web UI have values of their own for the same purpose and refuse this one.
 
 - A server MUST make the checks of section 4 for a write before it returns or checks an intent value, because the value proves nothing about the caller.
-- A server MUST NOT change anything when it answers the GET.
+- A server MUST NOT change anything when it answers either GET.
 - A server MUST refuse with 400 a POST of section 6.1, 6.6, 6.7, 6.8, 6.14, 6.18 or 6.23 and a DELETE of section 6.14 that doesn't have exactly one well-formed intent value.
 - A server MUST compare the intent value in constant time before it looks the key up or compares branches, and answer a wrong one with 409 and the message `intent value is stale`, even if the key is recorded, because the record can come from a restored backup.
 - A server MUST NOT let the intent value decide whether a request is a retry, because a client that lost a reply could then never learn the outcome with a new value.
@@ -119,9 +119,29 @@ The routes of section 6.11 and the forms of the web UI have values of their own 
 A malformed body or key can be refused before the checks of section 4, as that answer says nothing about the repository.
 A malformed or stale intent value is refused after them, and before the pull request ID in the path is looked at.
 
-A client gets the value first.
-Only then does it ask the person to confirm the change or, in a script, read the state that it acts on.
-It stores the request, the key, and the account ID and repository ID that storage returns ([Spec 13, Storage API](13-storage-api.md), section 4.1), and then sends the request.
+`GET /-/forge/v1/repos/{org}/{repo}/write-intent` answers 200 with `{"intent":"<value>"}`.
+It doesn't check which account and repository the client expects.
+A client that asks storage and the forge with separate tokens can get an intent for a different account.
+The same repository name can also lead to another repository ID.
+
+`GET /-/forge/v1/repos/{org}/{repo}/write-intent/checked` compares the IDs that the forge gets from storage with the ones the client got from storage ([Spec 13, Storage API](13-storage-api.md), sections 4.1 and 6).
+The client sends the account ID in `Margit-Expected-Account-ID` and the repository ID in `Margit-Expected-Repository-ID`.
+Each header holds one ULID of 26 uppercase Crockford base32 characters, with a first digit from `0` to `7`.
+The headers test equality only.
+The answer gives neither ID.
+
+- A server MUST finish the write access checks of section 4 before it examines either header, because neither header proves who the caller is.
+- A server MUST answer 400 if either header is missing, repeated or malformed, even if the other names a different ID.
+- With two well-formed headers, a server MUST answer 409 with the message `write identity mismatch` if either ID differs from the one storage returned.
+- If both IDs match, a server MUST answer 200 with only `{"checked_intent":"<value>"}`, using the same value it would return for the first GET.
+- A client requesting the check MUST accept only a 200 with a JSON object whose sole field is `checked_intent` holding a well-formed intent value.
+- It MUST NOT follow a redirect or fall back to another route or credential, because it would lose the check or send private values to another host.
+
+The client waits for the intent value before it asks the person to confirm the change or, in a script, reads the state it acts on.
+It stores the request, the key, the intent value and both IDs from storage before it sends the request.
+A client using the checked GET also saves the original storage and forge origins with the IDs, because a restored copy can have the same IDs ([ADR 0127](../adr/0127-cli-write-destinations.md)).
+Before making any request on retry or reconfirmation, that client compares both normalized origins with the saved pair.
+It stops if either saved origin is missing or either origin differs.
 
 - A client MUST NOT replace the intent value of a change that the person has already confirmed, except as described below, because an old decision would then pass for a new one.
   The forge can't detect this.
@@ -130,8 +150,11 @@ The answer `intent value is stale` refuses only the send that it answers.
 If the client never sent the key before, nothing changed, and it starts again with a GET.
 If it did and never got a success, an earlier send can have made the change.
 The same goes for a request that was first sent without the header, to a server that didn't ask for it yet.
-The client then tells the person that the outcome is unknown, gets a new value, and asks storage for the account ID and the repository ID again.
-If both are those of the first send, it asks the person to confirm again and sends the same request and key with the new value.
+The client then tells the person that the outcome is unknown.
+With the unchecked GET, it gets a new value first, then asks storage for both IDs and compares them with those of the first send.
+With the checked GET, it asks storage for both IDs first and sends them to the forge for a new value only if both match those of the first send.
+It stops if either saved ID is missing, either ID differs or the GET fails.
+Otherwise it asks the person to confirm again and sends the same request and key with the new value.
 The answer is the first result if the key is recorded, and otherwise the server handles the request as new.
 An edit of section 6.18 is an exception, because a restored database can have another text under the same revision.
 The client reads the description again and lets the person make a new edit with a new key.
@@ -368,6 +391,7 @@ No forge looks for moves, or records, claims, publishes, looks up or ends a requ
 | Method and path | Caller needs | Success |
 | --- | --- | --- |
 | `GET /-/forge/v1/repos/{org}/{repo}/write-intent` | An account and write access | 200 and an intent value (section 5.1) |
+| `GET /-/forge/v1/repos/{org}/{repo}/write-intent/checked` | An account and write access | 200 and an intent value for the expected IDs (section 5.1) |
 | `POST /-/forge/v1/repos/{org}/{repo}/pulls` | An account and write access | 201 and a pull request |
 | `GET /-/forge/v1/repos/{org}/{repo}/pulls` | Read access | 200 and a page of pull requests |
 | `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}` | Read access | 200 and a pull request |
@@ -1685,11 +1709,11 @@ Every other answer is a page with a link to the pull request, unless the path is
 
 | Status | Meaning |
 | --- | --- |
-| 400 | The body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST or DELETE doesn't have one `Idempotency-Key`, a POST of section 6.1, 6.6, 6.7, 6.8, 6.14, 6.18 or 6.23 or a DELETE of section 6.14 doesn't have one well-formed intent value, a POST or DELETE of section 6.11 doesn't have one well-formed consent value, or the query string of a list, of a search or of a request for one file is malformed |
+| 400 | A header with an expected ID in section 5.1 is missing, repeated or malformed, the body isn't the JSON that section 3 asks for, a field has the wrong JSON type, a POST or DELETE doesn't have one `Idempotency-Key`, a POST of section 6.1, 6.6, 6.7, 6.8, 6.14, 6.18 or 6.23 or a DELETE of section 6.14 doesn't have one well-formed intent value, a POST or DELETE of section 6.11 doesn't have one well-formed consent value, or the query string of a list, of a search or of a request for one file is malformed |
 | 401 | No Bearer token, or storage refused it. The response has `WWW-Authenticate: Bearer realm="margit"` |
 | 403 | Storage denied the caller, or the caller of a POST or of a route in section 5.1, 6.11, 6.12, 6.13 or 6.14 is not a person with an account, or didn't open the pull request whose description to edit |
 | 404 | Unknown path, repository, pull request, version or parent comment, or nobody with the handle to remove is assigned |
-| 409 | The key was used for another request, or the pull request to close or refresh is closed or merged, or has a pending merge or another current version, or the registration of section 5.2 was refused or belongs to another login, or the pull request whose reviewers to change is closed or merged or has a pending merge, or a merge of section 6.23 was cancelled or not reserved, or the description to edit has another revision, or the intent value or the consent value is stale |
+| 409 | An expected ID in section 5.1 differs from the one storage returned, the key was used for another request, or the pull request to close or refresh is closed or merged, or has a pending merge or another current version, or the registration of section 5.2 was refused or belongs to another login, or the pull request whose reviewers to change is closed or merged or has a pending merge, or a merge of section 6.23 was cancelled or not reserved, or the description to edit has another revision, or the intent value or the consent value is stale |
 | 413, 415 | The body is too large or has the wrong content type |
 | 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12, 6.13, 6.18 or 6.23, the person can't be assigned, the version to merge isn't registered, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
 | 429 | Storage is busy |
@@ -1711,6 +1735,8 @@ A compromised forge can therefore do whatever those people can do, until their t
 That is more than it can do with a browser session, whose tokens only read ([Spec 9, Authentication and authorization](09-auth.md), section 7.6).
 
 The forge serves plain HTTP, so TLS has to end in front of it.
+A client that asks for a checked intent gives the forge both expected IDs.
+Matching IDs don't identify the deployment, because a restored copy can have the same IDs ([ADR 0127](../adr/0127-cli-write-destinations.md)).
 
 A pull request is a record of the forge and proves nothing to storage.
 Whoever can write to the forge's database can change who opened, refreshed or closed one or what a comment or a description says, and for that reason storage never counts such a record as evidence.
@@ -1743,3 +1769,4 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - [ADR 0107](../adr/0107-merge-manifest-cap.md).
 - [ADR 0112](../adr/0112-automatic-pull-request-versions.md).
 - [ADR 0113](../adr/0113-browser-merge-handoff.md).
+- [ADR 0127](../adr/0127-cli-write-destinations.md).

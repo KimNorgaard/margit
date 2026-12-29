@@ -118,6 +118,7 @@ func TestWithAPI(t *testing.T) {
 		"/-/forge/v1":                   "ui",
 		pulls.PathPrefix:                "pulls",
 		repo + "/write-intent":          "pulls",
+		repo + "/write-intent/checked":  "pulls",
 		repo + "/pulls":                 "pulls",
 		repo + "/pulls/1":               "pulls",
 		repo + "/pulls/1/close":         "pulls",

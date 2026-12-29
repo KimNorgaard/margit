@@ -1302,7 +1302,12 @@ Choose the manifest version, the backup or the dump before the first one.
 A delayed API request then gets 409 with `intent value is stale`, or with `consent value is stale` if it lists or withdraws a reviewer, and a delayed form gets 403.
 Neither changes anything, whether or not the database holds its idempotency key.
 Clients get a new value and follow the retry rules of Spec 14 for the [intent value](spec/14-forge-api.md#51-the-intent-value) or the [consent value](spec/14-forge-api.md#611-listing-oneself-as-a-reviewer).
-They never send an edit of a description again, but read the text and make a new edit.
+For a [checked intent](spec/14-forge-api.md#51-the-intent-value), verify both original hosts and both saved IDs before reconfirming a change.
+A restored copy can have the same IDs.
+Stop if a host or ID is missing or has changed, or if the checked GET fails.
+A successful check alone doesn't allow replacing the saved intent.
+After a stale intent, never resend a description edit.
+Get the new intent before reading the description again and making a new edit with a new key.
 The new CSRF key applies to every repository, also after a restore of one manifest.
 
 ### Delete reviewer listings

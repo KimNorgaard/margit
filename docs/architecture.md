@@ -1848,6 +1848,13 @@ To open a pull request, the handler makes these calls to storage with the caller
   The value is HMAC-SHA-384 under the forge's CSRF key, in unpadded base64url, over `margit-write-intent-v1`, the account ID and the repository ID, separated by NUL.
   The forge doesn't store it, and it changes only when the operator replaces the CSRF key.
 - `GET {repo}/write-intent` returns the value after the first three calls and uses no database.
+- `GET {repo}/write-intent/checked` makes the same calls before checking `Margit-Expected-Account-ID` and `Margit-Expected-Repository-ID` ([ADR 0127](adr/0127-cli-write-destinations.md)).
+  It checks each header for one ULID, then compares both IDs with storage's answers.
+  A missing, repeated or malformed header is 400 and either mismatch is 409 with `write identity mismatch`.
+  On a match it returns the same value as `checked_intent` without either ID or a database lookup.
+  `Forge.CheckedWriteIntent` in `pkg/client` requires this answer and never falls back to the unchecked GET.
+  The caller supplies the IDs it got from storage.
+  On refusal the client reports the HTTP status and discards the response text and request ID, which could repeat either ID.
 - The value is checked in constant time after the first three calls, before the database is used and before a comparison.
   A missing, repeated or malformed value is 400.
   One made with another key, or for another account or repository, is 409, even if the idempotency key is recorded.

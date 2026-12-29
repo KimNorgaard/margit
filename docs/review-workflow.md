@@ -544,7 +544,8 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Evidence: the pull request from branch `feat/forge-write-intent`.
       `TestHandlerIntent`, `TestIntentAfterRestore`, `TestIntentLostReply` and `TestIntentCommentFromOlderBuild` in `internal/forge/pulls`, `TestHandlerSelfConsent` in `internal/forge/reviewers`, and `TestServePullsWithoutDatabase` and `TestServeComment` in `cmd/margit-forge`.
       [recovery.md](recovery.md#restore-with-the-pull-request-api) has the restore steps.
-      margit has no client of the routes with an intent value yet, so D10 owns the ADR's tests of what a client does.
+      `TestHandlerCheckedIntent` and `TestCheckedIntentClient` cover the checked GET of ADR [0127].
+      D10 still owns the tests for clients that send writes with an intent value.
       D1 owns the tests for assignments, and B5 those for merges.
 - [x] **B5. Merge reservation and recovery.** `merge_operations`, the state `merging`, the merge route of the Forge API and recovery on every pod.
   [#50], [#51], ADRs [0076], [0078], [0092], [0099], [0107](adr/0107-merge-manifest-cap.md) and [0108](adr/0108-merge-receipt-credentials.md).
@@ -964,7 +965,7 @@ The work below isn't needed for either, and stays in its milestone.
 | D7 | Review after a restore, [#39] | Reviewed changes | Refused until a new ADR defines reconciliation (ADR [0087]) |
 | D8 | Rules for tags and commit signatures, [#36], [#37], [#47] | Reviewed changes, Git compatibility | Need their own decisions (ADR [0093]) |
 | D9 | OpenFGA, teams, CODEOWNERS and admission webhooks, [#31], [#32], [#42], [#43] | Relationship-based access and policy | Scoped tokens are enough for the first workflow |
-| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | `margit status`, `margit approve` (ADR [0125]), `margit pr list` and `view` (ADR [0126]) and the reviewer commands (ADR [0124]) are built. The remaining pull request commands ([#52]) need C2 and the Forge API and own the tests of ADR [0099] that need a client |
+| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | `margit status`, `margit approve` (ADR [0125]), `margit pr list` and `view` (ADR [0126]) and the reviewer commands (ADR [0124]) are built. The checked GET of ADR [0127] is built. Writes under ADR [0099] still need C2, a decision on commands and retries, and the client tests in [#52] |
 | D11 | Server-created merge commits, merge queue, reviewer-signed approvals and forks | None | Listed under [Later](features.md#later) |
 
 [#31]: https://github.com/KimNorgaard/margit/issues/31
@@ -1018,3 +1019,4 @@ The work below isn't needed for either, and stays in its milestone.
 [0124]: adr/0124-cli-forge-destination.md
 [0125]: adr/0125-cli-approval-retry.md
 [0126]: adr/0126-cli-pull-request-reads.md
+[0127]: adr/0127-cli-write-destinations.md

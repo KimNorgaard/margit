@@ -1,5 +1,5 @@
 // Package client is a client for the margit Storage API (Spec 13), and in Forge for the
-// pull request reads and reviewer listings of the Forge API (Spec 14).
+// pull request reads, checked write intent and reviewer listings of the Forge API (Spec 14).
 // It has the methods the margit CLI and the web UI use.
 package client
 
@@ -42,11 +42,12 @@ var ErrLink = errors.New("client: invalid next link")
 var ErrTooLarge = errors.New("client: response too large")
 
 // Error is a non-2xx response, with the body of Spec 13 section 3.2. From
-// VerifiedCaller, GetWALPosition, GetWALHead, ListChecks, ListPullRequests, GetPullRequest and
-// the patch methods it can also be a 2xx response other than 200. From SuspendAccount and ReactivateAccount it can be
-// any response, together with ErrOutcomeUnknown when the response doesn't settle
-// the outcome, and so it can from RegisterPullRequest, RegisterVersion,
-// SubmitMerge, ApproveVersion, ReportCheck, AddReviewerSelf and RemoveReviewerSelf.
+// VerifiedCaller, GetWALPosition, GetWALHead, ListChecks, ListPullRequests, GetPullRequest,
+// CheckedWriteIntent and the patch methods it can also be a 2xx response other than 200.
+// From SuspendAccount and ReactivateAccount it can be any response, together with
+// ErrOutcomeUnknown when the response doesn't settle the outcome, and so it can
+// from RegisterPullRequest, RegisterVersion, SubmitMerge, ApproveVersion,
+// ReportCheck, AddReviewerSelf and RemoveReviewerSelf.
 type Error struct {
 	StatusCode int
 
@@ -102,6 +103,9 @@ type Client struct {
 	// reviewerChange has the headers of one change of a reviewer listing. It is set only on
 	// the copy of a Forge's client that makes the call.
 	reviewerChange *ReviewerChange
+
+	// Only the copy for one checked intent request holds the IDs from storage.
+	expectedAccountID, expectedRepositoryID string
 }
 
 // New returns a client for baseURL, such as https://git.example.com.
@@ -119,6 +123,8 @@ type Client struct {
 //   - send an https request without TLS or without verifying the certificate.
 //   - log or export the Authorization, Cookie, Margit-Forge-Client or
 //     Margit-Reviewer-Client header.
+//   - log or export Margit-Expected-Account-ID, Margit-Expected-Repository-ID
+//     or the body of a checked intent response.
 //   - log or export the operation ID in the URL of a merge receipt request. It is the
 //     last path segment of GetMergeReceipt, and the cursor in the query of
 //     ListMergeReceipts and in the Link header of its answer.
@@ -251,6 +257,10 @@ func (c *Client) roundTrip(ctx context.Context, method, path, accept string, in 
 	if c.reviewerChange != nil {
 		req.Header.Set("Margit-Reviewer-Consent", c.reviewerChange.Consent)
 		req.Header.Set("Idempotency-Key", c.reviewerChange.IdempotencyKey)
+	}
+	if c.expectedAccountID != "" {
+		req.Header.Set("Margit-Expected-Account-ID", c.expectedAccountID)
+		req.Header.Set("Margit-Expected-Repository-ID", c.expectedRepositoryID)
 	}
 
 	resp, err := c.hc.Do(req)

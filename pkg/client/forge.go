@@ -15,7 +15,7 @@ import (
 
 var (
 	// ErrForgeRequest reports an origin, token, consent value, idempotency key,
-	// pull request ID or list limit that NewForge or a method of Forge refuses before it sends anything.
+	// ID or list limit that NewForge or a method of Forge refuses before it sends anything.
 	ErrForgeRequest = errors.New("client: invalid forge request")
 
 	// ErrConsentStale reports that the forge refused a consent value, because it was
@@ -38,11 +38,11 @@ const (
 	maxIdempotencyKey = 255
 )
 
-// consentForm is the form of a consent value (Spec 14 section 6.11).
-var consentForm = regexp.MustCompile(`^[A-Za-z0-9_-]{64}$`)
+// Consent and write intent values have the same form (Spec 14 sections 6.11 and 5.1).
+var forgeMACForm = regexp.MustCompile(`^[A-Za-z0-9_-]{64}$`)
 
-// Forge reads pull requests and manages the caller's reviewer listings on one
-// margit forge (Spec 14 section 6). It can't call storage, and Client can't call these
+// Forge reads pull requests, gets checked write intents and manages the caller's reviewer
+// listings on one margit forge (Spec 14). It can't call storage, and Client can't call these
 // routes, so the token of one never reaches the other (docs/adr/0124-cli-forge-destination.md).
 type Forge struct{ api *Client }
 
@@ -63,6 +63,48 @@ func NewForge(baseURL, token string, hc *http.Client) (*Forge, error) {
 	c.hc.Jar = nil
 	c.hc.Transport = singleSend{c.hc.Transport}
 	return &Forge{api: c}, nil
+}
+
+// CheckedWriteIntent gets the forge's intent for the human account and repository IDs
+// from storage (VerifiedCaller and GetRepo). The caller gets it before confirmation.
+// On an ordinary retry, discard the new value and keep the saved intent (ADR 0127).
+// Only reconfirmation under ADR 0099 can replace a stale intent. Never retry a
+// description edit after a stale intent.
+func (f *Forge) CheckedWriteIntent(ctx context.Context, org, repo, accountID, repositoryID string) (string, error) {
+	path, err := forgePathFor(org, repo, "/write-intent/checked")
+	if err != nil {
+		return "", err
+	}
+	if !ulidForm.MatchString(accountID) || !ulidForm.MatchString(repositoryID) {
+		return "", fmt.Errorf("%w: invalid account or repository ID", ErrForgeRequest)
+	}
+	one := *f.api
+	one.expectedAccountID, one.expectedRepositoryID = accountID, repositoryID
+	resp, err := one.roundTrip(ctx, http.MethodGet, path, "application/json", nil)
+	if err != nil {
+		return "", noAnswer(ctx, errForgeFailed, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		// Even a well-formed request ID could echo one of the expected IDs.
+		return "", statusError(resp.StatusCode, nil)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit+1))
+	if err != nil {
+		return "", fmt.Errorf("%w: incomplete response", noAnswer(ctx, errForgeFailed, err))
+	}
+	return parseCheckedIntent(b)
+}
+
+func parseCheckedIntent(b []byte) (string, error) {
+	var out struct {
+		Intent string `json:"checked_intent"`
+	}
+	// Reject an ambiguous reply with both a checked and an unchecked intent.
+	if len(b) > errorBodyLimit || json.Unmarshal(b, &out, json.RejectUnknownMembers(true)) != nil || !forgeMACForm.MatchString(out.Intent) {
+		return "", errForgeResponse
+	}
+	return out.Intent, nil
 }
 
 // ReviewerChange is one confirmed decision of a person to be listed as a reviewer or to
@@ -99,7 +141,7 @@ func (f *Forge) ReviewerConsent(ctx context.Context, org, repo string) (string, 
 	var out struct {
 		Consent string `json:"consent"`
 	}
-	if len(b) > errorBodyLimit || json.Unmarshal(b, &out) != nil || !consentForm.MatchString(out.Consent) {
+	if len(b) > errorBodyLimit || json.Unmarshal(b, &out) != nil || !forgeMACForm.MatchString(out.Consent) {
 		return "", errForgeResponse
 	}
 	return out.Consent, nil
@@ -149,7 +191,7 @@ func (f *Forge) changeReviewer(ctx context.Context, method, org, repo string, ch
 	if err != nil {
 		return nil, err
 	}
-	if !consentForm.MatchString(change.Consent) || !visibleASCII(change.IdempotencyKey) || len(change.IdempotencyKey) > maxIdempotencyKey {
+	if !forgeMACForm.MatchString(change.Consent) || !visibleASCII(change.IdempotencyKey) || len(change.IdempotencyKey) > maxIdempotencyKey {
 		return nil, fmt.Errorf("%w: malformed consent value or idempotency key", ErrForgeRequest)
 	}
 	one := *f.api

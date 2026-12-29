@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"errors"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	"github.com/KimNorgaard/margit/internal/forge/reviewers"
+	"github.com/KimNorgaard/margit/pkg/client"
 )
 
 const staleIntent = "intent value is stale"
@@ -189,6 +192,67 @@ func TestHandlerIntent(t *testing.T) {
 	}
 	if a.calls["compare"] != 0 {
 		t.Errorf("%d comparisons, want none", a.calls["compare"])
+	}
+}
+
+func TestHandlerCheckedIntent(t *testing.T) {
+	const (
+		accountHeader = "Margit-Expected-Account-ID"
+		repoHeader    = "Margit-Expected-Repository-ID"
+	)
+	a := newAPI(t, nil)
+	request := func(token, accountID, repositoryID string) *http.Request {
+		r := a.request(token, checkedIntentPath, "")
+		r.Header.Set(accountHeader, accountID)
+		r.Header.Set(repoHeader, repositoryID)
+		return r
+	}
+
+	got := a.want(request("mgt_alice", alice, repo), http.StatusOK)
+	if len(got) != 1 || got["checked_intent"] != a.getIntent() {
+		t.Errorf("checked GET returned %v, want only the original intent as checked_intent", got)
+	}
+	for header, id := range map[string]string{accountHeader: alice, repoHeader: repo} {
+		for _, values := range [][]string{nil, {""}, {id, id}, {id + ", " + id}, {strings.ToLower(id)}, {"8" + id[1:]}} {
+			r := request("mgt_alice", alice, repo)
+			r.Header[http.CanonicalHeaderKey(header)] = values
+			if got := a.want(r, http.StatusBadRequest)["message"]; got != "expected one account ID and one repository ID as ULIDs" {
+				t.Errorf("%s %q: unexpected error %q", header, values, got)
+			}
+		}
+	}
+	// Both headers must be valid before either can signal a mismatch.
+	a.want(request("mgt_alice", bob, ""), http.StatusBadRequest)
+	for _, r := range []*http.Request{
+		request("mgt_alice", bob, repo),
+		request("mgt_alice", alice, otherRepo),
+	} {
+		if got := a.want(r, http.StatusConflict)["message"]; got != "write identity mismatch" {
+			t.Errorf("unexpected mismatch message %q", got)
+		}
+	}
+
+	// A caller without write access learns nothing about a mismatch.
+	a.want(request("mgt_bob", alice, repo), http.StatusForbidden)
+}
+
+func TestCheckedIntentClient(t *testing.T) {
+	a := newAPI(t, nil)
+	srv := httptest.NewTLSServer(a.handler)
+	t.Cleanup(srv.Close)
+	forge, err := client.NewForge(srv.URL, "mgt_alice-cli", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := forge.CheckedWriteIntent(t.Context(), "acme", "app", alice, repo)
+	if err != nil || got != pulls.WriteIntent(csrfKey, alice, repo) {
+		t.Fatalf("checked intent %q, %v", got, err)
+	}
+	for _, ids := range []struct{ account, repository string }{{bob, repo}, {alice, otherRepo}} {
+		got, err := forge.CheckedWriteIntent(t.Context(), "acme", "app", ids.account, ids.repository)
+		if e, ok := errors.AsType[*client.Error](err); !ok || e.StatusCode != http.StatusConflict || got != "" {
+			t.Errorf("mismatch %+v: got %q, %v, want no intent and 409", ids, got, err)
+		}
 	}
 }
 
