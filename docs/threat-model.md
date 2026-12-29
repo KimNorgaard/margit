@@ -75,6 +75,7 @@ flowchart LR
         api[Forge API client]
     end
     forge[Web UI and pull request API, margit-forge]
+    forgeadmin[forge metrics listener]
     forgedb[(Forge PostgreSQL)]
     idp[(Identity provider)]
     subgraph pod[Storage pod]
@@ -109,6 +110,7 @@ flowchart LR
     cli -- B5 --> idp
     bridge -- B6 --> recv
     op -- B7 --> admin
+    op -- B7 --> forgeadmin
     op -- B7 --> keys
     op --> store
 ```
@@ -171,7 +173,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | B4 | Pod to its keys | Signing and token keys loaded from Secrets |
 | B5 | Pod, forge and CLI to identity provider | Discovery, JWKS, the device and authorization-code flows |
 | B6 | Pod to webhook receivers | Push event delivery |
-| B7 | Operator to pod | Flags, Secrets, `margit-store` commands, the admin listener |
+| B7 | Operator to pod | Flags, Secrets, `margit-store` commands, the admin listener, the forge's metrics listener |
 | B8 | CLI on the client host | Token storage, git credential helpers and approval retries |
 | B9 | Browser to forge | Sign-in, logout, repository pages, pull request pages with optional forms to comment, close and edit the description, and optional pages to list oneself as a reviewer and to see, search, assign and remove reviewers |
 | B10 | Forge to pod | The session routes under `/-/sessions`, one of which also takes the forge's reviewer secret, Storage API reads with a session's token, the active accounts route with a caller's token and the forge's reviewer secret, and the registration routes with a caller's token, or a browser session and the session secret, and the forge client credential |
@@ -377,6 +379,7 @@ Server-side request forgery becomes a threat when users can manage webhooks, and
 | T7.2 | R | A pod's new signing key is published, and the pod crashes before writing its audit event | `serve.go` `publishKeys` writes the event after the key | `TestPublishKeys` | Accepted ([ADR 0026](adr/0026-audit-log.md)) |
 | T7.3 | E | `host:admin` reaches every repository | `host:admin` tokens come only from `margit-store token issue` in a pod, or from the scope map | `storageapi` `TestIssueToken` | Accepted ([ADR 0036](adr/0036-storage-api-admin.md)) |
 | T7.4 | R | A host action succeeds without its audit event | Token issue and revoke, login, browser session creation and logout, and organization creation write the event first and fail when the write fails. A revocation and a logout finish after their event even when the client disconnects (`internal/authn/token/audited.go`, `internal/authn/token/session.go`, `internal/usecases/createorg`) | `token` `TestIssueAudited`, `TestRevokeAuditedAuditFails`, `TestRevokeAuditedClientGone`, `TestSessionCreateFaults`, `TestSessionEndFaults`, `TestSessionEndClientGone`, `createorg` `TestCreateAuditFails`, `cmd/margit-store` `TestIssueAudited`, `TestSessionAuditFails` | Controlled. Session events prove the request, not that it completed. Exchanges for read tokens leave no event |
+| T7.5 | I, D | Anyone on the pod network reads the forge's merge counts and database load, or a scrape loads the database | `cmd/margit-forge/metrics.go` `startMetrics`: no listener without `-admin-listen`. `metricsHandler` serves only `/metrics`, with no authentication, and a scrape reads only memory. The public listener has no metrics. Labels come from fixed sets, without a repository, a person, SQL, a database host or error text | `cmd/margit-forge` `TestMetricsOff`, `TestMetricsRoutes`, `TestMetricsOutput`, `TestMetricsWithoutReachableDatabase`, `TestMetricsExhaustedPool` | Accepted ([ADR 0129](adr/0129-forge-metrics-listener.md)): off by default, and the deployer restricts it with a NetworkPolicy ([deployment](deployment.md#forge-metrics)) |
 
 ### B8: CLI on the client host
 
@@ -509,6 +512,7 @@ Controls without a path are in `internal/forge/pulls/handler.go`, and tests with
 | A new signing key's audit event can be lost (T7.2) | The key must be published before anything is signed with it |
 | `host:admin` is full access (T7.3) | It can issue any repository scope. The API never issues it |
 | Unauthenticated admin listener (T7.1) | It serves only probes and metrics, and a NetworkPolicy restricts it |
+| Unauthenticated metrics listener of the forge (T7.5) | It is off by default and serves only metrics, and a NetworkPolicy restricts it |
 | Webhook replay (T6.3) | Receivers drop duplicates by event ID |
 | Plain HTTP webhook receivers (T6.6) | In-cluster receivers are usually plain HTTP services |
 | DNS of a receiver points at an internal address (T6.7) | Blind POSTs with a fixed body, to a receiver the operator chose |
@@ -546,7 +550,7 @@ margit relies on the deployer for:
 - Callback queries of the forge kept out of ingress logs.
 - An identity provider that accepts each authorization code only once.
 - Request rate and connection limits per client address at the ingress.
-- A NetworkPolicy on the admin listener.
+- A NetworkPolicy on the admin listener, and on the forge's metrics listener if it is on.
 - The signing key, token key, OIDC client secret, webhook secret and store credential Secrets readable only by the pods.
 - The forge's Secrets readable only by the forge pods, except the client secret for the session routes and the reviewer secret, which the storage pods also read.
 - `Authorization` headers kept out of the logs of the forge's ingress.

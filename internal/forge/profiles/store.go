@@ -30,7 +30,7 @@ func (h *Handles) Assign(ctx context.Context, db *sql.DB, accountID string, clai
 			handle, err = insert(ctx, tx, accountID, DefaultHandle(accountID))
 		}
 		if errors.Is(err, ErrNotFound) {
-			return errors.New("profiles: another account holds the default handle")
+			return fmt.Errorf("profiles: another account holds the default handle: %w", collabdb.ErrInconsistent)
 		}
 		return err
 	})

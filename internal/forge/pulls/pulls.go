@@ -40,7 +40,7 @@ var (
 
 	// errInconsistent means that the database holds a version in a form that no
 	// publication writes, so nothing says who made it or what storage has.
-	errInconsistent = errors.New("pulls: the records of a version contradict each other")
+	errInconsistent = fmt.Errorf("pulls: the records of a version contradict each other: %w", collabdb.ErrInconsistent)
 )
 
 const (

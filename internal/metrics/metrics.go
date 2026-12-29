@@ -226,8 +226,8 @@ func (g *Gauge) Value(values ...string) (float64, bool) {
 	return v, ok
 }
 
-// gaugeFunc is a gauge without labels that is read at scrape time.
-type gaugeFunc struct {
+// valueFunc is a metric without labels that is read at scrape time.
+type valueFunc struct {
 	f  family
 	fn func() float64
 }
@@ -235,12 +235,33 @@ type gaugeFunc struct {
 // GaugeFunc creates a gauge in r whose value fn returns at each scrape. fn
 // runs during the scrape, so it must be fast and must not block.
 func (r *Registry) GaugeFunc(name, help string, fn func() float64) {
-	r.add(&gaugeFunc{f: family{name: name, help: help, typ: "gauge"}, fn: fn})
+	r.add(&valueFunc{f: family{name: name, help: help, typ: "gauge"}, fn: fn})
 }
 
-func (g *gaugeFunc) write(b *bytes.Buffer) {
-	g.f.header(b)
-	g.f.sample(b, "", "", "", g.fn())
+// CounterFunc is GaugeFunc for a counter, whose value must never decrease. The
+// name ends in _total.
+func (r *Registry) CounterFunc(name, help string, fn func() float64) {
+	r.add(&valueFunc{f: family{name: name, help: help, typ: "counter"}, fn: fn})
+}
+
+func (v *valueFunc) write(b *bytes.Buffer) {
+	v.f.header(b)
+	v.f.sample(b, "", "", "", v.fn())
+}
+
+type collector func(*Registry)
+
+// Collect calls fn at each scrape with an empty registry and writes the metrics that
+// fn creates there, so that they can share one snapshot. fn must be fast and must not
+// block.
+func (r *Registry) Collect(fn func(*Registry)) { r.add(collector(fn)) }
+
+func (c collector) write(b *bytes.Buffer) {
+	r := NewRegistry()
+	c(r)
+	for _, m := range r.metrics {
+		m.write(b)
+	}
 }
 
 // Histogram counts observations in buckets with fixed upper bounds.

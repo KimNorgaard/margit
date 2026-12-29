@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 )
 
 var (
@@ -26,6 +27,11 @@ var (
 	// ErrIncompatible means the schema is newer than this build, was made by
 	// other migrations or has a damaged ledger.
 	ErrIncompatible = errors.New("collabdb: incompatible collaboration schema")
+
+	// ErrInconsistent means records contradict each other or what storage has. The
+	// functions given to Read and Write wrap it, so that an Observer gets "error" and
+	// not "rolled_back".
+	ErrInconsistent = errors.New("collabdb: inconsistent records")
 )
 
 // lockKey is the advisory lock that every migrator of a database takes
@@ -729,15 +735,25 @@ func (m migrations) verify(ctx context.Context, db *sql.DB) error {
 // run calls f if the ledger records exactly m. It reads the ledger under the
 // shared lock, so the answer holds until the transaction ends.
 func (m migrations) run(ctx context.Context, db *sql.DB, readOnly bool, f func(*sql.Tx) error) error {
-	return inTx(ctx, db, readOnly, func(tx *sql.Tx) error {
+	start := time.Now()
+	rolledBack := false
+	err := inTx(ctx, db, readOnly, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `SELECT pg_catalog.pg_advisory_xact_lock_shared($1)`, lockKey); err != nil {
 			return fmt.Errorf("collabdb: share migrator lock: %w", err)
 		}
 		if err := m.current(ctx, tx); err != nil {
 			return err
 		}
-		return f(tx)
+		err := f(tx)
+		if err != nil {
+			// Only a working connection can roll back, so this tells a refusal by f from
+			// a lost database. The rollback of inTx then does nothing.
+			rolledBack = tx.Rollback() == nil
+		}
+		return err
 	})
+	observe(ctx, readOnly, time.Since(start), err, rolledBack)
+	return err
 }
 
 // current returns nil only if the ledger records exactly m.

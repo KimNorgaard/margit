@@ -9,7 +9,8 @@ This document specifies what a margit storage pod tells the system that runs it.
 Each pod serves two probes for Kubernetes and a Prometheus metrics endpoint on a listener of their own.
 The probes never ask the object store anything, because every pod shares the store and a shared failure must not empty a Service.
 The metrics carry no repository names and no secrets, so a monitoring system can hold them without learning anything about the data.
-It also specifies the files that give a pod its review markers and its forge clients.
+A forge has metrics of its own, on a listener that is closed unless the operator opens it.
+This document also specifies the files that give a pod its review markers and its forge clients.
 
 ## 1. Introduction
 
@@ -21,7 +22,8 @@ Both answers are a contract.
 Operators write probe settings, dashboards and alerts against the paths, status codes, metric names and labels below.
 Renaming any of them breaks those, and is a breaking change.
 
-The design follows [ADR 0032](../adr/0032-health-endpoints-and-metrics.md).
+The design follows [ADR 0032](../adr/0032-health-endpoints-and-metrics.md), and [ADR 0129](../adr/0129-forge-metrics-listener.md) for the forge.
+In this document, a pod is a storage pod unless the text says that it is a forge pod.
 
 ## 2. Requirements language
 
@@ -47,6 +49,27 @@ The Git listener MUST NOT serve these paths.
 
 The admin listener MUST open before the pod starts its startup steps, and MUST stay open until the Git listener has shut down and its running requests have finished.
 A probe therefore always reaches a process that is starting, serving or draining, never a closed port.
+
+### 3.1. The forge's metrics listener
+
+The forge has one public listener for browsers and API clients.
+It can serve metrics on a second one, which takes no authentication and is meant only for the scraper.
+An upgrade must not open such a port behind the back of an existing network policy, so the operator has to ask for it by giving its address.
+
+`/metrics` answers `GET` and `HEAD` there, in the format of Section 5.
+The listener has no probes.
+
+- A forge MUST NOT open the metrics listener unless the operator configures its address.
+- The metrics listener MUST answer every path but `/metrics` with `404 Not Found`, and every method but `GET` and `HEAD` on `/metrics` with `405 Method Not Allowed`.
+- The forge's public listener MUST NOT serve metrics, whether the metrics listener is open or not.
+  `/metrics` there is the page of an organization with that name.
+- If the address of the metrics listener can't be opened, the forge MUST exit before it opens the public listener.
+  An operator who asked for metrics then finds out at the rollout and not during the first outage.
+- If the metrics listener fails later, the forge MUST keep serving its users.
+- The metrics listener MUST stay open until the public listener has shut down and the recovery of pending merges has stopped.
+  A scrape can then still read their last results.
+- A scrape of the forge MUST NOT open a database connection, send a query or call storage.
+  The metrics are needed most while one of those is down.
 
 ## 4. Probes
 
@@ -81,12 +104,15 @@ An operator who needs the Git listener to stay open until every proxy has droppe
 ### 5.1. Labels
 
 A label value MUST come from a fixed set named in this document or from the operator's configuration.
-A label MUST NOT carry a repository or organization name or ID, a principal, a token, a key, a secret or a URL.
+A label MUST NOT carry a repository or organization name or ID, a pull request, an account or other principal, a token, a key, a secret, a URL, SQL text, the host or user of a database, or the text of an error.
 That keeps the number of series small and fixed, and it keeps the names of private repositories out of whatever system stores the metrics.
 
 A counter's series for a fixed label value SHOULD exist with the value 0 before its first event, so that rates over it are defined from the start.
 
 ### 5.2. Metric list
+
+A storage pod has these metrics.
+Those of a forge pod are in Section 5.17.
 
 | Name | Type | Labels |
 | --- | --- | --- |
@@ -373,8 +399,9 @@ If the pod can't learn the outcome, the request counts as `unknown_outcome`.
 When that merge did land, a repeated request finds its result and counts as `replayed`, so no request for it counts as `committed`.
 A cancellation that finds the merge already committed is `replayed` too.
 
-One merge that a person starts in a forge can be several requests here, because the forge asks again until it has a result.
-The forge's own count of merges is not specified yet.
+A forge sends each merge once, and later asks only for its receipt, which is not recorded here.
+If it finds no receipt after the merge's deadline, it sends a cancellation, which counts under `merge_cancellation`.
+Section 5.17.2 says how the forge's own count of merges relates to this one.
 
 ### 5.16. Durations that overlap
 
@@ -393,6 +420,99 @@ The durations of a fetch nest the same way.
 
 The waits for a turn, for a slot and for the lock follow each other in a push, so those three can be added.
 Averages over the same period can be compared, but no metric ties them to one request.
+
+### 5.17. Forge metrics
+
+Storage decides about a merge, and the forge records in PostgreSQL what became of it.
+A person who uses the forge waits for both, so the forge measures what storage can't see.
+
+| Name | Type | Labels |
+| --- | --- | --- |
+| `margit_forge_merge_request_duration_seconds` | histogram | `result` |
+| `margit_forge_merge_duration_seconds` | histogram | `result` |
+| `margit_forge_db_transaction_duration_seconds` | histogram | `operation`, `result` |
+| `margit_forge_db_connections_max` | gauge | none |
+| `margit_forge_db_connections_open` | gauge | none |
+| `margit_forge_db_connections_in_use` | gauge | none |
+| `margit_forge_db_connections_idle` | gauge | none |
+| `margit_forge_db_connection_waits_total` | counter | none |
+| `margit_forge_db_connection_wait_seconds_total` | counter | none |
+
+A forge without a database has none of the metrics whose names start with `margit_forge_db_`.
+As in a storage pod, a histogram has no series for a label value until its first observation.
+Approvals are given on a page of storage, so the forge doesn't count them.
+
+#### 5.17.1. Merge requests and merges
+
+`margit_forge_merge_request_duration_seconds` records each request to the merge route of [Spec 14, Forge API](14-forge-api.md), from the moment the forge handles it until its answer is ready.
+That includes the last read of the pull request and the last check that the caller may read it, after the outcome of the merge is recorded.
+A request without a token, or one that the forge refuses because it is busy, is not recorded.
+The buckets are 0.005, 0.025, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60 and 300 seconds.
+
+| `result` | The request |
+| --- | --- |
+| `committed` | sent the merge and recorded that storage committed it. |
+| `canceled` | sent the merge and recorded that storage had already cancelled it. |
+| `pending` | sent the merge and recorded no outcome. |
+| `replayed` | repeated a request whose merge the forge had already reserved, and got the state of that merge. |
+| `denied` | was malformed, came from a caller without access, or named a version that can't be merged. |
+| `conflict` | got `409 Conflict`, for example because the pull request is closed, merged, merging or at another version. |
+| `error` | failed for any other reason, such as a database or a storage pod that didn't answer, a client that left, or a caller who lost access during the merge. |
+
+`denied` and `conflict` mean that the forge refused the request before it sent anything.
+`error` doesn't.
+The merge can have landed, and the forge then failed to answer with it.
+The result says what the caller got, and `margit_forge_merge_duration_seconds` says what became of the merge.
+A merge that storage refuses is `pending`, because the refusal proves only that this one request committed nothing.
+A request that finds a merge that the forge reserved earlier MUST NOT count as `committed`, `canceled` or `pending`.
+
+`margit_forge_merge_duration_seconds` records each merge when the forge records its outcome, `committed` or `canceled`, whoever learned it, a request or the recovery in the background.
+The time runs from the reservation, by the database's clock.
+If that clock went back in between and the time would be negative, it is recorded as 0, because a negative value would decrease the sum of the histogram.
+The buckets are 0.1, 0.5, 1, 5, 10, 30, 60, 300, 900, 1200 and 3600 seconds.
+A merge MUST NOT count more than once here, over all forge pods.
+One transaction changes a merge from pending to its outcome, and only the pod whose transaction did that records it.
+If that pod loses the reply to its commit or stops before it records the merge, no pod counts it.
+
+#### 5.17.2. Merges in the forge and in storage
+
+Each count belongs to the process that knows the result.
+Storage counts requests that reached it ([Section 5.15](#515-approvals-and-merges)), and the forge counts what its users got.
+
+| Forge | Storage | What happened |
+| --- | --- | --- |
+| request `committed`, merge `committed` | `merge`, `committed` | The merge landed. |
+| request `pending` | `merge`, `denied` or `conflict` | Storage refused the merge. The forge cancels it after its deadline of 15 minutes. |
+| request `pending` | `merge`, `unknown_outcome` or `error` | Storage couldn't finish the merge or couldn't tell. |
+| request `pending` | `merge`, `committed` | The reply was lost, or the forge couldn't record it. |
+| request `pending` | nothing | The merge didn't reach a storage pod. |
+| merge `canceled` | `merge_cancellation`, `committed` | The forge gave up on the merge, and it can't land anymore. |
+| merge `committed` after a request `pending` | anything above | The forge found the receipt later. |
+| request `denied`, `conflict` or `error` | nothing | The forge sent no merge. |
+| request `error`, merge `committed` or `canceled` | `merge`, any result | The forge recorded the outcome, but couldn't answer the caller with it. |
+
+`committed` merges in the forge therefore count the merges that landed, and those in storage can be fewer, because storage counts a merge whose outcome it couldn't learn as `unknown_outcome`.
+
+#### 5.17.3. Database
+
+`margit_forge_db_transaction_duration_seconds` records each transaction that a forge pod runs while it serves, from before it asks for a connection until it has ended.
+`operation` is `read` for a transaction that can't change data and `write` for any other.
+The buckets are 0.001, 0.005, 0.025, 0.1, 0.25, 0.5, 1, 2.5, 5, 10 and 30 seconds.
+
+| `result` | The transaction |
+| --- | --- |
+| `ok` | committed. |
+| `rolled_back` | ended without a change because of what it found, such as no such pull request. The database worked. |
+| `timeout` | ran out of time, waiting for a connection or for an answer. |
+| `canceled` | ended because the client left or the pod stopped. |
+| `error` | failed for any other reason, such as a lost connection, a missing privilege, a schema of another version, or records that contradict each other or what storage has. |
+
+After `timeout`, `canceled` or `error`, a write can still have committed, because the reply to a commit can be lost.
+
+The other metrics describe the pod's pool of connections at the time of the scrape, and all of them come from the same moment.
+`margit_forge_db_connections_open` is the sum of those in use and those idle, and never exceeds `margit_forge_db_connections_max`.
+`margit_forge_db_connection_waits_total` counts how often a transaction found every connection in use and had to wait.
+`margit_forge_db_connection_wait_seconds_total` is the time of those waits that have ended, also of those that ended in a timeout.
 
 ## 6. The review marker file
 
@@ -518,3 +638,4 @@ A pod reads the file once, at startup, so each change takes effect when the pod 
 - [Spec 8, Git over HTTP](08-git-http.md).
 - [Spec 10, Webhooks](10-webhooks.md).
 - [Spec 13, Storage API](13-storage-api.md).
+- [Spec 14, Forge API](14-forge-api.md).

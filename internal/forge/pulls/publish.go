@@ -14,7 +14,7 @@ import (
 var (
 	// ErrMismatch means storage's registration has another value than the one that
 	// the forge recorded, so it proves nothing about this request.
-	ErrMismatch = errors.New("pulls: storage registered other values")
+	ErrMismatch = fmt.Errorf("pulls: storage registered other values: %w", collabdb.ErrInconsistent)
 
 	// ErrSuperseded means a close, a merge or another refresh came before the
 	// publication.
@@ -219,7 +219,7 @@ func readOpening(ctx context.Context, tx *sql.Tx, repositoryID, id string) (open
 func changeOne(ctx context.Context, tx *sql.Tx, query string, args ...any) error {
 	n, err := update(ctx, tx, query, args...)
 	if err == nil && n != 1 {
-		return fmt.Errorf("pulls: a publication changed %d rows in place of 1", n)
+		return fmt.Errorf("pulls: a publication changed %d rows in place of 1: %w", n, collabdb.ErrInconsistent)
 	}
 	return err
 }

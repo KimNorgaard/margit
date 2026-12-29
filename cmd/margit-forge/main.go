@@ -5,7 +5,8 @@
 // docs/adr/0076-pull-request-versions.md, docs/adr/0078-forge-persistence.md,
 // docs/adr/0082-forge-profiles.md, docs/adr/0084-reviewer-search-and-assignment.md,
 // docs/adr/0090-browser-review-actions.md, docs/adr/0091-browser-approval.md,
-// docs/adr/0092-browser-merge.md and docs/adr/0095-browser-reviewer-assignment.md.
+// docs/adr/0092-browser-merge.md, docs/adr/0095-browser-reviewer-assignment.md and
+// docs/adr/0129-forge-metrics-listener.md.
 package main
 
 import (
@@ -76,6 +77,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	fs := flag.NewFlagSet("margit-forge serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	listen := fs.String("listen", ":8090", "HTTP listen `address`")
+	adminListen := fs.String("admin-listen", "", "HTTP listen `address` for Prometheus metrics, without authentication, so keep it off the ingress; the default is none")
 	storage := fs.String("storage-url", "", "`URL` of the Storage API, https://host[:port] (required)")
 	cloneURL := fs.String("clone-url", "", "the store's -public-url, a `URL` https://host[:port] that git clones from, which the page of a repository's root directory shows; the default is -storage-public-url")
 	var ac authConfig
@@ -130,6 +132,14 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		}
 	}
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
+
+	// This stops after the public listener and recovery, so a scrape can still read their
+	// last results.
+	ctx, stopMetrics, err := startMetrics(ctx, *adminListen, store, log)
+	if err != nil {
+		return err
+	}
+	defer stopMetrics()
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", *listen)
 	if err != nil {
 		return err
@@ -229,6 +239,9 @@ func serveHTTP(ctx context.Context, ln net.Listener, h http.Handler) error {
 		WriteTimeout:   2 * time.Minute,
 		IdleTimeout:    2 * time.Minute,
 		MaxHeaderBytes: 32 << 10,
+
+		// Requests get the observers in ctx, and shutdown lets them finish.
+		BaseContext: func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()

@@ -136,7 +136,7 @@ func (r MergeRequest) reserve(ctx context.Context, db *sql.DB) (op MergeOperatio
 		// rolls the reservation back.
 		op, err = r.recorded(ctx, tx)
 		if err == nil && op.Binding.OperationId != b.GetOperationId() {
-			return errors.New("pulls: the idempotency key names another merge operation")
+			return fmt.Errorf("pulls: the idempotency key names another merge operation: %w", collabdb.ErrInconsistent)
 		}
 		fresh = err == nil
 		return err
@@ -283,6 +283,9 @@ SELECT min(marker) FROM margit_collaboration.pull_request_registrations
 WHERE repository_id = $1 AND pull_request_id = $2 AND expected_version_id IS NULL AND state = 'published'
 HAVING count(*) = 1`
 
+// mergeWindow is the time from a reservation to its deadline.
+const mergeWindow = `interval '15 minutes'`
+
 // reserveMerge changes the pull request and inserts the operation and its key. If
 // only the key is taken, the caller rolls back. The deadline counts from the
 // statement, because now() is from before the wait for the lock.
@@ -298,7 +301,7 @@ WITH reserved AS (
 		 source_ref, target_ref, source_oid, target_oid, merge_base_oid, actor_account_id, actor_subject, deadline)
 	SELECT repository_id, id, current_version_id, $4::text, $5::text, $6::text, $7::bytea, $8::text, $9::text,
 		$10::bytea, $11::bytea, $12::text, $13::text, $14::text, $15::text, $16::bytea,
-		clock_timestamp() + interval '15 minutes'
+		clock_timestamp() + ` + mergeWindow + `
 	FROM reserved
 	RETURNING repository_id, operation_id, actor_account_id
 )

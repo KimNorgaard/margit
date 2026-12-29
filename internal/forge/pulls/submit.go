@@ -6,11 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
-var errMergeCanceled = &refusal{http.StatusConflict, "the merge was canceled, so a new merge needs a new Idempotency-Key"}
+var (
+	errMergeCanceled = &refusal{http.StatusConflict, "the merge was canceled, so a new merge needs a new Idempotency-Key"}
+	errMergePending  = &refusal{http.StatusServiceUnavailable, "the merge is pending, so send the same request again later"}
+)
 
 // mergePull is the merge route of the API.
 //
@@ -19,14 +23,25 @@ var errMergeCanceled = &refusal{http.StatusConflict, "the merge was canceled, so
 // records whether it did.
 func (h *handler) mergePull(r *http.Request, c call) (int, any, error) {
 	ctx := r.Context()
+	start := time.Now()
 	op, fresh, err := h.reserveMerge(r, c)
 	if err != nil {
-		return 0, nil, mergeRefusal(err)
+		err = mergeRefusal(err)
+		observeRequest(ctx, start, refusedResult(err))
+		return 0, nil, err
 	}
+	result := resultReplayed
 	if fresh {
 		op.State = h.submitMerge(ctx, c, op)
+		result = mergeResult(op.State)
 	}
 	pr, err := c.merged(ctx, h.db, op)
+
+	// The caller doesn't learn the outcome then. SettleMerge has reported it.
+	if err != nil && !errors.Is(err, errMergeCanceled) && !errors.Is(err, errMergePending) {
+		result = resultError
+	}
+	observeRequest(ctx, start, result)
 	return http.StatusOK, body(pr), err
 }
 
@@ -81,5 +96,5 @@ func (c call) merged(ctx context.Context, db *sql.DB, op MergeOperation) (PullRe
 
 	// Not a 2xx, because a client keeps the request until it has the outcome
 	// (docs/adr/0099-forge-writes-after-restore.md#outstanding-requests).
-	return PullRequest{}, &refusal{http.StatusServiceUnavailable, "the merge is pending, so send the same request again later"}
+	return PullRequest{}, errMergePending
 }

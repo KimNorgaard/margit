@@ -58,6 +58,7 @@ flowchart LR
   Storage never imports a policy package.
 - The forge reads Git state through the Storage API and never reads the bucket.
 - Parts share contracts (the admission contract, the WAL entry format, API schemas), never internal packages.
+  The only exception is `internal/metrics`, which imports only the standard library and which only `cmd/margit-forge` may import on the forge's side ([ADR 0129](adr/0129-forge-metrics-listener.md)).
 - Storage and the forge each build, test and deploy on their own.
 
 ## Keep core operations independent of PostgreSQL
