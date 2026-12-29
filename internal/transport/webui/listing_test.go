@@ -398,6 +398,91 @@ func TestListingStaleToken(t *testing.T) {
 	})
 }
 
+// TestListingRetryStaleToken loses the reply to a form and sends it again on
+// another pod with a stale token, after the opposite decision. A withdrawal comes
+// back with a new token, and its retry leaves the newer listing alone. A form to
+// opt in never comes back, also when the account lookup fails, and only the form
+// of the linked page lists the visitor again.
+func TestListingRetryStaleToken(t *testing.T) {
+	signIn := func(t *testing.T, e *listingEnv) { t.Helper(); e.signIn(t, e.b) }
+	newKey := func(_ *testing.T, e *listingEnv) { e.auth.CSRFKey = [32]byte{9} }
+	for name, changes := range map[string][]func(*testing.T, *listingEnv){
+		"new sign-in":             {signIn},
+		"new key":                 {newKey},
+		"new sign-in and new key": {signIn, newKey},
+	} {
+		t.Run("withdraw/"+name, func(t *testing.T) {
+			e := newListingEnv(t)
+			e.listings.listed = true
+			form := e.openForm(t, withdrawPath)
+			e.listings.after = errors.New("reply lost")
+			lost := wantForm(t, e.post(t, withdrawPath, form, http.StatusServiceUnavailable), withdrawPath, form)
+			if e.listings.listed || e.listings.accepted != 1 {
+				t.Fatalf("listed %v after %d accepted posts, want a withdrawal after 1", e.listings.listed, e.listings.accepted)
+			}
+
+			e.listings.after = nil
+			for _, change := range changes {
+				change(t, e)
+			}
+			e.pod = e.pullPod(e.pulls) // another pod
+			e.post(t, listingPath, e.openForm(t, listingPath), http.StatusSeeOther)
+
+			fresh := wantForm(t, e.post(t, withdrawPath, lost, http.StatusForbidden), withdrawPath, form)
+			if fresh.Get("csrf") == lost.Get("csrf") || e.listings.accepted != 2 {
+				t.Error("the stale token was repeated or accepted")
+			}
+			e.post(t, withdrawPath, fresh, http.StatusSeeOther)
+			if !e.listings.listed || len(e.listings.keys) != 2 || e.listings.accepted != 3 {
+				t.Errorf("listed %v, %d keys after %d accepted posts, want the new listing and 2 keys after 3",
+					e.listings.listed, len(e.listings.keys), e.listings.accepted)
+			}
+		})
+		for lookup, caller := range map[string]http.HandlerFunc{
+			"account lookup works": nil,
+			"account lookup fails": callerStatus(http.StatusInternalServerError),
+		} {
+			t.Run("list/"+name+"/"+lookup, func(t *testing.T) {
+				e := newListingEnv(t)
+				form := e.openForm(t, listingPath)
+				e.listings.after = errors.New("reply lost")
+				lost := wantForm(t, e.post(t, listingPath, form, http.StatusServiceUnavailable), listingPath, form)
+				if !e.listings.listed || e.listings.accepted != 1 {
+					t.Fatalf("listed %v after %d accepted posts, want a listing after 1", e.listings.listed, e.listings.accepted)
+				}
+
+				e.listings.after = nil
+				for _, change := range changes {
+					change(t, e)
+				}
+				e.pod = e.pullPod(e.pulls) // another pod
+				e.post(t, withdrawPath, e.openForm(t, withdrawPath), http.StatusSeeOther)
+
+				works := e.store.caller
+				if caller != nil {
+					e.store.caller = caller
+				}
+				body := e.post(t, listingPath, lost, http.StatusForbidden)
+				contains(t, body, "Form out of date", "An earlier attempt may have worked")
+				wantListingLink(t, body, form)
+				if strings.Contains(body, "<form") || strings.Contains(body, `name="csrf"`) {
+					t.Errorf("the page has a form or a form token:\n%s", body)
+				}
+				if e.listings.listed || len(e.listings.keys) != 2 || e.listings.accepted != 2 {
+					t.Errorf("listed %v, %d keys after %d accepted posts, want no listing and 2 keys after 2",
+						e.listings.listed, len(e.listings.keys), e.listings.accepted)
+				}
+
+				e.store.caller = works
+				e.post(t, listingPath, e.openForm(t, listingPath), http.StatusSeeOther)
+				if !e.listings.listed || len(e.listings.keys) != 3 {
+					t.Errorf("listed %v with %d keys, want a new listing with a third key", e.listings.listed, len(e.listings.keys))
+				}
+			})
+		}
+	}
+}
+
 func TestListingFormRefused(t *testing.T) {
 	const none, handle = 0, 1 // whether the page offers the form again
 	set := func(name, value string) func(*listingEnv, url.Values) {
