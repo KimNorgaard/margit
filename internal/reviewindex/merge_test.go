@@ -155,7 +155,10 @@ func TestEvaluateMerge(t *testing.T) {
 // The caller compares the issue time of the latest approval with not_before.
 func TestEvaluateMergeIssueTime(t *testing.T) {
 	c := newMergeCase(t)
+	// Simulate two subjects already resolved to one reviewer account.
+	// The account directory currently allows only one subject per account.
 	a := approval()
+	a.ReviewerSubject = subject("bob-second")
 	a.TokenId = "0000000Z8Z" + idA[10:]
 	issued := ulid.Time(a.GetTokenId())
 	a.CredentialIssuedAt = timestamppb.New(issued)
