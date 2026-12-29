@@ -19,6 +19,9 @@ type Tree struct {
 	ManifestVersion uint32
 
 	Review *margitv1.ReviewState
+
+	// rootErr is why CheckRoot failed, or nil.
+	rootErr error
 }
 
 // Walk reads and checks every node in t, one at a time, and calls visit with the
