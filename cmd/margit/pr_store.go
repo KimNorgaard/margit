@@ -16,6 +16,8 @@ import (
 )
 
 const (
+	prClose    = "close"
+	prEdit     = "edit"
 	prComment  = "comment"
 	prAssign   = "assign"
 	prUnassign = "unassign"
@@ -28,6 +30,9 @@ const (
 	prPullClosed          = "pull_closed"
 	prPullMerged          = "pull_merged"
 	prReviewerUnavailable = "reviewer_unavailable"
+	prVersionChanged      = "version_changed"
+	prDescriptionChanged  = "description_changed"
+	prNotOpener           = "not_opener"
 	maxPRWriteBytes       = 64 << 10
 )
 
@@ -37,21 +42,23 @@ type prWriteState struct {
 }
 
 type savedPRWrite struct {
-	StorageOrigin  string       `json:"storage_origin"`
-	ForgeOrigin    string       `json:"forge_origin"`
-	Org            string       `json:"org"`
-	Repo           string       `json:"repo"`
-	AccountID      string       `json:"account_id"`
-	RepositoryID   string       `json:"repository_id"`
-	Command        string       `json:"command"`
-	PullRequestID  string       `json:"pull_request_id"`
-	Intent         string       `json:"intent"`
-	IdempotencyKey string       `json:"-"`
-	VersionID      string       `json:"-"`
-	ParentID       string       `json:"-"`
-	Body           string       `json:"-"`
-	Handle         string       `json:"-"`
-	State          prWriteState `json:"-"`
+	StorageOrigin       string       `json:"storage_origin"`
+	ForgeOrigin         string       `json:"forge_origin"`
+	Org                 string       `json:"org"`
+	Repo                string       `json:"repo"`
+	AccountID           string       `json:"account_id"`
+	RepositoryID        string       `json:"repository_id"`
+	Command             string       `json:"command"`
+	PullRequestID       string       `json:"pull_request_id"`
+	Intent              string       `json:"intent"`
+	IdempotencyKey      string       `json:"-"`
+	VersionID           string       `json:"-"`
+	ParentID            string       `json:"-"`
+	Body                string       `json:"-"`
+	Handle              string       `json:"-"`
+	Description         string       `json:"-"`
+	DescriptionRevision int64        `json:"-"`
+	State               prWriteState `json:"-"`
 }
 
 // The record keeps the exact request bytes so a client upgrade cannot silently
@@ -81,8 +88,36 @@ func (a savedPRWrite) assignment() client.AssignmentRequest {
 	}
 }
 
+func (a savedPRWrite) closeRequest() client.CloseRequest {
+	return client.CloseRequest{
+		RepositoryID: a.RepositoryID, PullRequestID: a.PullRequestID, VersionID: a.VersionID,
+		Intent: a.Intent, IdempotencyKey: a.IdempotencyKey,
+	}
+}
+
+func (a savedPRWrite) editRequest() client.EditRequest {
+	return client.EditRequest{
+		RepositoryID: a.RepositoryID, PullRequestID: a.PullRequestID,
+		Description: a.Description, DescriptionRevision: a.DescriptionRevision,
+		Intent: a.Intent, IdempotencyKey: a.IdempotencyKey,
+	}
+}
+
 func (a savedPRWrite) requestBody() ([]byte, error) {
+	if a.Command != prEdit && (a.Description != "" || a.DescriptionRevision != 0) {
+		return nil, errPRRecord
+	}
 	switch a.Command {
+	case prClose:
+		if a.Body != "" || a.ParentID != "" || a.Handle != "" {
+			return nil, errPRRecord
+		}
+		return client.CheckClose(a.Org, a.Repo, a.closeRequest())
+	case prEdit:
+		if a.Body != "" || a.ParentID != "" || a.Handle != "" || a.VersionID != "" {
+			return nil, errPRRecord
+		}
+		return client.CheckEdit(a.Org, a.Repo, a.editRequest())
 	case prComment:
 		if a.Handle != "" {
 			return nil, errPRRecord
@@ -98,15 +133,20 @@ func (a savedPRWrite) requestBody() ([]byte, error) {
 	}
 }
 
-// A stale intent on retry requires reconfirmation, never a stopped record.
+// A stale edit must stop even on retry. A restore can put different text
+// under the same revision (ADR 0105).
 func (a savedPRWrite) validStop() bool {
 	switch a.State.Reason {
 	case prStaleIntent:
-		return !a.State.Unknown
+		return !a.State.Unknown || a.Command == prEdit
 	case prKeyReused:
 		return true
 	case prPullClosed, prPullMerged:
-		return a.Command == prAssign || a.Command == prUnassign
+		return a.Command == prAssign || a.Command == prUnassign || a.Command == prClose
+	case prVersionChanged:
+		return a.Command == prClose
+	case prDescriptionChanged, prNotOpener:
+		return a.Command == prEdit
 	case prReviewerUnavailable:
 		return a.Command == prAssign
 	default:
@@ -133,7 +173,7 @@ func (a savedPRWrite) record() (prWriteRecord, error) {
 		}
 		state["reason"], state["unknown"] = a.State.Reason, a.State.Unknown
 	case prPending, prStale:
-		if a.State.Reason != "" || a.State.Unknown {
+		if a.State.Reason != "" || a.State.Unknown || a.State.Kind == prStale && a.Command == prEdit {
 			return prWriteRecord{}, errPRRecord
 		}
 	default:
@@ -163,15 +203,18 @@ func decodePRWrite(b []byte, key string) (savedPRWrite, error) {
 		return savedPRWrite{}, errPRRecord
 	}
 	var body struct {
-		VersionID string `json:"version_id"`
-		ParentID  string `json:"parent_id"`
-		Body      string `json:"body"`
-		Handle    string `json:"handle"`
+		VersionID           string `json:"version_id"`
+		ParentID            string `json:"parent_id"`
+		Body                string `json:"body"`
+		Handle              string `json:"handle"`
+		Description         string `json:"description"`
+		DescriptionRevision int64  `json:"description_revision"`
 	}
 	if json.Unmarshal([]byte(r.Body), &body) != nil {
 		return savedPRWrite{}, errPRRecord
 	}
 	a.VersionID, a.ParentID, a.Body = body.VersionID, body.ParentID, body.Body
+	a.Description, a.DescriptionRevision = body.Description, body.DescriptionRevision
 	if a.Command == prAssign {
 		a.Handle = body.Handle
 	}
@@ -326,7 +369,7 @@ func (s *store) writePR(a savedPRWrite, syncFile func(*os.File) error) (*prWrite
 func (p *prWriteFile) transition(state prWriteState, intent string) error {
 	a := p.saved
 	switch {
-	case a.State.Kind == prStale && state.Kind == prPending:
+	case a.Command != prEdit && a.State.Kind == prStale && state.Kind == prPending:
 		a.Intent = intent
 	case a.State.Kind == prPending && (state.Kind == prStale || state.Kind == prStopped) && a.Intent == intent:
 	default:

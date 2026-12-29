@@ -978,7 +978,7 @@ The work below isn't needed for either.
 | D7 | Review after a restore, [#39] | Reviewed changes | Refused until a new ADR defines reconciliation (ADR [0087]) |
 | D8 | Rules for tags and commit signatures, [#36], [#37], [#47] | Reviewed changes, Git compatibility | Need their own decisions (ADR [0093]) |
 | D9 | OpenFGA, teams, CODEOWNERS and admission webhooks, [#31], [#32], [#42], [#43] | Relationship-based access and policy | Scoped tokens are enough for the first workflow |
-| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | `margit status`, `margit approve` (ADR [0125]), `margit pr list` and `view` (ADR [0126]) and the reviewer commands (ADR [0124]) are built. `margit pr comment`, `assign`, `unassign` and `retry` use the checked GET of ADR [0127]. The other five writes and retries of ADR [0128] and their client tests under ADR [0099] remain in [#52] |
+| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | `margit status`, `margit approve` (ADR [0125]), `margit pr list` and `view` (ADR [0126]) and the reviewer commands (ADR [0124]) are built. `margit pr comment`, `assign`, `unassign`, `close`, `edit` and `retry` use the checked GET of ADR [0127]. The other three writes and retries of ADR [0128] and their client tests under ADR [0099] remain in [#52] |
 | D11 | Server-created merge commits, merge queue, reviewer-signed approvals and forks | None | Listed under [Later](features.md#later) |
 
 [#31]: https://github.com/KimNorgaard/margit/issues/31

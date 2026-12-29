@@ -32,6 +32,19 @@ func assignmentToSave(command string) savedPRWrite {
 	return a
 }
 
+func closeToSave() savedPRWrite {
+	a := commentToSave()
+	a.Command, a.ParentID, a.Body = prClose, "", ""
+	return a
+}
+
+func editToSave() savedPRWrite {
+	a := closeToSave()
+	a.Command, a.VersionID = prEdit, ""
+	a.DescriptionRevision = 2
+	return a // Empty text explicitly clears the description.
+}
+
 func TestPRWriteRoutes(t *testing.T) {
 	// The first CLI with retries wrote this v1 comment. Its exact body must
 	// survive an upgrade, including the original escaping of '<' and '>'.
@@ -44,7 +57,7 @@ func TestPRWriteRoutes(t *testing.T) {
 		t.Fatalf("v1 comment: %+v, %v", got, err)
 	}
 
-	for _, want := range []savedPRWrite{commentToSave(), assignmentToSave(prAssign), assignmentToSave(prUnassign)} {
+	for _, want := range []savedPRWrite{commentToSave(), assignmentToSave(prAssign), assignmentToSave(prUnassign), closeToSave(), editToSave()} {
 		r, err := want.record()
 		if err != nil {
 			t.Fatal(err)
@@ -68,7 +81,7 @@ func TestPRWriteRoutes(t *testing.T) {
 			}
 		}
 		check(r, true)
-		for _, command := range []string{prComment, prAssign, prUnassign} {
+		for _, command := range []string{prComment, prAssign, prUnassign, prClose, prEdit} {
 			bad := r
 			bad.Command = command
 			if command != want.Command {
@@ -90,11 +103,59 @@ func TestPRWriteRoutes(t *testing.T) {
 			bad.Handle = []byte(`"dev-1"`)
 		}
 		check(bad, false)
-		for _, reason := range []string{prPullClosed, prPullMerged, prReviewerUnavailable} {
+		// For a stale intent on retry, only an edit may have a stopped record.
+		for reason, commands := range map[string][]string{
+			prPullClosed:          {prAssign, prUnassign, prClose},
+			prPullMerged:          {prAssign, prUnassign, prClose},
+			prReviewerUnavailable: {prAssign},
+			prVersionChanged:      {prClose},
+			prDescriptionChanged:  {prEdit},
+			prNotOpener:           {prEdit},
+			prStaleIntent:         {prEdit},
+		} {
 			want.State = prWriteState{Kind: prStopped, Reason: reason, Unknown: true}
 			r.State = map[string]any{"kind": prStopped, "reason": reason, "unknown": true}
-			check(r, want.Command == prAssign || want.Command == prUnassign && reason != prReviewerUnavailable)
+			check(r, slices.Contains(commands, want.Command))
 		}
+	}
+}
+
+func TestPRWriteEdits(t *testing.T) {
+	a := editToSave()
+	r, err := a.record()
+	if err != nil || r.Body != `{"description":"","description_revision":2}` {
+		t.Fatalf("clear description: %q, %v", r.Body, err)
+	}
+	for _, tc := range []struct{ kind, body string }{
+		{prPending, `{"description_revision":2}`},
+		{prPending, `{"description":null,"description_revision":2}`},
+		{prPending, `{"description":"","description_revision":0}`},
+		{prPending, `{"description":"","description_revision":2147483648}`},
+		{prPending, `{"description":"","description_revision":2,"version_id":""}`},
+		{prStale, r.Body},
+	} {
+		bad := r
+		bad.Body = tc.body
+		bad.State = map[string]any{"kind": tc.kind}
+		raw, err := json.Marshal(bad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := decodePRWrite(raw, storedOperation); !errors.Is(err, errPRRecord) {
+			t.Errorf("accepted damaged edit %s: %v", raw, err)
+		}
+	}
+
+	s := &store{dir: filepath.Join(t.TempDir(), "margit")}
+	f, err := s.savePRWrite(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.transition(prWriteState{Kind: prStale}, a.Intent); !errors.Is(err, errPRRecord) {
+		t.Errorf("allowed replacing a stale edit's intent: %v", err)
+	}
+	if err := f.close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -434,8 +495,11 @@ func TestPRWriteCrash(t *testing.T) {
 }
 
 func FuzzPRWriteRecord(f *testing.F) {
-	for _, a := range []savedPRWrite{commentToSave(), assignmentToSave(prAssign), assignmentToSave(prUnassign)} {
+	for _, a := range []savedPRWrite{commentToSave(), assignmentToSave(prAssign), assignmentToSave(prUnassign), closeToSave(), editToSave()} {
 		for _, state := range []prWriteState{{Kind: prPending}, {Kind: prStale}, {Kind: prStopped, Reason: prStaleIntent}} {
+			if a.Command == prEdit && state.Kind == prStale {
+				continue
+			}
 			a.State = state
 			record, err := a.record()
 			if err != nil {
@@ -458,6 +522,13 @@ func FuzzPRWriteRecord(f *testing.F) {
 			t.Error("accepted a different key or equal origins")
 		}
 		switch got.Command {
+		case prClose:
+			_, err = client.CheckClose(got.Org, got.Repo, got.closeRequest())
+		case prEdit:
+			if got.State.Kind == prStale {
+				t.Fatal("accepted a retryable stale edit")
+			}
+			_, err = client.CheckEdit(got.Org, got.Repo, got.editRequest())
 		case prComment:
 			_, err = client.CheckComment(got.Org, got.Repo, got.comment())
 		case prAssign, prUnassign:

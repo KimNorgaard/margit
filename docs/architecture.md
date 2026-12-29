@@ -2558,6 +2558,10 @@ Other failures after sending give `ErrOutcomeUnknown`.
 
 `Forge.AssignReviewer` accepts a 201 for a new [assignment](spec/14-forge-api.md#614-assigning-and-removing-reviewers) or a 200 for an existing one, both with the requested handle.
 `Forge.RemoveReviewer` sends DELETE with `{}` to prevent transport retries and accepts only an empty 204.
+
+`Forge.ClosePullRequest` checks that the response shows the requested version [closed](spec/14-forge-api.md#67-closing).
+`Forge.EditDescription` checks for a higher [description revision](spec/14-forge-api.md#618-editing-the-description).
+The next revision must hold the submitted text, but a replay can return a later edit.
 The [CLI](#cli) saves each request before sending.
 
 ## Forge reviewer assignments
@@ -2967,14 +2971,19 @@ It calls the Storage API and the Forge API through `pkg/client` and links no ser
   Neither command decides whether a merge is allowed.
 - `margit pr comment` posts a comment on a version or replies to another comment on it ([ADR 0128](adr/0128-cli-write-retries.md)).
   `margit pr assign` and `unassign` change the reviewers of a pull request by exact handle.
+  `margit pr close` ends a pull request at the named version without merging it.
+  `margit pr edit` replaces its description.
   `margit pr retry <key>` takes the same inputs from the saved request.
     - Before any send, the CLI checks both HTTPS origins, then checks the account and repository IDs with storage and the forge ([ADR 0127](adr/0127-cli-write-destinations.md)).
-      It shows both origins and the exact inputs, including the comment or handle quoted as ASCII, and requires a fresh confirmation code.
+      For an edit, only then does it read and show the current description and revision.
+      It asks for a replacement file on a new edit and uses the saved text and revision on retry.
+      It shows both origins and the exact inputs, quotes text as ASCII and requires a fresh confirmation code.
     - It saves the normalized origins, IDs, path arguments, exact JSON body, intent and key without credentials in `margit/pr-writes/<key>.json` in the user's configuration directory.
       The CLI locks the 0700 directory through output and cleanup, because a state change replaces the 0600 file.
       It syncs the record and directories, prints the retry command on stderr and sends once.
     - A retry of a pending request sends the saved key, body and intent even if the checked GET returned a different intent.
-      Only a [stale refusal on retry](recovery.md#retry-a-comment-or-reviewer-change) allows a later confirmation to replace the intent.
+      Only a [stale refusal on retry](recovery.md#retry-a-pull-request-change) allows a later confirmation to replace the intent.
+      A stale edit always stops because a restore can put different text under the same revision.
       A lost reply, failed output, 404 or 409 for a pending merge leaves the request pending.
       The CLI removes the record after successful output or after reporting a terminal refusal of the first send.
 - `margit pr reviewer opt-in` and `opt-out` list the user as a reviewer in a repository and withdraw the listing, through the [Forge API](#forge-reviewer-listings).
