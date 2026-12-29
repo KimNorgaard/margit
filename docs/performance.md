@@ -190,8 +190,8 @@ The fixture has these limits:
 `TestReviewLeafPlan` checks how the test picks leaves and commits, on a small index in memory.
 It needs no servers, and measures nothing.
 
-The GC run that [ADR 0094](adr/0094-review-node-retention.md#consequences) requires hasn't been measured, and only its fixture exists.
-The fixture stores a review index, unreachable nodes and an observation whose ULIDs are 8 to 20 days old.
+The GC run that [ADR 0094](adr/0094-review-node-retention.md#consequences) requires hasn't been measured yet.
+Its fixture stores a review index, unreachable nodes and an observation whose ULIDs are 8 to 20 days old.
 GC takes the age of an object from the `LastModified` in a listing, which an S3 client can't set, so the proxy that injects the latency also replaces it.
 
 - The proxy changes only listings of the seeded repository, and in them only the `LastModified` of the seeded nodes and the seeded observation, to the time in their ULIDs.
@@ -202,6 +202,52 @@ GC takes the age of an object from the `LastModified` in a listing, which an S3 
 
 `just perf '^TestReviewGCSeedAged$'` checks the fixture with 500 live and 200 unreachable nodes, and measures nothing.
 GC keeps every node without the proxy, and with it deletes exactly the unreachable ones.
+
+`TestPerfReviewGC` is that run, with 1.1 million live and 432,000 unreachable nodes and a fixed store latency of 20 ms.
+It takes hours and tens of gigabytes, so it skips unless `MARGIT_PERF_REVIEW_GC=full`.
+It needs an empty, disposable S3 store of its own on this machine, with the access key `margit` and the secret key `margit-secret`.
+The test refuses an endpoint that isn't a loopback address and a store that has a bucket.
+It leaves its own bucket behind, so delete the store after the run.
+
+```sh
+MARGIT_PERF_REVIEW_GC=full MARGIT_TEST_S3_ENDPOINT=http://127.0.0.1:<port> \
+  just perf '^TestPerfReviewGC$' -timeout 12h -artifacts -outputdir <dir>
+```
+
+After the setup, the test waits at most 10 hours for GC to start, delete the first nodes and finish the pass after the restart.
+The limit doesn't cover the setup, or the work after that pass, when the bots finish their last pushes, the pods stop and the test reads the indexes.
+Only the `-timeout` of `go test` bounds those, and the test refuses to start if less than 11 hours of it are left.
+`MARGIT_PERF_STORE_DELAY` and `MARGIT_PERF_DURATION` don't change this test.
+
+1. Three pods serve the repository and run their normal maintenance.
+1. Once one of them starts GC, four bots push through the other two, with one update due per second in total until GC is done.
+1. When GC has deleted 1,000 of the unreachable nodes, the test stops its pod and starts a new one with an empty cache.
+   Any of the three pods can then take over GC, also one that serves bots.
+1. When the next pass finishes, the test stops the bots and the pods, lists the nodes that are left and reads both the observed and the current index whole.
+
+The test prints:
+
+- For each pass, its pod, its time and how many of the unreachable nodes it deleted.
+- The time from the start of the first pass to the end of the last, which includes the restart.
+- The updates due and accepted, their rate, retries and 429s, and the time that the bots spent in each stage.
+  The p95 counts from when an update was due to its accepted push, over all due updates.
+- The sampled peak of the Go heap objects of each pod, and the resident memory of the largest pod with and without its git processes.
+- How many nodes are left that the current index doesn't name, and how many of them the fixture stored as unreachable.
+
+It fails unless all of these hold:
+
+- There are exactly two passes, the restart interrupts the first during its deletes, and the second starts after the restart, deletes nodes and finishes.
+- No unreachable node of the fixture is left, and every node of the observed and the current index can be read.
+- The bots started before the first pass, at least 0.95 updates per second were accepted before the bots were stopped, and more than 95% of the due updates were accepted in the end, so that there is a p95.
+
+It compares the pass time, the memory and the p95 with no limit, because the ADR sets none.
+With `-artifacts`, the test copies the whole log of each pod to `<dir>/_artifacts` after the second pass has finished and the pods have stopped.
+If it fails before that, it copies no logs, and its output has only the last 4 KiB of each.
+If `go test` reaches its `-timeout` first, the output doesn't have those either.
+
+`just perf '^TestReviewGCRestart$'` does the same with 500 live and 1,000 unreachable nodes, a restart after 20 deletes and a limit of 5 minutes on the same wait for GC.
+It runs against the store from `just up` and doesn't check when the bots started, their rate or whether there is a p95.
+It checks the test itself, and its times aren't results for the ADR.
 
 The [performance gate](review-workflow.md#production-rollout) (R2) stays open until every workload it lists has been measured.
 

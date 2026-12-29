@@ -447,27 +447,41 @@ type heapUse struct {
 	gap time.Duration
 }
 
-// heapDuring returns the highest sample in burst, and as the baseline the last one in
-// idle, which ends before burst. It returns an error if either has no sample.
-func heapDuring(samples []heapSample, idle, burst span) (heapUse, error) {
-	in := func(s heapSample, w span) bool { return !s.Taken.Before(w.start) && !s.Taken.After(w.end) }
+// in reports whether s was taken in w, limits included.
+func (s heapSample) in(w span) bool { return !s.Taken.Before(w.start) && !s.Taken.After(w.end) }
+
+// heapPeak returns the highest sample in w, without a baseline. It returns an error if w
+// has no sample.
+func heapPeak(samples []heapSample, w span) (heapUse, error) {
 	var u heapUse
-	last := burst.start
+	last := w.start
 	for _, s := range samples {
-		switch {
-		case in(s, idle):
-			u.baseline = s.Bytes
-		case in(s, burst):
+		if s.in(w) {
 			u.peak = max(u.peak, s.Bytes)
 			u.samples++
 			u.gap = max(u.gap, s.Taken.Sub(last))
 			last = s.Taken
 		}
 	}
-	u.gap = max(u.gap, burst.end.Sub(last))
+	u.gap = max(u.gap, w.end.Sub(last))
 
 	// The heap of a running pod is never empty.
-	if u.baseline == 0 || u.peak == 0 {
+	if u.peak == 0 {
+		return u, fmt.Errorf("no heap peak in %d samples", u.samples)
+	}
+	return u, nil
+}
+
+// heapDuring returns the highest sample in burst, and as the baseline the last one in
+// idle, which ends before burst. It returns an error if either has no sample.
+func heapDuring(samples []heapSample, idle, burst span) (heapUse, error) {
+	u, err := heapPeak(samples, burst)
+	for _, s := range samples {
+		if s.in(idle) {
+			u.baseline = s.Bytes
+		}
+	}
+	if err != nil || u.baseline == 0 {
 		return u, fmt.Errorf("incomplete heap measurement: baseline %d bytes, peak %d bytes in %d samples", u.baseline, u.peak, u.samples)
 	}
 	return u, nil
@@ -496,6 +510,18 @@ func TestHeapDuring(t *testing.T) {
 		if got != tc.want || (err == nil) != tc.ok {
 			t.Errorf("%s: %+v, %v, want %+v", tc.name, got, err, tc.want)
 		}
+
+		// The peak alone is valid without a baseline.
+		peak := tc.want
+		peak.baseline = 0
+		if got, err := heapPeak(tc.samples, burst); got != peak || (err == nil) != (peak.peak > 0) {
+			t.Errorf("%s: peak %+v, %v, want %+v", tc.name, got, err, peak)
+		}
+	}
+
+	// A pod that doesn't report the metric gives samples of 0 bytes.
+	if u, err := heapPeak([]heapSample{{at(14), 0}}, burst); err == nil {
+		t.Errorf("%+v from a sample without a heap, want an error", u)
 	}
 }
 
