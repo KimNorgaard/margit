@@ -158,6 +158,51 @@ func TestMergeCountsAccounts(t *testing.T) {
 	}
 }
 
+func TestMergeTwoSubjectsOneReviewer(t *testing.T) {
+	d, e := newDirectory(t), newEnv(t)
+	opener, pusher := d.bind("alice"), d.bind("carol")
+	reviewer, other := d.bind("bob"), d.bind("dave")
+
+	// The proposed commits need an introducer in this directory.
+	commits := e.chain(e.base, 2)
+	e.move(pusher, commits, devRef, e.source, commits[1])
+	e.source = commits[1]
+	e.openSide(opener)
+	e.protect(2)
+
+	// Simulate a second login already resolved to Bob's account. The directory
+	// currently allows only one subject per account.
+	second := reviewer
+	second.Subject, second.TokenID = authn.HumanSubject(issuer, "bob-second"), ulid.New(time.Now())
+	approve := func(a wal.Actor, op string) {
+		t.Helper()
+		e.approveMerge(a, op)
+		entry := e.last()
+		approval := entry.GetApprove().GetApproval()
+		if entry.GetApprove().GetOperationId() != op || entry.GetActorAccountId() != reviewer.AccountID ||
+			approval.GetReviewerSubject() != a.Subject || approval.GetTokenId() != a.TokenID {
+			t.Fatalf("entry %v, want approval %s by %v", entry, op, a)
+		}
+	}
+	approve(reviewer, op2)
+	approve(second, op3)
+
+	m := merger(e.pod(nil))
+	m.CountApprovals = accounts.NewCredentialChecker(t.Context(), d.repo).CountApprovals
+	r := mergeBy(opener, e.binding(func(b *margitv1.MergeBinding) {
+		b.ActorAccountId, b.ActorSubject = opener.AccountID, opener.Subject
+	}))
+	e.unchanged("one reviewer", func() {
+		if got, err := m.Merge(t.Context(), r); !errors.Is(err, admission.ErrDenied) || got.Operation != nil {
+			t.Errorf("Merge = %v, %v, want denial for one reviewer", got, err)
+		}
+	})
+	e.approveMerge(other, op4)
+	if got := e.must(m.Merge(t.Context(), r)); got.Operation.GetOutcome() != committed || e.side() != e.source {
+		t.Errorf("receipt %v with side at %s, want a merge to %s", got, e.side(), e.source)
+	}
+}
+
 // idp answers discovery and key requests in-process.
 type idp struct{ keys jose.JSONWebKeySet }
 
