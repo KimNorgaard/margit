@@ -1053,7 +1053,8 @@ func (e *crashEnv) rival(oid string) faultproxy.Rule {
 // and around the writes of a settings change, a registration, an approval, a
 // withdrawal, a merge and its cancellation, and checks that readers see a whole state
 // and that a restart recovers.
-// It also restores manifests with review state, which ends review.
+// It also restores manifests with review state, which ends review, and lets a merge
+// that was sent before a restore of only the forge database land after it.
 func TestCrash(t *testing.T) {
 	isolate(t)
 	seed := newCrashSeed(t)
@@ -1084,6 +1085,7 @@ func TestCrash(t *testing.T) {
 
 	// A merge does, and the rule of its target makes it count approvals.
 	crashMerge(t, protected)
+	restoreMerge(t, protected)
 }
 
 // crashPush kills a pod around every store request of a push, and at each step
