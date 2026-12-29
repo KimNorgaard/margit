@@ -218,11 +218,11 @@ func (e *env) writeAccounts(bin string, p *pod, x *external) (pinFile, comment s
 	return e.tempFile("pin", out+"\n"), string(b)
 }
 
-// addAlice binds alice to a new account in the directory that pinFile pins. It
-// returns the account's ID and a token of hers that may write to two/app.
-func (e *env) addAlice(bin string, x *external, pinFile string) (accountID, tok string) {
+// addPerson binds the person name to a new account in the directory that pinFile pins.
+// It returns the account's ID and a token of theirs that may write to two/app.
+func (e *env) addPerson(bin string, x *external, pinFile, name string) (accountID, tok string) {
 	e.Helper()
-	out := e.account(bin, x, "add", "-pin-file="+pinFile, "-subject-file="+e.tempFile("subject", `"alice"`),
+	out := e.account(bin, x, "add", "-pin-file="+pinFile, "-subject-file="+e.tempFile("subject", strconv.Quote(name)),
 		"-account-provisioning=restricted", "-confirm-common-namespace", "-confirm-verified-subject")
 	if _, err := fmt.Sscanf(out, "account_id=%s\n", &accountID); err != nil {
 		e.Fatalf("account add printed no account ID: %v\n%s", err, out)
@@ -231,7 +231,7 @@ func (e *env) addAlice(bin string, x *external, pinFile string) (accountID, tok 
 	if err != nil {
 		e.Fatal(err)
 	}
-	claims := token.Claims{Subject: authn.HumanSubject(x.URL, "alice"), Scopes: []string{"two/app:write"}}
+	claims := token.Claims{Subject: authn.HumanSubject(x.URL, name), Scopes: []string{"two/app:write"}}
 	if tok, _, err = token.Issue(keys[tokenKeyID(e.T)], claims, time.Now(), time.Hour); err != nil {
 		e.Fatal(err)
 	}

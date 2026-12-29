@@ -81,7 +81,9 @@ func TestOlderReleaseRefuses(t *testing.T) {
 				accounts []string
 			)
 			if tc.checks {
-				m = e.propose(pod, r.Id)
+				m.repoID = r.Id
+				e.propose(pod, &m)
+				e.call(pod, "POST", "/orgs/one/repos", map[string]any{"name": "twin"}, nil)
 			}
 			pod.stop(t)
 
@@ -158,7 +160,7 @@ func TestOlderReleaseRefuses(t *testing.T) {
 				t.Errorf("verify's replay stopped at entry %d, want a whole replay", *rep.ReplayStoppedAt)
 			}
 			if tc.checks {
-				e.currentMerges(pod, m, snap.Manifest.GetSeq())
+				e.merges(pod, m, snap.Manifest.GetSeq())
 			}
 		})
 	}
@@ -172,18 +174,20 @@ type move struct {
 	// person who merges, and forge the credential of the forge client.
 	merge        storageapiv1.MergeBinding
 	token, forge string
+
+	// pin and markers are the files with the account directory's pin and the review
+	// marker, which pods and review enable read.
+	pin, markers string
 }
 
-// propose pushes a new commit on main to the branch proposal of two/app, and creates
-// one/twin for unprotectedMoves.
-func (e *env) propose(p *pod, repoID string) move {
+// propose pushes a new commit on main to the branch proposal of two/app, and fills in
+// the commits of m.
+func (e *env) propose(p *pod, m *move) {
 	e.Helper()
-	m := move{repoID: repoID, target: mustGit(e.T, e.work, "rev-parse", "refs/pushed/two")}
+	m.target = mustGit(e.T, e.work, "rev-parse", "refs/pushed/two")
 	mustGit(e.T, e.work, "commit", "-q", "--allow-empty", "-m", "proposal")
 	m.source = mustGit(e.T, e.work, "rev-parse", "HEAD")
 	mustGit(e.T, e.work, "push", "-q", e.url(p, "two"), m.source+":refs/heads/proposal")
-	e.call(p, "POST", "/orgs/one/repos", map[string]any{"name": "twin"}, nil)
-	return m
 }
 
 // register gives alice an account and registers m as her pull request through a pod
@@ -192,11 +196,27 @@ func (e *env) propose(p *pod, repoID string) move {
 // pod accepts the merge.
 func (e *env) register(bin string, x *external, m *move) (snap manifest.Snapshot, flags []string) {
 	e.Helper()
+	flags = e.enroll(bin, x, m)
+	p := e.serve(bin, flags...)
+	e.open(p, x, m)
+	p.stop(e.T)
+	snap, err := manifest.Read(e.Context(), e.store, m.repoID)
+	if err != nil {
+		e.Fatal(err)
+	}
+	return snap, flags
+}
+
+// enroll creates the account directory with alice in it, and the credential of a forge
+// client. It fills in what m needs of them, and returns the flags with which a pod
+// accepts review operations on the repository of m.
+func (e *env) enroll(bin string, x *external, m *move) (flags []string) {
+	e.Helper()
 
 	// output trims the last newline, which is part of the pin.
-	pin := e.tempFile("pin", e.account(bin, x, "init", "-confirm-fresh-install", "-confirm-common-namespace", "-confirm-complete-client-set")+"\n")
-	accountID, tok := e.addAlice(bin, x, pin)
-	m.token = tok
+	m.pin = e.tempFile("pin", e.account(bin, x, "init", "-confirm-fresh-install", "-confirm-common-namespace", "-confirm-complete-client-set")+"\n")
+	m.markers = e.tempFile("markers.json", fmt.Sprintf(`{%q: %q}`, m.repoID, reviewMarker))
+	m.merge.ActorAccountId, m.token = e.addPerson(bin, x, m.pin, "alice")
 
 	// The digest covers the 32 bytes and not their base64 form.
 	secret := random32()
@@ -206,16 +226,20 @@ func (e *env) register(bin string, x *external, m *move) (snap manifest.Snapshot
 	}
 	m.forge = "forge:" + secret
 	flags = append(x.serveArgs(), x.archiveArgs()...)
-	flags = append(flags, "-account-pin-file="+pin,
-		"-review-markers-file="+e.tempFile("markers.json", fmt.Sprintf(`{%q: %q}`, m.repoID, reviewMarker)),
+	return append(flags, "-account-pin-file="+m.pin, "-review-markers-file="+m.markers,
 		"-forge-clients-file="+e.tempFile("clients.json", fmt.Sprintf(`{"clients": [{"id": "forge", "secret_sha384": ["%x"], "repositories": [%q]}]}`, sha512.Sum384(raw), m.repoID)))
+}
 
+// open registers m as alice's pull request through p, and fills in the binding of its
+// merge.
+func (e *env) open(p *pod, x *external, m *move) {
+	e.Helper()
 	b := &margitv1.MergeBinding{
 		OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA7", Marker: reviewMarker, ForgeClientId: "forge", RepoId: m.repoID,
 		PullRequestId: "01ARYZ6S41TSV4RRFFQ69G5FA8", VersionId: "01ARYZ6S41TSV4RRFFQ69G5FA9",
 		SourceRef: []byte("refs/heads/proposal"), TargetRef: []byte("refs/heads/main"),
 		SourceOid: m.source, TargetOid: m.target, MergeBase: m.target,
-		ActorAccountId: accountID, ActorSubject: authn.HumanSubject(x.URL, "alice"),
+		ActorAccountId: m.merge.ActorAccountId, ActorSubject: authn.HumanSubject(x.URL, "alice"),
 	}
 	m.merge = storageapiv1.MergeBinding{
 		OperationId: b.GetOperationId(), RequestDigest: hex.EncodeToString(reviewdigest.Merge(b)), Marker: b.GetMarker(), ForgeClientId: b.GetForgeClientId(),
@@ -224,7 +248,6 @@ func (e *env) register(bin string, x *external, m *move) (snap manifest.Snapshot
 		ActorAccountId: b.GetActorAccountId(), ActorSubject: b.GetActorSubject(),
 	}
 
-	p := e.serve(bin, flags...)
 	if status, body := e.review(p, *m, "pull-requests", storageapiv1.RegisterPullRequestRequest{
 		RepositoryId: m.merge.RepositoryId, Marker: m.merge.Marker, PullRequestId: m.merge.PullRequestId, VersionId: m.merge.VersionId,
 		SourceRefRaw: m.merge.SourceRefRaw, TargetRefRaw: m.merge.TargetRefRaw,
@@ -232,11 +255,6 @@ func (e *env) register(bin string, x *external, m *move) (snap manifest.Snapshot
 	}); status != http.StatusOK {
 		e.Fatalf("register the pull request = %d %q, want 200", status, body)
 	}
-	p.stop(e.T)
-	if snap, err = manifest.Read(e.Context(), e.store, m.repoID); err != nil {
-		e.Fatal(err)
-	}
-	return snap, flags
 }
 
 // requireCheck protects main with one required check and no approvals, and reports
@@ -272,7 +290,7 @@ func (e *env) olderRefusesMove(p *pod, m move, refusal string) {
 	}
 	e.unprotectedMoves(p, m)
 
-	// It has no merge route. currentMerges shows that the request is valid.
+	// It has no merge route. merges shows that the request is valid.
 	if status, _ := e.review(p, m, "merges", m.merge); status != http.StatusNotFound {
 		e.Errorf("a merge into main on %s = %d, want 404", beforeVersion3, status)
 	}
@@ -282,16 +300,22 @@ func (e *env) olderRefusesMove(p *pod, m move, refusal string) {
 // refuses them.
 func (e *env) currentRefusesPush(p *pod, m move) {
 	e.Helper()
-	out, err := git(e.T, e.work, "push", e.url(p, "two"), m.source+":refs/heads/main")
-	if err == nil || !strings.Contains(out, "moves only through a merge") {
-		e.Errorf("git push to main on the current code: %v, want a refusal by the ref policy\n%s", err, out)
-	}
+	e.refusesPush(p, m.source)
 
 	// Git refuses a bad pack before it runs the hook that checks the policy.
 	if status, body := e.pushMain(p, "two/app", m); status != http.StatusOK || !strings.Contains(body, "ng refs/heads/main pre-receive hook declined") {
 		e.Errorf("a push to main on the current code = %d %q, want 200 and main refused by the hook", status, body)
 	}
 	e.unprotectedMoves(p, m)
+}
+
+// refusesPush expects the ref policy to refuse a git push of commit to main through p.
+func (e *env) refusesPush(p *pod, commit string) {
+	e.Helper()
+	out, err := git(e.T, e.work, "push", e.url(p, "two"), commit+":refs/heads/main")
+	if err == nil || !strings.Contains(out, "moves only through a merge") {
+		e.Errorf("git push to main on %s: %v, want a refusal by the ref policy\n%s", p.bin, err, out)
+	}
 }
 
 // unprotectedMoves sends the push of pushMain to one/twin, which gets the same two
@@ -309,13 +333,13 @@ func (e *env) unprotectedMoves(p *pod, m move) {
 	}
 }
 
-// currentMerges sends the merge that the older release refused to p, of the current
-// code, and expects it to commit on top of seq and to move main.
-func (e *env) currentMerges(p *pod, m move, seq uint64) {
+// merges sends the merge of m to p, and expects main at its source and the receipt of a
+// commit on top of seq. That also holds for a replay, if nothing committed since.
+func (e *env) merges(p *pod, m move, seq uint64) {
 	e.Helper()
 	status, body := e.review(p, m, "merges", m.merge)
 	if status != http.StatusOK {
-		e.Fatalf("a merge into main on the current code = %d %q, want 200", status, body)
+		e.Fatalf("a merge into main on %s = %d %q, want 200", p.bin, status, body)
 	}
 	var got storageapiv1.MergeReceipt
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
