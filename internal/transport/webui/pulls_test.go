@@ -131,9 +131,11 @@ func TestPullPages(t *testing.T) {
 // is open and that version is registered and not outdated.
 func TestApprovalLink(t *testing.T) {
 	const (
-		origin = "https://git.example.com:8443"
-		label  = ">Approve</a>"
-		path   = "/acme/secret/pulls/" + pullID
+		origin  = "https://git.example.com:8443"
+		label   = ">Approve</a>"
+		note    = `id="approve-note"`
+		blocked = `id="approve-blocked"`
+		path    = "/acme/secret/pulls/" + pullID
 	)
 	e, s := newAuthEnv(t), newPullStore()
 	e.auth.StorageOrigin = origin
@@ -158,6 +160,14 @@ func TestApprovalLink(t *testing.T) {
 		if u.RawQuery != want.Encode() {
 			t.Errorf("query %q, want %q", u.RawQuery, want.Encode())
 		}
+		// The script finds the link next to the note, which stays hidden without it.
+		contains(t, body, label+` <span class="muted" `+note+` hidden>(opens in a new window)</span>`)
+
+		// If the browser blocks the window, the script shows a plain link to the same page.
+		contains(t, body, `<div role="status"><p class="notice" `+blocked+` hidden>`, "haven't sent can be lost")
+		if got := href(t, body, "Continue in this tab"); got != u.String() {
+			t.Errorf("the link for this tab goes to %q, want %q", got, u)
+		}
 	}
 
 	eligible := *s.details
@@ -172,7 +182,7 @@ func TestApprovalLink(t *testing.T) {
 		details := eligible
 		change(&details)
 		s.details = &details
-		if w, body := b.get(t, pod, path); w.Code != http.StatusOK || strings.Contains(body, label) {
+		if w, body := b.get(t, pod, path); w.Code != http.StatusOK || strings.Contains(body, label) || strings.Contains(body, note) || strings.Contains(body, blocked) {
 			t.Errorf("%s: status %d, want 200 and no link:\n%s", name, w.Code, body)
 		}
 	}

@@ -216,6 +216,12 @@ Storage serves the page, and the forge links to it ([how the links work](deploym
 
 - The page of an open pull request has an Approve link when its current version is registered in storage and both branches now point at its commits.
   Storage can still refuse the version, because it also refuses one whose branch moved after the registration and then moved back.
+- The link opens a small window, so the diff and a comment that isn't sent stay on the page.
+  A note beside the link says that it opens a new window, and is also the accessible description of the link.
+  The new window gets no reference to the page it came from, and no referrer.
+  If the browser blocks the window, the page stays, and a message warns that unsent text can be lost and has a link that opens the approval page in the same tab.
+  Without JavaScript, the Approve link opens in the same tab, and an unsent comment can be lost.
+  The page doesn't learn what happens in the window, so it shows no result.
 - The forge only links to a page on storage's public origin.
   Its sessions and credential gain no right to approve.
 - The person signs in to storage for each approval, and confirms it on a page that shows the exact version and its whole patch.
