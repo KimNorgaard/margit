@@ -17,7 +17,11 @@ import (
 func prVersionCmd(g *globals, command string) *cobra.Command {
 	short := "Close a pull request at the specified version"
 	long := "Close the pull request without merging it. It cannot be reopened."
-	if command == prRefresh {
+	switch command {
+	case prMerge:
+		short = "Merge a pull request at the specified version"
+		long = "Ask storage through the forge to fast-forward the target branch to this version's source commit. Storage enforces the target branch rules."
+	case prRefresh:
 		short = "Refresh a pull request at the specified version"
 		long = "Record a new version from the current branch tips, even if they have not moved."
 	}

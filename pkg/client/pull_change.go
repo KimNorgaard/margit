@@ -144,7 +144,10 @@ func closeAnswer(status int, b []byte, r CloseRequest) (*PullRequest, error) {
 	return nil, versionFailure(status, writeMessage(b))
 }
 
+const pendingMergeMessage = "a merge of the pull request is pending"
+
 // A close and a refresh have the same preconditions on the current version.
+// A merge handles pendingMergeMessage separately because it ends retries.
 func versionFailure(status int, message string) error {
 	if status == http.StatusConflict {
 		e := statusError(status, nil)
@@ -155,7 +158,7 @@ func versionFailure(status int, message string) error {
 			return fmt.Errorf("%w: %w", ErrPullMerged, e)
 		case "version_id is not the current version of the pull request":
 			return fmt.Errorf("%w: %w", ErrVersionChanged, e)
-		case "a merge of the pull request is pending":
+		case pendingMergeMessage:
 			return fmt.Errorf("%w: %w: %w", ErrOutcomeUnknown, ErrMergePending, e)
 		}
 	}

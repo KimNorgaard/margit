@@ -115,7 +115,7 @@ func assignmentAnswer(status int, b []byte, handle string, remove bool) (*Assign
 			return nil, fmt.Errorf("%w: %w", ErrPullClosed, e)
 		case "the pull request is already merged":
 			return nil, fmt.Errorf("%w: %w", ErrPullMerged, e)
-		case "a merge of the pull request is pending":
+		case pendingMergeMessage:
 			return nil, fmt.Errorf("%w: %w: %w", ErrOutcomeUnknown, ErrMergePending, e)
 		}
 	}

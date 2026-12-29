@@ -1312,7 +1312,7 @@ The new CSRF key applies to every repository, also after a restore of one manife
 
 #### Retry a pull request change
 
-After an interruption or an unknown outcome, use the command that [`margit pr open`, `refresh`, `comment`, `assign`, `unassign`, `close` or `edit`](deployment.md#change-a-pull-request-with-the-cli) printed before sending.
+After an interruption or an unknown outcome, use the command that [`margit pr open`, `refresh`, `comment`, `assign`, `unassign`, `close`, `edit` or `merge`](deployment.md#change-a-pull-request-with-the-cli) printed before sending.
 If you lost the command, find the saved request in `margit/pr-writes` under the user's configuration directory.
 Set `KEY` to its filename without `.json`.
 Use the original storage host in place of `git.example.com`, the original forge and the same account.
@@ -1328,6 +1328,11 @@ margit pr retry "$KEY" --host https://git.example.com
   If registration needs the original login, use that login of the same account on the forge.
   If a pending merge blocks a refresh, close, assignment or removal, wait for the merge to finish before retrying.
   A stale intent on the first send stops the request.
+- A 503 on `merge` leaves the request pending.
+  Retry with the same key to learn the outcome of that merge.
+  The current pull request state alone can't tell you which request moved the branch.
+  A [recognized 409](spec/14-forge-api.md#511-recognizing-a-refusal) other than a stale intent stops retries, including a 409 for another pending merge.
+  To merge again, start a new `margit pr merge` with fresh confirmation and a new key.
 - A stale intent on retry leaves the earlier outcome unknown.
   For an edit the CLI stops, because the same revision can have different text after a restore.
   Start a new `margit pr edit` to read the description again and use a new key.
@@ -1336,9 +1341,9 @@ margit pr retry "$KEY" --host https://git.example.com
   After checking both hosts and IDs and asking again, the CLI saves the new intent as `pending` before sending.
   A restore that lost the key can let a retry duplicate a comment or assign a reviewer who was removed.
 - A `stopped` record repeats the refusal locally.
-  A [registration refusal or superseded refresh](spec/14-forge-api.md#52-registering-in-storage) settles the key even on retry.
+  A [cancelled merge](spec/14-forge-api.md#623-merging), [registration refusal or superseded refresh](spec/14-forge-api.md#52-registering-in-storage) settles the key even on retry.
   The CLI removes the record after reporting it.
-  Neither answer rules out a change lost in a restore.
+  None of these answers rules out a change lost in a restore.
   Other refusals on retry, including a version or description conflict, leave the earlier outcome unknown.
   Deleting the record abandons recovery and cancels nothing.
 

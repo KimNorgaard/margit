@@ -300,9 +300,12 @@ func (a savedPRWrite) writeQuestion() string {
 		question = "Open this pull request?"
 		fields = fmt.Sprintf("title: %s\nsource ref: %s\ntarget ref: %s\ndescription: %s",
 			strconv.QuoteToASCII(a.Title), strconv.QuoteToASCII(a.SourceRef), strconv.QuoteToASCII(a.TargetRef), strconv.QuoteToASCII(a.Description))
-	case prClose, prRefresh:
+	case prClose, prRefresh, prMerge:
 		question = "Close this pull request?"
-		if a.Command == prRefresh {
+		switch a.Command {
+		case prMerge:
+			question = "Merge this pull request and move the target branch to this version's source commit?"
+		case prRefresh:
 			question = "Refresh this pull request?"
 		}
 		fields = "version: " + a.VersionID
@@ -347,6 +350,8 @@ func (g *globals) sendPRWrite(ctx context.Context, forge *client.Forge, f *prWri
 		pull, err = forge.OpenPullRequest(ctx, a.Org, a.Repo, a.openRequest())
 	case prRefresh:
 		pull, err = forge.RefreshPullRequest(ctx, a.Org, a.Repo, a.refreshRequest())
+	case prMerge:
+		pull, err = forge.MergePullRequest(ctx, a.Org, a.Repo, a.mergeRequest())
 	case prClose:
 		pull, err = forge.ClosePullRequest(ctx, a.Org, a.Repo, a.closeRequest())
 	case prEdit:
@@ -411,6 +416,16 @@ func (g *globals) prWriteFailure(f *prWriteFile, retry bool, err error) error {
 		state.Reason, state.Unknown = prRegistrationRefused, false
 	case errors.Is(err, client.ErrRefreshSuperseded):
 		state.Reason, state.Unknown = prRefreshSuperseded, false
+	case errors.Is(err, client.ErrMergeCanceled):
+		state.Reason, state.Unknown = prMergeCanceled, false
+	case errors.Is(err, client.ErrOtherMergePending):
+		state.Reason = prOtherMergePending
+	case errors.Is(err, client.ErrRegistrationUnconfirmed):
+		state.Reason = prRegistrationUnconfirmed
+	case errors.Is(err, client.ErrVersionUnregistered):
+		state.Reason = prVersionUnregistered
+	case errors.Is(err, client.ErrMergeTooLarge):
+		state.Reason = prMergeTooLarge
 	case errors.Is(err, client.ErrPullClosed):
 		state.Reason = prPullClosed
 	case errors.Is(err, client.ErrPullMerged):
@@ -464,16 +479,25 @@ func (g *globals) reportPRFailure(f *prWriteFile, failure error) error {
 			prNotOpener:           "only the opener can edit the description",
 			prRegistrationRefused: "registration refused by storage, use a new request to try again",
 			prRefreshSuperseded:   "refresh superseded by a close, merge or another refresh before publication",
+
+			prMergeCanceled:           "merge canceled",
+			prOtherMergePending:       "another merge is pending",
+			prRegistrationUnconfirmed: "version registration not confirmed by storage",
+			prVersionUnregistered:     "version is unregistered",
+			prMergeTooLarge:           "merge is too large for storage",
 		}
 		if a.Command == prEdit {
 			reason[prStaleIntent] = "stale intent, start a new edit after reading the current description"
 		}
 		message = a.Command + " refused: " + reason[state.Reason]
-		if state.Reason == prRegistrationRefused || state.Reason == prRefreshSuperseded {
+		if state.Reason == prRegistrationRefused || state.Reason == prRefreshSuperseded || state.Reason == prMergeCanceled {
 			message += ". This cannot rule out changes lost in a restore"
 		}
 		if state.Unknown {
 			message += ", the earlier outcome is unknown and starting over may duplicate the change"
+		}
+		if a.Command == prMerge && state.Reason != prStaleIntent {
+			message += ". Another merge requires fresh confirmation and a new key"
 		}
 	}
 	if _, err := fmt.Fprintln(g.stderr, "margit:", message); err != nil {

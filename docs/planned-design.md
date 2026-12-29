@@ -196,10 +196,7 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
   The Forge API proxies them.
 - The forge reads the WAL through the Storage API and never reads the bucket.
   Its projector cursor lives in Postgres.
-- `margit pr` maps to the Forge API.
-  Its [list, view, reviewer, open, refresh, comment, assign, unassign, close, edit and retry commands](architecture.md#cli) are built.
-  For writes that need an intent value, [ADR 0127](adr/0127-cli-write-destinations.md) requires separate HTTPS origins and a check of the account and repository IDs before confirmation.
-  Only `merge` and its retries remain in [ADR 0128](adr/0128-cli-write-retries.md).
+- The [`margit pr` commands](architecture.md#cli) use the Forge API.
 - Subcommands for a part that isn't deployed report that it is missing.
   They don't fail in some other way.
 
