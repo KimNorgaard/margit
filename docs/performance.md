@@ -77,7 +77,7 @@ The bot measures each stage from outside git, so the `git fetch` and `git push` 
 ### Review storage
 
 `just perf '^TestPerfReview$'` measures a repository with a [review index](adr/0089-review-index.md), as [ADR 0087](adr/0087-review-storage.md#consequences) requires.
-[Results](#review-storage-under-load) has eleven runs of it, two without and nine with [#1048](https://github.com/KimNorgaard/margit/pull/1048).
+[Results](#review-storage-under-load) has seventeen runs of it, two without and fifteen with [#1048](https://github.com/KimNorgaard/margit/pull/1048).
 
 The test writes the review state and the ref policy to the bucket itself.
 Every other record comes from a real push or API request to a pod without the injected latency:
@@ -947,6 +947,42 @@ The table lists the runs in order.
 
 The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
 The p95 of an update is above the limit of 6 seconds in all four runs.
+
+#### Burst on Linux
+
+On 2026-12-29, two runs of `TestPerfReview` at `5a1febf5` ran the test binary on Linux arm64.
+Both used the default sizes, a one-minute burst and 20 ms of delay per store request, each against a fresh local versitygw instance.
+The burst had 20 bots on separate branches across three pods.
+
+The test binary was cross-compiled with Go 1.27.5.
+
+```sh
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -tags e2e,perf ./cmd/margit-store
+```
+
+It ran in a `golang:1.27.5` container with git 2.47.3, on Docker with 4 CPUs.
+The container shared the network namespace of versitygw, so the pods reached the store over loopback.
+
+| Run | Updates/s | Update p50 ms | Update p95 ms | Update max ms | `git fetch` p95 ms | Accepted `git push` p95 ms | 429 | CAS conflicts | Retries inside the pods | Store requests per update |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 4.57 | 4316 | 6521 | 10016 | 3872 | 4419 | 1 | 2 | 558 | 53.4 |
+| 2 | 4.48 | 4263 | 7259 | 11832 | 3754 | 4381 | 0 | 3 | 562 | 53.8 |
+
+No update gave up in either run.
+
+Each run timed 10 pushes, 10 approvals and 10 merges of 1,000 commits each.
+The table shows the slowest of each operation.
+
+| Run | Push max ms | Approval max ms | Merge max ms |
+|---|---|---|---|
+| 1 | 2392 | 1854 | 2129 |
+| 2 | 2312 | 1812 | 2166 |
+
+- The merges meet their limit of 60 seconds.
+- These runs aren't a controlled comparison of operating systems, so they don't show how much Linux changes the results.
+
+The [performance gate](review-workflow.md#production-rollout) (R2) for [#39](https://github.com/KimNorgaard/margit/issues/39) and [#51](https://github.com/KimNorgaard/margit/issues/51) stays open.
+The p95 of an update is above the limit of 6 seconds in both runs.
 
 #### Splitting 1,000 full leaves
 
