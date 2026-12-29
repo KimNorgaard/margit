@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"path"
 	"reflect"
-	"strings"
 	"sync"
 	"testing"
 
@@ -19,8 +18,8 @@ import (
 
 const (
 	mergesPath   = "/-/api/v1/repos/acme/app/review/merge"
-	mergePending = "the merge is pending"
-	mergeEnded   = "the merge was canceled"
+	mergePending = "the merge is pending, so send the same request again later"
+	mergeEnded   = "the merge was canceled, so a new merge needs a new Idempotency-Key"
 )
 
 // merges answers storage's routes to send, cancel and look up a merge. Like storage, it
@@ -119,14 +118,13 @@ func (x merger) sends(name string, want int) {
 // answers checks the status and the message of a refusal.
 func (x merger) answers(name string, r *http.Request, status int, message string) {
 	x.a.t.Helper()
-	if got, ok := x.a.want(r, status)["message"].(string); !ok || !strings.Contains(got, message) {
+	if got := x.a.want(r, status)["message"]; got != message {
 		x.a.t.Errorf("%s: got %q, want %q", name, got, message)
 	}
 }
 
 // changesNothing checks that f, which sends retries, changes no row and asks storage for
-// no registration. Unlike refuses, it leaves the message to f, because refuses also
-// accepts one that is only in the log.
+// no registration.
 func (x merger) changesNothing(name string, f func()) {
 	x.a.t.Helper()
 	before := mergeRows(x.a.t, x.db)
@@ -144,6 +142,39 @@ func (x merger) recover() {
 	if err := pulls.RecoverMerge(x.a.t.Context(), x.db, x.a.client, forgeCredential, op); err != nil {
 		x.a.t.Fatalf("RecoverMerge: %v", err)
 	}
+}
+
+// Clients distinguish refusals by route, status and the whole message (Spec 14).
+func TestHandlerWriteConflicts(t *testing.T) {
+	db, _ := newDatabase(t)
+	x := newMerger(t, db)
+	a := x.a
+	a.want(a.comment(aliceToken, "key-1", x.id, x.version, "Why?"), http.StatusCreated)
+	for _, r := range []*http.Request{
+		a.request(aliceToken, pullsPath, openBody),
+		a.comment(aliceToken, "key-1", x.id, x.version, "When?"),
+		a.refresh(aliceToken, "key-1", x.id, x.version),
+		a.close(aliceToken, "key-1", x.id, x.version),
+		x.request("key-1"),
+	} {
+		x.answers(r.URL.Path, r, http.StatusConflict, reusedKey)
+	}
+
+	state := func(version, message string) {
+		t.Helper()
+		for _, r := range []*http.Request{
+			a.refresh(aliceToken, "unused", x.id, version),
+			a.close(aliceToken, "unused", x.id, version),
+			a.merge(aliceToken, "unused", x.id, version),
+		} {
+			x.answers(r.URL.Path, r, http.StatusConflict, message)
+		}
+	}
+	a.move()
+	_, next := idsOf(t, a.want(a.refresh(aliceToken, "refresh", x.id, x.version), http.StatusCreated))
+	state(x.version, "version_id is not the current version of the pull request")
+	a.want(a.close(aliceToken, "close", x.id, next), http.StatusOK)
+	state(next, "the pull request is already closed")
 }
 
 // The merge is sent once, with the binding that is already recorded. Every retry gets the
@@ -176,8 +207,8 @@ func TestMerge(t *testing.T) {
 			t.Errorf("%s: got %v, want %v", name, got, first)
 		}
 	}
-	x.answers("another key", x.request("merge-2"), http.StatusConflict, "already merged")
-	x.answers("close", x.a.close(aliceToken, "close", x.id, x.version), http.StatusConflict, "already merged")
+	x.answers("another key", x.request("merge-2"), http.StatusConflict, "the pull request is already merged")
+	x.answers("close", x.a.close(aliceToken, "close", x.id, x.version), http.StatusConflict, "the pull request is already merged")
 	x.sends("retries", 1)
 }
 
@@ -387,9 +418,10 @@ func TestMergeNotReserved(t *testing.T) {
 	r.IdempotencyKey = "unregistered"
 	unregistered := mustOpen(t, db, r)
 	x.refuses("opened without registration", x.a.merge(aliceToken, "merge-1", unregistered.ID, unregistered.Version.ID),
-		http.StatusUnprocessableEntity, "isn't registered in storage", 0)
+		http.StatusUnprocessableEntity, "the version isn't registered in storage, so it can't be merged", 0)
 	x.a.review = reviewOff
-	x.refuses("review ended", x.request("merge-1"), http.StatusConflict, "doesn't confirm the registration", 1)
+	x.refuses("review ended", x.request("merge-1"), http.StatusConflict,
+		"storage doesn't confirm the registration of the version, so it can't be merged now", 1)
 	x.a.review = reviewOn
 
 	if _, err := pulls.ReplayMerge(t.Context(), db, pulls.MergeRequest{

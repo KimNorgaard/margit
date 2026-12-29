@@ -14,7 +14,10 @@ import (
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
-const unconfirmed = "doesn't confirm the registration"
+const (
+	unconfirmed = "doesn't confirm the registration"
+	reusedKey   = "the Idempotency-Key was used for another request"
+)
 
 // merge returns a request to merge as tok, with the current intent value.
 func (a *api) merge(tok, key, pull, version string) *http.Request {
@@ -66,13 +69,18 @@ func (x preflight) must(r *http.Request, state string, lookups int) string {
 	return id
 }
 
-// refuses checks that r changes no row, and that the answer or the log has message.
+// refuses checks that r changes no row. For 409 and 422 the exact message
+// must reach the client, even if the log also names the cause.
 func (x preflight) refuses(name string, r *http.Request, status int, message string, lookups int) {
 	x.a.t.Helper()
 	before := mergeRows(x.a.t, x.db)
 	logged := x.a.log.Len()
 	got, ok := x.a.want(r, status)["message"].(string)
-	if log := x.a.log.String()[logged:]; !ok || !strings.Contains(got+log, message) {
+	if status == http.StatusConflict || status == http.StatusUnprocessableEntity {
+		if got != message {
+			x.a.t.Errorf("%s: got %q, want %q", name, got, message)
+		}
+	} else if log := x.a.log.String()[logged:]; !ok || !strings.Contains(got+log, message) {
 		x.a.t.Errorf("%s: got %q and the log %q, want %q", name, got, log, message)
 	}
 	x.s.want(name, lookups, 0)
@@ -155,7 +163,7 @@ func TestMergePreflight(t *testing.T) {
 		t.Errorf("the rows changed from %s to %s", before, after)
 	}
 	x.refuses("another key", x.request("merge-2"), http.StatusConflict, "a merge of the pull request is pending", 0)
-	x.refuses("used key", x.request("setup"), http.StatusConflict, "used for another request", 0)
+	x.refuses("used key", x.request("setup"), http.StatusConflict, reusedKey, 0)
 
 	mustSettle(t, db, receipt(stored, receiptCanceled))
 	if got := x.must(x.request("merge-1"), string(receiptCanceled), 0); got != op {
@@ -185,7 +193,7 @@ func TestMergePreflightLaterVersion(t *testing.T) {
 	x.a.move()
 	_, version := idsOf(t, x.a.want(x.a.refresh(secondLogin, "refresh", x.id, x.version), http.StatusCreated))
 	x.s.want("refresh", 0, 1)
-	x.refuses("old version", x.request("merge-1"), http.StatusConflict, "not the current version", 0)
+	x.refuses("old version", x.request("merge-1"), http.StatusConflict, "version_id is not the current version of the pull request", 0)
 	x.version = version
 	x.must(x.request("merge-1"), "pending", 1)
 }

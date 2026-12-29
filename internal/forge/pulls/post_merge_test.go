@@ -160,10 +160,10 @@ func TestPostMergeOtherKind(t *testing.T) {
 		x := newBrowserMerger(t, db)
 		x.mustPost(aliceToken, "key-1", 1)
 		op := mustPendingOnly(t, db)
-		x.refuses("pending", x.request("key-1"), http.StatusConflict, "used for another request", 0)
+		x.refuses("pending", x.request("key-1"), http.StatusConflict, reusedKey, 0)
 		x.refuses("another key", x.request("key-2"), http.StatusConflict, "a merge of the pull request is pending", 0)
 		mustSettle(t, db, receipt(op, receiptCanceled))
-		x.refuses("canceled", x.request("key-1"), http.StatusConflict, "used for another request", 0)
+		x.refuses("canceled", x.request("key-1"), http.StatusConflict, reusedKey, 0)
 		x.sends("API with the key of the form", 0)
 	})
 	t.Run("API first", func(t *testing.T) {
@@ -187,7 +187,7 @@ func TestPostMergeOtherKind(t *testing.T) {
 		x := newBrowserMerger(t, db)
 		x.refusesPost("key of the open", mergePost(x.id, x.version, "setup"), http.StatusConflict, 0)
 		x.mustPost(aliceToken, "key-1", 1)
-		x.refuses("close", x.a.close(aliceToken, "key-1", x.id, x.version), http.StatusConflict, "used for another request", 0)
+		x.refuses("close", x.a.close(aliceToken, "key-1", x.id, x.version), http.StatusConflict, reusedKey, 0)
 	})
 }
 

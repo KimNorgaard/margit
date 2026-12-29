@@ -101,6 +101,10 @@ func TestMergeRefusal(t *testing.T) {
 			t.Errorf("%v: got status %d, want %d", err, got, want)
 		}
 	}
+	// The API's ref limits keep requests below this limit (TestCheckBinding).
+	if got := mergeRefusal(ErrBindingTooLarge).Error(); got != "the values of this merge are too large for storage" {
+		t.Errorf("oversized binding: unexpected refusal %q", got)
+	}
 	if err := errors.New("other"); mergeRefusal(err) != err { //nolint:errorlint // The same error, not one that wraps it.
 		t.Error("another error changed")
 	}

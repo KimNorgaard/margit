@@ -5,6 +5,16 @@ This file maps the requirements of [Spec 14, Forge API](../spec/14-forge-api.md)
 The tests of FORGE-226 cover that a question carries only the forge credential and that each request records the forge's client ID.
 No build sets up a poll yet, so nothing checks that the two name the same client ([#1122](https://github.com/KimNorgaard/margit/issues/1122)).
 
+FORGE-247 applies to clients.
+The server tests for the messages in [section 5.1.1](../spec/14-forge-api.md#511-recognizing-a-refusal) are in `internal/forge/pulls` unless noted.
+
+- `TestIntentLostReply` and `TestMergeIntent` check stale intents.
+  `TestHandlerWriteConflicts`, `TestHandlerMergeStates` and `TestHandlerEdit` cover used keys, state, version and edit refusals.
+- `TestHandlerRegisterOtherLogin` and `TestHandlerRegisterOutcomeWithDocumentedGrants` cover registration and a superseded refresh.
+- `TestMerge`, `TestMergeLostReply`, `TestMergeRefused` and `TestMergeNotReserved` cover merges.
+  The API limits on ref lengths keep a merge binding below the size limit, so `TestCheckBinding` checks the limit and `TestMergeRefusal` checks the 422 directly.
+- In `internal/forge/reviewers`, `TestHandlerAssignmentIntent`, `TestHandlerAssignAndRemove`, `TestHandlerAssignmentMergeStates` and `TestHandlerAssignRefused` cover assignment and removal.
+
 | ID | § | Requirement | Code | Test | Status |
 |---|---|---|---|---|---|
 | FORGE-1 | 3 | A server MUST NOT redirect such a path, because a client could send its token along. | `internal/forge/pulls/handler.go` `(*handler).ServeHTTP`<br>`internal/forge/reviewers/handler.go` `(*handler).ServeHTTP`<br>`cmd/margit-forge/pulls.go` `withAPI` | `internal/forge/pulls/handler_test.go` `TestHandlerPaths`<br>`internal/forge/reviewers/handler_test.go` `TestHandlerSelfPaths`<br>`cmd/margit-forge/reviewers_test.go` `TestWithAPI` | covered |
@@ -41,6 +51,7 @@ No build sets up a poll yet, so nothing checks that the two name the same client
 | FORGE-246 | 5.1 | It MUST NOT follow a redirect or fall back to another route or credential, because it would lose the check or send private values to another host. | `pkg/client/forge.go` `(*Forge).CheckedWriteIntent`<br>`pkg/client/client.go` `New` | `pkg/client/forge_test.go` `TestCheckedWriteIntentErrors`, `TestCheckedWriteIntentResponse` | covered |
 | FORGE-80 | 5.1 | A client MUST NOT replace the intent value of a change that the person has already confirmed, except as described below, because an old decision would then pass for a new one. |  |  | external |
 | FORGE-81 | 5.1 | A client MUST NOT retry with a new intent value when the account ID or the repository ID differs from that of the first send or wasn't stored, because the key is unknown under other IDs and the server would make the change again. |  |  | external |
+| FORGE-247 | 5.1.1 | A client MUST NOT treat an error as a refusal of a write with an intent value unless the route, status and exact `message` in the error body of section 3 match one row below. |  |  | external |
 | FORGE-110 | 5.2 | A server that registers MUST take the marker, both tips and the merge base from one comparison, because a registration is refused unless they fit together. | `internal/forge/pulls/handler.go` `call.compare` | `internal/forge/pulls/register_internal_test.go` `TestCompareForRegistration`<br>`internal/forge/pulls/register_test.go` `TestHandlerRegisters` | covered |
 | FORGE-111 | 5.2 | It MUST answer 503 and store nothing when the comparison doesn't say whether there is a marker, as from a storage pod of an older version, because a pull request that is opened without registration can never get one. | `internal/forge/pulls/handler.go` `call.compare` | `internal/forge/pulls/register_internal_test.go` `TestCompareForRegistration`<br>`internal/forge/pulls/register_test.go` `TestHandlerRegisterCompareFails` | covered |
 | FORGE-238 | 5.2 | It MUST answer 503 and store nothing for a new refresh if its records hold more than one published registration that opened the pull request, because it can't tell which one storage has, and MUST NOT refresh without registration instead. | `internal/forge/pulls/handler.go` `call.refresh`<br>`internal/forge/pulls/register.go` `openedRegistered`<br>`internal/forge/pulls/publish.go` `readOpening` | `internal/forge/pulls/register_test.go` `TestHandlerRefreshTwoOpenings` | covered |
