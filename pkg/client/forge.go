@@ -14,8 +14,8 @@ import (
 )
 
 var (
-	// ErrForgeRequest reports an origin, a token, a consent value or an idempotency
-	// key that NewForge or a method of Forge refuses before it sends anything.
+	// ErrForgeRequest reports an origin, token, consent value, idempotency key,
+	// pull request ID or list limit that NewForge or a method of Forge refuses before it sends anything.
 	ErrForgeRequest = errors.New("client: invalid forge request")
 
 	// ErrConsentStale reports that the forge refused a consent value, because it was
@@ -41,8 +41,8 @@ const (
 // consentForm is the form of a consent value (Spec 14 section 6.11).
 var consentForm = regexp.MustCompile(`^[A-Za-z0-9_-]{64}$`)
 
-// Forge calls the routes of one margit forge with which a person lists themselves as a
-// reviewer (Spec 14 section 6.11). It can't call storage, and Client can't call these
+// Forge reads pull requests and manages the caller's reviewer listings on one
+// margit forge (Spec 14 section 6). It can't call storage, and Client can't call these
 // routes, so the token of one never reaches the other (docs/adr/0124-cli-forge-destination.md).
 type Forge struct{ api *Client }
 
@@ -80,7 +80,7 @@ type ReviewerChange struct {
 // ReviewerConsent returns the consent value for the caller in the repository. It changes
 // nothing, and the answer doesn't say whether the caller is listed.
 func (f *Forge) ReviewerConsent(ctx context.Context, org, repo string) (string, error) {
-	path, err := reviewerPath(org, repo)
+	path, err := forgePathFor(org, repo, "/reviewers/self")
 	if err != nil {
 		return "", err
 	}
@@ -145,7 +145,7 @@ func (f *Forge) RemoveReviewerSelf(ctx context.Context, org, repo string, change
 // changeReviewer sends change once and returns the body of a success, which is 200 for a
 // POST and 204 for a DELETE.
 func (f *Forge) changeReviewer(ctx context.Context, method, org, repo string, change ReviewerChange) ([]byte, error) {
-	path, err := reviewerPath(org, repo)
+	path, err := forgePathFor(org, repo, "/reviewers/self")
 	if err != nil {
 		return nil, err
 	}
@@ -209,13 +209,13 @@ func (f *Forge) responseError(ctx context.Context, status int, b []byte) *Error 
 	return e
 }
 
-// reviewerPath refuses a name that storage never accepts, because the forge's 404 for it
+// forgePathFor refuses a name that storage never accepts, because the forge's 404 for it
 // would leave the outcome of a change unknown. No other name needs escaping.
-func reviewerPath(org, repo string) (string, error) {
+func forgePathFor(org, repo, suffix string) (string, error) {
 	if _, err := registrationPath(org, repo, ""); err != nil {
 		return "", err
 	}
-	return "/-/forge/v1/repos/" + org + "/" + repo + "/reviewers/self", nil
+	return "/-/forge/v1/repos/" + org + "/" + repo + suffix, nil
 }
 
 // visibleASCII reports whether s is one or more visible ASCII characters, which a header

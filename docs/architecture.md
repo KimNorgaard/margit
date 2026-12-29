@@ -2518,12 +2518,17 @@ Search returns the handles of listed people whose handle starts with a given tex
 - The `Link` header of a page repeats the prefix and the limit and carries the cursor.
 - The log of a failed search names the route and the step, and never the prefix, the cursor or a handle.
 
-`Forge` in `pkg/client/forge.go` calls the three routes for listing oneself ([ADR 0124](adr/0124-cli-forge-destination.md)).
-The [reviewer commands](#cli) of the CLI use it.
+The [CLI](#cli) uses `Forge` in `pkg/client` to read pull requests ([ADR 0126](adr/0126-cli-pull-request-reads.md)) and manage the caller's reviewer listing ([ADR 0124](adr/0124-cli-forge-destination.md)).
 
 - `NewForge` takes the forge's origin, which must be `https`, also on a loopback address, and a token that it sends unchanged.
   `Forge` has no storage routes and `Client` has none of the forge's, so neither can call the other host's routes.
 - It follows no redirect and sends no cookie.
+- `ListPullRequests` checks each page and its next link before returning any items.
+  A link must keep the same path and limit and give a new cursor.
+  The pull request IDs must descend strictly across pages, all for the same repository ID.
+  The client reads at most 100 pages of 2 MiB each.
+- `GetPullRequest` requires the requested ID in the answer and reads at most 256 KiB.
+  Both methods check the response against [Spec 14](spec/14-forge-api.md#62-reading), including IDs, commits and timestamps.
 - `ReviewerConsent` gets the consent value.
   `AddReviewerSelf` and `RemoveReviewerSelf` take that value and an idempotency key from the caller, and never get or make one themselves.
 - Each change is sent once, with the body `{}`.
@@ -2879,9 +2884,9 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 ## CLI
 
 `margit` is one Go binary modeled on `gh`.
-It calls the Storage API through `pkg/client`, and the Forge API for the reviewer commands, and links no server code.
+It calls the Storage API and the Forge API through `pkg/client` and links no server code.
 
-- `margit auth login` stores a token for both API calls and git's credential helper.
+- `margit auth login` stores a token for Storage API calls and git's credential helper.
 - Tokens go in `hosts.json` in the user's config directory, with mode 0600, or in a Docker credential helper that the user names ([ADR 0041](adr/0041-cli-login-and-git-credentials.md)).
 - `margit org`, `margit repo`, `margit signer-key` and `margit admin` map to the Storage API.
 - `margit status <org>/<repo> <commit>` lists the current CI check results for a full commit ID through the Storage API.
@@ -2929,9 +2934,17 @@ It calls the Storage API through `pkg/client`, and the Forge API for the reviewe
   A lost reply, redirect, malformed answer or 503 leaves the outcome unknown.
   So does every 500, because a proxy can turn a 503 into one.
   If the 503 message survives a change of status, the client still reports an unknown outcome with the status and request ID it received.
+- The `margit pr` commands call only the forge over HTTPS, using `MARGIT_FORGE_HOST` and `MARGIT_FORGE_TOKEN` ([ADR 0124](adr/0124-cli-forge-destination.md)).
+  They require both, refuse `--host` and never read `MARGIT_HOST`, `MARGIT_TOKEN` or `hosts.json`.
+  The CLI neither stores nor refreshes the forge token.
+- `margit pr list <org>/<repo> [--limit N]` shows the newest N pull requests across all states, with ID, state and quoted title ([ADR 0126](adr/0126-cli-pull-request-reads.md)).
+  It checks no branches and returns no descriptions.
+  Each page can reflect changes since the previous one.
+  A failed read or validation leaves stdout empty.
+- `margit pr view <org>/<repo> <pull-request-id>` also shows the description and its revision, the recorded comparison and what the forge knows about the branches now.
+  It shows missing or null movement and fast-forward results as unknown.
+  Neither command decides whether a merge is allowed.
 - `margit pr reviewer opt-in` and `opt-out` list the user as a reviewer in a repository and withdraw the listing, through the [Forge API](#forge-reviewer-listings).
-  They take the forge's host only from `MARGIT_FORGE_HOST` and its token only from `MARGIT_FORGE_TOKEN`, and refuse `--host` ([ADR 0124](adr/0124-cli-forge-destination.md)).
-  They never read `MARGIT_HOST`, `MARGIT_TOKEN` or `hosts.json`, and no other command reads the forge's two variables.
     - Each gets the consent value, waits for it, and only then asks the user to confirm.
       No flag skips the question.
     - The question shows a random code of 6 characters on stderr, made after the consent value arrived, and only the same code on stdin sends the change.
