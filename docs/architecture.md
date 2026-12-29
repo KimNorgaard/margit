@@ -2542,13 +2542,20 @@ The [CLI](#cli) uses `Forge` in `pkg/client` to read pull requests ([ADR 0126](a
   Both methods check the response against [Spec 14](spec/14-forge-api.md#62-reading), including IDs, commits and timestamps.
 - `ReviewerConsent` gets the consent value.
   `AddReviewerSelf` and `RemoveReviewerSelf` take that value and an idempotency key from the caller, and never get or make one themselves.
-- Each change is sent once, with the body `{}`.
+- Each change to a reviewer listing is sent once, with the body `{}`.
   Go's HTTP transport sends a request with an `Idempotency-Key` again by itself if it has no body, and the caller would then see only the last answer.
 - A request changed nothing only if the answer has the status and the exact message of a refusal that the forge sends for that method.
   Any other failure after sending is `ErrOutcomeUnknown`, also a 409 or a 422 with another message, because a proxy can answer after it passed the request on.
   A stale consent value is `ErrConsentStale`, which says nothing about an earlier request with the same key.
 - No error has text from the transport, or a message that holds the token or a control character.
 - The caller asks the person, stores the value and the key, and decides whether to send them again.
+
+`Forge.AddComment` posts a [comment or reply](spec/14-forge-api.md#66-comments) once with the caller's intent and idempotency key.
+`CheckComment` validates the inputs and returns the exact JSON body, at most 16 KiB.
+The client limits responses to 256 KiB and accepts only a 201 with a valid comment matching the text and optional parent.
+It recognizes only the [two 409 messages](spec/14-forge-api.md#511-recognizing-a-refusal) for stale intent and key reuse as refusals of this attempt.
+Other failures after sending give `ErrOutcomeUnknown`.
+The [CLI command and retry records](adr/0128-cli-write-retries.md) aren't built yet.
 
 ## Forge reviewer assignments
 

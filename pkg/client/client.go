@@ -1,5 +1,5 @@
 // Package client is a client for the margit Storage API (Spec 13), and in Forge for the
-// pull request reads, checked write intent and reviewer listings of the Forge API (Spec 14).
+// pull request reads, checked intent, comments and reviewer listings of the Forge API (Spec 14).
 // It has the methods the margit CLI and the web UI use.
 package client
 
@@ -47,7 +47,7 @@ var ErrTooLarge = errors.New("client: response too large")
 // From SuspendAccount and ReactivateAccount it can be any response, together with
 // ErrOutcomeUnknown when the response doesn't settle the outcome, and so it can
 // from RegisterPullRequest, RegisterVersion, SubmitMerge, ApproveVersion,
-// ReportCheck, AddReviewerSelf and RemoveReviewerSelf.
+// ReportCheck, AddReviewerSelf, RemoveReviewerSelf and AddComment.
 type Error struct {
 	StatusCode int
 
@@ -106,6 +106,9 @@ type Client struct {
 
 	// Only the copy for one checked intent request holds the IDs from storage.
 	expectedAccountID, expectedRepositoryID string
+
+	// Set only on the copy for one write with an intent.
+	writeIntent, writeKey string
 }
 
 // New returns a client for baseURL, such as https://git.example.com.
@@ -123,8 +126,8 @@ type Client struct {
 //   - send an https request without TLS or without verifying the certificate.
 //   - log or export the Authorization, Cookie, Margit-Forge-Client or
 //     Margit-Reviewer-Client header.
-//   - log or export Margit-Expected-Account-ID, Margit-Expected-Repository-ID
-//     or the body of a checked intent response.
+//   - log or export Margit-Expected-Account-ID, Margit-Expected-Repository-ID,
+//     Margit-Write-Intent, Idempotency-Key, a checked intent response or a comment body.
 //   - log or export the operation ID in the URL of a merge receipt request. It is the
 //     last path segment of GetMergeReceipt, and the cursor in the query of
 //     ListMergeReceipts and in the Link header of its answer.
@@ -135,7 +138,7 @@ type Client struct {
 //   - log or export the body of a check report or its answer, because a link can hold a
 //     secret that nothing recognizes.
 //   - send the POST of an account change, a registration, a merge, a cancellation,
-//     an approval or a check report, or the POST or DELETE of a reviewer listing,
+//     an approval, a check report or a comment, or the POST or DELETE of a reviewer listing,
 //     more than once, whatever the answer or the error. The client would see only the
 //     last answer. That can be a refusal, although the first request can still commit,
 //     and the error then lacks ErrOutcomeUnknown. The client clears GetBody on these
@@ -232,11 +235,16 @@ func (c *Client) roundTrip(ctx context.Context, method, path, accept string, in 
 		}
 		body = bytes.NewReader(b)
 	}
+	return c.roundTripBody(ctx, method, path, accept, body)
+}
+
+// roundTripBody also takes a body whose exact bytes the caller saves before sending.
+func (c *Client) roundTripBody(ctx context.Context, method, path, accept string, body io.Reader) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
 		return nil, fmt.Errorf("client: %w", err)
 	}
-	if in != nil {
+	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", accept)
@@ -257,6 +265,10 @@ func (c *Client) roundTrip(ctx context.Context, method, path, accept string, in 
 	if c.reviewerChange != nil {
 		req.Header.Set("Margit-Reviewer-Consent", c.reviewerChange.Consent)
 		req.Header.Set("Idempotency-Key", c.reviewerChange.IdempotencyKey)
+	}
+	if c.writeIntent != "" {
+		req.Header.Set("Margit-Write-Intent", c.writeIntent)
+		req.Header.Set("Idempotency-Key", c.writeKey)
 	}
 	if c.expectedAccountID != "" {
 		req.Header.Set("Margit-Expected-Account-ID", c.expectedAccountID)
