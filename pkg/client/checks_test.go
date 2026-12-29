@@ -101,6 +101,7 @@ func TestReportCheckNotSent(t *testing.T) {
 	c.token = static("mgt_xQ")
 	for name, change := range map[string]func(*storageapiv1.CheckReport){
 		"no after":            func(r *storageapiv1.CheckReport) { r.After = nil },
+		"after the creation":  func(r *storageapiv1.CheckReport) { r.After = ptr(uint64(1)) },
 		"repository":          func(r *storageapiv1.CheckReport) { r.RepositoryId = "app" },
 		"marker":              func(r *storageapiv1.CheckReport) { r.Marker = "" },
 		"commit":              func(r *storageapiv1.CheckReport) { r.Commit = "main" },

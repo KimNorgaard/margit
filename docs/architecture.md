@@ -1358,7 +1358,9 @@ No command calls `ReportCheck` yet.
 
 - `ReportCheck` sends the caller's report once and never fills in or changes a value.
   A report without `after` is refused before anything is sent, because it would state that there is no result to replace.
-  So is every other value, name or token that storage would refuse for its form.
+  So is one with an `after` of `1`, because that commit creates the repository and records no result ([Spec 4](spec/04-formats.md#3512-check-result-records)).
+  Storage answers that one with `check_conflict`.
+  The client also refuses every other value, name or token that storage would refuse for its form.
   `pkg/client` repeats storage's checks for that, and `TestClientCheckForms` in `internal/transport/storageapi` compares the two.
 - It returns a result only if that has every value of the report.
   Only a 409 with a code of the route proves that this request recorded nothing.

@@ -84,7 +84,7 @@ const (
 // The caller stores report, with an ID of its own, before it calls this. RepositoryId is
 // the repository that it means, and Marker and After come from ListChecks or, for After,
 // from the result of the report before. The client never fills in or changes a value, and
-// refuses a report without After.
+// refuses a report without After, or with an After of 1, which no result has.
 //
 // Check an error for ErrOutcomeUnknown first. The report may then be recorded or may still
 // become so. That covers every answer that doesn't prove a refusal, such as a 401, a 422 or
@@ -336,9 +336,10 @@ func parseCheckResult(b []byte) (*storageapiv1.CheckResult, error) {
 }
 
 // validCheckReport reports whether storage accepts the form of every value of r. The 422
-// for a malformed one would leave the outcome unknown each time.
+// for a malformed one would leave the outcome unknown each time. Sequence 1 creates the
+// repository, so no report can replace a result there.
 func validCheckReport(r *storageapiv1.CheckReport) bool {
-	if r.After == nil || !ulidForm.MatchString(r.RepositoryId) || !reviewMarker.MatchString(r.Marker) || !validCheckCommit(r.Commit) ||
+	if r.After == nil || *r.After == 1 || !ulidForm.MatchString(r.RepositoryId) || !reviewMarker.MatchString(r.Marker) || !validCheckCommit(r.Commit) ||
 		!validCheckContext(r.Context) || !r.State.Valid() || !ulidForm.MatchString(r.Id) {
 		return false
 	}
