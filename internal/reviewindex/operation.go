@@ -16,9 +16,9 @@ import (
 // OperationRecord returns the receipt of an operation in repoID that the commit
 // seq recorded. The key comes from ForgeOperationKey for a merge or its
 // cancellation, and from AccountOperationKey for an approval or withdrawal. It
-// gives ErrKey for an invalid key and ErrRecord for an invalid op, or one that
-// doesn't agree with repoID, key and seq. It doesn't check that the digest is
-// that of the request.
+// gives ErrKey for an invalid key and ErrRecord for a seq below 2 or an invalid
+// op, or one that doesn't agree with repoID, key and seq. It doesn't check that
+// the digest is that of the request.
 func OperationRecord(repoID string, key []byte, seq uint64, op *margitv1.ReviewOperation) (Record, error) {
 	if err := CheckKey(key); err != nil {
 		return Record{}, err
@@ -76,6 +76,11 @@ func checkBindingSize(b []byte) error {
 
 // checkOperation needs a valid key.
 func checkOperation(repoID string, key []byte, seq uint64, op *margitv1.ReviewOperation) error {
+	// Sequence 1 always creates the repository.
+	if seq < 2 {
+		return errors.New("sequence below 2")
+	}
+
 	merge, approve, withdraw := op.GetMerge(), op.GetApprove(), op.GetWithdraw()
 	var err error
 	switch {

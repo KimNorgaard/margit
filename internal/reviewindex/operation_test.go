@@ -277,6 +277,27 @@ func TestOperationRefused(t *testing.T) {
 	r, err = reviewindex.OperationRecord(idC, []byte(mergeKey), 0, noSeq)
 	checkBuilt(t, "no sequence", r, err, false)
 
+	// Sequence 1 creates the repository, so 2 is the first that can hold an operation.
+	// The entry key agrees with the sequence each time.
+	for name, tt := range map[string]struct {
+		key string
+		op  *margitv1.ReviewOperation
+	}{
+		"merge":    {mergeKey, mergeOperation()},
+		"approve":  {accountKey, approveOperation()},
+		"withdraw": {accountKey, withdrawOperation()},
+	} {
+		for seq, ok := range map[uint64]bool{1: false, 2: true} {
+			tt.op.EntryKey = fmt.Sprintf("repos/%s/wal/%020d-%s", idC, seq, idD)
+			r, err := reviewindex.OperationRecord(idC, []byte(tt.key), seq, tt.op)
+			checkBuilt(t, fmt.Sprintf("%s built at sequence %d", name, seq), r, err, ok)
+			got, err := reviewindex.DecodeOperation(idC, reviewindex.Record{Key: []byte(tt.key), Seq: seq, UncheckedValue: marshal(t, tt.op)})
+			if ok != (err == nil) || ok != proto.Equal(got, tt.op) || err != nil && !errors.Is(err, reviewindex.ErrRecord) {
+				t.Errorf("%s decoded at sequence %d: %v, %v, want success %t", name, seq, got, err, ok)
+			}
+		}
+	}
+
 	badRepo := approveOperation()
 	badRepo.EntryKey = strings.Replace(operationEntry, idC, "x", 1)
 	r, err = reviewindex.OperationRecord("x", []byte(accountKey), 7, badRepo)
