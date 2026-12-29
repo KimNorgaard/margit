@@ -90,6 +90,7 @@ func NewHandler(db *sql.DB, storage *client.Client, credential, forgeCredential 
 		mux: http.NewServeMux(), slots: make(chan struct{}, maxRequests),
 	}
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/write-intent", h.route(h.getIntent))
+	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/write-intent/checked", h.route(h.getCheckedIntent))
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls", h.route(h.openPull))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls", h.route(h.listPulls))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}", h.route(h.getPull))

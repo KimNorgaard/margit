@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -419,6 +421,153 @@ func FuzzForgeAnswer(f *testing.F) {
 					t.Errorf("%s: status %d has the known outcome %v", call.name, status, err)
 				}
 			}
+		}
+	})
+}
+
+var (
+	checkedValue = strings.Repeat("Z1_-b2Qw", 8)
+	checkedBody  = `{"checked_intent":"` + checkedValue + `"}`
+)
+
+func TestCheckedWriteIntent(t *testing.T) {
+	const account, repo = "Margit-Expected-Account-ID", "Margit-Expected-Repository-ID"
+	calls := 0
+	f := forgeWith(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 2 {
+			if r.URL.RequestURI() != forgePath || len(r.Header.Values(account)) > 0 || len(r.Header.Values(repo)) > 0 {
+				t.Error("expected a subsequent reviewer request without the IDs")
+			}
+			return pullResponse(`{"consent":"` + forgeConsent + `"}`), nil
+		}
+		if r.Method != http.MethodGet || r.URL.String() != "https://forge.example/-/forge/v1/repos/acme/app/write-intent/checked" || r.Body != nil {
+			t.Error("expected a GET to the checked intent route without a body")
+		}
+		for name, value := range map[string]string{
+			account: activeA, repo: activeRepo, "Authorization": "Bearer " + forgeToken, "Accept": "application/json",
+		} {
+			if !slices.Equal(r.Header.Values(name), []string{value}) {
+				t.Errorf("wrong %s header", name)
+			}
+		}
+		for _, name := range []string{"Cookie", "Margit-Forge-Client", "Margit-Reviewer-Client", "Idempotency-Key", "Margit-Write-Intent"} {
+			if len(r.Header.Values(name)) > 0 {
+				t.Errorf("unexpected %s header", name)
+			}
+		}
+		// A complete response at the limit is still valid.
+		return pullResponse(checkedBody + strings.Repeat(" ", errorBodyLimit-len(checkedBody))), nil
+	})
+	value, err := f.CheckedWriteIntent(t.Context(), "acme", "app", activeA, activeRepo)
+	if err != nil || value != checkedValue || calls != 1 {
+		t.Fatalf("expected one successful checked GET, got %d calls and error %v", calls, err)
+	}
+	if _, err := f.ReviewerConsent(t.Context(), "acme", "app"); err != nil || calls != 2 {
+		t.Errorf("subsequent request: %d calls, error %v", calls, err)
+	}
+}
+
+func TestCheckedWriteIntentInvalid(t *testing.T) {
+	f := forgeWith(t, func(*http.Request) (*http.Response, error) {
+		t.Error("sent an invalid request")
+		return nil, errors.New("unexpected request")
+	})
+	check := func(org, repo, accountID, repositoryID string, want error) {
+		t.Helper()
+		value, err := f.CheckedWriteIntent(t.Context(), org, repo, accountID, repositoryID)
+		if value != "" || !errors.Is(err, want) || strings.Contains(err.Error(), activeA) || strings.Contains(err.Error(), activeRepo) {
+			t.Errorf("expected empty intent and redacted %v", want)
+		}
+	}
+	check("api", "app", activeA, activeRepo, ErrName)
+	check("acme", "app/../other", activeA, activeRepo, ErrName)
+	for _, id := range []string{"", strings.ToLower(activeA), "8" + activeA[1:], activeA + "," + activeRepo, activeA + "\r\n", activeA + "\u202e"} {
+		check("acme", "app", id, activeRepo, ErrForgeRequest)
+		check("acme", "app", activeA, id, ErrForgeRequest)
+	}
+}
+
+func TestCheckedWriteIntentErrors(t *testing.T) {
+	secrets := strings.Join([]string{activeA, activeRepo, forgeToken, checkedValue}, " ")
+	for _, status := range []int{201, 204, 206, 301, 302, 303, 307, 308, 400, 401, 403, 404, 409, 503} {
+		calls := 0
+		f := forgeWith(t, func(*http.Request) (*http.Response, error) {
+			calls++
+			body := `{"message":"` + secrets + `"}`
+			if status < 300 {
+				body = checkedBody
+			}
+			resp := pullResponse(body)
+			resp.StatusCode, resp.Status = status, secrets
+			resp.Header.Set("Location", "https://other.example/")
+			resp.Header.Set("X-Request-Id", activeA)
+			return resp, nil
+		})
+		value, err := f.CheckedWriteIntent(t.Context(), "acme", "app", activeA, activeRepo)
+		if e, ok := errors.AsType[*Error](err); !ok || *e != (Error{StatusCode: status, Message: http.StatusText(status)}) || value != "" || calls != 1 {
+			t.Errorf("status %d: expected only a status error after one send", status)
+		}
+	}
+	for _, interrupted := range []bool{false, true} {
+		f := forgeWith(t, func(*http.Request) (*http.Response, error) {
+			err := fmt.Errorf("%s: %w", secrets, context.DeadlineExceeded)
+			if !interrupted {
+				return nil, err
+			}
+			resp := pullResponse(checkedBody)
+			resp.Body = io.NopCloser(io.MultiReader(resp.Body, iotest.ErrReader(err)))
+			return resp, nil
+		})
+		value, err := f.CheckedWriteIntent(t.Context(), "acme", "app", activeA, activeRepo)
+		if value != "" || !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, errForgeFailed) || strings.Contains(err.Error(), secrets) {
+			t.Error("expected a redacted timeout error without an intent")
+		}
+	}
+}
+
+func TestCheckedWriteIntentResponse(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty": "", "null": `null`, "missing": `{}`, "wrong type": `{"checked_intent":true}`,
+		"old":          `{"intent":"` + checkedValue + `"}`,
+		"both":         `{"intent":"` + checkedValue + `",` + checkedBody[1:],
+		"duplicate":    checkedBody[:len(checkedBody)-1] + "," + checkedBody[1:],
+		"extra":        `{"extra":1,` + checkedBody[1:],
+		"case":         strings.Replace(checkedBody, "checked", "Checked", 1),
+		"short":        strings.Replace(checkedBody, "Z", "", 1),
+		"long":         strings.Replace(checkedBody, "Z", "ZZ", 1),
+		"padding":      strings.Replace(checkedBody, "Z", "=", 1),
+		"not URL safe": strings.Replace(checkedBody, "-", "+", 1),
+		"trailing":     checkedBody + "{}",
+		"over limit":   checkedBody + strings.Repeat(" ", errorBodyLimit+1-len(checkedBody)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := forgeWith(t, func(*http.Request) (*http.Response, error) { return pullResponse(body), nil })
+			value, err := f.CheckedWriteIntent(t.Context(), "acme", "app", activeA, activeRepo)
+			if value != "" || !errors.Is(err, errForgeResponse) {
+				t.Error("expected a malformed response error without an intent")
+			}
+		})
+	}
+}
+
+func FuzzCheckedWriteIntent(f *testing.F) {
+	f.Add([]byte(checkedBody))
+	f.Add([]byte(`{"intent":"` + checkedValue + `"}`))
+	f.Add([]byte(`{"checked_intent":null}`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		value, err := parseCheckedIntent(data)
+		if err != nil {
+			if value != "" || !errors.Is(err, errForgeResponse) {
+				t.Error("malformed response exposed data")
+			}
+			return
+		}
+		var fields map[string]string
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(value)
+		if len(data) > errorBodyLimit || json.Unmarshal(data, &fields) != nil || len(fields) != 1 ||
+			fields["checked_intent"] != value || err != nil || len(raw) != 48 || len(value) != 64 {
+			t.Error("accepted a malformed checked intent")
 		}
 	})
 }

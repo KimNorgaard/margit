@@ -198,7 +198,9 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
   Its projector cursor lives in Postgres.
 - `margit pr` maps to the Forge API.
   Its [list, view and reviewer commands](architecture.md#cli) are built.
-  How a command that needs both the forge and storage chooses its hosts and tokens needs its own decision ([ADR 0124](adr/0124-cli-forge-destination.md#commands-that-need-both-hosts)).
+  For writes that need an intent value, [ADR 0127](adr/0127-cli-write-destinations.md) requires separate HTTPS origins and a check of the account and repository IDs before confirmation.
+  The [checked GET](spec/14-forge-api.md#51-the-intent-value) is built.
+  The commands still need a decision on output, timeouts, saved requests and retries.
 - Subcommands for a part that isn't deployed report that it is missing.
   They don't fail in some other way.
 

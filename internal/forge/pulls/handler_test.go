@@ -43,7 +43,8 @@ const (
 	// A refresh has the body of a close. A GET of its path lists the versions.
 	refreshPath = pullsPath + "/" + repo + "/versions"
 
-	intentPath = "/-/forge/v1/repos/acme/app/write-intent"
+	intentPath        = "/-/forge/v1/repos/acme/app/write-intent"
+	checkedIntentPath = intentPath + "/checked"
 )
 
 // A restore replaces csrfKey with newKey.
@@ -258,15 +259,15 @@ type api struct {
 	link    string // the Link header of the last response
 }
 
-// newAPI checks after the test that the log names no person or organization and
-// holds no credential or text from storage.
+// newAPI checks after the test that the log names no person, organization or
+// repository and holds no credential or text from storage.
 func newAPI(t *testing.T, db *sql.DB) *api {
 	t.Helper()
 	f, c := newStorage(t)
 	a := &api{fakeStorage: f, client: c}
 	a.useKey(db, csrfKey)
 	t.Cleanup(func() {
-		for _, s := range []string{alice, bob, issuer, "acme", "mgt_", secret, "sentinel", pulls.WriteIntent(a.key, alice, repo)} {
+		for _, s := range []string{alice, bob, repo, otherRepo, issuer, "acme", "mgt_", secret, "sentinel", pulls.WriteIntent(a.key, alice, repo)} {
 			if strings.Contains(a.log.String(), s) {
 				t.Errorf("%q in the log:\n%s", s, a.log.String())
 			}
@@ -1358,10 +1359,11 @@ func TestHandlerRefusesCredentials(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newAPI(t, nil)
-			requests := make([]*http.Request, 0, 5+len(readPaths))
+			requests := make([]*http.Request, 0, 6+len(readPaths))
 			requests = append(requests, a.request("mgt_alice", pullsPath, openBody),
 				a.request("mgt_alice", commentPath, commentJSON), a.request("mgt_alice", closePath, closeJSON),
-				a.request("mgt_alice", refreshPath, closeJSON), a.request("mgt_alice", intentPath, ""))
+				a.request("mgt_alice", refreshPath, closeJSON), a.request("mgt_alice", intentPath, ""),
+				a.request("mgt_alice", checkedIntentPath, ""))
 			for _, path := range readPaths {
 				requests = append(requests, a.request("mgt_alice", path, ""))
 			}
@@ -1384,6 +1386,7 @@ func TestHandlerRefusesCredentials(t *testing.T) {
 		a.want(a.request(tok, closePath, closeJSON), http.StatusForbidden)
 		a.want(a.request(tok, refreshPath, closeJSON), http.StatusForbidden)
 		a.want(a.request(tok, intentPath, ""), http.StatusForbidden)
+		a.want(a.request(tok, checkedIntentPath, ""), http.StatusForbidden)
 	}
 }
 
@@ -1537,6 +1540,7 @@ func TestHandlerStorageFails(t *testing.T) {
 			a.want(a.request("mgt_alice", closePath, closeJSON), tt.status)
 			a.want(a.request("mgt_alice", refreshPath, closeJSON), tt.status)
 			a.want(a.request("mgt_alice", intentPath, ""), tt.status)
+			a.want(a.request("mgt_alice", checkedIntentPath, ""), tt.status)
 			if tt.step != "active" {
 				for _, path := range readPaths {
 					a.want(a.request("mgt_alice", path, ""), tt.status)
@@ -1619,7 +1623,7 @@ func TestHandlerWithoutKeyTable(t *testing.T) {
 func TestHandlerPaths(t *testing.T) {
 	a := newAPI(t, nil)
 	for _, path := range []string{
-		pullsPath + "/", intentPath + "/", refreshPath + "/", refreshPath + "/" + repo, noDiff + "/", "/-/forge/v1/", "/-/forge/v1/repos/acme//pulls/" + repo,
+		pullsPath + "/", intentPath + "/", checkedIntentPath + "/", refreshPath + "/", refreshPath + "/" + repo, noDiff + "/", "/-/forge/v1/", "/-/forge/v1/repos/acme//pulls/" + repo,
 		"/-/forge/v1/repos/x/../acme/app/pulls/" + repo, "/-/forge/v1/repos/acme/%2e%2e/pulls/" + repo,
 	} {
 		a.want(a.request("mgt_alice", path, ""), http.StatusNotFound)

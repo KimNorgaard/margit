@@ -2532,6 +2532,19 @@ One value serves every change of one account in one repository, until the forge'
 Assigning and removing a reviewer need it too, but listing oneself needs [another value](#reviewers).
 In the examples below, the file `auth-header` holds the caller's access token as `Authorization: Bearer <token>`.
 
+A client that contacts storage and the forge with separate tokens can check that both resolve to the same account and repository ([ADR 0127](adr/0127-cli-write-destinations.md)).
+
+- Upgrade all forge pods before using `GET {repo}/write-intent/checked`.
+  Older pods answer 404.
+  Set `Margit-Expected-Account-ID` to the human caller's `account_id` from storage's `GET /-/api/v1/caller`.
+  Set `Margit-Expected-Repository-ID` to `id` from storage's `GET /-/api/v1/repos/{org}/{repo}`.
+  A proxy must forward both headers and keep them, the token and the intent value out of logs.
+- Require 200 and `checked_intent` before deciding on the change.
+  Never fall back to `GET {repo}/write-intent` if the check fails.
+  A 409 here means `write identity mismatch`.
+  Check both hosts, tokens and repository paths before proceeding.
+  The forge receives both IDs, and a restored copy can have the same IDs, so check the destinations before sending anything.
+
 Generate an idempotency key once for each pull request, each comment, each refresh, each edit, each close and each merge, and keep it until the request has succeeded:
 
 ```sh
@@ -3140,7 +3153,7 @@ Both values below depend on the CSRF key, so a [restore](recovery.md#restore-wit
 | Routes | Header | Value from |
 |---|---|---|
 | `POST` and `DELETE {repo}/reviewers/self` | `Margit-Reviewer-Consent` | `GET {repo}/reviewers/self` |
-| `POST {repo}/pulls/{id}/reviewers` and `DELETE {repo}/pulls/{id}/reviewers/{handle}` | `Margit-Write-Intent` | `GET {repo}/write-intent` |
+| `POST {repo}/pulls/{id}/reviewers` and `DELETE {repo}/pulls/{id}/reviewers/{handle}` | `Margit-Write-Intent` | `GET {repo}/write-intent` or `GET {repo}/write-intent/checked` |
 
 Before you list yourself, note that every writer of the repository can then find your handle and assign you, and that assignments stay visible to writers after the listing ends.
 

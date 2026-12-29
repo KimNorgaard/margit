@@ -37,6 +37,25 @@ func (h *handler) getIntent(r *http.Request, c call) (int, any, error) {
 	}{WriteIntent(h.csrfKey, caller.AccountID, repositoryID)}, nil
 }
 
+// The expected IDs only check the binding. Storage supplies both IDs for the intent.
+func (h *handler) getCheckedIntent(r *http.Request, c call) (int, any, error) {
+	caller, repositoryID, err := h.writer(r.Context(), c)
+	if err != nil {
+		return 0, nil, err
+	}
+	accounts := r.Header.Values("Margit-Expected-Account-ID")
+	repos := r.Header.Values("Margit-Expected-Repository-ID")
+	if len(accounts) != 1 || len(repos) != 1 || !ulid.MatchString(accounts[0]) || !ulid.MatchString(repos[0]) {
+		return 0, nil, &refusal{http.StatusBadRequest, "expected one account ID and one repository ID as ULIDs"}
+	}
+	if accounts[0] != caller.AccountID || repos[0] != repositoryID {
+		return 0, nil, &refusal{http.StatusConflict, "write identity mismatch"}
+	}
+	return http.StatusOK, struct {
+		CheckedIntent string `json:"checked_intent"`
+	}{WriteIntent(h.csrfKey, caller.AccountID, repositoryID)}, nil
+}
+
 // intentWriter is writer for a route that changes something. It then checks the
 // request's intent value, so a caller without write access doesn't learn whether
 // a value is stale. Nothing may be looked up in the database before it returns.
