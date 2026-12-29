@@ -11,6 +11,11 @@ import (
 
 var returnLink = regexp.MustCompile(`href="/-/login\?([^"]*)"`)
 
+// authRequest matches the redirect to the identity provider when it carries only the
+// state, 32 random bytes in base64url. Random text can contain any name, so a search for
+// the target's name in it would sometimes fail.
+var authRequest = regexp.MustCompile(`^https://idp\.example\.com/auth\?state=([A-Za-z0-9_-]{43})$`)
+
 // withoutReturn returns body with plain sign-in links. The links may name only target,
 // the address that the visitor asked for.
 func withoutReturn(t *testing.T, body, target string) string {
@@ -29,14 +34,11 @@ func withoutReturn(t *testing.T, body, target string) string {
 func (e *authEnv) signInFrom(t *testing.T, b browser, login string) string {
 	t.Helper()
 	w, _ := b.get(t, e.pods[0], login)
-	u, err := url.Parse(w.Header().Get("Location"))
-	if err != nil || w.Code != http.StatusSeeOther || u.Host != "idp.example.com" {
-		t.Fatalf("%s: status %d, Location %q", login, w.Code, w.Header().Get("Location"))
+	m := authRequest.FindStringSubmatch(w.Header().Get("Location"))
+	if w.Code != http.StatusSeeOther || m == nil {
+		t.Fatalf("%s: status %d, want a redirect that gives the identity provider only an opaque state", login, w.Code)
 	}
-	if strings.Contains(u.String(), "acme") {
-		t.Errorf("%s: the identity provider gets the page in %s", login, u)
-	}
-	state := u.Query().Get("state")
+	state := m[1]
 	e.idp.codes["code-return"] = e.idp.pending[state]
 	w, _ = b.get(t, e.pods[1], "/-/callback?"+url.Values{"state": {state}, "code": {"code-return"}}.Encode())
 	if w.Code != http.StatusSeeOther || b[sessionCookie] == "" || b[loginCookie] != "" {
