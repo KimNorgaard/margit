@@ -138,6 +138,24 @@ func AddReviewRecord(tb testing.TB, s Store, signer wal.Signer, repoID string, r
 	})
 }
 
+// SetReviewRoot commits root as the whole review index of repoID, with an entry that
+// changes nothing else. The caller has stored every node of the new index and built it
+// from the one in snap, which must be complete. It fails if the stored manifest is no
+// longer snap, and never retries.
+func SetReviewRoot(tb testing.TB, s Store, signer wal.Signer, repoID string, snap manifest.Snapshot, root *margitv1.ObjectRef) manifest.Snapshot { //nolint:revive // argument-limit: AddReviewRecord with the manifest that the root was built from.
+	tb.Helper()
+	next := proto.CloneOf(snap.Manifest)
+	next.Seq++
+	r := next.GetReview()
+	if r == nil || r.GetThroughSeq() != snap.Manifest.GetSeq() {
+		tb.Fatalf("review state %v at seq %d, want a complete index", r, snap.Manifest.GetSeq())
+	}
+	r.Root, r.ThroughSeq = root, next.GetSeq()
+	return commit(tb, s, signer, repoID, snap, next, &margitv1.Entry{
+		Body: &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{Old: next.GetVisibility(), New: next.GetVisibility()}},
+	})
+}
+
 // ReviewManifest stores one leaf with records, which must be in key order, and
 // returns a manifest of repoID at seq whose complete index is that leaf. It doesn't
 // store the manifest. With version 5 the leaf can hold automatic versions.
