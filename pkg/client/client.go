@@ -1,5 +1,5 @@
 // Package client is a client for the margit Storage API (Spec 13), and in Forge for the
-// pull request reads, checked intent, comments and reviewer listings of the Forge API (Spec 14).
+// pull request reads, checked intent, comments, reviewer listings and assignments of the Forge API (Spec 14).
 // It has the methods the margit CLI and the web UI use.
 package client
 
@@ -47,7 +47,7 @@ var ErrTooLarge = errors.New("client: response too large")
 // From SuspendAccount and ReactivateAccount it can be any response, together with
 // ErrOutcomeUnknown when the response doesn't settle the outcome, and so it can
 // from RegisterPullRequest, RegisterVersion, SubmitMerge, ApproveVersion,
-// ReportCheck, AddReviewerSelf, RemoveReviewerSelf and AddComment.
+// ReportCheck, AddReviewerSelf, RemoveReviewerSelf, AddComment, AssignReviewer and RemoveReviewer.
 type Error struct {
 	StatusCode int
 
@@ -128,6 +128,8 @@ type Client struct {
 //     Margit-Reviewer-Client header.
 //   - log or export Margit-Expected-Account-ID, Margit-Expected-Repository-ID,
 //     Margit-Write-Intent, Idempotency-Key, a checked intent response or a comment body.
+//   - log or export the handle in an assignment request or response body or in
+//     the last path segment of a RemoveReviewer request.
 //   - log or export the operation ID in the URL of a merge receipt request. It is the
 //     last path segment of GetMergeReceipt, and the cursor in the query of
 //     ListMergeReceipts and in the Link header of its answer.
@@ -138,8 +140,8 @@ type Client struct {
 //   - log or export the body of a check report or its answer, because a link can hold a
 //     secret that nothing recognizes.
 //   - send the POST of an account change, a registration, a merge, a cancellation,
-//     an approval, a check report or a comment, or the POST or DELETE of a reviewer listing,
-//     more than once, whatever the answer or the error. The client would see only the
+//     an approval, a check report or a comment, or the POST or DELETE of a reviewer listing
+//     or assignment, more than once, whatever the answer or the error. The client would see only the
 //     last answer. That can be a refusal, although the first request can still commit,
 //     and the error then lacks ErrOutcomeUnknown. The client clears GetBody on these
 //     requests, which stops http.Transport but not a wrapper that buffers the body.

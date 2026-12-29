@@ -26,8 +26,8 @@ var (
 	ErrAccountRequest = errors.New("client: invalid account request")
 
 	// ErrOutcomeUnknown reports a suspension, a reactivation, a registration, a
-	// merge, an approval, a check report, a comment or a change of a reviewer listing that
-	// may have taken effect or may still do so.
+	// merge, an approval, a check report, a comment or a change of a reviewer listing or
+	// assignment that may have taken effect or may still do so.
 	ErrOutcomeUnknown = errors.New("client: the outcome is unknown, the change may have taken effect or may still do so")
 )
 

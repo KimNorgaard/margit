@@ -2555,7 +2555,10 @@ The [CLI](#cli) uses `Forge` in `pkg/client` to read pull requests ([ADR 0126](a
 The client limits responses to 256 KiB and accepts only a 201 with a valid comment matching the text and optional parent.
 It recognizes only the [two 409 messages](spec/14-forge-api.md#511-recognizing-a-refusal) for stale intent and key reuse as refusals of this attempt.
 Other failures after sending give `ErrOutcomeUnknown`.
-The [CLI](#cli) saves the request before sending.
+
+`Forge.AssignReviewer` accepts a 201 for a new [assignment](spec/14-forge-api.md#614-assigning-and-removing-reviewers) or a 200 for an existing one, both with the requested handle.
+`Forge.RemoveReviewer` sends DELETE with `{}` to prevent transport retries and accepts only an empty 204.
+The [CLI](#cli) saves each request before sending.
 
 ## Forge reviewer assignments
 
@@ -2963,16 +2966,17 @@ It calls the Storage API and the Forge API through `pkg/client` and links no ser
   It shows missing or null movement and fast-forward results as unknown.
   Neither command decides whether a merge is allowed.
 - `margit pr comment` posts a comment on a version or replies to another comment on it ([ADR 0128](adr/0128-cli-write-retries.md)).
+  `margit pr assign` and `unassign` change the reviewers of a pull request by exact handle.
   `margit pr retry <key>` takes the same inputs from the saved request.
     - Before any send, the CLI checks both HTTPS origins, then checks the account and repository IDs with storage and the forge ([ADR 0127](adr/0127-cli-write-destinations.md)).
-      It shows both origins and the exact inputs, including the text quoted as ASCII, and requires a fresh confirmation code.
+      It shows both origins and the exact inputs, including the comment or handle quoted as ASCII, and requires a fresh confirmation code.
     - It saves the normalized origins, IDs, path arguments, exact JSON body, intent and key without credentials in `margit/pr-writes/<key>.json` in the user's configuration directory.
       The CLI locks the 0700 directory through output and cleanup, because a state change replaces the 0600 file.
       It syncs the record and directories, prints the retry command on stderr and sends once.
-    - A retry of a pending comment sends the saved key, body and intent even if the checked GET returned a different intent.
-      Only a [stale refusal on retry](recovery.md#retry-a-comment) allows a later confirmation to replace the intent.
-      A lost reply or failed output leaves the request pending.
-      The CLI removes the record after successful output or after reporting a refusal of the first send.
+    - A retry of a pending request sends the saved key, body and intent even if the checked GET returned a different intent.
+      Only a [stale refusal on retry](recovery.md#retry-a-comment-or-reviewer-change) allows a later confirmation to replace the intent.
+      A lost reply, failed output, 404 or 409 for a pending merge leaves the request pending.
+      The CLI removes the record after successful output or after reporting a terminal refusal of the first send.
 - `margit pr reviewer opt-in` and `opt-out` list the user as a reviewer in a repository and withdraw the listing, through the [Forge API](#forge-reviewer-listings).
     - Each gets the consent value, waits for it, and only then asks the user to confirm.
       No flag skips the question.

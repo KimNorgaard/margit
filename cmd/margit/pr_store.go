@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -15,12 +16,19 @@ import (
 )
 
 const (
-	prPending       = "pending"
-	prStale         = "stale"
-	prStopped       = "stopped"
-	prStaleIntent   = "stale_intent"
-	prKeyReused     = "key_reused"
-	maxPRWriteBytes = 64 << 10
+	prComment  = "comment"
+	prAssign   = "assign"
+	prUnassign = "unassign"
+
+	prPending             = "pending"
+	prStale               = "stale"
+	prStopped             = "stopped"
+	prStaleIntent         = "stale_intent"
+	prKeyReused           = "key_reused"
+	prPullClosed          = "pull_closed"
+	prPullMerged          = "pull_merged"
+	prReviewerUnavailable = "reviewer_unavailable"
+	maxPRWriteBytes       = 64 << 10
 )
 
 type prWriteState struct {
@@ -29,30 +37,82 @@ type prWriteState struct {
 }
 
 type savedPRWrite struct {
-	StorageOrigin string                `json:"storage_origin"`
-	ForgeOrigin   string                `json:"forge_origin"`
-	Org           string                `json:"org"`
-	Repo          string                `json:"repo"`
-	AccountID     string                `json:"account_id"`
-	RepositoryID  string                `json:"repository_id"`
-	Comment       client.CommentRequest `json:"-"`
-	State         prWriteState          `json:"-"`
+	StorageOrigin  string       `json:"storage_origin"`
+	ForgeOrigin    string       `json:"forge_origin"`
+	Org            string       `json:"org"`
+	Repo           string       `json:"repo"`
+	AccountID      string       `json:"account_id"`
+	RepositoryID   string       `json:"repository_id"`
+	Command        string       `json:"command"`
+	PullRequestID  string       `json:"pull_request_id"`
+	Intent         string       `json:"intent"`
+	IdempotencyKey string       `json:"-"`
+	VersionID      string       `json:"-"`
+	ParentID       string       `json:"-"`
+	Body           string       `json:"-"`
+	Handle         string       `json:"-"`
+	State          prWriteState `json:"-"`
 }
 
 // The record keeps the exact request bytes so a client upgrade cannot silently
 // change a retry. The route is always derived from the validated path arguments.
 type prWriteRecord struct {
 	savedPRWrite
-	Format        int            `json:"format"`
-	Key           string         `json:"key"`
-	Command       string         `json:"command"`
-	PullRequestID string         `json:"pull_request_id"`
-	Body          string         `json:"body"`
-	Intent        string         `json:"intent"`
-	State         map[string]any `json:"state"`
+	Format int    `json:"format"`
+	Key    string `json:"key"`
+	Body   string `json:"body"`
+	// Only DELETE has a handle in the path. Distinguish an absent field from null.
+	Handle jsontext.Value `json:"handle,omitzero"`
+	State  map[string]any `json:"state"`
 }
 
 var errPRRecord = errors.New("invalid saved pull request write")
+
+func (a savedPRWrite) comment() client.CommentRequest {
+	return client.CommentRequest{
+		PullRequestID: a.PullRequestID, VersionID: a.VersionID, ParentID: a.ParentID,
+		Body: a.Body, Intent: a.Intent, IdempotencyKey: a.IdempotencyKey,
+	}
+}
+
+func (a savedPRWrite) assignment() client.AssignmentRequest {
+	return client.AssignmentRequest{
+		PullRequestID: a.PullRequestID, Handle: a.Handle, Intent: a.Intent, IdempotencyKey: a.IdempotencyKey,
+	}
+}
+
+func (a savedPRWrite) requestBody() ([]byte, error) {
+	switch a.Command {
+	case prComment:
+		if a.Handle != "" {
+			return nil, errPRRecord
+		}
+		return client.CheckComment(a.Org, a.Repo, a.comment())
+	case prAssign, prUnassign:
+		if a.Body != "" || a.ParentID != "" || a.VersionID != "" {
+			return nil, errPRRecord
+		}
+		return client.CheckAssignment(a.Org, a.Repo, a.assignment(), a.Command == prUnassign)
+	default:
+		return nil, errPRRecord
+	}
+}
+
+// A stale intent on retry requires reconfirmation, never a stopped record.
+func (a savedPRWrite) validStop() bool {
+	switch a.State.Reason {
+	case prStaleIntent:
+		return !a.State.Unknown
+	case prKeyReused:
+		return true
+	case prPullClosed, prPullMerged:
+		return a.Command == prAssign || a.Command == prUnassign
+	case prReviewerUnavailable:
+		return a.Command == prAssign
+	default:
+		return false
+	}
+}
 
 func (a savedPRWrite) record() (prWriteRecord, error) {
 	for _, origin := range []string{a.StorageOrigin, a.ForgeOrigin} {
@@ -60,16 +120,15 @@ func (a savedPRWrite) record() (prWriteRecord, error) {
 			return prWriteRecord{}, errPRRecord
 		}
 	}
-	c := a.Comment
-	body, err := client.CheckComment(a.Org, a.Repo, c)
-	if err != nil || !approvalID.MatchString(c.IdempotencyKey) || a.StorageOrigin == a.ForgeOrigin ||
+	body, err := a.requestBody()
+	if err != nil || !approvalID.MatchString(a.IdempotencyKey) || a.StorageOrigin == a.ForgeOrigin ||
 		!approvalID.MatchString(a.AccountID) || !approvalID.MatchString(a.RepositoryID) {
 		return prWriteRecord{}, errPRRecord
 	}
 	state := map[string]any{"kind": a.State.Kind}
 	switch a.State.Kind {
 	case prStopped:
-		if a.State.Reason != prKeyReused && (a.State.Reason != prStaleIntent || a.State.Unknown) {
+		if !a.validStop() {
 			return prWriteRecord{}, errPRRecord
 		}
 		state["reason"], state["unknown"] = a.State.Reason, a.State.Unknown
@@ -80,31 +139,41 @@ func (a savedPRWrite) record() (prWriteRecord, error) {
 	default:
 		return prWriteRecord{}, errPRRecord
 	}
-	return prWriteRecord{
-		savedPRWrite: a, Format: 1, Key: c.IdempotencyKey, Command: "comment",
-		PullRequestID: c.PullRequestID, Body: string(body), Intent: c.Intent, State: state,
-	}, nil
+	r := prWriteRecord{savedPRWrite: a, Format: 1, Key: a.IdempotencyKey, Body: string(body), State: state}
+	if a.Command == prUnassign {
+		r.Handle, err = json.Marshal(a.Handle)
+	}
+	return r, err
 }
 
 func decodePRWrite(b []byte, key string) (savedPRWrite, error) {
 	var r prWriteRecord
 	// Decoder errors can repeat the intent or private text.
 	if len(b) > maxPRWriteBytes || json.Unmarshal(b, &r, json.RejectUnknownMembers(true)) != nil ||
-		r.Format != 1 || r.Key != key || r.Command != "comment" {
+		r.Format != 1 || r.Key != key {
+		return savedPRWrite{}, errPRRecord
+	}
+	a := r.savedPRWrite
+	a.IdempotencyKey = key
+	if a.Command == prUnassign {
+		if json.Unmarshal(r.Handle, &a.Handle) != nil {
+			return savedPRWrite{}, errPRRecord
+		}
+	} else if r.Handle != nil {
 		return savedPRWrite{}, errPRRecord
 	}
 	var body struct {
 		VersionID string `json:"version_id"`
 		ParentID  string `json:"parent_id"`
 		Body      string `json:"body"`
+		Handle    string `json:"handle"`
 	}
 	if json.Unmarshal([]byte(r.Body), &body) != nil {
 		return savedPRWrite{}, errPRRecord
 	}
-	a := r.savedPRWrite
-	a.Comment = client.CommentRequest{
-		PullRequestID: r.PullRequestID, VersionID: body.VersionID, ParentID: body.ParentID,
-		Body: body.Body, Intent: r.Intent, IdempotencyKey: r.Key,
+	a.VersionID, a.ParentID, a.Body = body.VersionID, body.ParentID, body.Body
+	if a.Command == prAssign {
+		a.Handle = body.Handle
 	}
 	kind, ok := r.State["kind"].(string)
 	if !ok {
@@ -244,7 +313,7 @@ func (s *store) writePR(a savedPRWrite, syncFile func(*os.File) error) (*prWrite
 	if a.State.Kind != prPending {
 		return nil, errPRRecord
 	}
-	p, err := s.lockPRWrite(a.Comment.IdempotencyKey, true, syncFile)
+	p, err := s.lockPRWrite(a.IdempotencyKey, true, syncFile)
 	if err != nil {
 		return nil, err
 	}
@@ -258,8 +327,8 @@ func (p *prWriteFile) transition(state prWriteState, intent string) error {
 	a := p.saved
 	switch {
 	case a.State.Kind == prStale && state.Kind == prPending:
-		a.Comment.Intent = intent
-	case a.State.Kind == prPending && (state.Kind == prStale || state.Kind == prStopped) && a.Comment.Intent == intent:
+		a.Intent = intent
+	case a.State.Kind == prPending && (state.Kind == prStale || state.Kind == prStopped) && a.Intent == intent:
 	default:
 		return errPRRecord
 	}

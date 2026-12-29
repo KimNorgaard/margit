@@ -52,12 +52,9 @@ func prCommentCmd(g *globals) *cobra.Command {
 			if err := errors.Join(err, file.Close()); err != nil {
 				return fmt.Errorf("read comment file: %w", err)
 			}
-			return g.prComment(cmd.Context(), savedPRWrite{
-				Org: org, Repo: repo, State: prWriteState{Kind: prPending},
-				Comment: client.CommentRequest{
-					PullRequestID: args[1], VersionID: args[2], ParentID: parent,
-					Body: string(body), IdempotencyKey: newApprovalID(),
-				},
+			return g.prWrite(cmd.Context(), savedPRWrite{
+				Command: prComment, Org: org, Repo: repo, PullRequestID: args[1],
+				VersionID: args[2], ParentID: parent, Body: string(body),
 			}, "")
 		},
 	}
@@ -66,22 +63,49 @@ func prCommentCmd(g *globals) *cobra.Command {
 	return cmd
 }
 
+func prAssignmentCmd(g *globals, command string) *cobra.Command {
+	short := "Assign a reviewer by exact handle"
+	if command == prUnassign {
+		short = "Remove a reviewer by exact handle"
+	}
+	return &cobra.Command{
+		Use:   command + " <org>/<repo> <pull-request-id> <handle>",
+		Short: short,
+		Long: short + `.
+Use -- before a handle that starts with a dash.
+The result describes the original request. The assignment may have changed since.` + prWriteUsage,
+		Args: cobra.ExactArgs(3),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			org, repo, err := splitRepo(args[0])
+			if err != nil {
+				return err
+			}
+			if !approvalID.MatchString(args[1]) {
+				return usagef("the pull request ID must be a ULID")
+			}
+			return g.prWrite(cmd.Context(), savedPRWrite{
+				Command: command, Org: org, Repo: repo, PullRequestID: args[1], Handle: args[2],
+			}, "")
+		},
+	}
+}
+
 func prRetryCmd(g *globals) *cobra.Command {
 	return &cobra.Command{
 		Use:   "retry <key>",
-		Short: "Retry a saved pull request comment",
-		Long:  "Retry the saved comment without changing its inputs, or repeat a saved refusal." + prWriteUsage,
+		Short: "Retry a saved pull request write",
+		Long:  "Retry the saved request without changing its inputs, or repeat a saved refusal." + prWriteUsage,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !approvalID.MatchString(args[0]) {
 				return usagef("retry takes a saved request ULID")
 			}
-			return g.prComment(cmd.Context(), savedPRWrite{}, args[0])
+			return g.prWrite(cmd.Context(), savedPRWrite{}, args[0])
 		},
 	}
 }
 
-func (g *globals) prComment(ctx context.Context, a savedPRWrite, key string) (err error) {
+func (g *globals) prWrite(ctx context.Context, a savedPRWrite, key string) (err error) {
 	var f *prWriteFile
 	retry := key != ""
 	checking := retry
@@ -98,7 +122,7 @@ func (g *globals) prComment(ctx context.Context, a savedPRWrite, key string) (er
 				if errors.Is(err, errReported) {
 					err = nil
 				}
-				err = errors.Join(err, fmt.Errorf("close saved comment: %w", closeErr))
+				err = errors.Join(err, fmt.Errorf("close saved request: %w", closeErr))
 			}
 		}
 	}()
@@ -117,36 +141,39 @@ func (g *globals) prComment(ctx context.Context, a savedPRWrite, key string) (er
 				return err
 			}
 			checking = false
-			return g.reportCommentFailure(f)
+			return g.reportPRFailure(f, nil)
 		}
+	} else {
+		a.State.Kind = prPending
+		a.IdempotencyKey = newApprovalID()
 	}
 
-	forge, err := g.checkComment(ctx, s, &a, retry)
+	forge, err := g.checkPRWrite(ctx, s, &a, retry)
 	if err != nil {
 		return err
 	}
-	if err := g.confirm(ctx, a.commentQuestion()); err != nil {
+	if err := g.confirm(ctx, a.writeQuestion()); err != nil {
 		return err
 	}
 	switch {
 	case !retry:
 		f, err = s.savePRWrite(a)
 	case a.State.Kind == prStale:
-		err = f.transition(prWriteState{Kind: prPending}, a.Comment.Intent)
+		err = f.transition(prWriteState{Kind: prPending}, a.Intent)
 	default:
 		err = f.sync()
 	}
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(g.stderr, "To retry, run margit pr retry %s --host %s\n", a.Comment.IdempotencyKey, shellQuote(a.StorageOrigin)); err != nil {
+	if _, err := fmt.Fprintf(g.stderr, "To retry, run margit pr retry %s --host %s\n", a.IdempotencyKey, shellQuote(a.StorageOrigin)); err != nil {
 		return fmt.Errorf("cannot show the retry command: %w", err)
 	}
 	if err := f.check(); err != nil {
 		return err
 	}
 	checking = false
-	return g.sendComment(ctx, forge, f, retry)
+	return g.sendPRWrite(ctx, forge, f, retry)
 }
 
 const prRequestTimeout = 3 * time.Minute
@@ -175,7 +202,7 @@ func (g *globals) prLogin(ctx context.Context, s *store, a *savedPRWrite, retry 
 		return cred{}, nil, usagef("select a storage host with --host or MARGIT_HOST and use different HTTPS origins for storage and the forge")
 	}
 	if retry && (a.StorageOrigin != storage || a.ForgeOrigin != origin) {
-		return cred{}, nil, errors.New("the saved comment is for a different host")
+		return cred{}, nil, errors.New("the saved request is for a different host")
 	}
 	a.StorageOrigin, a.ForgeOrigin = storage, origin
 	loginCtx, cancel := context.WithTimeout(ctx, prRequestTimeout)
@@ -193,7 +220,7 @@ func (g *globals) prLogin(ctx context.Context, s *store, a *savedPRWrite, retry 
 	return cr, forge, nil
 }
 
-func (g *globals) checkComment(ctx context.Context, s *store, a *savedPRWrite, retry bool) (*client.Forge, error) {
+func (g *globals) checkPRWrite(ctx context.Context, s *store, a *savedPRWrite, retry bool) (*client.Forge, error) {
 	cr, forge, err := g.prLogin(ctx, s, a, retry)
 	if err != nil {
 		return nil, err
@@ -206,7 +233,7 @@ func (g *globals) checkComment(ctx context.Context, s *store, a *savedPRWrite, r
 		return nil, errors.New("could not verify the storage login, check MARGIT_TOKEN or run margit auth login")
 	}
 	if caller.Kind != storageapiv1.Human || caller.AccountId == nil {
-		return nil, errors.New("commenting requires a verified human account")
+		return nil, errors.New("this command requires a verified human account")
 	}
 	repo, err := storage.GetRepo(ctx, a.Org, a.Repo)
 	if errors.Is(err, client.ErrName) {
@@ -216,7 +243,7 @@ func (g *globals) checkComment(ctx context.Context, s *store, a *savedPRWrite, r
 		return nil, errors.New("could not verify the storage repository")
 	}
 	if retry && (a.AccountID != *caller.AccountId || a.RepositoryID != repo.Id) {
-		return nil, errors.New("the saved comment is for a different account or repository")
+		return nil, errors.New("the saved request is for a different account or repository")
 	}
 	a.AccountID, a.RepositoryID = *caller.AccountId, repo.Id
 	intent, err := forge.CheckedWriteIntent(ctx, a.Org, a.Repo, a.AccountID, a.RepositoryID)
@@ -232,94 +259,147 @@ func (g *globals) checkComment(ctx context.Context, s *store, a *savedPRWrite, r
 	// A pending send may predate a restore. Only a stale refusal permits
 	// reconfirming the same request under a new intent (ADR 0099).
 	if !retry || a.State.Kind == prStale {
-		a.Comment.Intent = intent
+		a.Intent = intent
 	}
-	if _, err := client.CheckComment(a.Org, a.Repo, a.Comment); err != nil {
-		return nil, usagef("comment must be nonempty UTF-8 without NUL and fit in a 16 KiB JSON request")
+	if _, err := a.requestBody(); err != nil {
+		if a.Command == prComment {
+			return nil, usagef("comment must be nonempty UTF-8 without NUL and fit in a 16 KiB JSON request")
+		}
+		return nil, usagef("a reviewer handle needs 1 to 64 characters from a-z, 0-9, _ and -")
 	}
 	return forge, nil
 }
 
-func (a savedPRWrite) commentQuestion() string {
+func (a savedPRWrite) writeQuestion() string {
 	warning := ""
 	if a.State.Kind == prStale {
-		warning = "The earlier outcome is unknown. A new intent after a restore could duplicate this comment.\n"
+		warning = "The earlier outcome is unknown. A new intent after a restore could duplicate this change.\n"
 	}
-	c := a.Comment
-	parent := c.ParentID
-	if parent == "" {
-		parent = "(none)"
+	question := "Post this comment?"
+	fields := "handle: " + strconv.QuoteToASCII(a.Handle)
+	switch a.Command {
+	case prAssign:
+		question = "Assign this reviewer?"
+	case prUnassign:
+		question = "Remove this reviewer?"
+	case prComment:
+		parent := a.ParentID
+		if parent == "" {
+			parent = "(none)"
+		}
+		fields = fmt.Sprintf("version: %s\nparent: %s\nbody: %s", a.VersionID, parent, strconv.QuoteToASCII(a.Body))
 	}
-	return fmt.Sprintf(`%sPost this comment?
+	return fmt.Sprintf(`%s%s
 storage: %s
 forge: %s
 repository: %s/%s
 repository ID: %s
 account: %s
 pull request: %s
-version: %s
-parent: %s
-body: %s`, warning, strconv.QuoteToASCII(a.StorageOrigin), strconv.QuoteToASCII(a.ForgeOrigin),
-		a.Org, a.Repo, a.RepositoryID, a.AccountID, c.PullRequestID, c.VersionID, parent, strconv.QuoteToASCII(c.Body))
+%s`, warning, question, strconv.QuoteToASCII(a.StorageOrigin), strconv.QuoteToASCII(a.ForgeOrigin),
+		a.Org, a.Repo, a.RepositoryID, a.AccountID, a.PullRequestID, fields)
 }
 
-func (g *globals) sendComment(ctx context.Context, forge *client.Forge, f *prWriteFile, retry bool) error {
+func (g *globals) sendPRWrite(ctx context.Context, forge *client.Forge, f *prWriteFile, retry bool) error {
 	a := f.saved
-	result, err := forge.AddComment(ctx, a.Org, a.Repo, a.Comment)
-	if err != nil {
-		state := prWriteState{Kind: prStopped, Unknown: retry}
-		switch {
-		case errors.Is(err, client.ErrOutcomeUnknown):
-			return g.reportCommentFailure(f)
-		case errors.Is(err, client.ErrWriteIntentStale):
-			if retry {
-				state = prWriteState{Kind: prStale}
-			} else {
-				state.Reason = prStaleIntent
-			}
-		case errors.Is(err, client.ErrIdempotencyKeyReused):
-			state.Reason = prKeyReused
-		default:
-			return g.reportCommentFailure(f)
+	var result any // A successful DELETE has no response body and prints null.
+	var label, value string
+	var err error
+	switch a.Command {
+	case prComment:
+		var c *client.Comment
+		c, err = forge.AddComment(ctx, a.Org, a.Repo, a.comment())
+		if err == nil {
+			result, label, value = c, prComment, c.ID
 		}
-		if err := f.transition(state, a.Comment.Intent); err != nil {
-			if retry {
-				return fmt.Errorf("the earlier outcome is unknown, cannot save the retry result: %w", err)
+	case prAssign:
+		var r *client.Assignment
+		r, err = forge.AssignReviewer(ctx, a.Org, a.Repo, a.assignment())
+		if err == nil {
+			result, label, value = r, "already assigned", strconv.QuoteToASCII(r.Handle)
+			if r.Created {
+				label = "assigned"
 			}
-			return fmt.Errorf("cannot save the comment result: %w", err)
 		}
-		return g.reportCommentFailure(f)
+	case prUnassign:
+		err = forge.RemoveReviewer(ctx, a.Org, a.Repo, a.assignment())
+		label, value = "unassigned", strconv.QuoteToASCII(a.Handle)
+	default:
+		return errPRRecord
 	}
-
+	if err != nil {
+		return g.prWriteFailure(f, retry, err)
+	}
 	if g.json {
 		err = writeJSON(g.stdout, result)
 	} else {
-		err = writeFields(g.stdout, "comment", result.ID)
+		err = writeFields(g.stdout, label, value)
 	}
 	if err != nil {
-		return fmt.Errorf("comment recorded, writing result: %w", err)
+		return fmt.Errorf("%s recorded, writing result: %w", a.Command, err)
 	}
 	if err := f.remove(); err != nil {
-		return fmt.Errorf("comment recorded, cleaning up the saved request: %w", err)
+		return fmt.Errorf("%s recorded, cleaning up the saved request: %w", a.Command, err)
 	}
 	return nil
 }
 
+func (g *globals) prWriteFailure(f *prWriteFile, retry bool, err error) error {
+	state := prWriteState{Kind: prStopped, Unknown: retry}
+	switch {
+	case errors.Is(err, client.ErrOutcomeUnknown):
+		return g.reportPRFailure(f, err)
+	case errors.Is(err, client.ErrWriteIntentStale):
+		if retry {
+			state = prWriteState{Kind: prStale}
+		} else {
+			state.Reason = prStaleIntent
+		}
+	case errors.Is(err, client.ErrIdempotencyKeyReused):
+		state.Reason = prKeyReused
+	case errors.Is(err, client.ErrPullClosed):
+		state.Reason = prPullClosed
+	case errors.Is(err, client.ErrPullMerged):
+		state.Reason = prPullMerged
+	case errors.Is(err, client.ErrReviewerUnavailable):
+		state.Reason = prReviewerUnavailable
+	default:
+		return g.reportPRFailure(f, nil)
+	}
+	if err := f.transition(state, f.saved.Intent); err != nil {
+		if retry {
+			return fmt.Errorf("the earlier outcome is unknown, cannot save the retry result: %w", err)
+		}
+		return fmt.Errorf("cannot save the request result: %w", err)
+	}
+	return g.reportPRFailure(f, nil)
+}
+
 // Report the durable state under the lock. Only a first send's definitive
 // refusal can be retired, and only after the person has seen it.
-func (g *globals) reportCommentFailure(f *prWriteFile) error {
-	state := f.saved.State
-	message := "comment outcome is unknown, use the retry command above"
+func (g *globals) reportPRFailure(f *prWriteFile, failure error) error {
+	var message string
+	a := f.saved
+	state := a.State
 	switch state.Kind {
+	case prPending:
+		message = a.Command + " outcome is unknown, use the retry command above"
+		if errors.Is(failure, client.ErrMergePending) {
+			message = "a merge is pending and the outcome is unknown, use the retry command above after it finishes"
+		}
 	case prStale:
 		message = "stale intent, the earlier outcome is unknown. Use the retry command above to confirm a new intent"
 	case prStopped:
-		message = "comment refused: idempotency key already used"
-		if state.Reason == prStaleIntent {
-			message = "comment refused: stale intent, start a new comment"
+		reason := map[string]string{
+			prKeyReused:           "idempotency key already used",
+			prStaleIntent:         "stale intent, start a new request",
+			prPullClosed:          "pull request was closed",
+			prPullMerged:          "pull request was merged",
+			prReviewerUnavailable: "reviewer unavailable",
 		}
+		message = a.Command + " refused: " + reason[state.Reason]
 		if state.Unknown {
-			message += ", the earlier outcome is unknown and starting over may duplicate the comment"
+			message += ", the earlier outcome is unknown and starting over may duplicate the change"
 		}
 	}
 	if _, err := fmt.Fprintln(g.stderr, "margit:", message); err != nil {
@@ -327,7 +407,7 @@ func (g *globals) reportCommentFailure(f *prWriteFile) error {
 	}
 	if state.Kind == prStopped && !state.Unknown {
 		if err := f.remove(); err != nil {
-			return fmt.Errorf("comment refused, cleaning up the saved request: %w", err)
+			return fmt.Errorf("%s refused, cleaning up the saved request: %w", a.Command, err)
 		}
 	}
 	return errReported

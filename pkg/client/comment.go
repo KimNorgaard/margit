@@ -82,39 +82,58 @@ func (f *Forge) AddComment(ctx context.Context, org, repo string, r CommentReque
 	if err != nil {
 		return nil, err
 	}
-	one := *f.api
-	one.writeIntent, one.writeKey = r.Intent, r.IdempotencyKey
-	resp, err := one.roundTripBody(ctx, http.MethodPost, path, "application/json", bytes.NewReader(body))
+	status, answer, err := f.sendWrite(ctx, http.MethodPost, path, writeHeaders{r.Intent, r.IdempotencyKey}, body)
 	if err != nil {
-		return nil, noAnswer(ctx, ErrOutcomeUnknown, err)
+		return nil, err
+	}
+	return commentAnswer(status, answer, r)
+}
+
+type writeHeaders struct{ intent, key string }
+
+func (f *Forge) sendWrite(ctx context.Context, method, path string, h writeHeaders, body []byte) (int, []byte, error) {
+	one := *f.api
+	one.writeIntent, one.writeKey = h.intent, h.key
+	resp, err := one.roundTripBody(ctx, method, path, "application/json", bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, noAnswer(ctx, ErrOutcomeUnknown, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, pullViewLimit+1))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", noAnswer(ctx, ErrOutcomeUnknown, err), statusError(resp.StatusCode, nil))
+		return 0, nil, fmt.Errorf("%w: %w", noAnswer(ctx, ErrOutcomeUnknown, err), statusError(resp.StatusCode, nil))
 	}
-	return commentAnswer(resp.StatusCode, b, r)
+	return resp.StatusCode, b, nil
+}
+
+// Spec 14 section 5.1.1 recognizes only an exact refusal for this route.
+// Even a request ID can echo a private value.
+func writeMessage(b []byte) string {
+	var refusal struct {
+		Message string `json:"message"`
+	}
+	if len(b) > pullViewLimit || json.Unmarshal(b, &refusal, json.RejectUnknownMembers(true)) != nil {
+		return ""
+	}
+	return refusal.Message
+}
+
+func writeFailure(status int, message string) error {
+	cause := ErrOutcomeUnknown
+	if status == http.StatusConflict {
+		switch message {
+		case "intent value is stale":
+			cause = ErrWriteIntentStale
+		case reusedMessage:
+			cause = ErrIdempotencyKeyReused
+		}
+	}
+	return fmt.Errorf("%w: %w", cause, statusError(status, nil))
 }
 
 func commentAnswer(status int, b []byte, r CommentRequest) (*Comment, error) {
-	// Even a request ID can echo a private value. Recognize only the two
-	// refusals for comments in Spec 14 section 5.1.1.
-	e := statusError(status, nil)
-	if status == http.StatusConflict && len(b) <= pullViewLimit {
-		var refusal struct {
-			Message string `json:"message"`
-		}
-		if json.Unmarshal(b, &refusal, json.RejectUnknownMembers(true)) == nil {
-			switch refusal.Message {
-			case "intent value is stale":
-				return nil, fmt.Errorf("%w: %w", ErrWriteIntentStale, e)
-			case reusedMessage:
-				return nil, fmt.Errorf("%w: %w", ErrIdempotencyKeyReused, e)
-			}
-		}
-	}
 	if status != http.StatusCreated || len(b) > pullViewLimit {
-		return nil, fmt.Errorf("%w: %w", ErrOutcomeUnknown, e)
+		return nil, writeFailure(status, writeMessage(b))
 	}
 
 	var out Comment
@@ -125,7 +144,7 @@ func commentAnswer(status int, b []byte, r CommentRequest) (*Comment, error) {
 	if json.Unmarshal(b, &out, json.RejectUnknownMembers(true)) != nil || !ulidForm.MatchString(out.ID) ||
 		!pullTime(out.CreatedAt) || out.Body != r.Body || out.ParentID != r.ParentID ||
 		r.ParentID == "" && (json.Unmarshal(b, &fields) != nil || len(fields.Parent) != 0) {
-		return nil, fmt.Errorf("%w: %w: %w", ErrOutcomeUnknown, errForgeResponse, e)
+		return nil, fmt.Errorf("%w: %w: %w", ErrOutcomeUnknown, errForgeResponse, statusError(status, nil))
 	}
 	return &out, nil
 }
