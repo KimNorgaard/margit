@@ -19,11 +19,82 @@ func commentToSave() savedPRWrite {
 	return savedPRWrite{
 		StorageOrigin: "https://git.example", ForgeOrigin: "https://forge.example",
 		AccountID: aliceAccount, RepositoryID: statusRepo, Org: "acme", Repo: "app",
-		Comment: client.CommentRequest{
-			PullRequestID: approvePull, VersionID: approveVersion, ParentID: "01JF0000000000000000000004",
-			Body: "Why <this>?\n", Intent: strings.Repeat("a", 64), IdempotencyKey: storedOperation,
-		},
+		Command: prComment, PullRequestID: approvePull, VersionID: approveVersion, ParentID: "01JF0000000000000000000004",
+		Body: "Why <this>?\n", Intent: strings.Repeat("a", 64), IdempotencyKey: storedOperation,
 		State: prWriteState{Kind: prPending},
+	}
+}
+
+func assignmentToSave(command string) savedPRWrite {
+	a := commentToSave()
+	a.VersionID, a.ParentID, a.Body = "", "", ""
+	a.Command, a.Handle = command, "dev-1"
+	return a
+}
+
+func TestPRWriteRoutes(t *testing.T) {
+	// The first CLI with retries wrote this v1 comment. Its exact body must
+	// survive an upgrade, including the original escaping of '<' and '>'.
+	const oldComment = `{"storage_origin":"https://git.example","forge_origin":"https://forge.example",
+		"org":"acme","repo":"app","account_id":"01JF000000000000000000000A","repository_id":"01JF0000000000000000000001",
+		"format":1,"key":"01JF000000000000000000000Z","command":"comment","pull_request_id":"01JF0000000000000000000002",
+		"body":"{\"version_id\":\"01JF0000000000000000000003\",\"body\":\"Why \\u003cthis\\u003e?\\n\",\"parent_id\":\"01JF0000000000000000000004\"}",
+		"intent":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","state":{"kind":"pending"}}`
+	if got, err := decodePRWrite([]byte(oldComment), storedOperation); err != nil || got != commentToSave() {
+		t.Fatalf("v1 comment: %+v, %v", got, err)
+	}
+
+	for _, want := range []savedPRWrite{commentToSave(), assignmentToSave(prAssign), assignmentToSave(prUnassign)} {
+		r, err := want.record()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want.Command == prUnassign {
+			if string(r.Handle) != `"dev-1"` || r.Body != "{}" {
+				t.Fatal("removal must name the reviewer only in the path")
+			}
+		} else if r.Handle != nil || want.Command == prAssign && r.Body != `{"handle":"dev-1"}` {
+			t.Fatalf("wrong %s path or body", want.Command)
+		}
+		check := func(r prWriteRecord, valid bool) {
+			t.Helper()
+			b, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := decodePRWrite(b, storedOperation)
+			if valid && (err != nil || got != want) || !valid && !errors.Is(err, errPRRecord) {
+				t.Errorf("%s record %s: got %+v, %v", want.Command, b, got, err)
+			}
+		}
+		check(r, true)
+		for _, command := range []string{prComment, prAssign, prUnassign} {
+			bad := r
+			bad.Command = command
+			if command != want.Command {
+				check(bad, false)
+			}
+		}
+		for _, handle := range []string{`null`, `""`, `"../x"`, `"UPPER"`} {
+			bad := r
+			bad.Handle = []byte(handle)
+			check(bad, false)
+			bad = r
+			bad.Body = `{"handle":` + handle + `}`
+			check(bad, false)
+		}
+		bad := r
+		if want.Command == prUnassign {
+			bad.Handle = nil
+		} else {
+			bad.Handle = []byte(`"dev-1"`)
+		}
+		check(bad, false)
+		for _, reason := range []string{prPullClosed, prPullMerged, prReviewerUnavailable} {
+			want.State = prWriteState{Kind: prStopped, Reason: reason, Unknown: true}
+			r.State = map[string]any{"kind": prStopped, "reason": reason, "unknown": true}
+			check(r, want.Command == prAssign || want.Command == prUnassign && reason != prReviewerUnavailable)
+		}
 	}
 }
 
@@ -40,7 +111,7 @@ func TestPRWriteStore(t *testing.T) {
 			t.Fatalf("concurrent retry: %v, want directory locked before lookup", err)
 		}
 		other := commentToSave()
-		other.Comment.IdempotencyKey = approvePull
+		other.IdempotencyKey = approvePull
 		if _, err := s.savePRWrite(other); !errors.Is(err, syscall.EWOULDBLOCK) {
 			t.Fatalf("another key: %v, want directory locked", err)
 		}
@@ -71,9 +142,9 @@ func TestPRWriteStore(t *testing.T) {
 	for _, state := range []prWriteState{{Kind: prStale}, {Kind: prPending}, {Kind: prStopped, Reason: prKeyReused, Unknown: true}} {
 		want.State = state
 		if state.Kind == prPending {
-			want.Comment.Intent = fresh
+			want.Intent = fresh
 		}
-		if err := p.transition(state, want.Comment.Intent); err != nil {
+		if err := p.transition(state, want.Intent); err != nil {
 			t.Fatal(err)
 		}
 		busy()
@@ -117,7 +188,7 @@ func TestPRWriteUnsafe(t *testing.T) {
 	s := &store{dir: filepath.Join(t.TempDir(), "margit")}
 	for _, key := range []string{"", "../" + storedOperation, "8" + storedOperation[1:], strings.ToLower(storedOperation)} {
 		a := commentToSave()
-		a.Comment.IdempotencyKey = key
+		a.IdempotencyKey = key
 		if _, err := s.savePRWrite(a); !errors.Is(err, errPRRecord) {
 			t.Errorf("save invalid key: %v", err)
 		}
@@ -165,7 +236,7 @@ func TestPRWriteUnsafe(t *testing.T) {
 			if err := replace(p.path); err != nil {
 				t.Fatal(err)
 			}
-			if p.check() == nil || p.sync() == nil || p.transition(prWriteState{Kind: prStale}, a.Comment.Intent) == nil || p.remove() == nil {
+			if p.check() == nil || p.sync() == nil || p.transition(prWriteState{Kind: prStale}, a.Intent) == nil || p.remove() == nil {
 				t.Fatal("allowed sending, replacement or removal")
 			}
 			if err := p.close(); err != nil {
@@ -208,7 +279,7 @@ func TestPRWriteDamaged(t *testing.T) {
 		{storedOperation, approveVersion},
 		{aliceAccount, ""},
 		{statusRepo, "bad"},
-		{a.Comment.Intent, "bad"},
+		{a.Intent, "bad"},
 		{a.StorageOrigin, a.ForgeOrigin},
 		{a.ForgeOrigin, "http://localhost"},
 		{a.ForgeOrigin, "https://FORGE.example"},
@@ -216,7 +287,7 @@ func TestPRWriteDamaged(t *testing.T) {
 		{`"repo":"app"`, `"repo":"../app"`},
 		{`"body":"{`, `"body":" {`},
 		{approveVersion, "bad"},
-		{a.Comment.ParentID, "bad"},
+		{a.ParentID, "bad"},
 		{`"kind":"pending"`, `"kind":"bad"`},
 		{`"kind":"pending"`, `"kind":"pending","unknown":false`},
 		{`"kind":"pending"`, `"kind":"stopped","reason":"key_reused"`},
@@ -275,7 +346,7 @@ func TestPRWriteSync(t *testing.T) {
 	}
 	for _, fail = range []int{1, 2} {
 		calls = nil
-		if err := p.transition(prWriteState{Kind: prStale}, a.Comment.Intent); !errors.Is(err, failed) {
+		if err := p.transition(prWriteState{Kind: prStale}, a.Intent); !errors.Is(err, failed) {
 			t.Fatalf("transition: %v", err)
 		}
 		if err := p.close(); err != nil {
@@ -345,14 +416,14 @@ func TestPRWriteCrash(t *testing.T) {
 			continue
 		}
 		if step == "replace-after" {
-			a.Comment.Intent, a.State.Kind = fresh, prPending
+			a.Intent, a.State.Kind = fresh, prPending
 		}
 		if err != nil || got != a {
 			t.Fatalf("%s: recovered wrong request or intent: %v", step, err)
 		}
 		if step == "publish-after" {
 			a.State.Kind = prStale
-			if err := p.transition(a.State, a.Comment.Intent); err != nil {
+			if err := p.transition(a.State, a.Intent); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -363,18 +434,19 @@ func TestPRWriteCrash(t *testing.T) {
 }
 
 func FuzzPRWriteRecord(f *testing.F) {
-	a := commentToSave()
-	for _, state := range []prWriteState{{Kind: prPending}, {Kind: prStale}, {Kind: prStopped, Reason: prStaleIntent}} {
-		a.State = state
-		record, err := a.record()
-		if err != nil {
-			f.Fatal(err)
+	for _, a := range []savedPRWrite{commentToSave(), assignmentToSave(prAssign), assignmentToSave(prUnassign)} {
+		for _, state := range []prWriteState{{Kind: prPending}, {Kind: prStale}, {Kind: prStopped, Reason: prStaleIntent}} {
+			a.State = state
+			record, err := a.record()
+			if err != nil {
+				f.Fatal(err)
+			}
+			data, err := json.Marshal(record)
+			if err != nil {
+				f.Fatal(err)
+			}
+			f.Add(data)
 		}
-		data, err := json.Marshal(record)
-		if err != nil {
-			f.Fatal(err)
-		}
-		f.Add(data)
 	}
 	f.Add([]byte(`{"state":{"kind":"stopped"}}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
@@ -382,11 +454,19 @@ func FuzzPRWriteRecord(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if got.Comment.IdempotencyKey != storedOperation || got.ForgeOrigin == got.StorageOrigin {
+		if got.IdempotencyKey != storedOperation || got.ForgeOrigin == got.StorageOrigin {
 			t.Error("accepted a different key or equal origins")
 		}
-		if _, err := client.CheckComment(got.Org, got.Repo, got.Comment); err != nil {
-			t.Error("accepted an invalid comment")
+		switch got.Command {
+		case prComment:
+			_, err = client.CheckComment(got.Org, got.Repo, got.comment())
+		case prAssign, prUnassign:
+			_, err = client.CheckAssignment(got.Org, got.Repo, got.assignment(), got.Command == prUnassign)
+		default:
+			t.Fatal("accepted an unknown route")
+		}
+		if err != nil {
+			t.Error("accepted an invalid request")
 		}
 	})
 }

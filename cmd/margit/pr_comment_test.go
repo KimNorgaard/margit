@@ -182,7 +182,9 @@ func (c *commentCLI) writeForge(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if r.Method != http.MethodPost || r.URL.Path != pullPath+"/"+pullID+"/comments" {
+	if c.args[0] != prComment {
+		c.checkAssignment(r)
+	} else if r.Method != http.MethodPost || r.URL.Path != pullPath+"/"+pullID+"/comments" {
 		c.t.Errorf("unexpected forge request %s %s", r.Method, r.URL)
 		return
 	}
@@ -195,9 +197,9 @@ func (c *commentCLI) writeForge(w http.ResponseWriter, r *http.Request) {
 	var rec prWriteRecord
 	saved, readErr := os.ReadFile(c.path(p.key))
 	if err != nil || readErr != nil || json.Unmarshal(saved, &rec) != nil ||
-		rec.Key != p.key || rec.Intent != p.intent || rec.Body != p.body || rec.State["kind"] != prPending ||
+		rec.Command != c.args[0] || rec.PullRequestID != pullID || rec.Key != p.key || rec.Intent != p.intent || rec.Body != p.body || rec.State["kind"] != prPending ||
 		bytes.Contains(saved, []byte(forgeToken)) || bytes.Contains(saved, []byte("mgt_xQ")) {
-		c.t.Errorf("wrong record at POST: body %v, record %v", err, readErr)
+		c.t.Errorf("wrong record at send: body %v, record %v", err, readErr)
 	}
 	c.posts = append(c.posts, p)
 	switch c.fault {
@@ -213,6 +215,10 @@ func (c *commentCLI) writeForge(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(409)
 		_, _ = io.WriteString(w, `{"message":"the Idempotency-Key was used for another request"}`)
 	default:
+		if c.args[0] != prComment {
+			c.answerAssignment(w)
+			return
+		}
 		w.WriteHeader(201)
 		writeTestJSON(w, commentReply())
 	}
@@ -268,7 +274,9 @@ func (c *commentCLI) saved(kind string) string {
 	key := strings.TrimSuffix(filepath.Base(files[0]), ".json")
 	data, err := os.ReadFile(files[0])
 	a, decodeErr := decodePRWrite(data, key)
-	if err != nil || decodeErr != nil || a.State.Kind != kind || a.Comment.Body != commentText || a.Comment.ParentID != commentParent ||
+	if err != nil || decodeErr != nil || a.State.Kind != kind || a.Command != c.args[0] ||
+		a.Command == prComment && (a.Body != commentText || a.ParentID != commentParent) ||
+		a.Command != prComment && a.Handle != assignmentHandle ||
 		a.AccountID != aliceAccount || a.RepositoryID != statusRepo || a.StorageOrigin != c.storage.URL || a.ForgeOrigin != c.forge.URL {
 		c.t.Fatalf("want %s, got %+v: %v, %v", kind, a.State, err, decodeErr)
 	}
