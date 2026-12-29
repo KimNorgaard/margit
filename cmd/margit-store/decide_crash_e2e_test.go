@@ -227,6 +227,12 @@ func (e *crashEnv) checkUnavailable(step, addr string, reg registration, verdict
 		}
 	}
 	e.checkNoWrites(start)
+	e.checkNoNodeReads(step, start)
+}
+
+// checkNoNodeReads checks that no pod has read a review node since start.
+func (e *crashEnv) checkNoNodeReads(step string, start time.Time) {
+	e.Helper()
 	e.proxiesMu.Lock()
 	defer e.proxiesMu.Unlock()
 	for name, p := range e.proxies {

@@ -307,6 +307,7 @@ func restoreMerge(t *testing.T, seed *crashSeed) {
 					t.Fatalf("%s: %d %s, %v, want 409 merge_refused because review is unavailable", step, status, b, err)
 				}
 				e.checkNoWrites(start)
+				e.checkNoNodeReads(step, start)
 			}
 			refused("delayed merge")
 			if got := e.manifest().Version; got != before.Version {
