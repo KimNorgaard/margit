@@ -129,7 +129,7 @@ func TestSignInProfile(t *testing.T) {
 			if !strings.Contains(log, tt.log) || (tt.log == "" && log != "") {
 				t.Errorf("no %q in the log:\n%s", tt.log, log)
 			}
-			for _, s := range []string{"idp-subject", "person@example.com", profileAccount, "mgt_", "storage detail"} {
+			for _, s := range append(e.store.tokens(), "idp-subject", "person@example.com", profileAccount, "storage detail") {
 				if strings.Contains(log+body, s) {
 					t.Errorf("%q in the log or the page:\n%s\n%s", s, log, body)
 				}
@@ -359,7 +359,7 @@ func TestProfilePage(t *testing.T) {
 			if strings.Contains(log, handle) {
 				t.Errorf("the handle is in the log:\n%s", log)
 			}
-			for _, s := range []string{"idp-subject", "person@example.com", profileAccount, "mgt_", "storage detail"} {
+			for _, s := range append(e.store.tokens(), "idp-subject", "person@example.com", profileAccount, "storage detail") {
 				if strings.Contains(log+body, s) {
 					t.Errorf("%q in the log or the page:\n%s\n%s", s, log, body)
 				}

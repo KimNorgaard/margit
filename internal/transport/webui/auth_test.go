@@ -87,6 +87,20 @@ func (s *sessionStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// tokens returns the access token of every session. Checks for leaks look for
+// these, because random base64url text can hold the bare prefix.
+func (s *sessionStore) tokens() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tokens := make([]string, 0, len(s.digests))
+	for id := range s.digests {
+		tokens = append(tokens, accessToken(id))
+	}
+	return tokens
+}
+
+func accessToken(id string) string { return "mgt_" + id }
+
 func (s *sessionStore) session(w http.ResponseWriter, r *http.Request) {
 	s.calls = append(s.calls, r.URL.Path)
 	var in struct {
@@ -131,7 +145,7 @@ func (s *sessionStore) session(w http.ResponseWriter, r *http.Request) {
 			s.public.error(w, http.StatusUnauthorized)
 			return
 		}
-		tok := "mgt_" + in.ID
+		tok := accessToken(in.ID)
 		if s.badToken {
 			tok = ""
 		}
@@ -897,7 +911,7 @@ func TestNoLeaks(t *testing.T) {
 	get := func(target string) { visit(httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)) }
 
 	secrets := make([]string, 0, 15+3*len(e.idp.pending))
-	secrets = append(secrets, forgeSecret, "mgt_", "id-token-", "code-", "browser-token")
+	secrets = append(secrets, forgeSecret, "id-token-", "code-", "browser-token")
 	secrets = append(secrets, identity...)
 	for _, fail := range []func(){
 		func() { e.idp.err = errors.New("down") },
@@ -917,6 +931,7 @@ func TestNoLeaks(t *testing.T) {
 	}
 	id, secret, _ := strings.Cut(b[sessionCookie], ".")
 	secrets = append(secrets, secret, e.store.digests[id])
+	secrets = append(secrets, e.store.tokens()...)
 	for state, req := range e.idp.pending {
 		secrets = append(secrets, state, req.nonce, req.verifier)
 	}

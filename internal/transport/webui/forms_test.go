@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -173,9 +174,29 @@ func (e *formEnv) check(t *testing.T, w *httptest.ResponseRecorder, body string,
 	if (w.Header().Get("Retry-After") != "") != (status == 429 || status == 503) {
 		t.Errorf("Retry-After %q with status %d", w.Header().Get("Retry-After"), status)
 	}
-	for _, s := range []string{"SECRET", profileAccount, "idp-subject", "mgt_", "storage detail", testRepository} {
+	for _, s := range append(e.store.tokens(), "SECRET", profileAccount, "idp-subject", "storage detail", testRepository) {
 		if strings.Contains(body+e.logs.String()+w.Header().Get("Location"), s) {
 			t.Errorf("%q in the page or the log:\n%s\n%s", s, body, e.logs.String())
+		}
+	}
+}
+
+// TestCheckTokens checks that formEnv.check looks for the token that storage
+// gets, and accepts a random key that holds the prefix of one.
+func TestCheckTokens(t *testing.T) {
+	e := newFormEnv(t)
+	w, body := e.b.get(t, e.pod, secretPull)
+	key := e.open(t).Get("idempotency_key")
+	e.check(t, w, body+key[:12]+"mgt_"+key[16:], http.StatusOK)
+
+	requests := e.store.private.requests
+	if len(requests) == 0 {
+		t.Fatal("no request with a token")
+	}
+	for _, r := range requests {
+		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || !slices.Contains(e.store.tokens(), tok) {
+			t.Errorf("%s: check doesn't look for the token in %q", r.URL, r.Header.Get("Authorization"))
 		}
 	}
 }
