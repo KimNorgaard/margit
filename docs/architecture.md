@@ -1563,13 +1563,14 @@ It isn't unique, so the table still accepts two published openings of one pull r
 The partial index `merge_operations_canceled_idx` on `repository_id`, `pull_request_id` and `version_id` holds only the cancelled merge operations.
 Through it, a query counts the cancelled merges of one version without reading the other merges of the repository.
 `pulls.ClaimAutomaticSend` counts them, and `pulls.PublishAutomaticVersion` counts them again to find a merge that was cancelled in between, without a lock during the request to storage.
+Version 15 adds an optional position in the version's diff to `pull_request_comments` ([ADR 0076](adr/0076-pull-request-versions.md#state-and-api)).
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
 |---|---|---|
 | `pull_requests` | `repository_id`, `id` | Opener's account ID and subject, `title`, `state`, `current_version_id`, `created_at`, closer's account ID and subject, `description`, `description_revision`, `description_edited_at`, `org`, `repo` |
 | `pull_request_versions` | `repository_id`, `pull_request_id`, `id` | Author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `created_at`, `automatic_source_seq` |
-| `pull_request_comments` | `repository_id`, `pull_request_id`, `version_id`, `id` | Author's account ID and subject, `body`, `created_at`, `parent_id` |
+| `pull_request_comments` | `repository_id`, `pull_request_id`, `version_id`, `id` | Author's account ID and subject, `body`, `created_at`, `parent_id`, `position_path`, `position_side`, `position_line` |
 | `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id`, `listing_operation`, `listing_expires_at`, `listing_subject`, `assignment_operation`, `assignment_account_id`, `assignment_subject`, `registration_pull_request_id`, `registration_version_id`, `merge_operation_id` |
 | `reviewer_listings` | `repository_id`, `account_id` | `acting_subject`, `expires_at` |
 | `reviewer_assignments` | `repository_id`, `pull_request_id`, `account_id` | Assigner's account ID and subject, `created_at` |
@@ -1582,6 +1583,8 @@ Through it, a query counts the cancelled merges of one version without reading t
 - `parent_id` names the comment that a reply answers, and is null on every other comment.
   Its foreign key includes the repository, pull request and version of the reply, so the parent is a comment on the same version.
   A comment can't be its own parent.
+- The three position columns are all null or all set, and always null on a reply.
+  The path holds 1 to 4096 raw bytes without NUL, the side is `old` (merge base) or `new` (source), and the line is a positive integer in the file on that side.
 - Every pull request has a current version.
   That foreign key is checked at commit, so one transaction inserts the pull request and its first version.
 - `state` of a pull request is `open`, `closed`, `merging` or `merged`.
@@ -2455,7 +2458,7 @@ One transaction publishes a registration, once storage has answered with it ([AD
   Refreshing without registration, closing and editing a description never lock a registration, so they can't deadlock with it.
 - A retry returns the published version as open, with the description that is stored now.
 
-Comments are on a version as a whole, and these rules apply to them:
+Comments belong to one version.
 
 - A comment names its repository, pull request and version, and an unknown combination is refused.
   The version need not be the current one, and the pull request can be closed.
@@ -2466,8 +2469,11 @@ Comments are on a version as a whole, and these rules apply to them:
 - A reply names its parent, which must be a comment on the same version and can be a reply itself.
   An unknown parent is refused like an unknown version.
   The digest of a reply has its own operation name and covers the parent's ID too.
-  The digest of a comment without a parent is the same as before schema version 6, so its retries still match.
+  The digest of a comment on the whole version is the same as before schema version 6, so its retries still match.
   The API takes and returns the parent as `parent_id`, and the [pull request pages](#web-ui) show it.
+- A line comment keeps its position in that version's diff after a push or refresh.
+  Its digest uses `line-comment` and includes the raw path, side and decimal line number between the version ID and the body.
+  The API lists these positions and the pages show them, but neither accepts them on POST yet.
 - Comments of a version are read in pages, oldest first, and the cursor is the last comment ID.
   A comment gets its ID before its commit, so a reader who is paging can miss one that commits meanwhile.
   A reply can come before its parent, because the clocks of two pods can differ.

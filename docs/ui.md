@@ -116,6 +116,7 @@ Signed-in users can list pull requests, read the changes in the current version 
 - The page of a pull request shows its title, state, branches and commits at the top.
   The diff of all commits follows, and selecting a commit shows only its changes.
 - The comments are beside the diff, and below it on narrow screens, with a link to them at the top.
+  A line comment shows the side, path and line in the version's diff, even when the visitor selects one commit.
 - Selecting a commit, a diff view or another page of comments keeps the other choices, which are all in the URL.
 - The page links to the Changes page only when it can't show the diff, for example because it is too large or one file isn't UTF-8.
   Other files can still be read one by one there.
@@ -305,5 +306,5 @@ The core content is in the initial HTML response, so it is server-rendered.
   Repository content is never rendered as HTML from margit's origin.
 - Approval attestations bind to a commit, so a new pull request version needs new approvals.
   Tangled's version model shows this directly: an approval belongs to a version.
-- Comments attach to a whole pull request version ([Spec 14](spec/14-forge-api.md#66-comments)), so a later push doesn't move them to other commits.
-  Line comments are future work ([Spec 14](spec/14-forge-api.md#9-not-specified-yet)).
+- Comments attach to one pull request version ([Spec 14](spec/14-forge-api.md#66-comments)), so a later push doesn't move them to other commits.
+  Posting line comments is future work ([Spec 14](spec/14-forge-api.md#9-not-specified-yet)).

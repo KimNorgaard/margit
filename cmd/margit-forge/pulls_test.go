@@ -356,6 +356,7 @@ func TestServePullPages(t *testing.T) {
 	if _, err := pulls.AddComment(t.Context(), db, pulls.CommentRequest{
 		Version: pulls.VersionRef{RepositoryID: otherAccount, PullRequestID: pr.ID, VersionID: pr.Version.ID},
 		Author:  actor, IdempotencyKey: "comment", Body: "Why is this a list?",
+		Position: pulls.Position{Path: "new.go", Side: "new", Line: 1},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -377,9 +378,10 @@ func TestServePullPages(t *testing.T) {
 	session := wantSignIn(t, p, base, "login-1", "kn@netic.dk")
 	changes := "/acme/app/pulls/" + pr.ID + "/versions/" + pr.Version.ID + "/changes"
 	filePatch := changes + "?old_path=old.go&path=new.go"
+	const position = "Version diff · new side · line 1 · <bdi>new.go</bdi>"
 	for path, want := range map[string][]string{
 		"/acme/app/pulls":          {"Add search", "Open", "topic", "main"},
-		"/acme/app/pulls/" + pr.ID: {"Add search", "Open", "1111111", "2222222", "3333333", "Why is this a list?", "All commits", "new.go", " search</td>"},
+		"/acme/app/pulls/" + pr.ID: {"Add search", "Open", "1111111", "2222222", "3333333", "Why is this a list?", position, "All commits", "new.go", " search</td>"},
 	} {
 		status, body := getPage(t, base, path, session)
 		if status != http.StatusOK || strings.Contains(body, "Outdated") {
@@ -463,7 +465,7 @@ func TestServePullPages(t *testing.T) {
 	first := versions + "/" + pr.Version.ID
 	for path, want := range map[string][]string{
 		versions: {`<a href="` + first + `">`, `<span class="tag">Current</span>`, "1111111", "4444444"},
-		first:    {"Earlier version", pr.Version.ID, "1111111", "Why is this a list?", " search</td>"},
+		first:    {"Earlier version", pr.Version.ID, "1111111", "Why is this a list?", position, " search</td>"},
 	} {
 		status, body := getPage(t, base, path, session)
 		if status != http.StatusOK || strings.Contains(body, "<textarea") {

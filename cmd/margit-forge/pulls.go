@@ -338,7 +338,10 @@ func pullVersion(v pulls.Version) webui.PullVersion {
 func pullComments(comments []pulls.Comment) []webui.PullComment {
 	list := make([]webui.PullComment, len(comments))
 	for i, c := range comments {
-		list[i] = webui.PullComment{ID: c.ID, ParentID: c.ParentID, Body: c.Body, CreatedAt: c.CreatedAt}
+		list[i] = webui.PullComment{
+			ID: c.ID, ParentID: c.ParentID, Position: webui.CommentPosition(c.Position),
+			Body: c.Body, CreatedAt: c.CreatedAt,
+		}
 	}
 	return list
 }

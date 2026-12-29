@@ -729,6 +729,30 @@ func TestHandlerComment(t *testing.T) {
 	}
 }
 
+func TestHandlerCommentPosition(t *testing.T) {
+	db, _ := newDatabase(t)
+	a := newAPI(t, db)
+	pr := mustOpen(t, db, request())
+	r := comment(pr)
+	r.Position = pulls.Position{Path: "dir/\xff", Side: "new", Line: 1}
+	root := mustComment(t, db, r)
+	list := pullsPath + "/" + pr.ID + "/versions/" + pr.Version.ID + "/comments"
+	a.want(a.request("mgt_ci", strings.Replace(list, "/app/", "/other/", 1), ""), http.StatusNotFound)
+	want := map[string]any{
+		"id": root.ID, "body": root.Body, "created_at": root.CreatedAt.UTC().Format(time.RFC3339Nano),
+		"position": map[string]any{"path_raw": "ZGlyL/8=", "side": "new", "line": float64(1)},
+	}
+	if got := a.want(a.request("mgt_ci", list, ""), http.StatusOK); !reflect.DeepEqual(got, map[string]any{"comments": []any{want}}) {
+		t.Errorf("list: got %v, want only %v", got, want)
+	}
+
+	// Clients that only know version comments can still reply without a position.
+	reply := a.want(a.reply("reply", pr.ID, pr.Version.ID, root.ID), http.StatusCreated)
+	if _, ok := reply["position"]; ok || reply["parent_id"] != root.ID {
+		t.Errorf("reply to a line comment: got %v", reply)
+	}
+}
+
 // reply returns a request to reply to the comment parent as mgt_alice.
 func (a *api) reply(key, pull, version, parent string) *http.Request {
 	r := a.request("mgt_alice", pullsPath+"/"+pull+"/comments", fmt.Sprintf(`{"version_id":%q,"parent_id":%q,"body":"Because."}`, version, parent))

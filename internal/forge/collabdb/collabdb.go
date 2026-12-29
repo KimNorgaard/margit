@@ -622,6 +622,25 @@ CREATE INDEX merge_operations_canceled_idx
 	ON margit_collaboration.merge_operations (repository_id, pull_request_id, version_id)
 	WHERE state = 'cancelled';
 `},
+
+	// A line comment stays on the recorded version and raw path (ADR 0076).
+	// A reply names its parent instead of storing a second position.
+	{name: "add comment positions", sql: `
+ALTER TABLE margit_collaboration.pull_request_comments
+	ADD COLUMN position_path bytea,
+	ADD COLUMN position_side text COLLATE "C",
+	ADD COLUMN position_line integer,
+	ADD CONSTRAINT pull_request_comments_position_check CHECK (
+		num_nonnulls(position_path, position_side, position_line) = 0 OR (
+			num_nulls(position_path, position_side, position_line) = 0
+			AND parent_id IS NULL
+			AND octet_length(position_path) BETWEEN 1 AND 4096
+			AND position(decode('00', 'hex') IN position_path) = 0
+			AND position_side IN ('old', 'new')
+			AND position_line > 0
+		)
+	);
+`},
 }
 
 // Bootstrap creates the current schema in a database that has none, in one

@@ -404,6 +404,7 @@
 <h2>Comments on {{if .Pull.Version}}this{{else}}the current{{end}} version</h2>
 {{if .Pull.Comments}}<ol class="comments">
 {{range .Pull.Comments}}  <li id="comment-{{.ID}}"><p class="muted">{{template "when" .}} · <a href="#comment-{{.ID}}"><code>{{.ID}}</code></a>
+  {{- if .Line}} · Version diff · {{.Side}} side · line {{.Line}} · {{template "branch" .Path}}{{end}}
   {{- if .Parent.Name}} · In reply to {{if .Parent.URL}}<a href="{{.Parent.URL}}"><code>{{.Parent.Name}}</code></a>{{else}}<code>{{.Parent.Name}}</code> on another page{{end}}{{end}}</p>{{if .HTML}}<section class="md" dir="auto">{{.HTML}}</section>{{else}}<div class="message" dir="auto">{{.Text}}</div>{{end}}
 {{- if .Reply}}
   <details><summary>Reply</summary><form class="reply" action="{{.Reply.URL}}" method="post">

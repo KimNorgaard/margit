@@ -122,6 +122,12 @@ func TestCommentDigest(t *testing.T) {
 	if got := r.digest(); !bytes.Equal(got, want[:]) {
 		t.Errorf("reply: got %x, want %x", got, want)
 	}
+	r.ParentID = ""
+	r.Position = Position{Path: "a/\xff", Side: "old", Line: 12}
+	want = sha512.Sum384([]byte("line-comment\x00pull\x00version\x00a/\xff\x00old\x0012\x00Why?"))
+	if got := r.digest(); !bytes.Equal(got, want[:]) {
+		t.Errorf("line comment: got %x, want %x", got, want)
+	}
 }
 
 func TestNewID(t *testing.T) {

@@ -891,6 +891,7 @@ Only a forge with `-forge-credential-file` writes that table and the two columns
 From version 12, there is also the `merge_operations` table, `idempotency_keys` can name a merge operation, and a pull request can be `merging` or `merged`.
 From version 13, there is also the `automatic_version_requests` table, `pull_requests` has columns for the name of the repository, and a version can name a source move in place of an author.
 Version 14 adds only four indexes, one each on that table, `pull_requests`, `pull_request_registrations` and `merge_operations`, which `pg_restore` builds again from the rows.
+From version 15, `pull_request_comments` can also hold the raw path, side and line of a comment on a diff.
 With `-recover-merges`, the forge settles a pending merge operation, which changes the state of the operation and of its pull request.
 Of what version 13 adds, only the name of the repository is written yet, by a forge that registers.
 [ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions, comments, reviewer listings and assignments.
@@ -1027,7 +1028,7 @@ Restore only dumps you made, because a dump can run any SQL as the restoring rol
 
    `psql` must print `INSERT 0 1` twice, then `SET CONSTRAINTS` and `ROLLBACK`.
 
-1. If the ledger has version 4 or later, make the same check with a comment, its idempotency key, from version 6 a reply to the comment, from version 7 a profile with a reviewer listing and an assignment, from version 8 the key of a listing, from version 9 the key of an assignment, from version 11 a pending registration with its key, from version 12 a pending merge operation with its key, and from version 13 an automatic version with its request:
+1. If the ledger has version 4 or later, make the same check with a comment, its idempotency key, from version 6 a reply to the comment, from version 7 a profile with a reviewer listing and an assignment, from version 8 the key of a listing, from version 9 the key of an assignment, from version 11 a pending registration with its key, from version 12 a pending merge operation with its key, from version 13 an automatic version with its request, and from version 15 a comment on a line.
 
    ```sh
    psql -X -v ON_ERROR_STOP=1 -d service=forge-restore <<'SQL'
@@ -1131,12 +1132,21 @@ Restore only dumps you made, because a dump can run any SQL as the restoring rol
      'refs/heads/drill', 'refs/heads/main', repeat('1', 40), repeat('2', 40), repeat('3', 40),
      18446744073709551615);
    \endif
+   SELECT max(version) >= 15 AS has_positions FROM margit_collaboration.schema_migrations \gset
+   \if :has_positions
+   INSERT INTO margit_collaboration.pull_request_comments
+     (repository_id, pull_request_id, version_id, id, author_account_id, author_subject, body,
+      position_path, position_side, position_line)
+   VALUES ('00000000000000000000000000', '00000000000000000000000000', '00000000000000000000000000',
+     '00000000000000000000000002', '00000000000000000000000000',
+     'oidc-00000000000000000000000000000000:drill', 'drill', decode('ff', 'hex'), 'old', 1);
+   \endif
    SET CONSTRAINTS ALL IMMEDIATE;
    ROLLBACK;
    SQL
    ```
 
-   `psql` must print `INSERT 0 1` four times, five times with version 6, eight times with version 7, nine times with version 8, ten times with version 9 or 10, twelve times with version 11, fourteen times with version 12, or sixteen times from version 13, then `SET CONSTRAINTS` and `ROLLBACK`.
+   `psql` must print `INSERT 0 1` four times, five times with version 6, eight times with version 7, nine times with version 8, ten times with version 9 or 10, twelve times with version 11, fourteen times with version 12, sixteen times with version 13 or 14, or seventeen times from version 15, then `SET CONSTRAINTS` and `ROLLBACK`.
 
 1. Keep the destination isolated until you restore and verify grants and revocations on the database and its objects.
    The dump omits database privileges and `--no-acl` skips object privileges.

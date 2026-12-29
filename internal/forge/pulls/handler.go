@@ -1163,15 +1163,26 @@ type commentListBody struct {
 }
 
 type commentBody struct {
-	ID        string    `json:"id"`
-	ParentID  string    `json:"parent_id,omitzero"` // only on a reply
-	Body      string    `json:"body"`
-	CreatedAt time.Time `json:"created_at"`
+	ID        string        `json:"id"`
+	ParentID  string        `json:"parent_id,omitzero"` // only on a reply
+	Position  *positionBody `json:"position,omitzero"`
+	Body      string        `json:"body"`
+	CreatedAt time.Time     `json:"created_at"`
+}
+
+type positionBody struct {
+	PathRaw []byte `json:"path_raw"`
+	Side    string `json:"side"`
+	Line    int    `json:"line"`
 }
 
 // newCommentBody leaves out the author for the same reason as body.
 func newCommentBody(c Comment) commentBody {
-	return commentBody{ID: c.ID, ParentID: c.ParentID, Body: c.Body, CreatedAt: c.CreatedAt.UTC()}
+	b := commentBody{ID: c.ID, ParentID: c.ParentID, Body: c.Body, CreatedAt: c.CreatedAt.UTC()}
+	if p := c.Position; p != (Position{}) {
+		b.Position = &positionBody{PathRaw: []byte(p.Path), Side: p.Side, Line: p.Line}
+	}
+	return b
 }
 
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {

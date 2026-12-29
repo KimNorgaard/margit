@@ -112,8 +112,17 @@ type Movement struct {
 type PullComment struct {
 	ID        string
 	ParentID  string // the comment on the same version that this one replies to, or ""
+	Position  CommentPosition
 	Body      string
 	CreatedAt time.Time
+}
+
+// CommentPosition names a line in the version's diff. It is zero for a
+// comment on the whole version or a reply.
+type CommentPosition struct {
+	Path string // raw bytes on this side
+	Side string // old or new
+	Line int
 }
 
 // pullRow is a pull request in a list.
@@ -187,6 +196,10 @@ type reviewCommit struct {
 type commentRow struct {
 	ID, Text, Date, Age string
 	HTML                template.HTML // Text as formatted Markdown, or empty
+
+	Path branch
+	Side string
+	Line int
 
 	// Parent is the comment that this one replies to. Its name is empty if there is
 	// none, and its URL if the parent isn't on this page.
@@ -342,6 +355,9 @@ func (v *view) comments(comments []PullComment) {
 	for i, c := range comments {
 		row := commentRow{ID: c.ID, Text: v.plain(c.Body), Date: date(c.CreatedAt.Unix(), ""), Age: age(time.Now(), c.CreatedAt.Unix()), Parent: crumb{Name: c.ParentID}}
 
+		if p := c.Position; p.Line != 0 {
+			row.Path, row.Side, row.Line = v.fileName(p.Path), p.Side, p.Line
+		}
 		// The parent can be on another page, or come after its reply.
 		if c.ParentID != "" && slices.ContainsFunc(comments, func(p PullComment) bool { return p.ID == c.ParentID }) {
 			row.Parent.URL = "#comment-" + c.ParentID
