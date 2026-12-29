@@ -528,6 +528,13 @@ The 16 MiB don't include these nodes.
 The limit of 1,000 commits bounds them, because the lookup reads one path for each commit.
 With at most 9 levels and 16 KiB for each node, they take at most 125 MiB, and less in an index with fewer levels.
 
+Every push that changes the index needs the root, whatever commits it introduces.
+The writer MAY therefore read the root while it finds those commits, but no node below it.
+The root then counts as a node of the lookup, so the attempt reads it once and holds it in the same way.
+A push that fails before it needs the root has then sent at most one extra request, because a kept copy or a cancellation can avoid it.
+If the writer can't find the commits, it cancels the read and reports why the search failed.
+If only the root can't be read, the writer refuses the change as below.
+
 A registration MAY keep the nodes of its own lookups for its commit in the same way and under the same limit.
 Past the 16 MiB, it holds at most 1 MiB more, the nodes that its lookups read first, until its commit has prepared the change.
 The commit changes at most two of these paths, and 1 MiB has room for at least seven.

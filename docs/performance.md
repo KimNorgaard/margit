@@ -926,6 +926,28 @@ The rows are in the order of the runs:
 The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
 The p95 of an update is above the limit of 6 seconds in all four runs.
 
+#### Overlapping root read and commit search
+
+On 2026-12-29, four more runs compared commit `1c636ec4` with the same commit plus the change that reads the root of the review index while the pod searches for the introduced commits.
+Every push that changes the index needs that root.
+The runs used the same command and burst as the [pack and index comparison](#overlapping-pack-and-index-downloads), each against a fresh local versitygw instance.
+The table lists the runs in order.
+
+| Variant | Updates/s | Update p95 ms | Accepted `git push` p95 ms | Store requests per update | Retries inside the pods |
+|---|---|---|---|---|---|
+| Base | 2.58 | 10922 | 6855 | 53.7 | 340 |
+| Overlapping | 2.78 | 10161 | 6412 | 53.6 | 354 |
+| Overlapping | 2.80 | 10022 | 6152 | 53.2 | 355 |
+| Base | 2.60 | 10398 | 6732 | 53.3 | 333 |
+
+- Both runs with the change had more updates per second and lower p95s than both base runs, but also more retries inside the pods.
+  The store requests per update stayed about the same.
+- Two runs per variant are too few to say how large the effect is.
+- Earlier measurements that overlapped a heavy race suite are excluded.
+
+The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
+The p95 of an update is above the limit of 6 seconds in all four runs.
+
 #### Splitting 1,000 full leaves
 
 On 2026-12-28, one run of `TestPerfReviewFullLeaves` took 19,118 ms for the push of 1,000 commits.

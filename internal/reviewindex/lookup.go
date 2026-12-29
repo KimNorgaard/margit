@@ -113,9 +113,21 @@ func LookupVersion(ctx context.Context, g objectstore.Getter, t Tree, pullReques
 	return automatic, true, nil
 }
 
+// CheckRoot reads and checks the root of t before the caller knows what it needs
+// from the tree. If that fails, every read of the returned tree that needs the root
+// gives the same error without a request. Otherwise the tree is t, and only a g that
+// keeps nodes saves the next read a request. ctx bounds the request.
+func CheckRoot(ctx context.Context, g objectstore.Getter, t Tree) Tree {
+	_, t.rootErr = readTree(ctx, g, t)
+	return t
+}
+
 // readTree reads and checks the root of t. It refuses an invalid reference before
 // it sends a request.
 func readTree(ctx context.Context, g objectstore.Getter, t Tree) (*Node, error) {
+	if t.rootErr != nil {
+		return nil, t.rootErr
+	}
 	root, throughSeq := t.Review.GetRoot(), t.Review.GetThroughSeq()
 	if !ulid.Valid(t.RepoID) {
 		return nil, fmt.Errorf("%w: invalid repository ID", ErrNode)

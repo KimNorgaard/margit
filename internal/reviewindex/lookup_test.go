@@ -429,3 +429,60 @@ func TestLookupVersionUnreadablePath(t *testing.T) {
 		}
 	}
 }
+
+// A read of a tree that CheckRoot returned gives the error of the root without
+// another request, but its own checks of the input come first.
+func TestCheckRoot(t *testing.T) {
+	errStore := errors.New("store is down")
+	for name, tc := range map[string]struct {
+		fault *fake.Fault
+		edit  func(tr *reviewindex.Tree)
+		gets  int
+		want  error
+	}{
+		"intact":           {gets: 1},
+		"store down":       {fault: new(fake.Fail(errStore)), gets: 1, want: errStore},
+		"damaged":          {fault: new(fake.Corrupt()), gets: 1, want: reviewindex.ErrNode},
+		"other repository": {edit: func(tr *reviewindex.Tree) { tr.RepoID = idB }, want: reviewindex.ErrNode},
+		"no sequence":      {edit: func(tr *reviewindex.Tree) { tr.Review.ThroughSeq = 0 }, want: reviewindex.ErrNode},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fake.New(nil)
+			tr := tree(putNode(t, s, leaf(introducer(t, 1, idA))), 1)
+			if tc.edit != nil {
+				tc.edit(&tr)
+			}
+			if tc.fault != nil {
+				s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/review/*", Times: 1, Fault: *tc.fault})
+			}
+			l := &keyLog{Getter: s}
+			tr = reviewindex.CheckRoot(t.Context(), l, tr)
+			if len(l.keys) != tc.gets {
+				t.Errorf("%d requests, want %d", len(l.keys), tc.gets)
+			}
+
+			// The store is healthy again, so only the remembered error can fail these.
+			l.keys = nil
+			if _, err := reviewindex.RecordedCommits(t.Context(), l, tr, []string{commit(1)}); !errors.Is(err, tc.want) {
+				t.Errorf("RecordedCommits = %v, want %v", err, tc.want)
+			}
+			if tc.want == nil {
+				return
+			}
+			key, err := reviewindex.IntroducerKey(commit(2), idA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := reviewindex.Record{Key: key, Seq: tr.Review.GetThroughSeq() + 1}
+			if _, _, err := reviewindex.Update(t.Context(), l, tr, []reviewindex.Record{r}); !errors.Is(err, tc.want) {
+				t.Errorf("Update = %v, want %v", err, tc.want)
+			}
+			if _, _, err := reviewindex.Update(t.Context(), l, tr, []reviewindex.Record{r, r}); !errors.Is(err, reviewindex.ErrKey) {
+				t.Errorf("Update with a repeated record = %v, want %v", err, reviewindex.ErrKey)
+			}
+			if len(l.keys) != 0 {
+				t.Errorf("%d requests after CheckRoot failed, want none", len(l.keys))
+			}
+		})
+	}
+}

@@ -229,6 +229,7 @@ func (w *Writer) register(ctx context.Context, a Actor, repoID string, snap mani
 type Review struct {
 	// Introduced returns every commit that updates introduce on m, the
 	// manifest that one commit attempt replaces. It must not change either.
+	// The attempt reads the root of the review index while it runs.
 	// Only an attempt that advances the index calls it.
 	Introduced func(ctx context.Context, m *margitv1.Manifest, updates []*margitv1.RefUpdate) ([]IntroducedCommit, error)
 }
@@ -260,11 +261,42 @@ func (w *Writer) batch(ctx context.Context, repoID string, m *margitv1.Manifest,
 	if review.Introduced == nil {
 		return nil, fmt.Errorf("%w: nothing finds the introduced commits", errReviewBatch)
 	}
-	introduced, err := review.Introduced(ctx, m, e.GetPush().GetUpdates())
-	if err != nil {
+	return introducedBatch(ctx, reviewTree(repoID, m), m, e, review, reads)
+}
+
+// introducedBatch asks review for the commits of the push in e and reads the root of
+// t, the index of m, at the same time. Every such push needs the root, whatever
+// commits it introduces. An error of the root waits in the batch, because those of
+// review and of the records come first. If review fails, the read is canceled and has
+// ended before this returns.
+func introducedBatch(ctx context.Context, t reviewindex.Tree, m *margitv1.Manifest, e *margitv1.Entry, review Review, reads *reviewReads) (*reviewBatch, error) { //nolint:revive // argument-limit: as batch.
+	b := &reviewBatch{reads: reads}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if reads != nil && reads.g != nil {
+		// The root counts as a node of the lookup, so it is kept for this attempt
+		// even when there is no room for later ones.
+		reads.setLookingUp(true)
+		defer reads.setLookingUp(false)
+		wg.Go(func() {
+			root := reviewindex.CheckRoot(rctx, reads, t)
+			b.tree = &root
+		})
+	}
+
+	var err error
+	if b.introduced, err = review.Introduced(ctx, m, e.GetPush().GetUpdates()); err != nil {
+		cancel()
+		wg.Wait()
+		if reads != nil {
+			reads.release()
+		}
 		return nil, err
 	}
-	return &reviewBatch{introduced: introduced, reads: reads}, nil
+	wg.Wait()
+	return b, nil
 }
 
 // IntroducedCommit is a commit that a push introduces.
@@ -294,6 +326,9 @@ type reviewBatch struct {
 	// reads keeps the nodes that earlier attempts of the same push read. Nil
 	// keeps nodes for this attempt only.
 	reads *reviewReads
+
+	// tree is the index after CheckRoot, or nil if nothing has read its root yet.
+	tree *reviewindex.Tree
 }
 
 // reviewReads is a Getter for review nodes that keeps those it reads from g, up
@@ -556,6 +591,12 @@ func (w *Writer) prepareAttempt(ctx context.Context, a Actor, repoID string, cur
 // one under a restored marker, doesn't call it. See
 // docs/adr/0087-review-storage.md.
 func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest, e *margitv1.Entry, b *reviewBatch) ([]reviewindex.NewNode, error) {
+	reads := b.reads
+	if reads == nil {
+		reads = &reviewReads{g: w.guard.g}
+	}
+	defer reads.release()
+
 	if err := manifest.CheckReview(e.GetRepoId(), cur); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrReviewState, err)
 	}
@@ -573,14 +614,14 @@ func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest
 		return nil, err
 	}
 
-	// The lookup and the update share most of their nodes.
-	reads := b.reads
-	if reads == nil {
-		reads = &reviewReads{g: w.guard.g}
+	tree := reviewTree(e.GetRepoId(), cur)
+	if b.tree != nil {
+		tree = *b.tree
 	}
-	defer reads.release()
+
+	// The lookup and the update share most of their nodes.
 	reads.setLookingUp(true)
-	unknown, err := unknownIntroducers(ctx, reads, reviewTree(e.GetRepoId(), cur), e, b.introduced)
+	unknown, err := unknownIntroducers(ctx, reads, tree, e, b.introduced)
 	reads.setLookingUp(false)
 	if err != nil {
 		reads.drop()
@@ -588,7 +629,7 @@ func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest
 	}
 
 	// Without records, Update returns the same root and sends no request.
-	root, nodes, err := reviewindex.Update(ctx, reads, reviewTree(e.GetRepoId(), cur), append(records, unknown...))
+	root, nodes, err := reviewindex.Update(ctx, reads, tree, append(records, unknown...))
 	if err != nil {
 		reads.drop()
 		return nil, err
