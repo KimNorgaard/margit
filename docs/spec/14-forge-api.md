@@ -1,7 +1,7 @@
 # 14. Forge API
 
 - Status: draft
-- Updated: 2026-12-28
+- Updated: 2026-12-29
 
 ## Abstract
 
@@ -1006,6 +1006,17 @@ The answer `consent value is stale` refuses only the send that it answers.
 If the client sent the same key before, whatever the answer, it is unknown whether that send took effect, and the client says so.
 If it didn't, the request changed nothing.
 In both cases the client starts again with a GET if the person still wants the change.
+
+A proxy can pass a request on and then answer it with a 409 or a 422 of its own, so the status alone doesn't show that the forge refused a change.
+A client can tell by the message.
+
+| Status | Message | Method |
+| --- | --- | --- |
+| 409 | `consent value is stale` | POST, DELETE |
+| 409 | `the Idempotency-Key was used for another request` | POST, DELETE |
+| 422 | `only a person with a profile can be listed` | POST |
+
+If the client sent a well-formed key, it is unknown after any other 409 or 422 whether the change was made.
 
 ### 6.12. Finding reviewers
 
