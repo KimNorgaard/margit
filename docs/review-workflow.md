@@ -65,8 +65,7 @@ These items can proceed at the same time.
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
 | Review storage | R2 and R3 | None | None |
-| Browser review and merge | B4 | B6 after B4 | None |
-| Reviewers | B9 | None | None |
+| Browser review and merge | B4 | B6 after B4, then B7 | None |
 
 R2 has to finish before release N+1.
 
@@ -707,20 +706,46 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestSessionActiveAccounts`, `TestSessionWriteAccessTimeout` and `TestReviewerSecretFiles` in `cmd/margit-store`, and `TestSessionActiveAccounts`, `TestSessionReviewerSecret`, `TestSessionAuthentication`, `TestSessionMalformed` and `FuzzSessionActiveAccountsRequest` in `internal/authn/oidc`.
       The client method is `Sessions.ActiveAccounts`, with `TestSessionActiveAccounts`, `TestSessionActiveAccountsNotSent`, `TestSessionActiveAccountsSecretStays` and `FuzzSessionActiveAccounts` in `pkg/client`.
       `margit-forge` calls the route for the reviewers page of B9.
-- [ ] **B9. Reviewer assignment in the browser.** Build the pages, forms and remaining routes of ADR 0095.
+- [x] **B9. Reviewer assignment in the browser.** Build the pages, forms and remaining routes of ADR 0095.
   [#53], [#721], ADR [0095].
     - Needs B8, B11 and the server API of D1.
       That part is merged when production code serves the reviewer routes of the Forge API with the consent and intent values that D1's gate requires.
       The start doesn't wait for D1's tests that need a client of the API or a restore rehearsal.
       Check D1 before this item, so that B7 and R6 still wait for all of D1.
-    - Merged so far: the listing page with the forms to list oneself, renew and withdraw, in the pull request from branch `feat/browser-reviewer-client`.
+    - Evidence: the listing page with the forms to list oneself, renew and withdraw, in the pull request from branch `feat/browser-reviewer-client`.
       The pull request from branch `feat/browser-assignment` adds the reviewers page of a pull request with its search, and the link to it for writers.
       The pull request from branch `feat/browser-reviewer-forms` adds the forms to assign and remove on that page.
-    - Evidence so far: `TestListingPage`, `TestListingPageRefused`, `TestListingPageDeadline`, `TestListingRetry`, `TestListingRetryAfterNewDecision`, `TestListingStaleToken`, `TestListingFormRefused`, `TestListingOriginAndPath` and `FuzzReadListingForm` in `internal/transport/webui`, `TestPostListing` and `TestPostListingRefused` in `internal/forge/reviewers`, and `TestServeListing` in `cmd/margit-forge`.
+      The pull request from branch `docs/reviewer-evidence` adds `TestListingRetryStaleToken` and the browser run below.
+    - Tests: `TestListingPage`, `TestListingPageRefused`, `TestListingPageDeadline`, `TestListingRetry`, `TestListingRetryAfterNewDecision`, `TestListingStaleToken`, `TestListingRetryStaleToken`, `TestListingFormRefused`, `TestListingOriginAndPath` and `FuzzReadListingForm` in `internal/transport/webui`, `TestPostListing` and `TestPostListingRefused` in `internal/forge/reviewers`, and `TestServeListing` in `cmd/margit-forge`.
       For the reviewers page, `TestReviewersPage`, `TestReviewersPaging`, `TestReviewersPageRefused`, `TestReviewersLink` and `FuzzReadReviewerQuery` in `internal/transport/webui`, `TestReadSessionPage`, `TestReadSessionPageRefused` and `TestSearchWithoutAccountStates` in `internal/forge/reviewers`, and `TestServeReviewersPage` in `cmd/margit-forge`.
       For its forms, `TestReviewerForms`, `TestReviewerFormRetry`, `TestReviewerFormRetryStaleToken`, `TestReviewerFormStaleToken`, `TestReviewerFormRefused`, `TestReviewerFormOriginAndPath` and `FuzzReadReviewerForm` in `internal/transport/webui`, `TestPostAssignmentAndRemoval`, `TestPostAssignmentRefusedAlike`, `TestPostAssignmentAccessLost` and `TestPostAssignmentRefused` in `internal/forge/reviewers`, and `TestServeAssignment` in `cmd/margit-forge`.
+      For the API route that reads the assigned reviewers, `TestHandlerAssigned` and `TestHandlerAssignedRefused` in `internal/forge/reviewers`.
+      B11 has the tests of the session route.
+      They passed with `-race` and PostgreSQL, without skips, in `cmd/margit-forge`, `internal/forge/reviewers`, `internal/transport/webui`, `cmd/margit-store`, `internal/authn/oidc`, `pkg/client` and `cmd/margit`.
       The rehearsal of a database-only restore that stops without the provider's confirmation passed in the [local drill of 2026-12-29](recovery.md#what-is-tested).
-    - Done when the tests of ADR 0095 pass.
+    - Browser run: every form works without JavaScript and with the keyboard alone, in headless Google Chrome 159.0.8154.113, driven by Playwright.
+      Playwright isn't a dependency of margit, and the script isn't in this repository.
+      To repeat the run:
+        1. Save the HTML that the fixtures `newListingEnv` and `newReviewersEnv` in `internal/transport/webui` render for the listing page, the assigned reviewers and a search.
+           Save the 503 page of each of the four POST forms too, with `after` set to an error as in `TestListingRetry` and `TestReviewerFormRetry`.
+        1. Turn JavaScript off in the browser, and intercept every request.
+           Answer page requests with the saved HTML and `/-/assets/style.css` with the real file.
+        1. Reach each control with Tab, type where a field needs text, and send the form with Enter.
+           Don't use the mouse.
+        1. Compare the method, the path and the fields of each intercepted request with the table.
+
+      | Form | Request | Fields |
+      |---|---|---|
+      | Search | GET `/{org}/{repo}/pulls/{id}/reviewers` | `q`, typed |
+      | List oneself, and its retry | POST `/{org}/{repo}/reviewers` | `csrf`, `idempotency_key`, `context` |
+      | Withdraw, and its retry | POST `/{org}/{repo}/reviewers/withdraw` | The same |
+      | Assign | POST `/{org}/{repo}/pulls/{id}/reviewers` | The same and `handle` |
+      | Remove | POST `/{org}/{repo}/pulls/{id}/reviewers/remove` | The same and `handle` |
+      | Retry of assign or remove | As the first attempt | The same and `handle`, typed again |
+
+      All nine sent the expected request.
+      The run had no forge process or database, so it shows only what the browser sends.
+      The tests above cover how the forge answers.
 - [ ] **B7. End-to-end run.** Show the result that the [Reviewed changes milestone](../README.md#status) describes.
   [#51], [#721], ADRs [0076] and [0084].
     - Needs B2, B3, B6, B9, C2, C3, C5, P3 and S9.
