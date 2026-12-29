@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/forge/collabdb"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
@@ -13,7 +14,7 @@ import (
 
 // ErrReceiptMismatch means a receipt has another binding or outcome than the
 // forge recorded, or an outcome that it doesn't know, so it settles nothing.
-var ErrReceiptMismatch = errors.New("pulls: the receipt doesn't match the recorded merge")
+var ErrReceiptMismatch = fmt.Errorf("pulls: the receipt doesn't match the recorded merge: %w", collabdb.ErrInconsistent)
 
 // SettleMerge ends the pending merge that got is the receipt of. The pull request
 // becomes merged, or open again if the merge was canceled, in the same transaction.
@@ -42,7 +43,9 @@ func SettleMerge(ctx context.Context, db *sql.DB, got storageapiv1.MergeReceipt)
 		return ErrReceiptMismatch
 	}
 	b := got.Binding
-	return collabdb.Write(ctx, db, func(tx *sql.Tx) error {
+	settled := false
+	var seconds float64
+	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
 		// ReserveMerge takes the same lock first. The IDs are the receipt's until the
 		// comparison below, which shows that this is the pull request of the operation.
 		pull := VersionRef{RepositoryID: b.RepositoryId, PullRequestID: b.PullRequestId}
@@ -68,36 +71,39 @@ func SettleMerge(ctx context.Context, db *sql.DB, got storageapiv1.MergeReceipt)
 			return nil
 		}
 
-		res, err := tx.ExecContext(ctx, settleMerge, b.RepositoryId, b.OperationId, outcome, state)
+		err = tx.QueryRowContext(ctx, settleMerge, b.RepositoryId, b.OperationId, outcome, state).Scan(&seconds)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("pulls: the pull request of a pending merge isn't merging at its version: %w", collabdb.ErrInconsistent)
+		}
 		if err != nil {
 			return fmt.Errorf("pulls: settle merge: %w", err)
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("pulls: count settled pull requests: %w", err)
-		}
-		if n != 1 {
-			return errors.New("pulls: the pull request of a pending merge isn't merging at its version")
-		}
+		settled = true
 		return nil
 	})
+	if err == nil && settled {
+		observeSettled(ctx, string(got.Outcome), time.Duration(seconds*float64(time.Second)))
+	}
+	return err
 }
 
 const selectOperation = mergeColumns + `
 FROM margit_collaboration.merge_operations m
 WHERE m.repository_id = $1 AND m.operation_id = $2`
 
-// settleMerge changes both rows. If it doesn't change the pull request, the caller
-// rolls back.
+// settleMerge changes both rows and returns the seconds since the reservation, by the
+// database's clock. It returns no row if it doesn't change the pull request, and the
+// caller then rolls back.
 const settleMerge = `
 WITH settled AS (
 	UPDATE margit_collaboration.merge_operations
 	SET state = $3
 	WHERE repository_id = $1 AND operation_id = $2 AND state = 'pending'
-	RETURNING repository_id, pull_request_id, version_id
+	RETURNING repository_id, pull_request_id, version_id, deadline
 )
 UPDATE margit_collaboration.pull_requests p
 SET state = $4
 FROM settled s
 WHERE p.repository_id = s.repository_id AND p.id = s.pull_request_id
-	AND p.current_version_id = s.version_id AND p.state = 'merging'`
+	AND p.current_version_id = s.version_id AND p.state = 'merging'
+RETURNING extract(epoch FROM clock_timestamp() - (s.deadline - ` + mergeWindow + `))::float8`

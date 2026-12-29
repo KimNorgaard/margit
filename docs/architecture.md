@@ -88,7 +88,7 @@ flowchart TB
 | WAL writer | Signs and commits each change to a repository | [Spec 5](spec/05-wal.md), [Spec 7](spec/07-signatures.md) |
 | Event bridge | Turns pushes into webhooks | [Spec 10](spec/10-webhooks.md) |
 | Compaction and GC | Keeps manifests and pack counts small, and deletes what nothing references | [Spec 5](spec/05-wal.md#8-compaction), [Spec 3](spec/03-bucket-layout.md#7-garbage-collection) |
-| Probes and metrics | Tell Kubernetes and Prometheus how the pod is doing, on a listener of their own | [Spec 12](spec/12-operations.md) |
+| Probes and metrics | Tell Kubernetes and Prometheus how the pod is doing, on a listener of their own. The forge has metrics too, on a listener that is off by default | [Spec 12](spec/12-operations.md) |
 | Web UI | Sign-in, read-only repository pages, and pull request pages with optional forms to comment, close and edit the description, and optional pages to list oneself as a reviewer and to find, assign and remove reviewers, in a separate process | [ADR 0074](adr/0074-web-ui-architecture.md), [ADR 0075](adr/0075-browser-sessions.md) |
 | CLI | Login, organizations, repositories and admin tasks | [ADR 0040](adr/0040-cli-commands-and-client.md) |
 
@@ -1731,6 +1731,8 @@ Code that uses collaboration tables runs in a `collabdb.Read` or `collabdb.Write
   If the schema doesn't match this build, the transaction fails before it reads or changes a collaboration record.
 - A write sets `synchronous_commit` to `on` for its transaction, whatever the server, database or role default is.
 
+- `collabdb.WithObserver` puts a function in the context that gets the operation, the result and the duration of each transaction, for the [forge's metrics](#forge-metrics).
+
 The browser and Git paths do not call the migrator.
 With [profiles](#forge-profiles) on, a sign-in and the profile page open PostgreSQL connections, and so do the [pull request API](#forge-pull-requests), its [reviewer routes](#forge-reviewer-listings) and the web UI's pull request pages when that API is on.
 With `-recover-merges`, [merge recovery](#forge-pull-requests) opens them in the background too.
@@ -2793,7 +2795,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - With `-storage-public-url` set, the page of an open pull request links its current version to storage's approval page, if that version is registered and not outdated ([ADR 0091](adr/0091-browser-approval.md), [Spec 14](spec/14-forge-api.md#622-the-approval-link)).
   The flag sets only the target of the link.
   `parseOrigin` in `cmd/margit-forge/origin.go` reads it and `-public-url` as a browser does, and the forge refuses to start if they have the same host.
-  Storage applies the same rules to `-review-forge-url` with its own code in `internal/origin`, because the two share no internal package ([ADR 0001](adr/0001-project-layout.md)).
+  Storage applies the same rules to `-review-forge-url` with its own code in `internal/origin`, because the two share no internal package but `internal/metrics` ([ADR 0001](adr/0001-project-layout.md), [ADR 0129](adr/0129-forge-metrics-listener.md)).
   The forge's own requests still go to `-storage-url`, and it gains no right to approve.
 - With `-browser-pull-requests` on, the page of a pull request has a comment form, and each comment has a form to reply to it ([ADR 0090](adr/0090-browser-review-actions.md), [Spec 14](spec/14-forge-api.md#69-the-comment-form)).
   An open pull request also has a [close form](spec/14-forge-api.md#610-the-close-form).
@@ -2898,6 +2900,24 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
   The parent's ID is a link if the parent is on the same page, and otherwise the page says that it is on another one.
 - Titles are escaped as plain text, and descriptions and comments are formatted as Markdown in which HTML is text.
   All have the same characters replaced as on a file page.
+
+### Forge metrics
+
+With `-admin-listen`, `serve` opens a second listener that serves only `/metrics` ([ADR 0129](adr/0129-forge-metrics-listener.md), [Spec 12](spec/12-operations.md#517-forge-metrics)).
+`cmd/margit-forge/metrics.go` holds the listener and creates every metric.
+
+- `internal/metrics` is the only package that the store and the forge share, and only `cmd/margit-forge` imports it on the forge's side.
+  The depguard rules `forge`, `forge-metrics` and `webui` enforce this for the forge, and `metrics` allows the package only the standard library.
+- `internal/forge` therefore reports to functions in the context, which `collabdb.WithObserver` and `pulls.WithMergeObserver` put there.
+  `serve` gives that context to the public listener and to merge recovery.
+  Code that runs without them records nothing.
+- `(*handler).mergePull` reports each merge request once its answer is ready, and `SettleMerge` reports a merge after the transaction that recorded its outcome.
+  The settlement finds the merge pending under the lock of the pull request, so only one pod reports it.
+- A function given to `collabdb.Read` or `collabdb.Write` wraps `collabdb.ErrInconsistent` for records that contradict each other or storage.
+  The observer then gets `error`, and `rolled_back` for every other refusal by the function.
+- `Registry.Collect` reads `sql.DB.Stats` once at each scrape for all pool metrics, which takes a lock in memory and no connection.
+- `serve` opens the metrics listener before the public one, and closes it after the public listener and merge recovery have stopped.
+  A failure in between is logged and ends only the metrics.
 
 ## CLI
 

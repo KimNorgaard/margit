@@ -75,26 +75,34 @@ func TestCloneOrigin(t *testing.T) {
 	}
 }
 
-func TestServe(t *testing.T) {
+// orgStorage returns the URL of a storage server whose only repository is org/app, and
+// makes run trust it.
+func orgStorage(t *testing.T, org string) string {
+	t.Helper()
 	storage := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/-/api/v1/orgs/acme/repos" {
+		if r.URL.Path != "/-/api/v1/orgs/"+org+"/repos" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		_, _ = io.WriteString(w, `{"repositories":[{"id":"01J","org":"acme","name":"app","visibility":"public","default_branch":"refs/heads/main"}]}`)
+		_, _ = io.WriteString(w, `{"repositories":[{"id":"01J","org":"`+org+`","name":"app","visibility":"public","default_branch":"refs/heads/main"}]}`)
 	}))
-	defer storage.Close()
+	t.Cleanup(storage.Close)
 	// Trust only the test store certificate in the default client used by run.
 	old := http.DefaultTransport
 	http.DefaultTransport = storage.Client().Transport
 	t.Cleanup(func() { http.DefaultTransport = old })
+	return storage.URL
+}
+
+func TestServe(t *testing.T) {
+	storageURL := orgStorage(t, "acme")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	logs, stderr := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		err := run(ctx, []string{"serve", "-listen=127.0.0.1:0", "-storage-url=" + storage.URL}, io.Discard, stderr)
+		err := run(ctx, []string{"serve", "-listen=127.0.0.1:0", "-storage-url=" + storageURL}, io.Discard, stderr)
 		_ = stderr.CloseWithError(err)
 		done <- err
 	}()

@@ -250,7 +250,7 @@ func (s *Send) RecordRefusal(ctx context.Context, db *sql.DB, final bool) (state
 	err = collabdb.Write(ctx, db, func(tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx, resolveSend, s.repositoryID, s.pullRequestID, s.versionID, final).Scan(&state)
 		if errors.Is(err, sql.ErrNoRows) {
-			return errors.New("pulls: the registration of a send is gone")
+			return fmt.Errorf("pulls: the registration of a send is gone: %w", collabdb.ErrInconsistent)
 		}
 		if err != nil {
 			return fmt.Errorf("pulls: record a refusal: %w", err)

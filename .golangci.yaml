@@ -104,12 +104,31 @@ linters:
             - github.com/KimNorgaard/margit/internal/forge/pulls$
             - github.com/KimNorgaard/margit/internal/forge/reviewers$
             - github.com/KimNorgaard/margit/internal/markup$
+            # The only package of the store (docs/adr/0129-forge-metrics-listener.md).
+            - github.com/KimNorgaard/margit/internal/metrics$
             - $gostd
             - golang.org/x/oauth2$
             - github.com/coreos/go-oidc/v3/oidc$
             - github.com/go-jose/go-jose/v4$
             - github.com/KimNorgaard/margit/internal/transport/webui$
             - github.com/KimNorgaard/margit/pkg/client$
+        # The store and the forge share it, so it brings in no storage code
+        # (docs/adr/0129-forge-metrics-listener.md).
+        metrics:
+          list-mode: strict
+          files:
+            - "!$test"
+            - "**/internal/metrics/**"
+          allow:
+            - $gostd
+        # On the forge's side, only cmd/margit-forge may import it.
+        forge-metrics:
+          files:
+            - "**/internal/forge/**"
+            - "**/internal/markup/**"
+          deny:
+            - pkg: github.com/KimNorgaard/margit/internal/metrics
+              desc: only cmd/margit-forge may import it, see docs/adr/0129-forge-metrics-listener.md
         webui:
           list-mode: strict
           files:

@@ -199,3 +199,41 @@ func TestWriteToSlowReader(t *testing.T) {
 	close(w.release)
 	<-done
 }
+
+func TestCounterFunc(t *testing.T) {
+	r := metrics.NewRegistry()
+	n := 1.5
+	r.CounterFunc("test_wait_seconds_total", "Waits.", func() float64 { return n })
+	for _, want := range []string{"1.5", "4"} {
+		var b strings.Builder
+		if _, err := r.WriteTo(&b); err != nil {
+			t.Fatal(err)
+		}
+		if got := b.String(); got != "# HELP test_wait_seconds_total Waits.\n# TYPE test_wait_seconds_total counter\ntest_wait_seconds_total "+want+"\n" {
+			t.Errorf("got %q, want the value %s", got, want)
+		}
+		n = 4
+	}
+}
+
+// Both metrics of a scrape come from the same call.
+func TestCollect(t *testing.T) {
+	r := metrics.NewRegistry()
+	n := 0.0
+	r.Collect(func(r *metrics.Registry) {
+		n++
+		v := n
+		r.GaugeFunc("test_open", "Open.", func() float64 { return v })
+		r.CounterFunc("test_waits_total", "Waits.", func() float64 { return v })
+	})
+	for _, want := range []string{"1", "2"} {
+		var b strings.Builder
+		if _, err := r.WriteTo(&b); err != nil {
+			t.Fatal(err)
+		}
+		if got := b.String(); got != "# HELP test_open Open.\n# TYPE test_open gauge\ntest_open "+want+
+			"\n# HELP test_waits_total Waits.\n# TYPE test_waits_total counter\ntest_waits_total "+want+"\n" {
+			t.Errorf("got %q, want the value %s twice", got, want)
+		}
+	}
+}

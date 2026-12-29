@@ -456,6 +456,7 @@ volumes:
   The Storage API is under `/-/api/v1/`, OIDC login under `/-/auth/`, the web UI's session endpoints under `/-/sessions`, and the [approval page](#approval-page) under `/-/review/`.
 - Route only `-listen` through the ingress.
   The admin listener has no authentication, so restrict it to the scraper and the kubelet with a NetworkPolicy.
+  The one of `margit-forge` is off by default and needs [a policy of its own](#forge-metrics).
 - Allow request bodies of up to 2 GiB and request times long enough for the largest clone and push.
   Git sends a push as one `POST`.
 
@@ -788,7 +789,8 @@ A scrape outage 1 hour earlier can make such an alert fire falsely, because the 
 A merge that ended as `unknown_outcome` and then as `replayed` may have committed without a `committed` in this metric.
 `denied` is a refusal by a rule or by missing access.
 A repository whose marker doesn't match the pod's marker file refuses every request this way, so check [the marker file](#review-markers) if nothing but `denied` appears.
-The forge asks again until it knows the result of a merge, so one merge in the forge can be several requests here.
+The forge sends each merge once and cancels it if it finds no receipt after 15 minutes, so a refused merge shows up later as a `merge_cancellation`.
+[Forge metrics](#forge-metrics) shows how to read these results next to those of the forge.
 
 ### Logs
 
@@ -2113,6 +2115,7 @@ Releases don't include it, so build it with `just build`.
 | Flag | Default | Meaning |
 |---|---|---|
 | `-listen` | `:8090` | Listen address, plain HTTP |
+| `-admin-listen` | none | Listen address for [metrics](#forge-metrics), plain HTTP without authentication |
 | `-storage-url` | none, required | URL of `margit-store`, `https://host[:port]` |
 | `-clone-url` | `-storage-public-url` | Storage's `-public-url`, as `https://host[:port]`, from which users clone. The page of a repository's root directory shows it, and has no Clone control without either flag. `-storage-public-url` also turns on [approval links](#approval-links) and needs the pull request API |
 
@@ -2165,6 +2168,100 @@ To try it locally without sign-in, point the forge at the HTTPS origin of your s
 ```sh
 just run margit-forge serve -listen=localhost:8090 -storage-url=https://git.example.com
 ```
+
+### Forge metrics
+
+With `-admin-listen`, for example `-admin-listen=:8091`, each forge pod serves Prometheus metrics at `/metrics` on that address, and nothing else.
+The flag is off by default ([ADR 0129](adr/0129-forge-metrics-listener.md)).
+
+Anyone who can reach the port can read merge counts and the load of the database.
+Keep it off the ingress, and add a NetworkPolicy before you set the flag:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: margit-forge
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: margit-forge
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - port: 8090
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 8091
+```
+
+- The forge exits at startup if it can't open the address.
+  If the listener fails later, the log has a `metrics listener` line and the forge keeps serving.
+- It isn't a probe.
+  A failed scrape says nothing about the public listener.
+- A scrape reads only the pod's memory, so it works while the database or storage is down.
+
+| Metric | Type | Watch for |
+|---|---|---|
+| `margit_forge_merge_request_duration_seconds{result}` | histogram | `pending` and `error`, and slow `committed` requests |
+| `margit_forge_merge_duration_seconds{result}` | histogram | `canceled`, which are merges that people asked for and didn't get |
+| `margit_forge_db_transaction_duration_seconds{operation,result}` | histogram | `error` and `timeout`, and slow `ok` transactions |
+| `margit_forge_db_connections_in_use` | gauge | Staying at `margit_forge_db_connections_max`, which is 10 |
+| `margit_forge_db_connections_open`, `margit_forge_db_connections_idle` | gauge | Context for the one above |
+| `margit_forge_db_connection_waits_total` | counter | Any steady increase |
+| `margit_forge_db_connection_wait_seconds_total` | counter | Its rate divided by that of the waits is the average wait |
+
+Without `-database-dsn-file`, the metrics that start with `margit_forge_db_` are absent.
+[Spec 12](spec/12-operations.md#517-forge-metrics) defines each metric, its label values and its buckets.
+
+#### Find out why a merge didn't finish
+
+`margit_forge_merge_duration_seconds_count{result="committed"}` counts the landed merges that the forge recorded, each at most once over all forge pods.
+If a pod loses the database's reply to its commit or stops before it counts the merge, no pod counts it.
+A request that ended as `pending` can still land, so don't count requests for that.
+To find the cause of `pending` requests, compare them with [storage's results](#approvals-and-merges) for `operation="merge"` at the same time.
+
+| Forge | Storage or database | Cause |
+|---|---|---|
+| `pending` | `denied` or `conflict` in storage | Storage refused the merge, for example for a missing approval. The forge cancels it after 15 minutes |
+| `pending` | `unknown_outcome` or `error` in storage | The object store or git failed in storage |
+| `pending` | `committed` in storage, `error` or `timeout` for `operation="write"` in the forge | The merge landed, but the forge couldn't confirm that it recorded it. If the database doesn't have the outcome, recovery records it once the database is back. If only the reply to the commit was lost, the outcome is there, but no pod counts the merge |
+| `pending` | nothing in storage | The forge can't reach storage |
+| `error` | `error` or `timeout` in the forge's transactions | The database is down or slow, or its records contradict each other |
+| `error` | `ok` in the forge's transactions | Storage didn't answer the checks before the merge, or the check of the caller's access after it |
+
+An `error` alone doesn't tell whether the merge landed, because the forge can fail after it recorded the outcome.
+`margit_forge_merge_duration_seconds_count` counts the merge in that case.
+
+If requests are `pending` and no merge is ever recorded as `committed` or `canceled`, check that [`-recover-merges`](#recover-merges) is on and that the forge can reach storage.
+
+#### Tell a slow database from a full pool
+
+```promql
+histogram_quantile(0.95, sum by (le, operation) (rate(margit_forge_db_transaction_duration_seconds_bucket[5m])))
+sum by (operation, result) (rate(margit_forge_db_transaction_duration_seconds_count[5m]))
+rate(margit_forge_db_connection_wait_seconds_total[5m]) / rate(margit_forge_db_connection_waits_total[5m])
+```
+
+- `error` on a few transactions while the others are `ok` can mean that records contradict each other, for example after a restore.
+  The forge's log can have a line with `inconsistent records` then, but it reports some of these errors only as `the database failed`.
+- `error` on every transaction means that the database is down, refuses the forge, or has the schema of another build.
+  Run `margit-forge database check` to see which.
+- `timeout` or slow transactions without waits for a connection mean that the database or the network to it is slow.
+- Slow transactions with waits mean that the pool is full.
+  The duration includes the wait, so look at the average wait before you blame the database.
+- `rolled_back` is normal.
+  The database worked, and the request asked for something that isn't there or isn't allowed.
+- With `-recover-merges`, each pod reads the database at least every 10 seconds or so, so an outage shows without any visitors.
+
+The first event with a label value on a pod is [missing from `rate()` and `increase()`](#measure-a-pipeline-or-a-poller), so use the form described there in an alert on a rare result.
 
 ### Sign-in
 
