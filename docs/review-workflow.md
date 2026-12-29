@@ -693,8 +693,15 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       Nothing before the last form moves the target branch, and one attempt of recovery then settles the merge from storage's receipt.
       It runs the handlers of both servers in one process with the merge routes turned on by the test, and storage has an object store in memory.
       It checks the policy headers and the redirects, but no browser enforces them there.
+    - Built so far: `TestBrowserMergeRestoredWithoutReceipt` in `cmd/margit-store` is the restore test of ADR 0113, on PostgreSQL.
+      It reserves a merge with the form, puts back the bytes of an earlier manifest that has no receipt, and starts a storage pod with a `restored-` marker and a forge pod with another CSRF key.
+      The restore drops a later tag, which shows that it took effect.
+      Storage then refuses a ticket for the new link, and the cancellation that recovery sends after the deadline, both because review is unavailable.
+      The pull request stays `merging`, the operation stays pending, and the manifest and the target branch stay as restored.
+      The test restores one manifest in an object store in memory, and moves the deadline in the database.
+      It doesn't cover a restore of the bucket or the database, a merge that committed before the restore, a ticket or a confirmation page from before it, or the provider's confirmation.
     - The forge's `-browser-merge` isn't built yet.
-      The trial of the handoff in Chrome, Firefox and Safari and the restore test of ADR 0113 are left too.
+      The trial of the handoff in Chrome, Firefox and Safari is left too.
     - Done when the tests of ADR 0092 pass, and storage refuses to start with `-browser-merge` unless it enforces ref policy on every merge.
 - [x] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.
   [#721], ADRs [0084], [0097] and [0099].
