@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2026-12-28
+- Updated: 2026-12-29
 
 ## Abstract
 
@@ -942,6 +942,7 @@ These rules apply to a record and its value.
 - In `approve` and `withdraw` every field is required, a digest is 48 bytes, and the IDs are ULIDs as Section 3.5.1 spells them.
   `approval` and `withdrawal` follow the rules of Section 3.5.9.
 - `outcome` is `1` or `2`, and it is `2` only with `merge`.
+- The `seq` of the record is at least `2`, because `seq` `1` is always `CreateRepository` (Section 4.4) and records no operation.
 - `entry_key` is `repos/<id>/wal/<seq>-<ulid>`, with the ID of the repository of the index and the `seq` of the record in 20 decimal digits ([Spec 3, Bucket layout](03-bucket-layout.md)).
 - A record with `merge` has a forge operation key with the `forge_client_id` and `operation_id` of the binding.
 - A record with `approve` or `withdraw` has an account operation key.
