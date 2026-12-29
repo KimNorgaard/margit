@@ -1,6 +1,6 @@
 # 0041. CLI login and git credentials
 
-- Status: accepted, the sentences "`ServerURL` is `<host key>/-/margit-cli`" and "The path keeps margit's entries apart from Docker's for the same host" superseded by [0044](0044-cli-credential-helper-key.md), and the statements about `setup-git`, `get` and `erase` that [0046](0046-ephemeral-git-credential.md) lists superseded by it, the sources of the host and of the token and `http` on a loopback address in "Hosts and tokens", only for `margit pr reviewer opt-in` and `opt-out`, superseded by [0124](0124-cli-forge-destination.md)
+- Status: accepted, the sentences "`ServerURL` is `<host key>/-/margit-cli`" and "The path keeps margit's entries apart from Docker's for the same host" superseded by [0044](0044-cli-credential-helper-key.md), and the statements about `setup-git`, `get` and `erase` that [0046](0046-ephemeral-git-credential.md) lists superseded by it, the sources of the host and of the token and `http` on a loopback address in "Hosts and tokens", only for `margit pr reviewer opt-in` and `opt-out`, superseded by [0124](0124-cli-forge-destination.md), the 60-second response header timeout in "Output and timeouts for every command", only for the approval POST of `margit approve`, superseded by [0125](0125-cli-approval-retry.md)
 - Date: 2026-12-14
 - Feature: CLI: auth, org, repo, admin (phase 1), [#30](https://github.com/KimNorgaard/margit/issues/30)
 - Supersedes: in [0040](0040-cli-commands-and-client.md), the imports its depguard rule allows in `cmd/margit`, and `MARGIT_TOKEN` for any chosen host

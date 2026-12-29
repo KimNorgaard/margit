@@ -1,6 +1,6 @@
 # 0125. Retrying an approval from the CLI
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-29
 - Feature: [CLI: status, approve #44](https://github.com/KimNorgaard/margit/issues/44)
 - Supersedes for `margit approve` only: the limit on CLI validation and the request ID in errors in [0040](0040-cli-commands-and-client.md), and the [60-second response header timeout](0041-cli-login-and-git-credentials.md#output-and-timeouts-for-every-command) for the approval POST
