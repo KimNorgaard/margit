@@ -178,7 +178,11 @@ func TestPullRequestLinks(t *testing.T) {
 func TestPullRequestMalformed(t *testing.T) {
 	bad := func(name string, item map[string]any, view bool) {
 		t.Helper()
-		if decodePull([]byte(checkJSON(t, item)), new(PullRequest), view) {
+		shape := pullListItem
+		if view {
+			shape = pullView
+		}
+		if decodePull([]byte(checkJSON(t, item)), new(PullRequest), shape) {
 			t.Errorf("accepted %s (view %t)", name, view)
 		}
 	}
@@ -389,7 +393,7 @@ func FuzzPullRequest(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte, view bool) {
 		var p PullRequest
 		if view {
-			if len(data) > pullViewLimit || !decodePull(data, &p, true) {
+			if len(data) > pullViewLimit || !decodePull(data, &p, pullView) {
 				return
 			}
 		} else {

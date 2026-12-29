@@ -71,6 +71,10 @@ func TestPRCommentProcess(t *testing.T) {
 		stdout: os.Stdout, stderr: io.MultiWriter(stderr, os.Stderr),
 		getenv: os.Getenv, configDir: func() (string, error) { return dir, nil },
 	}
+	if len(os.Args) > 3 && os.Args[3] == prEdit {
+		path := strings.NewReader(filepath.Join(dir, "comment") + "\r\n")
+		e.stdin = io.MultiReader(editPathAnswer{path, stderr}, e.stdin)
+	}
 	switch fault {
 	case "before output", "after output":
 		e.stdout = commentOutput{e.stdout, fault}
@@ -182,11 +186,26 @@ func (c *commentCLI) writeForge(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if c.args[0] != prComment {
+	switch c.args[0] {
+	case prAssign, prUnassign:
 		c.checkAssignment(r)
-	} else if r.Method != http.MethodPost || r.URL.Path != pullPath+"/"+pullID+"/comments" {
-		c.t.Errorf("unexpected forge request %s %s", r.Method, r.URL)
-		return
+	case prEdit, prClose:
+		if c.args[0] == prEdit && r.Method == http.MethodGet && r.RequestURI == pullPath+"/"+pullID {
+			c.readEdit(w)
+			return
+		}
+		suffix := "/close"
+		if c.args[0] == prEdit {
+			suffix = "/description"
+		}
+		if r.Method != http.MethodPost || r.RequestURI != pullPath+"/"+pullID+suffix {
+			c.t.Errorf("unexpected forge request %s %s", r.Method, r.URL)
+		}
+	default:
+		if r.Method != http.MethodPost || r.URL.Path != pullPath+"/"+pullID+"/comments" {
+			c.t.Errorf("unexpected forge request %s %s", r.Method, r.URL)
+			return
+		}
 	}
 	body, err := io.ReadAll(r.Body)
 	p := commentPost{r.Header.Get("Idempotency-Key"), r.Header.Get("Margit-Write-Intent"), string(body)}
@@ -215,12 +234,15 @@ func (c *commentCLI) writeForge(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(409)
 		_, _ = io.WriteString(w, `{"message":"the Idempotency-Key was used for another request"}`)
 	default:
-		if c.args[0] != prComment {
+		switch c.args[0] {
+		case prAssign, prUnassign:
 			c.answerAssignment(w)
-			return
+		case prEdit, prClose:
+			c.answerPullChange(w)
+		default:
+			w.WriteHeader(201)
+			writeTestJSON(w, commentReply())
 		}
-		w.WriteHeader(201)
-		writeTestJSON(w, commentReply())
 	}
 }
 
@@ -276,7 +298,7 @@ func (c *commentCLI) saved(kind string) string {
 	a, decodeErr := decodePRWrite(data, key)
 	if err != nil || decodeErr != nil || a.State.Kind != kind || a.Command != c.args[0] ||
 		a.Command == prComment && (a.Body != commentText || a.ParentID != commentParent) ||
-		a.Command != prComment && a.Handle != assignmentHandle ||
+		(a.Command == prAssign || a.Command == prUnassign) && a.Handle != assignmentHandle ||
 		a.AccountID != aliceAccount || a.RepositoryID != statusRepo || a.StorageOrigin != c.storage.URL || a.ForgeOrigin != c.forge.URL {
 		c.t.Fatalf("want %s, got %+v: %v, %v", kind, a.State, err, decodeErr)
 	}

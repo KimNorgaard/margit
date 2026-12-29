@@ -15,7 +15,8 @@ import (
 
 var (
 	// ErrForgeRequest reports an origin, token, consent value, idempotency key,
-	// ID, handle, comment or list limit that NewForge or a method of Forge refuses before sending.
+	// ID, handle, text, revision or list limit that NewForge or a method of Forge
+	// refuses before sending.
 	ErrForgeRequest = errors.New("client: invalid forge request")
 
 	// ErrConsentStale reports that the forge refused a consent value, because it was
@@ -41,8 +42,8 @@ const (
 // Consent and write intent values have the same form (Spec 14 sections 6.11 and 5.1).
 var forgeMACForm = regexp.MustCompile(`^[A-Za-z0-9_-]{64}$`)
 
-// Forge reads pull requests, gets checked intents, adds comments and manages reviewer
-// listings and assignments on one margit forge (Spec 14). It can't call storage, and
+// Forge reads and changes pull requests and manages reviewer listings on one
+// margit forge (Spec 14). It can't call storage, and
 // Client can't call these routes, so the token of one never reaches the other
 // (docs/adr/0124-cli-forge-destination.md).
 type Forge struct{ api *Client }

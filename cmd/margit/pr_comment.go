@@ -44,23 +44,29 @@ func prCommentCmd(g *globals) *cobra.Command {
 			if path == "" {
 				return usagef("--body-file is required")
 			}
-			file, err := os.Open(path) // #nosec G304 -- The user selects the local file and reviews its exact contents before sending.
+			body, err := readPRText(path)
 			if err != nil {
-				return fmt.Errorf("open comment file: %w", err)
-			}
-			body, err := io.ReadAll(io.LimitReader(file, (16<<10)+1))
-			if err := errors.Join(err, file.Close()); err != nil {
 				return fmt.Errorf("read comment file: %w", err)
 			}
 			return g.prWrite(cmd.Context(), savedPRWrite{
 				Command: prComment, Org: org, Repo: repo, PullRequestID: args[1],
-				VersionID: args[2], ParentID: parent, Body: string(body),
+				VersionID: args[2], ParentID: parent, Body: body,
 			}, "")
 		},
 	}
 	cmd.Flags().StringVar(&path, "body-file", "", "file containing the comment (UTF-8, up to 16 KiB including JSON encoding and other fields)")
 	cmd.Flags().StringVar(&parent, "parent-id", "", "ID of the comment to reply to")
 	return cmd
+}
+
+// Leave the encoded size check, including JSON escaping, to pkg/client.
+func readPRText(path string) (string, error) {
+	file, err := os.Open(path) // #nosec G304 -- The user selects the local file and reviews its exact contents before sending.
+	if err != nil {
+		return "", err
+	}
+	body, err := io.ReadAll(io.LimitReader(file, (16<<10)+1))
+	return string(body), errors.Join(err, file.Close())
 }
 
 func prAssignmentCmd(g *globals, command string) *cobra.Command {
@@ -261,11 +267,22 @@ func (g *globals) checkPRWrite(ctx context.Context, s *store, a *savedPRWrite, r
 	if !retry || a.State.Kind == prStale {
 		a.Intent = intent
 	}
-	if _, err := a.requestBody(); err != nil {
-		if a.Command == prComment {
-			return nil, usagef("comment must be nonempty UTF-8 without NUL and fit in a 16 KiB JSON request")
+	if a.Command == prEdit {
+		if err := g.prepareEdit(ctx, forge, a, retry); err != nil {
+			return nil, err
 		}
-		return nil, usagef("a reviewer handle needs 1 to 64 characters from a-z, 0-9, _ and -")
+	}
+	if _, err := a.requestBody(); err != nil {
+		switch a.Command {
+		case prComment:
+			return nil, usagef("comment must be nonempty UTF-8 without NUL and fit in a 16 KiB JSON request")
+		case prAssign, prUnassign:
+			return nil, usagef("a reviewer handle needs 1 to 64 characters from a-z, 0-9, _ and -")
+		case prEdit:
+			return nil, usagef("description must be UTF-8 without NUL and fit in a 16 KiB JSON request")
+		default:
+			return nil, errPRRecord
+		}
 	}
 	return forge, nil
 }
@@ -275,14 +292,22 @@ func (a savedPRWrite) writeQuestion() string {
 	if a.State.Kind == prStale {
 		warning = "The earlier outcome is unknown. A new intent after a restore could duplicate this change.\n"
 	}
-	question := "Post this comment?"
-	fields := "handle: " + strconv.QuoteToASCII(a.Handle)
+	var question, fields string
 	switch a.Command {
-	case prAssign:
+	case prClose:
+		question = "Close this pull request?"
+		fields = "version: " + a.VersionID
+	case prEdit:
+		question = "Edit this description?"
+		fields = fmt.Sprintf("description revision: %d\nreplacement: %s", a.DescriptionRevision, strconv.QuoteToASCII(a.Description))
+	case prAssign, prUnassign:
 		question = "Assign this reviewer?"
-	case prUnassign:
-		question = "Remove this reviewer?"
+		if a.Command == prUnassign {
+			question = "Remove this reviewer?"
+		}
+		fields = "handle: " + strconv.QuoteToASCII(a.Handle)
 	case prComment:
+		question = "Post this comment?"
 		parent := a.ParentID
 		if parent == "" {
 			parent = "(none)"
@@ -303,27 +328,39 @@ pull request: %s
 func (g *globals) sendPRWrite(ctx context.Context, forge *client.Forge, f *prWriteFile, retry bool) error {
 	a := f.saved
 	var result any // A successful DELETE has no response body and prints null.
-	var label, value string
+	var fields []string
 	var err error
 	switch a.Command {
+	case prClose, prEdit:
+		var pull *client.PullRequest
+		if a.Command == prClose {
+			pull, err = forge.ClosePullRequest(ctx, a.Org, a.Repo, a.closeRequest())
+		} else {
+			pull, err = forge.EditDescription(ctx, a.Org, a.Repo, a.editRequest())
+		}
+		if err == nil {
+			result = pull
+			fields = []string{"pull request", pull.ID, "version", pull.Version.ID}
+		}
 	case prComment:
 		var c *client.Comment
 		c, err = forge.AddComment(ctx, a.Org, a.Repo, a.comment())
 		if err == nil {
-			result, label, value = c, prComment, c.ID
+			result, fields = c, []string{prComment, c.ID}
 		}
 	case prAssign:
 		var r *client.Assignment
 		r, err = forge.AssignReviewer(ctx, a.Org, a.Repo, a.assignment())
 		if err == nil {
-			result, label, value = r, "already assigned", strconv.QuoteToASCII(r.Handle)
+			label := "already assigned"
 			if r.Created {
 				label = "assigned"
 			}
+			result, fields = r, []string{label, strconv.QuoteToASCII(r.Handle)}
 		}
 	case prUnassign:
 		err = forge.RemoveReviewer(ctx, a.Org, a.Repo, a.assignment())
-		label, value = "unassigned", strconv.QuoteToASCII(a.Handle)
+		fields = []string{"unassigned", strconv.QuoteToASCII(a.Handle)}
 	default:
 		return errPRRecord
 	}
@@ -333,7 +370,7 @@ func (g *globals) sendPRWrite(ctx context.Context, forge *client.Forge, f *prWri
 	if g.json {
 		err = writeJSON(g.stdout, result)
 	} else {
-		err = writeFields(g.stdout, label, value)
+		err = writeFields(g.stdout, fields...)
 	}
 	if err != nil {
 		return fmt.Errorf("%s recorded, writing result: %w", a.Command, err)
@@ -350,7 +387,7 @@ func (g *globals) prWriteFailure(f *prWriteFile, retry bool, err error) error {
 	case errors.Is(err, client.ErrOutcomeUnknown):
 		return g.reportPRFailure(f, err)
 	case errors.Is(err, client.ErrWriteIntentStale):
-		if retry {
+		if retry && f.saved.Command != prEdit {
 			state = prWriteState{Kind: prStale}
 		} else {
 			state.Reason = prStaleIntent
@@ -361,6 +398,12 @@ func (g *globals) prWriteFailure(f *prWriteFile, retry bool, err error) error {
 		state.Reason = prPullClosed
 	case errors.Is(err, client.ErrPullMerged):
 		state.Reason = prPullMerged
+	case errors.Is(err, client.ErrVersionChanged):
+		state.Reason = prVersionChanged
+	case errors.Is(err, client.ErrDescriptionChanged):
+		state.Reason = prDescriptionChanged
+	case errors.Is(err, client.ErrNotOpener):
+		state.Reason = prNotOpener
 	case errors.Is(err, client.ErrReviewerUnavailable):
 		state.Reason = prReviewerUnavailable
 	default:
@@ -396,6 +439,12 @@ func (g *globals) reportPRFailure(f *prWriteFile, failure error) error {
 			prPullClosed:          "pull request was closed",
 			prPullMerged:          "pull request was merged",
 			prReviewerUnavailable: "reviewer unavailable",
+			prVersionChanged:      "the version has changed",
+			prDescriptionChanged:  "the description has changed",
+			prNotOpener:           "only the opener can edit the description",
+		}
+		if a.Command == prEdit {
+			reason[prStaleIntent] = "stale intent, start a new edit after reading the current description"
 		}
 		message = a.Command + " refused: " + reason[state.Reason]
 		if state.Unknown {

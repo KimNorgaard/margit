@@ -295,7 +295,7 @@ func TestForgeMalformedSuccess(t *testing.T) {
 }
 
 func pullWriteCalls() []forgeCall {
-	return append(assignmentCalls(), commentCall())
+	return append(append(assignmentCalls(), commentCall()), pullChangeCalls()...)
 }
 
 func TestForgeLostReply(t *testing.T) {

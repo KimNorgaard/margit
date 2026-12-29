@@ -16,9 +16,9 @@ import (
 	"unicode/utf8"
 )
 
-// PullRequest is a pull request with its current recorded version (Spec 14
-// section 6.3). Only GetPullRequest includes Description, even when empty.
-// DescriptionEditedAt is absent before the first edit.
+// PullRequest includes the recorded version (Spec 14 section 6.3). A replay
+// returns the original version with the current description. Only a list
+// omits Description. DescriptionEditedAt is absent before the first edit.
 type PullRequest struct {
 	ID                        string      `json:"id"`
 	RepositoryID              string      `json:"repository_id"`
@@ -76,7 +76,7 @@ func (f *Forge) GetPullRequest(ctx context.Context, org, repo, id string) (*Pull
 		return nil, err
 	}
 	var p PullRequest
-	if !decodePull(b, &p, true) || p.ID != id {
+	if !decodePull(b, &p, pullView) || p.ID != id {
 		return nil, errForgeResponse
 	}
 	return &p, nil
@@ -183,7 +183,7 @@ func parsePullPage(b []byte, size int) ([]PullRequest, error) {
 			return errForgeResponse
 		}
 		raw, err := dec.ReadValue()
-		if err != nil || !decodePull(raw, p, false) {
+		if err != nil || !decodePull(raw, p, pullListItem) {
 			return errForgeResponse
 		}
 		return nil
@@ -197,9 +197,17 @@ func parsePullPage(b []byte, size int) ([]PullRequest, error) {
 	return list.Pulls, nil
 }
 
+type pullShape uint8
+
+const (
+	pullListItem pullShape = iota
+	pullView
+	pullPost
+)
+
 // decodePull also checks field presence. A nil pointer alone can't tell
 // an unknown comparison from an older forge that didn't send these fields.
-func decodePull(raw []byte, p *PullRequest, view bool) bool {
+func decodePull(raw []byte, p *PullRequest, shape pullShape) bool {
 	var fields struct {
 		Eligible    *bool          `json:"independent_review_eligible"`
 		Description jsontext.Value `json:"description"`
@@ -212,7 +220,7 @@ func decodePull(raw []byte, p *PullRequest, view bool) bool {
 			Reason   jsontext.Value `json:"fast_forward_reason"`
 		} `json:"version"`
 	}
-	if json.Unmarshal(raw, p) != nil || json.Unmarshal(raw, &fields) != nil || fields.Eligible == nil {
+	if json.Unmarshal(raw, p, json.RejectUnknownMembers(shape == pullPost)) != nil || json.Unmarshal(raw, &fields) != nil || fields.Eligible == nil {
 		return false
 	}
 	v := &p.Version
@@ -232,10 +240,16 @@ func decodePull(raw []byte, p *PullRequest, view bool) bool {
 		return false
 	}
 	m := fields.Version
-	if !view {
+	if shape == pullListItem {
 		return len(fields.Description) == 0 && len(m.Outdated) == 0 && v.PullComparison == nil
 	}
-	if p.Description == nil || strings.ContainsRune(*p.Description, 0) || v.Outdated == nil {
+	if p.Description == nil || strings.ContainsRune(*p.Description, 0) {
+		return false
+	}
+	if shape == pullPost {
+		return len(m.Outdated) == 0 && v.PullComparison == nil
+	}
+	if v.Outdated == nil {
 		return false
 	}
 	if v.PullComparison == nil {

@@ -1310,9 +1310,9 @@ After a stale intent, never resend a description edit.
 Get the new intent before reading the description again and making a new edit with a new key.
 The new CSRF key applies to every repository, also after a restore of one manifest.
 
-#### Retry a comment or reviewer change
+#### Retry a pull request change
 
-After an interruption or an unknown outcome, use the command that [`margit pr comment`, `assign` or `unassign`](deployment.md#comment-and-change-reviewers-with-the-cli) printed before sending.
+After an interruption or an unknown outcome, use the command that [`margit pr comment`, `assign`, `unassign`, `close` or `edit`](deployment.md#change-a-pull-request-with-the-cli) printed before sending.
 If you lost the command, find the saved request in `margit/pr-writes` under the user's configuration directory.
 Set `KEY` to its filename without `.json`.
 Use the original storage host in place of `git.example.com`, the original forge and the same account.
@@ -1322,20 +1322,24 @@ margit pr retry "$KEY" --host https://git.example.com
 ```
 
 - A `pending` request may already have committed.
-  Confirm the saved text or handle to send the same request and key again.
+  Confirm the saved inputs to send the same request and key again.
+  For an edit the CLI shows the current description but sends the saved text and revision without reading the file again.
   A 404 on removal leaves the outcome unknown.
-  If a pending merge blocks an assignment or removal, wait for the merge to finish before retrying.
+  If a pending merge blocks a close, assignment or removal, wait for the merge to finish before retrying.
   A stale intent on the first send stops the request.
-- A stale intent on retry leaves the earlier outcome unknown and marks the record `stale`.
+- A stale intent on retry leaves the earlier outcome unknown.
+  For an edit the CLI stops, because the same revision can have different text after a restore.
+  Start a new `margit pr edit` to read the description again and use a new key.
+- For the other commands a stale intent on retry marks the record `stale`.
   Run the retry command again only if you accept the risk of a duplicate.
   After checking both hosts and IDs and asking again, the CLI saves the new intent as `pending` before sending.
   A restore that lost the key can let a retry duplicate a comment or assign a reviewer who was removed.
 - A `stopped` record repeats the refusal locally.
-  If a retry stops because the key was reused, the pull request closed or merged, or the reviewer is unavailable, the earlier outcome remains unknown.
+  A refusal on retry, including a version or description conflict, leaves the earlier outcome unknown.
   Deleting the record abandons recovery and cancels nothing.
 
-A crash can leave private `.pr-write-*` files containing the intent and comment or handle.
-After all comment, assignment, removal and retry commands have stopped, remove only those temporary names and preserve the `<key>.json` files.
+A crash can leave private `.pr-write-*` files containing the intent and inputs, including a comment, description or handle.
+After all `margit pr` commands have stopped, remove only those temporary names and preserve the `<key>.json` files.
 
 ### Delete reviewer listings
 
