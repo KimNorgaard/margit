@@ -785,6 +785,13 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
           [TestPerfReviewFullLeaves](performance.md#splitting-1000-full-leaves) measured the second in 19,118 ms.
         - A GC pass with 1.1 million live nodes, a day's dead nodes, 20 ms of store latency, 1 push per second and a pod restart during the pass.
           Record the pass time, the garbage left, the memory and the push p95.
+          [One local run](performance.md#review-gc-cost) of `TestPerfReviewGC` on SeaweedFS took 15,467 seconds from the start of the first pass to the end of the second, restart included.
+          It left none of the 432,000 seeded unreachable nodes.
+          Another 139,351 nodes outside the current index remained, which the retention rules still keep.
+          The sampled peak was 121.8 MiB of Go heap objects, and 227 MiB resident for a pod with its git processes.
+          At 1 update per second, the p95 from due to accepted was 1,394 ms.
+          Other local work overlapped part of the first pass, and no cloud store was measured.
+          The gate for 20 writers stays open.
           `BenchmarkWalk` in `internal/reviewindex` covers only a small tree in memory and doesn't replace this run.
         - The heap under concurrent pushes, and the cost of index hashing and repeated history walks (left open by PRs 892 and 888).
           [One local run](performance.md#heap-during-the-burst) of `TestPerfReview` with 20 writers sampled at most 9.3 MiB of Go heap objects per pod.
