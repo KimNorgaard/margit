@@ -96,8 +96,6 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 - The session cookie expires with the session after 8 hours, and the user then browses anonymously.
 - A cookie whose session storage refuses, such as a revoked one, gives an error page with a sign-in link.
 
-Next, add review screens alongside the pull request workflow.
-
 ## Diffs
 
 Commit, compare, pull request and Changes pages show diffs the same way.
@@ -200,16 +198,18 @@ The forms to open and refresh a pull request also need `-forge-credential-file` 
 - If only another login of the account can finish the request, the page keeps the form and asks for that login.
 - If storage can't register the pull request, the page names the API route that works without registration.
 
-ADR 0090 sets these limits:
+ADR 0090 set the original limits on pull request pages.
 
 - The web UI gets forms to open, comment on, refresh and close a pull request.
 - Approval, withdrawal of an approval, merge and reviewer assignment are outside that decision.
-- Pull request pages call the Forge API's code in the same process and offer no operation or data that the API lacks.
-  Repository pages still use only the public APIs, except the reviewer listing page and the pull requests on the front page.
+- Repository pages use only the public APIs.
+  Pull request pages call the Forge API's code in the same process and offer no operation or data that the API lacks.
 - The forms are behind `-browser-pull-requests`, which is off by default and needs sign-in and the pull request API.
 - Open and refresh register with storage through new session routes, and session tokens stay read-only.
   They need a forge client credential and ship only in a release where the API registers too.
   Comment and close need no registration.
+
+The [current rules](#constraints-from-the-architecture) include exceptions.
 
 [ADR 0091](adr/0091-browser-approval.md) is the accepted design for approval in the browser.
 Storage serves the page, and the forge links to it ([how the links work](deployment.md#approval-links)).
@@ -290,8 +290,11 @@ The core content is in the initial HTML response, so it is server-rendered.
 
 ## Constraints from the architecture
 
-- Repository pages use only the public APIs, except the reviewer listing page and the pull requests on the front page.
-  Pull request pages follow the [boundary above](#pull-request-pages).
+- Repository pages use only the public APIs, with four exceptions.
+  The forge uses storage's [session routes](spec/13-storage-api.md#14-browser-sessions) to get read tokens for signed-in visitors.
+  The forge can show those visitors the handles of verified signers from forge profiles ([ADR 0104](adr/0104-ssh-commit-signatures.md#web-ui)), including on [pull request pages](#pull-request-pages).
+  The [reviewer listing page](adr/0095-browser-reviewer-assignment.md) and the [pull requests waiting on the front page](adr/0120-pull-requests-waiting.md) call forge code in the same process.
+- Pull request pages offer only the Forge API's operations and collaboration data.
 - Raw file content is served as `text/plain` with `nosniff`, or as an attachment.
   Repository content is never rendered as HTML from margit's origin.
 - Approval attestations bind to a commit, so a new pull request version needs new approvals.

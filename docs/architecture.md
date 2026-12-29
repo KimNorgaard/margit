@@ -1500,8 +1500,12 @@ It checks a rename against the whole change too, because git can pair two files 
 Verify can check a repository with git too ([ADR 0073](adr/0073-git-check-in-verify.md)).
 It downloads the packs to a directory of its own, because a compromised `git` can write to the cache.
 An OpenAPI document describes the Storage API, and its Go types are generated from it ([ADR 0038](adr/0038-storage-api-openapi.md)).
-The CLI and the web UI's repository pages use only the public APIs, except the reviewer listing page and the pull requests on the front page, and the web UI also uses the session routes.
-The web UI's [pull request pages](#web-ui) run the Forge API's code in the same process.
+The CLI uses only the public APIs.
+The [web UI](#web-ui) reads repository content through the public Storage API.
+Repository pages use only the public APIs except for storage's session routes, verified signers' handles, the [reviewer listing page](adr/0095-browser-reviewer-assignment.md) and the [pull requests waiting on the front page](adr/0120-pull-requests-waiting.md).
+Those two views call `internal/forge/reviewers` in the same process.
+The forge can show signed-in visitors the handles of verified signers from [forge profiles](#forge-profiles) ([ADR 0104](adr/0104-ssh-commit-signatures.md#web-ui)).
+Pull request pages run the Forge API's code in the same process and offer only its operations and collaboration data.
 
 ## Forge database migrations
 
