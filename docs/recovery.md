@@ -1584,6 +1584,12 @@ The [order of a restore](#order-of-a-restore) was not rehearsed as a whole on an
 `TestRestoreGapS3` replaces only the storage writers, and doesn't rehearse stopping pods or the provider's confirmation.
 The `policy decide restore` cases of `TestCrash` stop two pods, restore a manifest with review state and start them with a `restored-` marker.
 Git then works, and no pod takes a registration, an approval or a withdrawal, but these cases don't rehearse the provider's confirmation either.
+The `policy merge database restore` cases of `TestCrash` hold the manifest write of a merge until its pod has exited, and start a pod with a new `restored-` marker.
+If the write is dropped before then, the merge never lands.
+If it isn't, the merge commits despite the marker.
+In both cases the new pod refuses the same merge request.
+These cases have no database and restore nothing, because storage never reads the forge database and a restore of only the database leaves the bucket as it is.
+They don't rehearse the restore of a database or the provider's confirmation.
 
 On 2026-12-29 (UTC), three local drills passed, run with `-race` from temporary Go harnesses that aren't in this repository.
 They used build `2d22a86e`, two storage processes, an isolated VersityGW 1.12.0 and PostgreSQL 17.12.

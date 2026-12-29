@@ -800,6 +800,12 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
     - Done when the kill, lost reply, restore, held CAS and mixed release tests of these ADRs pass, and the [formal model](../model/README.md) covers review state and node GC.
       Every entry type signs both hashes where they apply, and a policy PUT races a merge.
       Other items own the restore of a single review node (R4), the forge's pending operations after a restore (B5) and reconciliation (D7).
+    - Evidence for the held CAS: the `policy merge database restore` cases of `TestCrash` in `cmd/margit-store`, against a real store.
+      The `undrained` case releases the CAS of a merge after a pod has started with a `restored-` marker, and expects it to commit.
+      The `drained` case drops the CAS first, and expects an unchanged manifest.
+      Both expect the new pod to refuse a delayed request for the merge.
+      The restore of the database is simulated, because it changes nothing in the bucket.
+      The other tests of this item are left.
 - [x] **R4. Restore runbook.** Update [recovery.md](recovery.md), [deployment.md](deployment.md) and [threat-model.md](threat-model.md), and rehearse the restore.
   [#36], [#39], ADRs [0086], [0087], [0093], [0094] and [0097].
     - Needs S9, S14 and P3.
