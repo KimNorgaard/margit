@@ -471,7 +471,8 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 
       `TestServeRegistrationForms` in `cmd/margit-forge` covers the wiring with both flags, and `TestServeRegistrationFormsWithoutDatabase` there that the routes don't exist with only one of them.
 - [ ] **B4. Approval page.** Storage serves `/-/review/approve` and `/-/review/confirm`, and the forge links to them.
-  [#39], [#53], ADR [0091].
+  The forge's approval link ([#53]) is built.
+  [#39] tracks the remaining storage tests for ADR [0091].
     - Needs S13 and B1.
     - Built so far, and off without `-review-forge-url`:
         - The messages `LoginState` version 2 and `ReviewConfirmation`.
@@ -647,7 +648,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - A refresh keeps the refs (`TestRefresh`, `TestStartRefreshRegistration` and `TestPublishRefusesOtherRefs`).
         - A registration starts with its key, and each send and its result count once (`TestConcurrentRegistrationStart`, `TestSends`, `TestCopiedSend` and `TestSendRacesRefusal`).
 - [ ] **B6. Browser merge.** Tickets, storage's confirmation page and the merge form.
-  [#51], [#53], ADRs [0092], [0110](adr/0110-merge-ticket-credential.md) and [0113](adr/0113-browser-merge-handoff.md).
+  [#51], ADRs [0092], [0110](adr/0110-merge-ticket-credential.md) and [0113](adr/0113-browser-merge-handoff.md).
     - Needs B4 and B5.
     - Built so far: the message `MergeTicket`, and the code that seals and opens a ticket under the token keys ([Spec 9](spec/09-auth.md#appendix-b-mergeticket)).
       `TestMergeTicket`, `TestMergeTicketDeadline`, `TestMergeTicketFormat`, `TestMergeTicketFields`, `TestOpenMergeTicketRefused` and `TestMergeTicketNotInterchangeable` in `internal/authn/token` cover them.
@@ -917,7 +918,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
       Before that release, the [mixed release test of ADR 0114](adr/0114-version-five-review-hash.md#consequences) has to pass with releases N and N+1 on one bucket.
       It is outstanding, because release N+1 doesn't exist yet.
 - [ ] **R6. Browser rollout.** Turn on the flags in the order of ADRs [0090], [0091] and [0092], and the reviewer routes of ADR [0084].
-  [#51], [#53], [#721].
+  [#51], [#721].
     - Needs R5, B3, B4, B6 and B9.
     - Done when [deployment.md](deployment.md) has the order, the ingress routes and how to turn merging off, and one deployment has followed it.
       Storage pods come before the forge, also for the reviewer routes, and approval before merge.
@@ -958,7 +959,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
 
 [features.md](features.md) names protected refs, approvals and CI checks as what the first review workflow needs.
 This checklist also includes reviewer search and assignment (D1, B8, B9 and B11).
-The work below isn't needed for either, and stays in its milestone.
+The work below isn't needed for either.
 
 | ID | Work | Milestone | State |
 |---|---|---|---|
@@ -966,7 +967,7 @@ The work below isn't needed for either, and stays in its milestone.
 | D3 | Commit status compat API, [#41] | Reviewed changes | Needs C2 and its own decision on the order of reports (ADR [0098]) |
 | D4 | WAL projector, [#49] | Reviewed changes | ADR [0078] is accepted, not built |
 | D5 | Approvals route of the Forge API and line comments, [#50], [#51] | Reviewed changes | ADR [0076] is accepted, not built. The approvals route can use the storage routes of S13 |
-| D6 | Withdrawal in the browser, [#39], [#53] | Reviewed changes | No accepted ADR covers it. The Storage API has a route for it (S13) |
+| D6 | [Withdrawal in the browser](https://github.com/KimNorgaard/margit/issues/1327) | None | Listed under [Later](features.md#later). The Storage API has a route for it ([#39], S13). No accepted ADR covers browser withdrawal |
 | D7 | Review after a restore, [#39] | Reviewed changes | Refused until a new ADR defines reconciliation (ADR [0087]) |
 | D8 | Rules for tags and commit signatures, [#36], [#37], [#47] | Reviewed changes, Git compatibility | Need their own decisions (ADR [0093]) |
 | D9 | OpenFGA, teams, CODEOWNERS and admission webhooks, [#31], [#32], [#42], [#43] | Relationship-based access and policy | Scoped tokens are enough for the first workflow |
