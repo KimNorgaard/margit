@@ -68,12 +68,13 @@ type crashSeed struct {
 	base, next, last string
 
 	// markers is the review marker file of every pod, and replaced the review
-	// nodes that the manifest doesn't name. Both are empty without review state.
+	// nodes that the manifest doesn't name. Both are empty without review state,
+	// except that the seed of crashEnable has markers.
 	markers  string
 	replaced []string
 
-	// policy is the ref policy of the repository, or nil. Only a seed with review
-	// state has one.
+	// policy is the ref policy of the repository, or nil. Only a seed with markers
+	// has one.
 	policy *margitv1.RefPolicy
 
 	// pullRequest is the ID of the pull request that a test registers, or empty for
@@ -85,7 +86,8 @@ type crashSeed struct {
 	flags, env []string
 }
 
-// reviewed reports whether the manifest has review state.
+// reviewed reports whether the manifest has review state, or gets it before a test
+// calls verify.
 func (s *crashSeed) reviewed() bool { return s.markers != "" }
 
 // name returns the name of a test that runs on more than one seed.
@@ -185,12 +187,7 @@ func (s *crashSeed) review(t *testing.T) *crashSeed {
 	waltest.EnableReview(t, store, s.signer, s.repoID, crashMarker)
 
 	addr, stop, done := startPod(t, bucket, s3Endpoint(), "-review-markers-file="+r.markers)
-	const refs = 1000
-	push := append(make([]string, 0, refs+3), "push", "-q", s.url(addr))
-	for n := range refs {
-		push = append(push, fmt.Sprintf("%s:refs/heads/%04d", s.base, n))
-	}
-	mustGit(t, s.work, push...)
+	s.pushRefs(t, addr)
 	mustGit(t, s.work, "push", "-q", s.url(addr), s.base+":refs/heads/topic")
 	stop()
 	if err := <-done; err != nil {
@@ -224,7 +221,7 @@ func (s *crashSeed) review(t *testing.T) *crashSeed {
 	return &r
 }
 
-// withPolicy returns the seed, which has review state, with a ref policy on top.
+// withPolicy returns the seed, which has markers, with a ref policy on top.
 // The policy allows the fast-forwards of main that the tests push, and refuses
 // every push to release. A merge into topic needs one approval.
 func (s *crashSeed) withPolicy(t *testing.T) *crashSeed {
@@ -242,6 +239,18 @@ func (s *crashSeed) withPolicy(t *testing.T) *crashSeed {
 	waltest.SetRefPolicy(t, store, s.signer, s.repoID, p.policy)
 	p.load(t, store)
 	return &p
+}
+
+// pushRefs creates enough refs at base for a review index of several leaves, with one
+// push to the pod at addr.
+func (s *crashSeed) pushRefs(t *testing.T, addr string) {
+	t.Helper()
+	const refs = 1000
+	push := append(make([]string, 0, refs+3), "push", "-q", s.url(addr))
+	for n := range refs {
+		push = append(push, fmt.Sprintf("%s:refs/heads/%04d", s.base, n))
+	}
+	mustGit(t, s.work, push...)
 }
 
 func (s *crashSeed) url(addr string) string {
@@ -1051,8 +1060,8 @@ func (e *crashEnv) rival(oid string) faultproxy.Rule {
 
 // TestCrash kills a process at every point of docs/adr/0059-crash-failpoints.md,
 // and around the writes of a settings change, a registration, an approval, a
-// withdrawal, a merge and its cancellation, and checks that readers see a whole state
-// and that a restart recovers.
+// withdrawal, a merge and its cancellation, and of review enable, and checks that
+// readers see a whole state and that a restart recovers.
 // It also restores manifests with review state, which ends review, and lets a merge
 // that was sent before a restore of only the forge database land after it.
 func TestCrash(t *testing.T) {
@@ -1063,6 +1072,7 @@ func TestCrash(t *testing.T) {
 	crashCompact(t, seed)
 	crashGC(t, seed)
 	crashAbandoned(t, seed)
+	crashEnable(t, seed)
 
 	reviewed := seed.review(t)
 	protected := reviewed.withPolicy(t)
