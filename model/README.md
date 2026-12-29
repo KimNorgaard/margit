@@ -294,3 +294,76 @@ It leaves out:
 - The limit of 100 approvals, the manifest size cap, markers and restores.
 
 `just conformance` covers none of these requests, so nothing compares the Go code with this part.
+
+## Restores
+
+[Review.tla](review/Review.tla) also models what a restore does to review ([ADR 0087](../docs/adr/0087-review-storage.md#restore), [Spec 4, section 3.5.6](../docs/spec/04-formats.md#356-changing-records)).
+This part has a manifest of its own, with a `seq`, a marker and `through_seq`.
+At the start, review was never enabled and the pods hold an `initial-` marker.
+An operator runs `review enable`, and pushes, a settings change and operations commit around two restores.
+
+An operation stands for a registration, an approval, a withdrawal, a merge, a cancellation or a check report, because all of them check the marker and `through_seq` in the same way.
+Each one names the `initial-` marker, so one that no pod has read before a restore is a delayed request after it.
+
+A restore is one step, because no pod runs during it.
+It assumes that the operator follows ADR 0087:
+
+- Every pod has stopped, and no CAS that was sent before can still land.
+- Every pod starts again with a new `restored-` marker.
+- The manifest is one that was committed earlier, unedited.
+  In an enabled repository, the current one also stands for a restore of only the forge database.
+
+After a restore, somebody can put the `initial-` marker back, which the ADR forbids.
+Some pods then hold one marker and some the other.
+
+The model checks four properties:
+
+- `RestoreEndsReview` says that no enable or operation commits after a restore, and that no other commit changes the marker or `through_seq`, until the `initial-` marker is put back.
+- `NoLateOperation` says that no operation whose CAS was sent before a restore commits after it.
+- `GapKept` says the same of every commit on a manifest whose `through_seq` differs from its `seq`, whatever marker the pod holds.
+  A gap therefore stays through every later write, also after the `initial-` marker is back.
+- `WritesAccepted` says that no push or settings change is refused because of a `restored-` marker or a gap.
+
+| Configuration | Bounds |
+|---|---|
+| `review/restore` | 1 enable, 2 pushes, 1 settings change and 2 operations, with 1 retry each on a newer manifest except for the enable, and 2 restores |
+| `review/restore-enable` | 2 enables, 1 push and 1 operation, with 1 retry each on a newer manifest except for the enables, and 2 restores |
+
+`review/restore-enable` is separate to keep `review/restore` small.
+Only it can enable review, restore a manifest from before that and enable review again.
+
+`broken.txt` has a variant for each rule:
+
+- `enableRestored` lets `review enable` use a `restored-` marker.
+- `noPodMarker` compares the marker of an operation only with the manifest, so a delayed one commits after a restore.
+- `restoredRaises` lets a push or a settings change raise `through_seq` under a `restored-` marker.
+- `sameMarker` restores without a new marker.
+- `noDrain` restores only the database of an enabled repository while the CAS of an operation is under way, and the CAS commits despite the new marker.
+  It has to violate `NoLateOperation`, because a late `review enable` alone would violate `RestoreEndsReview`.
+- `pushClosesGap`, `settingClosesGap` and `operationSkipsGap` each ignore the gap for one kind of commit.
+  They can fail only after the `initial-` marker is back.
+- `restoredStopsWrites` refuses pushes and settings changes under a `restored-` marker.
+
+Four more lines in `broken.txt` break no rule.
+Two show that a push and a settings change commit after a restore.
+The other two show what the gap doesn't prevent.
+If a restored manifest already has review enabled and the `initial-` marker comes back before the first commit after the restore, the index can have no gap, and operations commit again (`StaysClosed`).
+An operation after a `review enable` that follows the restore doesn't count here.
+A manifest from before `review enable` has no `through_seq` and never gets a gap, so after a rollback to it, review can be enabled a second time (`StaysDisabled`).
+Only the operator prevents both, by never putting an earlier marker back and by not passing `-confirm-never-restored` for a restored repository.
+
+Run `just model review/restore review/restore-enable` for the two configurations.
+
+It leaves out:
+
+- What an operation decides or writes, the index and its nodes, and reads.
+  The other configurations check decisions, and none of them has a restore.
+- Receipts, and a repeated operation that finds one.
+- Whether a provider can confirm the drain, and a restore without these steps, which is unsupported.
+- A pod with no marker or another `initial-` marker.
+  It refuses pushes and settings changes too while the index has no gap.
+- The value of each `restored-` marker, so the model doesn't show that every restore needs a new one.
+- The high-water `seq` and signed entries of the guard, compaction and GC.
+- The ref policy that a restore brings back, whose rules can still refuse a push, and the order in which storage is closed and opened.
+
+`just conformance` covers no restores, so nothing compares the Go code with this part.

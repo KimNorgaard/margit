@@ -64,7 +64,7 @@ These items can proceed at the same time.
 
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
-| Review storage | R2 and R3 | None | None |
+| Review storage | R2 | None | None |
 | Browser review and merge | B4 | B6 after B4, then B7 | None |
 
 R2 has to finish before release N+1.
@@ -175,15 +175,18 @@ S1 to S5 and S7 were merged while production code refused version 3 manifests, s
       R3 owns the other failure tests of these ADRs, and R4 the rehearsed restore.
 - [x] **S9. Enable command.** `margit-store review enable` commits `EnableReview` with an `initial-` marker and a ref record for every live ref.
   ADRs [0087], [0089] and [0094].
-    - Evidence: the tests in this pull request, against the fake store.
+    - Evidence: PR 1232, with tests against the fake store, and PR 1289, with tests against a real store.
         - Refusals: `TestReviewEnableRefused` and `TestReviewEnableUsage` in `cmd/margit-store` cover a `restored-` marker, accounts that are off and a missing `-confirm-never-restored`, and expect no write to the repository.
           `TestReviewEnable` covers a repository that already has `review`, and `TestWriterEnableReviewRefused` in `internal/wal` the marker and `review` below the command.
         - Commit: `TestWriterEnableReview`, `TestWriterEnableReviewNoRefs`, `TestWriterEnableReviewLostReply` and `TestWriterEnableReviewRace` in `internal/wal`, `TestCreate` in `internal/reviewindex`, and `TestReviewEnableUnknownOutcome` in `cmd/margit-store`.
           `TestWriterEnableReviewCrash` in `internal/wal` stops the writer before and after each write.
           `TestWriterEnableReviewLinearizable` runs two enables and three pushers at once, with lost replies and late requests, and checks the history and the index.
         - ADR 0094, with the command and the GC of a pod: `TestReviewEnableAbandoned` and `TestReviewEnableCommitsDuringGC` in `cmd/margit-store`.
+        - Crashes and lost replies, against a real store: the `policy enable` cases of `TestCrash` in `cmd/margit-store`, and `review enable lost manifest reply` for a repository without a policy.
+          They kill the command before and after each kind of write, lose the store's reply to one, or interrupt the command while it can't learn the outcome of its CAS.
+          Then they run it again, and check that review is enabled once, with a complete index that names no node of an abandoned run.
 
-      R3 owns the kill and lost reply tests of the command against a real store.
+      `just e2e` runs `TestCrash` in `cmd/margit-store`.
 - [x] **S10. Review messages.** Add entry bodies 20 to 25, `Push.merge`, the record values, `MergeBinding` and `ReviewOperation`.
   ADRs [0087], [0089], [0100](adr/0100-review-request-digest.md) and [0101](adr/0101-forge-cancellation-actor.md).
     - Evidence: PRs 924, 937, 944, 946, 955, 957, 959 and 980.
@@ -383,7 +386,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - Route: `TestMergePolicy` in `internal/transport/storageapi`.
 - [x] **C2. Report a check.** The scope `check`, and the Storage API routes that commit a result and read the results of a commit.
     - Needs C4 and R8.
-    - Evidence: PR 1227 for the scope, PR 1243 for the commit and the reads, PR 1246 for the Storage API routes, PR 1260 for the measurement, and the pull request that checks this box for the client in `pkg/client`.
+    - Evidence: PR 1227 for the scope, PR 1243 for the commit and the reads, PR 1246 for the Storage API routes, PR 1260 for the measurement, PR 1293 for the test with two pods, and the pull request that checks this box for the client in `pkg/client`.
         - Scope: `TestCheckReport`, `TestCheckScope`, `TestCheckGroupScope` and `FuzzCheckScope` in `internal/authz/builtin`.
           `TestSessionCreateRefused` in `internal/authn/token` and `TestOIDCFiles` in `cmd/margit-store` refuse it for a browser session and in the group map.
         - Order and states: `TestReportCheckOrder` and `TestReportCheckCommit` in `internal/wal`.
@@ -391,6 +394,9 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - Marker: `TestReportCheckRefusedBeforeUpload` there.
         - Bounded reads: `TestCheckReadsBounded` and `TestCheckResultsSnapshot` there.
         - Races, crashes and lost replies: `TestReportCheckLinearizable`, `TestReportCheckCrash` and `TestReportCheckLostReply` there, and `TestReportCheckLostCAS` and `TestReportCheckUnknownOutcome` in `internal/usecases/decide`.
+        - Two pods against a real store: `TestReportCheckAcrossPods` in `cmd/margit-store` kills a pod after the store applied its `pending`, and the other pod answers the same report from the record.
+          An older run's `success` then loses the CAS to a newer run's `pending`, and both pods refuse it.
+          It kills no pod before the CAS, which `TestReportCheckCrash` does against the fake store.
         - Routes: `TestCheckRoutes` in `internal/transport/storageapi` covers every state, an old run's late `success` and a lost reply retried on another pod.
           `TestCheckPermissions` and `TestReportCheckReauthorized` there cover the scope, also a `check` token that reads a private repository's marker.
           `TestReportCheckBody`, `TestReportCheckRefused`, `TestReportCheckTooMany`, `TestReportCheckManifestTooLarge`, `TestReportCheckConflict`, `TestReportCheckUnknownOutcome`, `TestReportCheckTakesReadSlot` and `FuzzCheckReportBody` there cover the values, the limits and the outcomes.
@@ -827,23 +833,57 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
           [Local benchmarks](performance.md#introduced-commit-cost), separate from `just perf`, measured the pack index check and repeated history walks.
           The check includes reading the indexes as well as hashing them, so its time isn't the cost of hashing alone.
           The benchmarks run one attempt at a time without server traffic and don't measure the heap, so they don't cover the full concurrent burst.
-- [ ] **R3. Failure tests and formal model.** Cover the paths that cross several items.
+- [x] **R3. Failure tests and formal model.** Cover the paths that cross several items.
   [#36], [#39], [#51], ADRs [0086], [0087], [0093] and [0094].
     - Needs S9, S14 and P3.
-    - Done when the kill, lost reply, restore, held CAS and mixed release tests of these ADRs pass, and the [formal model](../model/README.md) covers review state and node GC.
-      Every entry type signs both hashes where they apply, and a policy PUT races a merge.
+    - Evidence: PRs 1264, 1282, 1286, 1289, 1301 and 1302 for the tests, PRs 935, 1034, 1263 and 1303 and the pull request from branch `test/model-review-restores` for the formal model, and the tests below.
       Other items own the restore of a single review node (R4), the forge's pending operations after a restore (B5) and reconciliation (D7).
-    - Evidence for the held CAS: the `policy merge database restore` cases of `TestCrash` in `cmd/margit-store`, against a real store.
+    - Held CAS: the `policy merge database restore` cases of `TestCrash` in `cmd/margit-store`, against a real store.
       The `undrained` case releases the CAS of a merge after a pod has started with a `restored-` marker, and expects it to commit.
       The `drained` case drops the CAS first, and expects an unchanged manifest.
       Both expect the new pod to refuse a delayed request for the merge.
       The restore of the database is simulated, because it changes nothing in the bucket.
+    - Kills and lost replies of `review enable`: S9.
+    - Kills and lost replies of a policy PUT, against a real store: the `policy put` cases of `TestCrash` that stop at the entry or the manifest CAS.
+      The admin sends the same request again, and the rules commit once.
+      After another change of the rules, the same request gets 409, also after a restart.
+      The repository already has a policy, so they don't cover its first one, which raises the manifest version.
+    - A policy PUT that races a merge, against a real store: the `policy put overtakes merge` and `policy merge overtakes put` cases of `TestCrash`.
+      They hold the CAS of one pod until the other pod has committed.
+      The merge then follows the new policy, or the PUT gets 409 and leaves the merge in place.
+      PR 1264 has the races of a PUT with a push, a merge and another PUT against the fake store.
+    - Signed hashes: `TestAttemptSignsRefPolicy` and `TestCommitSetRefPolicy` in `internal/wal` cover both hashes on every entry type that a writer signs.
+    - Restores, against a real store: `TestReviewRestore` in `cmd/margit-store` restores a manifest or a bucket, each from before and after enabling, and starts a pod with a `restored-` marker.
+      The pod refuses a delayed registration, approval, withdrawal, merge and cancellation without reading a review node, and `review enable` is refused too.
+      None of them writes anything, also after a push and after a restart.
+      Pushes work and leave the review state as it was.
+      The `policy decide restore` cases of `TestCrash` also restore a manifest from after enabling and check registrations, approvals and withdrawals on two pods.
+      The delayed requests are sent after the restore, so only the held CAS above covers a write that was already on its way.
+      No test here rehearses the provider's confirmation.
+    - Runs, with `-race` against an isolated VersityGW:
+        - All 344 cases of `TestCrash`, and `TestReportCheckAcrossPods`, passed without a skip, with the final policy tests.
+        - `TestReviewRestore` and the check that a refused merge reads no review node were added after that run.
+          The 9 restore cases they affect then passed, which are the 4 of `TestReviewRestore`, the 3 `policy decide restore` cases and the 2 `policy merge database restore` cases.
+          The other cases of `TestCrash` didn't run again.
+        - No run used AWS S3 or GCS.
     - Mixed release test: `TestReviewAcrossReleases` in `internal/compat` runs release N, `v0.1.0-rc.2`, and the current code on one bucket, once with each of them doing the maintenance.
         - The current code enables review, sets a policy with an approval and a check, registers a pull request and reports the check.
         - `v0.1.0-rc.2` has to refuse a push to the protected branch, and a merge before the check and the approval are there.
           It then has to record the approval and commit the merge, and the current code has to return the same receipt.
         - After pushes through both, each has to clone and verify the compacted repository, and the review index has to be complete.
         - The test stays on `v0.1.0-rc.2`, so it doesn't cover later pairs of adjacent releases, a manifest of version 3 or 5, or the published release N+1.
+    - Formal model of review state and node GC: `just model`, which also runs the variants that have to violate a property.
+        - Node GC, also after an abandoned `review enable`: `review/nodes`, `review/two-gcs` and `review/enable` ([bounds](../model/README.md#review-node-collection)).
+        - A merge that races its cancellation, pushes or check reports: `review/merge`, `review/cancel` and `review/checks` (bounds of [merges](../model/README.md#merges-and-cancellations) and [checks](../model/README.md#required-checks)).
+        - Approvals and withdrawals, and policy writes that race a merge: `review/approvals`, `review/policy` and `review/withdrawals` ([bounds](../model/README.md#approvals-and-the-ref-policy)).
+        - Markers, restores and the gap in `through_seq`: `review/restore` and `review/restore-enable` ([bounds](../model/README.md#restores)).
+          The variant `noDrain` commits a CAS that was sent before the restore, as the `undrained` case does.
+        - Limits: each configuration has only some of these parts, so none combines node GC, a merge and a restore.
+          Required approvals and a required check are modeled separately, so no configuration has a merge that needs both.
+          The model leaves out who introduced a commit, which accounts may approve, and account suspension.
+          A registration appears only as an operation that a restore stops.
+          No variant breaks the check of the review hash or the ref policy hash on its own, which `TestGuardRead` and `TestGuardChecksRefPolicy` in `internal/wal` test.
+          `just conformance` doesn't compare the Go code with the review parts.
 - [x] **R4. Restore runbook.** Update [recovery.md](recovery.md), [deployment.md](deployment.md) and [threat-model.md](threat-model.md), and rehearse the restore.
   [#36], [#39], ADRs [0086], [0087], [0093], [0094] and [0097].
     - Needs S9, S14 and P3.
