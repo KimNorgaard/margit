@@ -2045,6 +2045,10 @@ Version 14 changes no row and needs no new grant.
 The migration blocks writes to all four tables while it builds the indexes.
 The entry of a row that no longer belongs in one of the first two indexes can remain until a vacuum.
 A scan can visit such an entry, which takes time but doesn't change the result.
+Version 15 adds `position_path`, `position_side` and `position_line` to `pull_request_comments`.
+They are null on all existing comments and replies.
+The migration locks the table against reads and writes while it checks the new constraint.
+The existing table grants cover the new columns.
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after the migration, before you start the new `serve` pods.
 Also run it if the schema already has version 9 or later but an earlier build served the API, because older blocks have no grants on the reviewer tables.
@@ -2573,7 +2577,7 @@ The API needs all of these:
 - [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open, refresh, describe, close or merge a pull request, comment or use the reviewer routes.
 - The same reviewer secret on every storage pod, in the flag of the same name on `margit-store serve`.
   While storage has no secret or another one, every attempt to open, refresh, describe, close or merge a pull request or to comment is 503, and so is every reviewer route.
-- The [forge database](#forge-database) at schema version 14.
+- The [forge database](#forge-database) at schema version 15.
 - These grants besides those for [profiles](#database-role), for a new role and for one from an earlier version.
   Run the block as the owner of the tables, which is the role that ran the migrations:
 
@@ -3016,7 +3020,7 @@ Turn registration on in this order:
 1. Upgrade every storage pod to a build that has the registration routes and returns the review marker in a comparison.
    With an older pod, opening a pull request is 503 once the forge has the flag.
 1. Add the forge to [`-forge-clients-file`](#forge-clients) on storage, with the ID of every repository where review will be enabled, and roll out storage.
-1. [Migrate the forge database](#forge-database) to version 14, and then run the [block of grants of the API](#pull-request-api).
+1. [Migrate the forge database](#forge-database) to version 15, and then run the [block of grants of the API](#pull-request-api).
    Do both before you start the new forge pods, because they read `pull_request_registrations` even without the flag.
    Without the grants, every route that returns a pull request or a diff is 503.
 1. Upgrade every forge pod to a build that has the flag, because an older one exits on it.
@@ -3143,7 +3147,7 @@ It lists only privileges beyond the blocks, so it doesn't show that one is missi
 
 To add the grants to a role that already registers:
 
-1. [Migrate the forge database](#forge-database) to version 14, which has the table and the column.
+1. [Migrate the forge database](#forge-database) to version 15, which has the table and the column.
 1. If the role still has the old grant on versions, [take it back](#take-back-insert-on-whole-versions).
 1. Run only the block above.
    It takes nothing back, so the grants to register stay.
@@ -3212,7 +3216,7 @@ Without `UPDATE` on `state` of `merge_operations`, recovery still reads the pend
 
 Turn recovery on in this order, before any forge pod can reserve a merge:
 
-1. [Migrate the forge database](#forge-database) to version 14.
+1. [Migrate the forge database](#forge-database) to version 15.
 1. If the role still has the old grant on versions, [take it back](#take-back-insert-on-whole-versions).
 1. Run the block above as the owner of the tables, and then both queries.
 1. Upgrade every forge pod to a build that has the flag, because an older one exits on it.
@@ -3289,9 +3293,9 @@ To turn it off:
 
 #### Roll back a forge that merges
 
-A forge build works only with its own schema version, which is 14 for this build.
+A forge build works only with its own schema version, which is 15 for this build.
 The first builds with `-recover-merges` know only version 12.
-On a database at version 14 such a build starts, but every round of recovery fails, so pending merges stay `merging`, and the pull request API is 503.
+On a database at version 15 such a build starts, but every round of recovery fails, so pending merges stay `merging`, and the pull request API is 503.
 Having the flag therefore doesn't show that a build can finish a merge.
 
 1. Run the check of the build that you want to go back to, against the production database:

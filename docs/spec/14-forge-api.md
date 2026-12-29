@@ -1,7 +1,7 @@
 # 14. Forge API
 
 - Status: draft
-- Updated: 2026-12-29
+- Updated: 2026-12-30
 
 ## Abstract
 
@@ -746,7 +746,7 @@ Storage gives the same answer for a file that didn't change, for missing commits
 
 ### 6.6. Comments
 
-A comment is about one version as a whole.
+A comment belongs to one version.
 The client names the version its user looked at, so a comment never moves to commits that its author didn't see.
 The version need not be the current one, and the pull request can be closed.
 
@@ -774,6 +774,16 @@ The response is the comment:
 
 A reply also has `parent_id`, in this response and in the list, and any other comment lacks the field.
 The parent can be a reply itself.
+
+In the list, a line comment has a `position` object that names a line in the diff of that version (section 6.5).
+Comments on the whole version and replies omit it, even replies to a line comment.
+POST doesn't accept `position` yet.
+
+| Field | Value |
+| --- | --- |
+| `side` | `old` for the merge base or `new` for the source commit |
+| `path_raw` | The path on that side, 1 to 4096 bytes without NUL, in standard base64 with padding |
+| `line` | Line number in the file on that side, an integer from 1 to 2147483647 |
 
 The server stores the text as sent and doesn't interpret it, so a client that shows it in a page has to escape it.
 The response doesn't say who wrote the comment.
@@ -1786,7 +1796,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 ## 9. Not specified yet
 
 - Opening a closed pull request again is not specified yet.
-- Comments on a line, changing or removing a comment, and naming its author are not specified yet.
+- Posting a line comment, changing or removing a comment, and naming its author are not specified yet.
 - Approving through this API is not specified yet.
 
 ## References

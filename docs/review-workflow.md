@@ -80,10 +80,10 @@ The release after it is the first that may turn on review, set a policy or accep
   [#715], [#717], [#718], ADRs [0077], [0081], [0083] and [0088].
     - Evidence: PRs 768, 803, 804, 827 and 828.
       `TestAuthenticateAccount`, `TestCaller`, `TestServeAccountsCredentials`, `TestServeAccountsSuspension` and `TestPushRetry`.
-- [x] **F2. Forge database.** Explicit migrations up to schema version 14 hold profiles, pull requests with descriptions, versions, comments, reviewer listings and assignments, registrations, merge operations, automatic version requests, and idempotency keys.
+- [x] **F2. Forge database.** Explicit migrations up to schema version 15 hold profiles, pull requests with descriptions, versions, comments with optional positions, reviewer listings and assignments, registrations, merge operations, automatic version requests, and idempotency keys.
   [#719], [#720], [#721], ADRs [0078], [0082] and [0084].
     - Evidence: PRs 767, 806, 819, 830, 864, 906, 908 and 921.
-      `TestBootstrap`, `TestConcurrentMigrators`, `TestPullRequestConstraints`, `TestReplyConstraints`, `TestListingConstraints`, `TestAssignmentConstraints`, `TestListingKeyConstraints`, `TestAssignmentKeyConstraints`, `TestUpgradeKeepsMerges`, `TestUpgradeKeepsAutomaticRequests`, `TestAutomaticRequestConstraints` and `TestAutomaticVersions` in `internal/forge/collabdb`.
+      `TestBootstrap`, `TestConcurrentMigrators`, `TestPullRequestConstraints`, `TestReplyConstraints`, `TestUpgradeKeepsReplies`, `TestCommentPositionConstraints`, `TestListingConstraints`, `TestAssignmentConstraints`, `TestListingKeyConstraints`, `TestAssignmentKeyConstraints`, `TestUpgradeKeepsMerges`, `TestUpgradeKeepsAutomaticRequests`, `TestAutomaticRequestConstraints` and `TestAutomaticVersions` in `internal/forge/collabdb`.
 - [x] **F3. Forge API without registration.** Open, list, read, diff, refresh, close, comment and reply, with idempotent retries.
   [#50], [#51], ADR [0076].
     - Evidence: PRs 809, 818, 821, 831, 832, 859 and 870.
@@ -989,7 +989,7 @@ The work below isn't needed for either.
 | D2 | Host baseline policy, [#35] | Reviewed changes | Needs its own decision (ADR [0093]) |
 | D3 | Commit status compat API, [#41] | Reviewed changes | Needs C2 and its own decision on the order of reports (ADR [0098]) |
 | D4 | WAL projector, [#49] | Reviewed changes | ADR [0078] is accepted, not built |
-| D5 | Approvals route of the Forge API and line comments, [#50], [#51] | Reviewed changes | ADR [0076] is accepted, not built. The approvals route can use the storage routes of S13 |
+| D5 | Posting line comments and the Forge API approvals route, [#50], [#51] | Reviewed changes | The forge stores and displays [line positions](spec/14-forge-api.md#66-comments) (ADR [0076]). The API still needs to validate positions against the reviewed version's diff and accept line comments. The pending approvals route can use the storage routes of S13 |
 | D6 | [Withdrawal in the browser](https://github.com/KimNorgaard/margit/issues/1327) | None | Listed under [Later](features.md#later). The Storage API has a route for it ([#39], S13). No accepted ADR covers browser withdrawal |
 | D7 | Review after a restore, [#39] | Reviewed changes | Refused until a new ADR defines reconciliation (ADR [0087]) |
 | D8 | Rules for tags and commit signatures, [#36], [#37], [#47] | Reviewed changes, Git compatibility | Need their own decisions (ADR [0093]) |

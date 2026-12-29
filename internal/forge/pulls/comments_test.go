@@ -71,6 +71,60 @@ func TestCommentAndList(t *testing.T) {
 	}
 }
 
+func TestCommentPosition(t *testing.T) {
+	db, _ := newDatabase(t)
+	pr := mustOpen(t, db, request())
+	r := comment(pr)
+	r.Position = pulls.Position{Path: strings.Repeat("\xff", 4096), Side: "old", Line: math.MaxInt32}
+	first := mustComment(t, db, r)
+	if first.Position != r.Position {
+		t.Fatal("position changed on insert")
+	}
+
+	// A later version can have a different file on the same path.
+	next := comment(mustRefresh(t, db, refreshing(pr)))
+	wantComments(t, db, next.Version)
+	if got := mustComment(t, db, r); got != first {
+		t.Error("retry after refresh changed the comment")
+	}
+	for name, change := range map[string]func(*pulls.CommentRequest){
+		"no position": func(q *pulls.CommentRequest) { q.Position = pulls.Position{} },
+		"path":        func(q *pulls.CommentRequest) { q.Position.Path = strings.Repeat("\xfe", 4096) },
+		"side":        func(q *pulls.CommentRequest) { q.Position.Side = "new" },
+		"line":        func(q *pulls.CommentRequest) { q.Position.Line-- },
+		"version":     func(q *pulls.CommentRequest) { q.Version = next.Version },
+	} {
+		reuse := r
+		change(&reuse)
+		if _, err := pulls.AddComment(t.Context(), db, reuse); !errors.Is(err, pulls.ErrConflict) {
+			t.Errorf("changed %s: got %v, want ErrConflict", name, err)
+		}
+	}
+	wantComments(t, db, r.Version, first)
+	wantComments(t, db, next.Version)
+}
+
+func TestCommentPositionInvalid(t *testing.T) {
+	for name, change := range map[string]func(*pulls.CommentRequest){
+		"reply":        func(r *pulls.CommentRequest) { r.ParentID = alice },
+		"empty path":   func(r *pulls.CommentRequest) { r.Position.Path = "" },
+		"long path":    func(r *pulls.CommentRequest) { r.Position.Path = strings.Repeat("a", 4097) },
+		"NUL in path":  func(r *pulls.CommentRequest) { r.Position.Path = "a\x00b" },
+		"empty side":   func(r *pulls.CommentRequest) { r.Position.Side = "" },
+		"unknown side": func(r *pulls.CommentRequest) { r.Position.Side = "left" },
+		"zero line":    func(r *pulls.CommentRequest) { r.Position.Line = 0 },
+		"negative":     func(r *pulls.CommentRequest) { r.Position.Line = -1 },
+		"overflow":     func(r *pulls.CommentRequest) { r.Position.Line = math.MaxInt32; r.Position.Line++ },
+	} {
+		r := comment(pulls.PullRequest{})
+		r.Position = pulls.Position{Path: "a", Side: "new", Line: 1}
+		change(&r)
+		if _, err := pulls.AddComment(t.Context(), nil, r); !errors.Is(err, pulls.ErrInvalid) {
+			t.Errorf("%s: got %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
 func TestListCommentsLargestLimit(t *testing.T) {
 	db, _ := newDatabase(t)
 	r := comment(mustOpen(t, db, request()))

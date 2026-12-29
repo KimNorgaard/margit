@@ -24,7 +24,7 @@ import (
 )
 
 var (
-	// ErrInvalid means the title, a branch, the body of a comment or the
+	// ErrInvalid means the title, a branch, the body or position of a comment or the
 	// idempotency key is malformed.
 	ErrInvalid = errors.New("pulls: invalid request")
 

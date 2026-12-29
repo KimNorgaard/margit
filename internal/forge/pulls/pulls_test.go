@@ -265,6 +265,12 @@ func TestOpenReplayAfterUpgrade(t *testing.T) {
 
 	// Turn the database into one of version 9, with the digest in its literal form.
 	exec(t, db, `
+ALTER TABLE margit_collaboration.pull_request_comments
+	DROP CONSTRAINT pull_request_comments_position_check,
+	DROP COLUMN position_path,
+	DROP COLUMN position_side,
+	DROP COLUMN position_line`)
+	exec(t, db, `
 ALTER TABLE margit_collaboration.pull_request_versions
 	DROP CONSTRAINT pull_request_versions_automatic_request_fkey,
 	DROP CONSTRAINT pull_request_versions_author_check,

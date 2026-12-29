@@ -132,6 +132,8 @@ JOIN pg_attribute c ON c.attrelid = t.oid AND c.attnum > 0 AND NOT c.attisdroppe
 	unnest('{SELECT, INSERT, UPDATE, DELETE}'::text[]) AS p (name)
 WHERE t.relnamespace = 'margit_collaboration'::regnamespace AND t.relkind = 'r'
 	AND (t.relname, c.attname) NOT IN (('idempotency_keys', 'merge_operation_id'), ('pull_request_versions', 'automatic_source_seq'))
+	AND NOT (t.relname = 'pull_request_comments' AND c.attname IN ('position_path', 'position_side', 'position_line')
+		AND p.name IN ('SELECT', 'INSERT'))
 	AND CASE p.name WHEN 'DELETE' THEN has_table_privilege('` + role + `', t.oid, p.name)
 		ELSE has_column_privilege('` + role + `', t.oid, c.attnum, p.name) END`
 	before := text(privileges)
@@ -143,6 +145,16 @@ WHERE t.relnamespace = 'margit_collaboration'::regnamespace AND t.relkind = 'r'
 	}
 	if after := text(privileges); after != before {
 		t.Errorf("the migration changed the privileges from %s to %s", before, after)
+	}
+
+	// The version 11 table grants already cover the new position columns.
+	position := pulls.Position{Path: "a", Side: "old", Line: 1}
+	comment, err := pulls.AddComment(ctx, serve, pulls.CommentRequest{
+		Version: pulls.VersionRef{RepositoryID: repo, PullRequestID: pull, VersionID: version},
+		Author:  pulls.Actor{AccountID: account, Subject: subject}, IdempotencyKey: "comment", Body: "Why?", Position: position,
+	})
+	if err != nil || comment.Position != position {
+		t.Errorf("comment with the old grants: got position %+v, %v", comment.Position, err)
 	}
 
 	// The old grant covers the new column, and the foreign key doesn't stop the role

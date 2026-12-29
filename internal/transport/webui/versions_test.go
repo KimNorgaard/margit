@@ -162,9 +162,19 @@ func TestVersionPage(t *testing.T) {
 		}
 	}
 
-	// Each link keeps the version and the other choices.
+	// Even when viewing a single commit, a line comment refers to the version's diff.
+	s.version.Comments = append(s.version.Comments, webui.PullComment{
+		ID: olderComment, Body: "Before the rename.",
+		Position: webui.CommentPosition{Path: "<b>\xff.go", Side: "old", Line: 42},
+	})
 	s.next = "next"
 	_, body := e.b.get(t, e.pod, versionPath+"?commit="+oid(4)+"&cursor=c&diff=split&path=junk")
+	contains(t, body, "Version diff · old side · line 42 · <bdi>&lt;b&gt;\uFFFD.go</bdi> <code>&#34;&lt;b&gt;\\xff.go&#34;</code>")
+	if strings.Count(body, "Version diff ·") != 1 {
+		t.Errorf("want a position only on the line comment:\n%s", body)
+	}
+
+	// Each link keeps the version and the other choices.
 	for label, want := range map[string]url.Values{
 		"All commits":    {"cursor": {"c"}, "diff": {"split"}},
 		"third":          {"commit": {oid(5)}, "cursor": {"c"}, "diff": {"split"}},

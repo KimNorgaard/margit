@@ -667,7 +667,7 @@ Commenting on an outdated file also failed ([#13041](https://github.com/go-gitea
 
 **Partly covered.**
 Compare reports the resolved tips, the merge base, raw paths and truncation ([Spec 13](spec/13-storage-api.md#86-compare)).
-`docs/ui.md:74-75` describes comment anchors, but the forge does not yet store them.
+The forge stores and shows [line positions](spec/14-forge-api.md#66-comments), but the API doesn't accept them on POST yet.
 
 ### Conditions at merge time
 
