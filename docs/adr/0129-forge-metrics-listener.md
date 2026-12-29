@@ -1,6 +1,6 @@
 # 0129. Forge metrics listener
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-29
 - Feature: Approval, merge and PostgreSQL metrics, [#1329](https://github.com/KimNorgaard/margit/issues/1329)
 - Supersedes, only for imports of `internal/metrics` by `cmd/margit-forge`, the rules in [0001](0001-project-layout.md#packages) that the store and the forge never share internal packages and that forge packages never import store packages, and the rule in [0074](0074-web-ui-architecture.md#process-and-credentials) that the forge never imports storage internals
