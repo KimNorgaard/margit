@@ -382,8 +382,11 @@ A step in between that needs a `margit-store` command runs it in a pod that does
 
 Closing storage stops new requests, but not a write that a pod has already sent.
 Such a write can land after its pod has exited.
-It names the ETag of the manifest it replaces, and on S3 a restored manifest with the same bytes has the same ETag.
-The write then succeeds and moves a ref after the restore, and renewing the ref policy keeps that change.
+It names the version of the manifest it replaces, which is an ETag on S3 and a generation on GCS.
+On S3 a restored manifest with the same bytes can have the same ETag, [depending on how it was created and encrypted](https://docs.aws.amazon.com/AmazonS3/latest/API/API_Object.html).
+If it does, the write succeeds and moves a ref after the restore, and renewing the ref policy keeps that change.
+On GCS a restored manifest gets a new generation, but a restore of only the forge database leaves the manifest and its version unchanged on both stores.
+A different ETag or generation doesn't replace the confirmation below.
 [ADR 0087](adr/0087-review-storage.md#restore) therefore requires these steps before every restore of a manifest or bucket, also if review was never enabled and the forge's pull request API was never on.
 It requires them before every restore of only the forge database too, even if no repository has review enabled, because such a restore leaves the manifest that an earlier write expects.
 
@@ -403,6 +406,10 @@ Unless you restore only the database, [close storage](#close-storage-for-a-resto
 1. Get confirmation from the object store's provider, or from whoever runs the store, that no write sent before then can still land.
    Exited pods, elapsed time, an unchanged manifest and revoked credentials don't prove it.
    **Without the confirmation, don't restore**, and keep every storage pod stopped.
+
+   Whether AWS S3 and GCS give this confirmation is unverified.
+   The [Amazon S3 data consistency model](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html) and [Cloud Storage consistency](https://docs.cloud.google.com/storage/docs/consistency), both checked on 2026-12-29, explain when a successful write becomes visible.
+   Neither page gives a procedure to confirm that no earlier request can still land.
 1. Give every affected repository a new `restored-` marker in the [marker file](deployment.md#review-markers), and deploy the file and `-review-markers-file` while the number of replicas stays 0.
    Pods read the file only at startup.
 
@@ -1570,11 +1577,54 @@ It does the same with a ref policy, and shows that the restored rules and revisi
 It renews the policy with the unchanged result of the GET, and expects a report from before the restore and a fast-forward push to be refused.
 After an admin removes the checks, the same push works.
 All three run in one process against an in-memory bucket.
-The `curl` commands, [closing storage](#close-storage-for-a-restore) on a real network, its check with a storage pod or a stand-in, and [stopping it](#stop-storage-for-a-restore) with a provider's confirmation and a new marker file were not run.
+The `curl` commands of [Renew the ref policy](#renew-the-ref-policy) were run only in the second drill below.
+[Closing storage](#close-storage-for-a-restore) on a real network and its check with a storage pod or a stand-in were not run.
+[Stopping it](#stop-storage-for-a-restore) with a confirmation and a new marker file was run only in the second drill below, on a local store.
 The [order of a restore](#order-of-a-restore) was not rehearsed as a whole on any path.
 `TestRestoreGapS3` replaces only the storage writers, and doesn't rehearse stopping pods or the provider's confirmation.
 The `policy decide restore` cases of `TestCrash` stop two pods, restore a manifest with review state and start them with a `restored-` marker.
 Git then works, and no pod takes a registration, an approval or a withdrawal, but these cases don't rehearse the provider's confirmation either.
+
+On 2026-12-29 (UTC), three local drills passed, run with `-race` from temporary Go harnesses that aren't in this repository.
+They used build `2d22a86e`, two storage processes, an isolated VersityGW 1.12.0 and PostgreSQL 17.12.
+None had a forge process or Kubernetes, so none is a rehearsal of the whole order.
+The operator of the local store gave or withheld the confirmation.
+The operator kept the order of the steps by hand, because margit doesn't enforce it.
+Whether AWS S3 and GCS give the confirmation is still unverified.
+
+The first drill stopped a restore of only the database because the operator (Codex) withheld the confirmation, as [ADR 0097](adr/0097-reviewer-consent-after-restore.md#consequences) requires.
+Both storage processes had exited and stayed stopped, and nothing was restored.
+The objects in the bucket, the marker file, the list of databases and the contents of the database were the same before and after the pause.
+
+The second drill restored the database and the manifests of two repositories, `widgets` with review enabled and `plain` where it never was.
+
+- **Backup.** AWS CLI 2.22.35 in a container copied the manifests, and `pg_dump` ran with the libpq services.
+  Later changes, one of them the withdrawal of an approval, were made before both storage processes stopped.
+- **Confirmation.** After all writers had exited, the operator restarted the only gateway on its fixed loopback port.
+  The store had no replication and no other writer, so the operator could confirm that no earlier write could still land.
+- **Markers.** Both repositories got a new `restored-` marker.
+- **Database.** It was restored first, at schema version 14.
+  The ledger was identical and the build's `check` passed.
+  The insert into `profiles` and the 16 linked inserts succeeded and were rolled back.
+  The documented queries found no privileges beyond the blocks, with the lines for registration included, and none missing for merge recovery.
+  They don't show whether a grant to register is missing.
+  The restored reviewer listing was there and was then deleted.
+- **Manifests.** Both matched their backups, and `verify --git` passed for both repositories.
+- **Ref policy.** The documented `curl` commands renewed both policies with a GET, a PUT and another GET, `widgets` with three rules and `plain` with none.
+  A stale `PUT` got 409.
+  A clone of `widgets` and pushes to unprotected branches of both repositories then worked, and a push to a protected branch was refused.
+- **Review.** Both storage processes refused a registration, an approval and a withdrawal in `widgets` after the restore, after the renewal and a push, and after a restart.
+
+The third drill [restored one review index node](#restore-a-write-once-object), a live leaf that holds the receipt of an approval.
+
+- **Loss.** The AWS CLI backed up the leaf, the digest of the copy was checked, and the leaf was then removed from the bucket.
+  `margit admin verify` exited 1 twice and named the missing key.
+- **Restore.** Both storage processes exited, and the operator confirmed as in the second drill, again after a restart of the only gateway.
+  The AWS CLI then copied that one leaf back, and no marker changed.
+- **Result.** On both restarted processes, `verify --git`, a clone and a replay of the approval succeeded, and the leaf still had the same bytes.
+
+Maintenance was held off, so this drill had no delayed `DELETE` from GC.
+The `review gc review restore` cases of `TestCrash` cover one, both dropped before the restore and landing after it, for an unreferenced node.
 
 The `TestAccountRecover` tests in `cmd/margit-store` run account recoveries from version 1 and version 2, with lost replies and failed exports, against in-memory buckets.
 The example in [Recover the account directory](#recover-the-account-directory) was not run against a real store.
@@ -1598,7 +1648,8 @@ It also compares the forge's JSON log line with the one in [Finish a merge at th
 `TestManifestCapGuideRemote` there runs that section's check of the remote on clones that push to another repository.
 The other commands of that section were not run as a whole.
 
-That drill used schema version 1.
-A later one with schema version 9 on PostgreSQL 17.12, again on one test server, covered the dump, the restore, the ledger, the inserts into every table, the grants and the deletion of the listings.
-No drill has covered versions 10 to 13.
+The standalone backup and restore drill used schema version 1.
+A later standalone one with schema version 9 on PostgreSQL 17.12, again on one test server, covered the dump, the restore, the ledger, the inserts into every table, the grants and the deletion of the listings.
 It ran `psql`, `pg_dump` and `pg_restore` with connection options in place of the libpq services, and had no storage pods.
+The second drill of 2026-12-29 used version 14.
+No drill has restored a dump of versions 10 to 13.

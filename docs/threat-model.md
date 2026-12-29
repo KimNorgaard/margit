@@ -61,6 +61,7 @@ The mappings for browser sessions (B9, B10, T3.10a and the session parts of othe
 They were checked by reading the change that built ADR 0075, without removing each control to see its test fail.
 The account recovery mappings (B11) were checked by reading the code and tests for [#715](https://github.com/KimNorgaard/margit/issues/715).
 The pull request API mappings (B12) were checked in the same way for [#50](https://github.com/KimNorgaard/margit/issues/50), and those of its reviewer routes for [#721](https://github.com/KimNorgaard/margit/issues/721).
+The mapping of T3.18 was checked by reading the code and the tests it names.
 
 ## Data flow
 
@@ -328,6 +329,7 @@ See [Accepted risks](#accepted-risks).
 | T3.15 | I | Store credentials reach `git` through its environment | `gitexec.go` `Command`. Landlock denies `git` the server's `/proc/<pid>/environ` (T2.6) | `TestEnvironment`, `TestSandboxLayers` | Controlled |
 | T3.16 | I, T | Requests to the store travel over plain HTTP or without certificate checks | The SDKs use TLS and system roots for AWS and GCS. `-s3-endpoint` accepts any URL, `http` included | `cmd/margit-store` `TestOutboundTLS` (S3 and the GCS token request, not the GCS connection that carries objects), `s3` `TestPayloadSigning` | Accepted: the deployer gives an `https` endpoint. S3 `PUT`s over HTTPS don't sign the payload, so TLS alone protects it ([cryptography](cryptography.md#signatures-and-macs)) |
 | T3.17 | I | A bucket reader reads every repository, WAL metadata, browser session records and the audit log | None in margit | None | Accepted, see [question 2](#is-a-bucket-reader-an-attacker) |
+| T3.18 | T | A manifest write that a pod sent before a restore lands after it, and moves a ref or commits a merge. It succeeds if the manifest has the version that the write names, an ETag on S3 and a generation on GCS. On S3 a restored manifest with the same bytes can have the same ETag, [depending on how it was created and encrypted](https://docs.aws.amazon.com/AmazonS3/latest/API/API_Object.html). On GCS it gets a new generation. A restore of only the forge database leaves the manifest and its version unchanged | None in the code. `internal/wal/push.go` `Writer.commit` makes the write conditional on that version, which then matches, and storage compares the `restored-` marker only before it sends a write. The operator stops every writer and gets the confirmation of the store's provider before the restore ([recovery.md](recovery.md#stop-storage-for-a-restore)) | None for a manifest write. ADR 0087 asks for a test that holds a merge write across a restore, which [R3](review-workflow.md#production-rollout) owns. For a `DELETE` from GC, the `review gc review restore undrained` case of `cmd/margit-store` `TestCrash` shows that a delayed one removes a restored review node, and the `drained` case that the node stays once the request is dropped | Accepted ([ADR 0087](adr/0087-review-storage.md#restore)): margit can't recall a request or tell whether one can still land. Without the confirmation, the operator doesn't restore and keeps every storage pod stopped. Whether AWS S3 and GCS give it is unverified |
 
 ### B4: pod to its keys
 
@@ -486,6 +488,7 @@ Controls without a path are in `internal/forge/pulls/handler.go`, and tests with
 | A bucket writer rolls the manifest back to a `seq` a pod hasn't passed, points it at a losing writer's entry or a head entry without a hash, freezes it or shows pods a split view (T3.7, T3.8) | Detecting these on every read needs a copy of the state outside the bucket, which stays a deployment's choice. Verify finds a state change no entry records ([ADR 0052](adr/0052-signed-state-hash.md)) |
 | A bucket writer stores huge objects (T3.9) | A bucket writer can already stop every pod by deleting the key set or the revocations |
 | A bucket reader reads every repository (T3.17) | The bucket holds no secret, and store-side encryption covers the reader without pod access |
+| A write sent before a restore lands after it (T3.18) | margit can't recall a request. The operator restores only with the confirmation of the store's provider |
 | A revoked token works for up to 10 seconds plus one GET (T1.3) | Pods verify tokens locally and revalidate the revocations every 10 seconds |
 | A token key holder mints tokens without an audit event (T4.4) | Tokens are verified locally with HMAC. Token keys are as sensitive as the signing keys |
 | A forgery signed with a revoked key before `-before` is endorsed | The operator picks `-before` from the `key revoke` report ([ADR 0031](adr/0031-signing-key-revocation.md)) |
