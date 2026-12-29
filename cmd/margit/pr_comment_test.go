@@ -38,7 +38,7 @@ type commentOutput struct {
 }
 
 func (o commentOutput) Write(p []byte) (int, error) {
-	if (o.fault == "registration" || o.fault == "superseded") && bytes.Contains(p, []byte(" refused: ")) {
+	if (o.fault == "registration" || o.fault == "superseded" || o.fault == "canceled") && bytes.Contains(p, []byte(" refused: ")) {
 		return 0, io.ErrClosedPipe
 	}
 	notice := bytes.Contains(p, []byte("margit pr retry "))
@@ -83,7 +83,7 @@ func TestPRCommentProcess(t *testing.T) {
 		e.stdout = commentOutput{e.stdout, fault}
 	case "failed output":
 		e.stdout = failWriter{}
-	case "before send", "prompt", "notice", "registration", "superseded":
+	case "before send", "prompt", "notice", "registration", "superseded", "canceled":
 		e.stderr = commentOutput{e.stderr, fault}
 	}
 	code := run(t.Context(), append([]string{"pr"}, os.Args[3:]...), e)
@@ -198,12 +198,12 @@ func (c *commentCLI) writeForge(w http.ResponseWriter, r *http.Request) {
 		}
 	case prAssign, prUnassign:
 		c.checkAssignment(r)
-	case prEdit, prClose, prRefresh:
+	case prEdit, prClose, prRefresh, prMerge:
 		if c.args[0] == prEdit && r.Method == http.MethodGet && r.RequestURI == pullPath+"/"+pullID {
 			c.readEdit(w)
 			return
 		}
-		suffix := map[string]string{prClose: "/close", prEdit: "/description", prRefresh: "/versions"}[c.args[0]]
+		suffix := map[string]string{prClose: "/close", prEdit: "/description", prRefresh: "/versions", prMerge: "/merge"}[c.args[0]]
 		if r.Method != http.MethodPost || r.RequestURI != pullPath+"/"+pullID+suffix {
 			c.t.Errorf("unexpected forge request %s %s", r.Method, r.URL)
 		}
@@ -247,6 +247,8 @@ func (c *commentCLI) writeForge(w http.ResponseWriter, r *http.Request) {
 			c.answerPullChange(w)
 		case prOpen, prRefresh:
 			c.answerOpenRefresh(w)
+		case prMerge:
+			c.answerMerge(w)
 		default:
 			w.WriteHeader(201)
 			writeTestJSON(w, commentReply())

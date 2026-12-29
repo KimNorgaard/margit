@@ -48,7 +48,7 @@ var ErrTooLarge = errors.New("client: response too large")
 // ErrOutcomeUnknown when the response doesn't settle the outcome, and so it can
 // from RegisterPullRequest, RegisterVersion, SubmitMerge, ApproveVersion,
 // ReportCheck, AddReviewerSelf, RemoveReviewerSelf, AddComment, AssignReviewer, RemoveReviewer,
-// OpenPullRequest, RefreshPullRequest, ClosePullRequest and EditDescription.
+// OpenPullRequest, RefreshPullRequest, ClosePullRequest, EditDescription and MergePullRequest.
 type Error struct {
 	StatusCode int
 

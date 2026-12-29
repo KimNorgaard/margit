@@ -33,7 +33,9 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   Only the routes for registrations, moved versions, merges, merge cancellations, merge tickets and merge receipts accept it.
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
   In the browser they can do the same.
-- The Forge API refuses to open, refresh, comment, close, edit a description, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
+- The Forge API refuses to open, refresh, comment, close, merge, edit a description, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
+- The [CLI](#review-tooling) can request a merge through the same optional API route.
+  The rollout requirements above still apply.
 - Required checks follow ADR [0098].
   Direct pushes to a branch with required checks are refused, and a merge into it looks up their results.
   An admin can set a rule with checks (C5).
@@ -550,7 +552,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestHandlerIntent`, `TestIntentAfterRestore`, `TestIntentLostReply` and `TestIntentCommentFromOlderBuild` in `internal/forge/pulls`, `TestHandlerSelfConsent` in `internal/forge/reviewers`, and `TestServePullsWithoutDatabase` and `TestServeComment` in `cmd/margit-forge`.
       [recovery.md](recovery.md#restore-with-the-pull-request-api) has the restore steps.
       `TestHandlerCheckedIntent` and `TestCheckedIntentClient` cover the checked GET of ADR [0127].
-      D10 still owns the tests for clients that send writes with an intent value.
+      [D10](#review-tooling) covers the clients that send writes with an intent value.
       D1 owns the tests for assignments, and B5 those for merges.
 - [x] **B5. Merge reservation and recovery.** `merge_operations`, the state `merging`, the merge route of the Forge API and recovery on every pod.
   [#50], [#51], ADRs [0076], [0078], [0092], [0099], [0107](adr/0107-merge-manifest-cap.md) and [0108](adr/0108-merge-receipt-credentials.md).
@@ -966,7 +968,17 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
       [recovery.md](recovery.md) says that a restored branch with checks can't move until an admin removes them, and the restore test of ADR 0098 passes.
     - Formal model: `review/checks` races a merge with a delayed success and a newer pending ([model bounds](../model/README.md#required-checks)).
 
+## Review tooling
+
+- [x] **D10. CLI for status, approve and pull requests.** [#44], [#52], ADRs [0099], [0124], [0125], [0126], [0127] and [0128].
+    - Evidence in `cmd/margit` for status and approval (PRs 1292 and 1308): `TestStatusChecks` and `TestApproveRetry`.
+    - Reviewer listings and pull request reads (PRs 1288 and 1313): `TestReviewerCommands`, `TestPRList` and `TestPRView`.
+    - `TestPRCommentIdentity`, `TestPRAssignmentRetry`, `TestPRClose`, `TestPREditStale`, `TestPROpenRetry`, `TestPRRefresh`, `TestPRMergeRetry`, `TestPRMergeStale`, `TestPRMergeCanceled` and `TestPRMergeRefused` cover writes with checked intent.
+      [Spec 14 traceability](traceability/14-forge-api.md) lists the client tests for each refusal (FORGE-247).
+
 ## Deferred
+
+The CLI work formerly listed here is complete ([D10](#review-tooling)).
 
 [features.md](features.md) names protected refs, approvals and CI checks as what the first review workflow needs.
 This checklist also includes reviewer search and assignment (D1, B8, B9 and B11).
@@ -982,7 +994,6 @@ The work below isn't needed for either.
 | D7 | Review after a restore, [#39] | Reviewed changes | Refused until a new ADR defines reconciliation (ADR [0087]) |
 | D8 | Rules for tags and commit signatures, [#36], [#37], [#47] | Reviewed changes, Git compatibility | Need their own decisions (ADR [0093]) |
 | D9 | OpenFGA, teams, CODEOWNERS and admission webhooks, [#31], [#32], [#42], [#43] | Relationship-based access and policy | Scoped tokens are enough for the first workflow |
-| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | `margit status`, `margit approve` (ADR [0125]), `margit pr list` and `view` (ADR [0126]) and the reviewer commands (ADR [0124]) are built. `margit pr open`, `refresh`, `comment`, `assign`, `unassign`, `close`, `edit` and `retry` use the checked GET of ADR [0127]. Only `merge` and its retries under ADR [0128] and their client tests under ADR [0099] remain in [#52] |
 | D11 | Server-created merge commits, merge queue, reviewer-signed approvals and forks | None | Listed under [Later](features.md#later) |
 
 [#31]: https://github.com/KimNorgaard/margit/issues/31

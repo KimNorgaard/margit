@@ -557,7 +557,7 @@ A pod opens these connections:
   `margit-store review enable` also connects to the backup bucket of the account directory.
 - The `margit` CLI connects to storage, to the IdP for login and token refresh, and to the forge for `margit pr` commands.
   All use HTTPS, except that the CLI accepts `http` for storage on a loopback address.
-  `margit pr open`, `refresh`, `comment`, `assign`, `unassign`, `close`, `edit` and `retry` require HTTPS for both hosts even on loopback.
+  `margit pr open`, `refresh`, `comment`, `assign`, `unassign`, `close`, `edit`, `merge` and `retry` require HTTPS for both hosts even on loopback.
 
 The NetworkPolicy above restricts ingress only.
 To restrict egress as well, add `Egress` to its `policyTypes` and allow the rows that apply.
@@ -2918,7 +2918,16 @@ margit pr edit acme/app "$PULL_ID" --host https://git.example.com
 For `edit`, read the current description and revision on stderr before entering the path to the replacement file.
 An empty file clears the description.
 The same UTF-8 and size limits apply as for a comment.
-`open`, `refresh`, `close` and `edit` print the pull request and version IDs.
+
+`merge` asks storage through the forge to fast-forward the target branch to the source commit of the version you reviewed.
+It needs the [API merge rollout](#merge-through-the-api), including `-api-merges`, `-recover-merges` and review enabled in the repository.
+No release can enable review yet.
+
+```sh
+margit pr merge acme/app "$PULL_ID" "$VERSION_ID" --host https://git.example.com
+```
+
+`open`, `refresh`, `close`, `edit` and `merge` print the pull request and version IDs.
 `--json` prints the pull request without a branch comparison.
 A replay returns the original version with the current description fields and, for an edit, the current state.
 
@@ -3258,7 +3267,7 @@ curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
 
 - A 503 means that the outcome isn't known yet.
   Keep the key and send the same request again until it is 200 or 409, which can take over 15 minutes if storage refused the merge.
-- A retry never sends the merge to storage again.
+- Once the forge reserves a merge, a retry asks for its outcome without sending the merge to storage again.
 - A 409 with `intent value is stale` says nothing about the merge, so follow the [retry rules of Spec 14](spec/14-forge-api.md#51-the-intent-value).
 - After a 409 that says the merge was cancelled, only a new key starts another merge.
   [Spec 14](spec/14-forge-api.md#623-merging) lists the other answers.

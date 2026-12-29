@@ -31,7 +31,7 @@ func prCmd(g *globals) *cobra.Command {
 	reviewer.AddCommand(reviewerOptInCmd(g), reviewerOptOutCmd(g))
 	cmd := group("pr", "Work with pull requests on the forge")
 	cmd.AddCommand(prListCmd(g), prViewCmd(g), prOpenCmd(g), prCommentCmd(g), prEditCmd(g), prRetryCmd(g), reviewer,
-		prVersionCmd(g, prClose), prVersionCmd(g, prRefresh),
+		prVersionCmd(g, prClose), prVersionCmd(g, prRefresh), prVersionCmd(g, prMerge),
 		prAssignmentCmd(g, prAssign), prAssignmentCmd(g, prUnassign))
 	return cmd
 }

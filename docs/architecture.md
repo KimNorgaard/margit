@@ -2567,6 +2567,7 @@ Both check for state `open` because a replay returns the original version and st
 `Forge.ClosePullRequest` checks that the response shows the requested version [closed](spec/14-forge-api.md#67-closing).
 `Forge.EditDescription` checks for a higher [description revision](spec/14-forge-api.md#618-editing-the-description).
 The next revision must hold the submitted text, but a replay can return a later edit.
+`Forge.MergePullRequest` accepts only a 200 showing the requested version [merged](spec/14-forge-api.md#623-merging), with registration and a fast-forward from the recorded target.
 The [CLI](#cli) saves each request before sending.
 
 ## Forge reviewer assignments
@@ -2998,6 +2999,7 @@ It calls the Storage API and the Forge API through `pkg/client` and links no ser
   `margit pr assign` and `unassign` change the reviewers of a pull request by exact handle.
   `margit pr close` ends a pull request at the named version without merging it.
   `margit pr edit` replaces its description.
+  `margit pr merge` asks the forge to merge the named version through the [optional API route](deployment.md#merge-through-the-api).
   `margit pr retry <key>` takes the same inputs from the saved request.
     - Before any send, the CLI checks both HTTPS origins, then checks the account and repository IDs with storage and the forge ([ADR 0127](adr/0127-cli-write-destinations.md)).
       For an edit, only then does it read and show the current description and revision.
@@ -3010,9 +3012,10 @@ It calls the Storage API and the Forge API through `pkg/client` and links no ser
       Only a [stale refusal on retry](recovery.md#retry-a-pull-request-change) allows a later confirmation to replace the intent.
       A stale edit always stops because a restore can put different text under the same revision.
       A lost reply, failure to print a success, 404 or 422 comparing branches leaves the request pending.
-      So does a 409 when a merge blocks the change or registration needs the original login.
+      So does a 409 when a merge blocks a refresh, close or reviewer change, or registration needs the original login.
+      For a merge, 503 leaves the request pending but a [recognized 409](spec/14-forge-api.md#511-recognizing-a-refusal) other than a stale intent stops retries, even when another merge is pending.
       The CLI removes the record after printing a success or reporting a terminal refusal of the first send.
-      It also removes it after reporting a [registration refusal or superseded refresh](spec/14-forge-api.md#52-registering-in-storage) on retry, because neither can publish under that key.
+      On retry it removes the record after reporting a cancelled merge, [registration refusal or superseded refresh](spec/14-forge-api.md#52-registering-in-storage), because these settle the key.
 - `margit pr reviewer opt-in` and `opt-out` list the user as a reviewer in a repository and withdraw the listing, through the [Forge API](#forge-reviewer-listings).
     - Each gets the consent value, waits for it, and only then asks the user to confirm.
       No flag skips the question.

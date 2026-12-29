@@ -52,10 +52,19 @@ func openToSave() savedPRWrite {
 	return a
 }
 
+func mergeToSave() savedPRWrite {
+	a := closeToSave()
+	a.Command = prMerge
+	return a
+}
+
 func writesToSave() []savedPRWrite {
 	refresh := closeToSave()
 	refresh.Command = prRefresh
-	return []savedPRWrite{commentToSave(), assignmentToSave(prAssign), assignmentToSave(prUnassign), closeToSave(), editToSave(), openToSave(), refresh}
+	return []savedPRWrite{
+		commentToSave(), assignmentToSave(prAssign), assignmentToSave(prUnassign),
+		closeToSave(), editToSave(), openToSave(), refresh, mergeToSave(),
+	}
 }
 
 func TestPRWriteRoutes(t *testing.T) {
@@ -95,9 +104,9 @@ func TestPRWriteRoutes(t *testing.T) {
 		}
 		check(r, true)
 		for _, other := range writesToSave() {
-			// Close and refresh take the same path arguments and body.
-			if other.Command == want.Command || other.Command == prRefresh && want.Command == prClose ||
-				other.Command == prClose && want.Command == prRefresh {
+			// These commands take the same path arguments and version-only body.
+			versionOnly := []string{prClose, prRefresh, prMerge}
+			if other.Command == want.Command || slices.Contains(versionOnly, other.Command) && slices.Contains(versionOnly, want.Command) {
 				continue
 			}
 			bad := r
@@ -122,6 +131,7 @@ func TestPRWriteRoutes(t *testing.T) {
 		for reason, commands := range map[string][]string{
 			prRegistrationRefused:     {prOpen, prRefresh},
 			prRefreshSuperseded:       {prRefresh},
+			prMergeCanceled:           {prMerge},
 			"original_login_required": {},
 		} {
 			// A settled key cannot leave an unknown earlier outcome.
@@ -133,13 +143,17 @@ func TestPRWriteRoutes(t *testing.T) {
 		}
 		// For a stale intent on retry, only an edit may have a stopped record.
 		for reason, commands := range map[string][]string{
-			prPullClosed:          {prAssign, prUnassign, prClose, prRefresh},
-			prPullMerged:          {prAssign, prUnassign, prClose, prRefresh},
-			prReviewerUnavailable: {prAssign},
-			prVersionChanged:      {prClose, prRefresh},
-			prDescriptionChanged:  {prEdit},
-			prNotOpener:           {prEdit},
-			prStaleIntent:         {prEdit},
+			prPullClosed:              {prAssign, prUnassign, prClose, prRefresh, prMerge},
+			prPullMerged:              {prAssign, prUnassign, prClose, prRefresh, prMerge},
+			prReviewerUnavailable:     {prAssign},
+			prVersionChanged:          {prClose, prRefresh, prMerge},
+			prOtherMergePending:       {prMerge},
+			prRegistrationUnconfirmed: {prMerge},
+			prVersionUnregistered:     {prMerge},
+			prMergeTooLarge:           {prMerge},
+			prDescriptionChanged:      {prEdit},
+			prNotOpener:               {prEdit},
+			prStaleIntent:             {prEdit},
 		} {
 			want.State = prWriteState{Kind: prStopped, Reason: reason, Unknown: true}
 			r.State = map[string]any{"kind": prStopped, "reason": reason, "unknown": true}
@@ -481,8 +495,14 @@ func TestPRWriteSync(t *testing.T) {
 
 // Exit with the directory locked, either side of the link or rename.
 func TestPRWriteCrash(t *testing.T) {
-	a := commentToSave()
+	a := mergeToSave()
 	fresh := strings.Repeat("b", 64)
+	transitions := map[string]prWriteState{
+		"stale":   {Kind: prStale},
+		"replace": {Kind: prPending},
+		"cancel":  {Kind: prStopped, Reason: prMergeCanceled},
+		"blocked": {Kind: prStopped, Reason: prOtherMergePending, Unknown: true},
+	}
 	if step := os.Getenv("MARGIT_TEST_PR_CRASH"); step != "" {
 		s := &store{dir: filepath.Join(os.Getenv("MARGIT_TEST_PR_DIR"), "margit")}
 		crash := func(f *os.File) error {
@@ -503,43 +523,51 @@ func TestPRWriteCrash(t *testing.T) {
 			_, err := s.writePR(a, crash)
 			t.Fatalf("no publication crash: %v", err)
 		}
-		_, p, err := s.loadPRWrite(storedOperation)
+		current, p, err := s.loadPRWrite(storedOperation)
 		if err != nil {
 			t.Fatal(err)
 		}
 		p.syncFile = crash
-		t.Fatalf("no transition crash: %v", p.transition(prWriteState{Kind: prPending}, fresh))
+		action, _, _ := strings.Cut(step, "-")
+		intent := current.Intent
+		if action == "replace" {
+			intent = fresh
+		}
+		t.Fatalf("no transition crash: %v", p.transition(transitions[action], intent))
 	}
 
-	root := t.TempDir()
-	s := &store{dir: filepath.Join(root, "margit")}
-	for _, step := range []string{"publish-before", "publish-after", "replace-before", "replace-after"} {
-		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPRWriteCrash$")
-		cmd.Env = append(os.Environ(), "MARGIT_TEST_PR_CRASH="+step, "MARGIT_TEST_PR_DIR="+root)
-		if out, err := cmd.CombinedOutput(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 42 {
-			t.Fatalf("%s: %v %s", step, err, out)
-		}
-		got, p, err := s.loadPRWrite(storedOperation)
-		if step == "publish-before" {
-			if !errors.Is(err, fs.ErrNotExist) {
-				t.Fatalf("early publication: %v", err)
+	for _, actions := range [][]string{{"publish", "stale", "replace", "cancel"}, {"publish", "blocked"}} {
+		root := t.TempDir()
+		s := &store{dir: filepath.Join(root, "margit")}
+		want := a
+		for _, action := range actions {
+			for _, side := range []string{"before", "after"} {
+				step := action + "-" + side
+				cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPRWriteCrash$")
+				cmd.Env = append(os.Environ(), "MARGIT_TEST_PR_CRASH="+step, "MARGIT_TEST_PR_DIR="+root)
+				if out, err := cmd.CombinedOutput(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 42 {
+					t.Fatalf("%s: %v %s", step, err, out)
+				}
+				got, p, err := s.loadPRWrite(storedOperation)
+				if step == "publish-before" {
+					if !errors.Is(err, fs.ErrNotExist) {
+						t.Fatalf("early publication: %v", err)
+					}
+					continue
+				}
+				if side == "after" && action != "publish" {
+					want.State = transitions[action]
+					if action == "replace" {
+						want.Intent = fresh
+					}
+				}
+				if err != nil || got != want {
+					t.Fatalf("%s: recovered wrong request, intent or state: %v", step, err)
+				}
+				if err := p.close(); err != nil {
+					t.Fatal(err)
+				}
 			}
-			continue
-		}
-		if step == "replace-after" {
-			a.Intent, a.State.Kind = fresh, prPending
-		}
-		if err != nil || got != a {
-			t.Fatalf("%s: recovered wrong request or intent: %v", step, err)
-		}
-		if step == "publish-after" {
-			a.State.Kind = prStale
-			if err := p.transition(a.State, a.Intent); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := p.close(); err != nil {
-			t.Fatal(err)
 		}
 	}
 }
@@ -579,6 +607,8 @@ func FuzzPRWriteRecord(f *testing.F) {
 			_, err = client.CheckOpen(got.Org, got.Repo, got.openRequest())
 		case prRefresh:
 			_, err = client.CheckRefresh(got.Org, got.Repo, got.refreshRequest())
+		case prMerge:
+			_, err = client.CheckMerge(got.Org, got.Repo, got.mergeRequest())
 		case prClose:
 			_, err = client.CheckClose(got.Org, got.Repo, got.closeRequest())
 		case prEdit:

@@ -19,6 +19,7 @@ const (
 	prOpen     = "open"
 	prRefresh  = "refresh"
 	prClose    = "close"
+	prMerge    = "merge"
 	prEdit     = "edit"
 	prComment  = "comment"
 	prAssign   = "assign"
@@ -37,7 +38,14 @@ const (
 	prNotOpener           = "not_opener"
 	prRegistrationRefused = "registration_refused"
 	prRefreshSuperseded   = "refresh_superseded"
-	maxPRWriteBytes       = 64 << 10
+
+	prMergeCanceled           = "merge_canceled"
+	prOtherMergePending       = "other_merge_pending"
+	prRegistrationUnconfirmed = "registration_unconfirmed"
+	prVersionUnregistered     = "version_unregistered"
+	prMergeTooLarge           = "merge_too_large"
+
+	maxPRWriteBytes = 64 << 10
 )
 
 type prWriteState struct {
@@ -110,6 +118,13 @@ func (a savedPRWrite) refreshRequest() client.RefreshRequest {
 	}
 }
 
+func (a savedPRWrite) mergeRequest() client.MergeRequest {
+	return client.MergeRequest{
+		RepositoryID: a.RepositoryID, PullRequestID: a.PullRequestID, VersionID: a.VersionID,
+		Intent: a.Intent, IdempotencyKey: a.IdempotencyKey,
+	}
+}
+
 func (a savedPRWrite) closeRequest() client.CloseRequest {
 	return client.CloseRequest{
 		RepositoryID: a.RepositoryID, PullRequestID: a.PullRequestID, VersionID: a.VersionID,
@@ -137,11 +152,14 @@ func (a savedPRWrite) requestBody() ([]byte, error) {
 		return nil, errPRRecord
 	}
 	switch a.Command {
-	case prClose, prRefresh:
+	case prClose, prRefresh, prMerge:
 		if a.Body != "" || a.ParentID != "" || a.Handle != "" {
 			return nil, errPRRecord
 		}
-		if a.Command == prRefresh {
+		switch a.Command {
+		case prMerge:
+			return client.CheckMerge(a.Org, a.Repo, a.mergeRequest())
+		case prRefresh:
 			return client.CheckRefresh(a.Org, a.Repo, a.refreshRequest())
 		}
 		return client.CheckClose(a.Org, a.Repo, a.closeRequest())
@@ -177,10 +195,14 @@ func (a savedPRWrite) validStop() bool {
 		return !a.State.Unknown && (a.Command == prOpen || a.Command == prRefresh)
 	case prRefreshSuperseded:
 		return !a.State.Unknown && a.Command == prRefresh
+	case prMergeCanceled:
+		return !a.State.Unknown && a.Command == prMerge
+	case prOtherMergePending, prRegistrationUnconfirmed, prVersionUnregistered, prMergeTooLarge:
+		return a.Command == prMerge
 	case prPullClosed, prPullMerged:
-		return a.Command == prAssign || a.Command == prUnassign || a.Command == prClose || a.Command == prRefresh
+		return a.Command == prAssign || a.Command == prUnassign || a.Command == prClose || a.Command == prRefresh || a.Command == prMerge
 	case prVersionChanged:
-		return a.Command == prClose || a.Command == prRefresh
+		return a.Command == prClose || a.Command == prRefresh || a.Command == prMerge
 	case prDescriptionChanged, prNotOpener:
 		return a.Command == prEdit
 	case prReviewerUnavailable:
