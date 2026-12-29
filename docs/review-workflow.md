@@ -700,7 +700,8 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       The rehearsal of a database-only restore that stops without the provider's confirmation passed in the [local drill of 2026-12-29](recovery.md#what-is-tested).
       What a client reports and sends after a stale value, a lost reply or a delayed GET is tested through the CLI, in the pull request from branch `feat/pr-reviewer-command`.
       Its tests are `TestReviewerDelayedConsent`, `TestReviewerPrefilledAnswer`, `TestReviewerStaleFirstSend`, `TestReviewerLostReply` and `TestReviewerUnknown` in `cmd/margit`.
-      The approval through two logins of ADR 0084 is left to B7.
+      `TestReviewerTwoLogins` in `cmd/margit-store` assigns and approves through two browser logins of one account, and expects one assignment and one counted reviewer, as ADR 0084 asks.
+      It needs PostgreSQL, sends no merge and calls the functions that count approvals for one directly, so the same check in the end-to-end run is left to B7.
       [recovery.md](recovery.md#restore-with-the-pull-request-api) has the [restore steps of ADR 0097](adr/0097-reviewer-consent-after-restore.md#restore) for the database, the bucket and one manifest.
     - Gate: no production build serves `POST` or `DELETE {repo}/reviewers/self` without the [consent value of ADR 0097](adr/0097-reviewer-consent-after-restore.md#api).
       Without it, a delayed opt-in request can bring back a listing that the person has withdrawn.
