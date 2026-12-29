@@ -1,15 +1,17 @@
 ------------------------------- MODULE Review -------------------------------
 (***************************************************************************)
 (* Garbage collection of the nodes of one repository's review index, and   *)
-(* the races of a merge with its cancellation and with the reports of a    *)
-(* required check. The rules are in                                        *)
+(* the races of a merge with its cancellation, with the reports of a       *)
+(* required check, and with approvals, withdrawals and changes to the      *)
+(* number of approvals. The rules are in                                   *)
 (* docs/adr/0094-review-node-retention.md,                                 *)
-(* docs/adr/0087-review-storage.md and                                     *)
+(* docs/adr/0086-approval-attestations.md,                                 *)
+(* docs/adr/0087-review-storage.md, docs/adr/0093-ref-policy.md and        *)
 (* docs/adr/0098-required-status-checks.md. Margit.tla models the commit   *)
 (* protocol, so a commit here has only the steps that decide what a        *)
 (* manifest names and when.                                                *)
 (***************************************************************************)
-EXTENDS Integers, Sequences, TLC
+EXTENDS Integers, Sequences, FiniteSets, TLC
 
 CONSTANTS
   Commits,    \* commits, each of which changes the index if there is one
@@ -37,10 +39,11 @@ VARIABLES
   man,        \* the manifest: the commit that wrote it, the nodes of its tree, the
               \* two branches of the version, the receipt of the merge or its
               \* cancellation, the log of the entries of both, the current check
-              \* results, and the entries of all reports
+              \* results, the ref policy, each reviewer's latest decision, and the
+              \* entries of all reports, approvals and withdrawals
   net,        \* the manifest CASes that the store may still apply
   commit,
-  req,        \* the merge, cancel and report requests
+  req,        \* the merge, cancel, report, approval, withdrawal and policy requests
   obs,        \* the observations in the bucket
   rec,        \* GC run -> the observation it is about to write
   gc,         \* GC run -> its pass over the nodes
@@ -48,6 +51,14 @@ VARIABLES
   viol        \* names of violated step properties
 
 vars == <<now, obj, man, net, commit, req, obs, rec, gc, named, viol>>
+
+\* The people who can approve, their requests to approve, requests to withdraw an approval
+\* and writes of the ref policy. Each request has its own ID. These are definitions, so
+\* only a configuration that has any needs to set them.
+Reviewers == {}
+Approvals == {}
+Withdrawals == {}
+Policies == {}
 
 \* A tree is a root and one leaf. A commit always replaces the root, and keeps
 \* the leaf unless its records are in it. Every upload has a fresh key.
@@ -81,13 +92,25 @@ FirstChecks ==
        @@ (<<Required[1], "other">> :> [by |-> FirstEntry, state |-> "success"])
        @@ (<<"other", Required[2]>> :> [by |-> FirstEntry, state |-> "success"])
 
+Decisions == Approvals \cup Withdrawals
+Nobody == "none"
+
+\* approved says that the index has the reviewer's approval, and withdrawn that their
+\* latest withdrawal is later. A withdrawal leaves the approval in the index.
+FirstDecisions ==
+  [r \in Reviewers |-> [approved |-> FALSE, withdrawn |-> FALSE, withdrawal |-> NoEntry]]
+
+\* The entry stands for the revision, because every policy write has a fresh one.
+FirstPolicy == [by |-> FirstEntry, approvals |-> IF Reviewers = {} THEN 0 ELSE 1]
+
 M0 == [by |-> <<"init", 0>>, tree |-> {}, refs |-> FirstRefs, receipt |-> NoReceipt, log |-> <<>>,
-       checks |-> FirstChecks, reported |-> {}]
+       checks |-> FirstChecks, policy |-> FirstPolicy, decisions |-> FirstDecisions, reported |-> {}]
 
 NoObs == [at |-> 0, time |-> 0, tree |-> {}]
 C0 == [pc |-> "idle", snap |-> M0, start |-> -1, rebases |-> 0,
        tree |-> {}]
-Q0 == [pc |-> "idle", snap |-> M0, tries |-> 0, res |-> <<"none">>, after |-> NoEntry]
+Q0 == [pc |-> "idle", snap |-> M0, tries |-> 0, res |-> <<"none">>, after |-> NoEntry,
+       reviewer |-> Nobody]
 G0 == [pc |-> "idle", seen |-> NoObs, tree |-> {}, limit |-> 0, del |-> {}]
 
 Init ==
@@ -96,7 +119,7 @@ Init ==
   /\ obj = [k \in man.tree |-> FirstUpload]
   /\ net = {} /\ obs = {} /\ viol = {}
   /\ commit = [x \in Commits |-> C0]
-  /\ req = [x \in Merges \cup Cancels \cup Reports |->
+  /\ req = [x \in Merges \cup Cancels \cup Reports \cup Decisions \cup Policies |->
               IF x \in Successes THEN [Q0 EXCEPT !.after = FirstEntry] ELSE Q0]
   /\ rec = [x \in GCs |-> NoObs]
   /\ gc = [x \in GCs |-> G0]
@@ -160,6 +183,9 @@ RefsAfter(x) ==
   THEN [man.refs EXCEPT !.target = [at |-> FirstRefs.source.at, moved |-> TRUE]]
   ELSE man.refs
 
+\* The reviewers whose approval counts.
+Approvers == {r \in Reviewers : man.decisions[r].approved /\ ~man.decisions[r].withdrawn}
+
 \* Every CAS in net expects the current manifest, so the others fail.
 Apply(r) ==
   /\ man' = r.next
@@ -176,6 +202,12 @@ Apply(r) ==
              THEN {"check"} ELSE {})
        \cup (IF r.from \in Reports /\ man.checks[Required].by # r.after
              THEN {"after"} ELSE {})
+       \cup (IF r.from \in Merges /\ Cardinality(Approvers) < man.policy.approvals
+             THEN {"approval"} ELSE {})
+       \cup (IF /\ r.from \in Approvals
+                /\ \/ man.refs # FirstRefs
+                   \/ man.decisions[r.reviewer].withdrawal # r.after
+             THEN {"decision"} ELSE {})
   /\ UNCHANGED <<now, obj, obs, rec, gc>>
 
 -----------------------------------------------------------------------------
@@ -208,6 +240,16 @@ Checked(checks) ==
        /\ k[1] = Required[1] \/ Broken = "anyCommit"
        /\ k[2] = Required[2] \/ Broken = "anyReporter"
 
+\* The branch has as many approvals as its rule requires. A push may keep its answer
+\* while the policy has the same revision, but a merge that does so misses a withdrawal.
+Approved(x) ==
+  LET again == req[x].pc = "wait"
+      counted == IF Broken = "withdrawnCounts" THEN {r \in Reviewers : man.decisions[r].approved}
+                 ELSE Approvers
+      policy == IF again /\ Broken = "oldPolicy" THEN req[x].snap.policy ELSE man.policy
+  IN \/ Cardinality(counted) >= policy.approvals
+     \/ again /\ Broken = "samePolicy" /\ man.policy = req[x].snap.policy
+
 \* The receipt that a request finds, whole, so the forge learns which entry committed.
 Found(x) ==
   IF Broken = "ownReceipt" THEN <<man.receipt[1], x, req[x].tries>> ELSE man.receipt
@@ -219,15 +261,17 @@ SkipsLookup(x) ==
 \* Reads the manifest and decides on it. A request whose CAS lost starts over on the
 \* newer manifest, unless that has its own entry. The order of the checks matters. A
 \* receipt comes before the branches, because the merge itself moved the target, and
-\* before the required check, because a newer run can report after the merge. A merge
-\* without a success isn't refused for good, so it has another result than a stale one.
+\* before the required check and the approvals, because a newer run can report and a
+\* reviewer can withdraw after the merge. A merge without a success or an approval isn't
+\* refused for good, so it has another result than a stale one.
 ReqRead(x) ==
   /\ \/ req[x].pc = "idle"
      \/ req[x].pc = "wait" /\ man # req[x].snap
   /\ LET again == req[x].pc = "wait"
          stale == x \in Merges /\ ~Mergeable(man.refs)
-         unchecked == /\ x \in Merges /\ ~Checked(man.checks)
-                      /\ ~(again /\ Broken = "noCheckRecheck")
+         unchecked == /\ x \in Merges
+                      /\ \/ ~Checked(man.checks) /\ ~(again /\ Broken = "noCheckRecheck")
+                         \/ ~Approved(x)
          Done(res) == SetReq(x, [Q0 EXCEPT !.pc = "done", !.res = res])
          Commit == SetReq(x, [req[x] EXCEPT !.pc = "send", !.snap = man,
                                            !.tries = IF again THEN @ + 1 ELSE @])
@@ -331,6 +375,71 @@ ReportSend(x) ==
      IN net' = IF man # s THEN net
                ELSE net \cup {[from |-> x, at |-> now, next |-> next, after |-> req[x].after]}
   /\ SetReq(x, [req[x] EXCEPT !.pc = "wait"])
+  /\ UNCHANGED <<now, obj, man, commit, obs, rec, gc, named, viol>>
+
+-----------------------------------------------------------------------------
+\* Approvals, withdrawals and the ref policy, Spec 5 section 3.5 and ADRs 0086 and 0093.
+\* ReqEnd ends an approval or a withdrawal too. No property depends on the answer that
+\* its client gets.
+
+\* A reviewer opens the page, which shows their latest withdrawal, and the approval names
+\* it. The request can arrive much later.
+ApprovalStart(x) ==
+  /\ req[x] = Q0
+  /\ \E r \in Reviewers :
+       SetReq(x, [Q0 EXCEPT !.reviewer = r, !.after = man.decisions[r].withdrawal])
+  /\ UNCHANGED <<now, obj, man, net, commit, obs, rec, gc, named, viol>>
+
+\* An approval needs a version that isn't stale and has to name the latest withdrawal.
+Approvable(x) ==
+  \/ req[x].pc = "wait" /\ Broken = "noDecisionRecheck"
+  \/ /\ man.refs = FirstRefs \/ Broken = "staleApproval"
+     /\ \/ man.decisions[req[x].reviewer].withdrawal = req[x].after
+        \/ Broken = "anyWithdrawal"
+        \/ Broken = "olderWithdrawal" /\ req[x].after # NoEntry
+
+\* Reads the manifest and decides on it. A withdrawal can be of anyone's approval and is
+\* never refused. A request whose CAS lost starts over, unless the newer manifest has its
+\* own entry.
+DecisionRead(x) ==
+  /\ x \in Approvals => req[x].reviewer # Nobody
+  /\ \/ req[x].pc = "idle"
+     \/ req[x].pc = "wait" /\ man # req[x].snap
+  /\ LET again == req[x].pc = "wait"
+     IN IF \/ again /\ (ReportEntry(x) \in man.reported \/ req[x].tries = MaxRebase)
+           \/ x \in Approvals /\ ~Approvable(x)
+        THEN SetReq(x, [Q0 EXCEPT !.pc = "done"])
+        ELSE \E r \in IF req[x].reviewer = Nobody THEN Reviewers ELSE {req[x].reviewer} :
+               SetReq(x, [req[x] EXCEPT !.pc = "send", !.snap = man, !.reviewer = r,
+                                        !.tries = IF again THEN @ + 1 ELSE @])
+  /\ UNCHANGED <<now, obj, man, net, commit, obs, rec, gc, named, viol>>
+
+\* One CAS writes the entry and the decision. It carries the reviewer and after for the
+\* check in Apply.
+DecisionSend(x) ==
+  /\ req[x].pc = "send"
+  /\ LET s == req[x].snap
+         r == req[x].reviewer
+         decision == IF x \in Approvals
+                     THEN [s.decisions[r] EXCEPT !.approved = TRUE, !.withdrawn = FALSE]
+                     ELSE [s.decisions[r] EXCEPT !.withdrawn = TRUE, !.withdrawal = ReportEntry(x)]
+         next == [s EXCEPT !.by = ReportEntry(x), !.decisions[r] = decision,
+                           !.reported = @ \cup {ReportEntry(x)}]
+     IN net' = IF man # s THEN net
+               ELSE net \cup {[from |-> x, at |-> now, next |-> next,
+                               reviewer |-> r, after |-> req[x].after]}
+  /\ SetReq(x, [req[x] EXCEPT !.pc = "wait"])
+  /\ UNCHANGED <<now, obj, man, commit, obs, rec, gc, named, viol>>
+
+\* An admin changes the number of approvals between 1 and 2. A policy write that loses
+\* its CAS ends in a conflict, so it has one attempt. Its read and its send are one step,
+\* because a CAS on a manifest that was replaced between them does nothing.
+PolicySet(x) ==
+  /\ req[x].pc = "idle"
+  /\ net' = net \cup {[from |-> x, at |-> now,
+                       next |-> [man EXCEPT !.by = <<x, 0>>,
+                                   !.policy = [by |-> <<x, 0>>, approvals |-> 3 - @.approvals]]]}
+  /\ SetReq(x, [Q0 EXCEPT !.pc = "done"])
   /\ UNCHANGED <<now, obj, man, commit, obs, rec, gc, named, viol>>
 
 -----------------------------------------------------------------------------
@@ -464,11 +573,18 @@ Next ==
   \/ \E x \in Merges \cup Cancels : ReqRead(x) \/ ReqSend(x) \/ ReqEnd(x)
   \/ \E x \in Reports : ReportRead(x) \/ ReportSend(x) \/ ReqEnd(x)
   \/ RunStart
+  \/ \E x \in Approvals : ApprovalStart(x)
+  \/ \E x \in Decisions : DecisionRead(x) \/ DecisionSend(x) \/ ReqEnd(x)
+  \/ \E x \in Policies : PolicySet(x)
 
 Spec == Init /\ [][Next]_vars
 
 \* GC runs are interchangeable, so TLC visits only one order of them.
 AnyGC == Permutations(GCs)
+
+\* The same goes for reviewers and for the requests of one kind.
+AnyDecision == Permutations(Reviewers) \cup Permutations(Merges) \cup Permutations(Approvals)
+               \cup Permutations(Policies)
 
 -----------------------------------------------------------------------------
 
@@ -508,6 +624,14 @@ RefsAtomic == "refs" \notin viol
 \* A merge commits only on a manifest in which the reviewed head has a success from the
 \* required reporter.
 MergeChecked == "check" \notin viol
+
+\* A merge commits only on a manifest that has as many approvals that count as its own
+\* policy requires.
+MergeApproved == "approval" \notin viol
+
+\* An approval commits only on a manifest in which the version isn't stale and the
+\* reviewer's latest withdrawal is the one that the approval names.
+ApprovalOrdered == "decision" \notin viol
 
 \* Once the newer run has reported pending, the older run's success is never current.
 NewerRunKept ==

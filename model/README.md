@@ -177,8 +177,8 @@ Run `just model review/merge review/cancel` for the two configurations.
 It leaves out:
 
 - GC and compaction during a merge, and the review nodes that a receipt changes.
-- Approvals, withdrawals, the ref policy and account suspension, which a merge also has to check on each manifest.
-  [Required checks](#required-checks) have a configuration of their own.
+- Account suspension, which a merge also has to check on each attempt.
+  [Required checks](#required-checks) and [approvals](#approvals-and-the-ref-policy) have configurations of their own.
 - Reuse of an operation ID with another binding, and other operations.
   Another merge into the target counts as a push that moves it.
 - Markers, restores, a gap in `through_seq` and credentials.
@@ -240,3 +240,57 @@ It leaves out:
 - Credentials, a leaked reporter token, markers and restores.
 
 `just conformance` covers no reports, so nothing compares the Go code with this part.
+
+## Approvals and the ref policy
+
+[Review.tla](review/Review.tla) also models a merge into a branch that requires approvals ([ADR 0086](../docs/adr/0086-approval-attestations.md#withdrawal-replay-and-races), [ADR 0093](../docs/adr/0093-ref-policy.md#check), [Spec 5, sections 3.5 and 3.7](../docs/spec/05-wal.md#35-approvals-and-withdrawals)).
+At the start, the branch requires one approval and has none.
+Two reviewers can approve, anyone's approval can be withdrawn, and an admin can change the required number between 1 and 2.
+
+An approval names the reviewer's latest withdrawal, which the reviewer read at any earlier time.
+Approvals, withdrawals and merges read the manifest, decide and send one CAS, and start over on a newer manifest if the CAS lost.
+A policy write has one attempt, because it ends in a conflict if its CAS loses.
+A merge counts the approvals and reads the required number from the manifest that its CAS replaces, after it has looked for a receipt.
+All but the policy write can end without an answer, and the store can apply any CAS after its request ended.
+
+The model checks two more properties here, and `ReplayAnswered` also covers a merge with too few approvals:
+
+- `MergeApproved` says that a merge commits only on a manifest that has as many approvals that count as its own policy requires.
+- `ApprovalOrdered` says that an approval commits only on a manifest in which the version isn't stale and the reviewer's latest withdrawal is the one that the approval names.
+
+| Configuration | Bounds |
+|---|---|
+| `review/approvals` | 2 merge requests, 2 approvals and 1 withdrawal, with 1 retry each on a newer manifest |
+| `review/policy` | 1 merge request, 2 approvals and 1 withdrawal, with 1 retry each on a newer manifest, and 2 policy writes |
+| `review/withdrawals` | 1 reviewer, 1 approval and 2 withdrawals, with 1 retry each on a newer manifest |
+
+`review/policy` has no second merge request, so it leaves out `ReplayAnswered`.
+`review/withdrawals` has no merge and checks only `ApprovalOrdered`.
+In it, an approval can name the first withdrawal and arrive after the second, which the other two can't show with 1 withdrawal.
+TLC visits only one order of the reviewers and of the merges, approvals and policy writes, because those of one kind are interchangeable.
+
+`broken.txt` has a variant for each rule, and two that show that a merge can commit after an approval:
+
+- `withdrawnCounts` counts an approval that was withdrawn.
+- `samePolicy` keeps the answer after a lost CAS if the policy has the same revision, as a push may, so a merge commits over the withdrawal that won.
+- `oldPolicy` counts the approvals again after a lost CAS, but against the number that the merge read first, so a merge commits over the policy write that won.
+- `anyWithdrawal` ignores the withdrawal that an approval names, so a delayed approval undoes a newer one.
+- `olderWithdrawal` accepts an approval that names any withdrawal, also one that isn't the latest.
+- `noDecisionRecheck` checks an approval only on its first attempt.
+- `staleApproval` accepts an approval after the merge moved the target.
+- `checkFirst` counts before it looks for the receipt, so a withdrawal that commits after the merge refuses the merge's retry.
+
+Run `just model review/approvals review/policy review/withdrawals` for the three configurations.
+
+It leaves out:
+
+- Who may approve, withdraw or set the policy, and which reviewers are independent.
+- Account suspension and the directory, which can change without a new manifest.
+- Pushes, cancellations and required checks during a decision, GC and compaction.
+- A required number of 0 or more than 2, and rules for other branches.
+- A merge or a second reviewer together with 2 withdrawals, and more than 2 withdrawals.
+- The revision that a policy write expects, and its answer.
+- Another request with the operation ID of an approval or a withdrawal, and the receipts of both.
+- The limit of 100 approvals, the manifest size cap, markers and restores.
+
+`just conformance` covers none of these requests, so nothing compares the Go code with this part.
