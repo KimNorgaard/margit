@@ -147,6 +147,21 @@ The overlay adds the test file to the build only, so the old checkout doesn't ch
 The subshell stops at the first failure and removes its temporary directory when it exits.
 The test fails if the build it runs in knows version 5.
 
+`TestSignInAcrossUpgrade` in `internal/compat` checks a browser sign-in that starts on a pod of the current code and ends on an older one, as it can during a rolling upgrade ([ADR 0091](adr/0091-browser-approval.md)).
+The older pod runs commit `c610b2b0`, which doesn't know the sign-in for an approval.
+It must complete an ordinary sign-in.
+It must answer one for an approval with 400, log the reason `login schema version 2` and issue nothing.
+The current code then completes a new sign-in for the same approval, as a control.
+No release with accounts is such a build, so the test is skipped by default.
+Run it after a change to the login cookie or the callback, in a clone that has the commit, with the servers that `just up` starts:
+
+```sh
+MARGIT_TEST_OLD_SIGNIN=1 go test -count=1 -race -tags e2e -v -run '^TestSignInAcrossUpgrade$' ./internal/compat
+```
+
+The test builds the commit from `git archive` in a temporary directory, so it changes nothing in the clone.
+That build downloads no modules, and fails if the module cache lacks one.
+
 A patch release must also share a bucket with the minor version before its own.
 Before you tag `v0.2.1`, set `previousRelease` to the latest `v0.1.x` locally and run `go test -count=1 -race -tags e2e -run TestAdjacentReleases ./internal/compat`.
 

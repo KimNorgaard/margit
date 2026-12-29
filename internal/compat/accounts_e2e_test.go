@@ -14,10 +14,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,6 +57,9 @@ type external struct {
 
 	// secrets must not get into the golden files.
 	secrets []string
+
+	// redeemed counts the codes that browser logins exchanged.
+	redeemed atomic.Int64
 }
 
 // newExternal also makes every process that the test starts later trust the
@@ -82,6 +87,8 @@ func newExternal(t *testing.T) *external {
 	reply("/keys", func() any {
 		return jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1", Algorithm: "ES384", Use: "sig"}}}
 	})
+	mux.HandleFunc("/auth", x.authorize)
+	mux.HandleFunc("/token", x.redeem)
 	archive := archiveBucket()
 	mux.HandleFunc("/backup", archive)
 	mux.HandleFunc("/backup/", archive)
@@ -105,6 +112,38 @@ func newExternal(t *testing.T) *external {
 	// The archive's access key must differ from that of the live bucket.
 	x.archiveKeys = file("archive", "[default]\naws_access_key_id = ARCHIVE\naws_secret_access_key = "+archiveSecret+"\n")
 	return x
+}
+
+// authorize signs alice in at once and sends the browser back to the callback. The code
+// is the nonce of the login, so the provider keeps no state.
+func (x *external) authorize(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if q.Get("client_id") != "web" || q.Get("redirect_uri") != publicURL+callbackPath {
+		http.Error(w, "another client", http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, publicURL+callbackPath+"?"+url.Values{"state": {q.Get("state")}, "code": {q.Get("nonce")}}.Encode(), http.StatusFound)
+}
+
+// redeem answers the token request of a browser login.
+func (x *external) redeem(w http.ResponseWriter, r *http.Request) {
+	x.redeemed.Add(1)
+	idToken, err := x.idToken("web", r.PostFormValue("code"))
+	if err != nil {
+		http.Error(w, "no ID token", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.MarshalWrite(w, map[string]string{"access_token": "x", "token_type": "Bearer", "id_token": idToken})
+}
+
+// idToken returns an ID token of alice, who is in the group dev.
+func (x *external) idToken(audience, nonce string) (string, error) {
+	now := time.Now()
+	return jwt.Signed(x.signer).Claims(jwt.Claims{
+		Issuer: x.URL, Subject: "alice", Audience: jwt.Audience{audience},
+		IssuedAt: jwt.NewNumericDate(now), Expiry: jwt.NewNumericDate(now.Add(5 * time.Minute)),
+	}).Claims(map[string]any{"groups": []string{"dev"}, "nonce": nonce}).Serialize()
 }
 
 // archiveBucket serves a bucket with a default Object Lock retention. It checks
@@ -174,11 +213,8 @@ func (e *env) account(bin string, x *external, command string, args ...string) s
 // pin, and the pin as the comment of the golden files.
 func (e *env) writeAccounts(bin string, p *pod, x *external) (pinFile, comment string) {
 	e.Helper()
-	now, nonce := time.Now(), random32()
-	idToken, err := jwt.Signed(x.signer).Claims(jwt.Claims{
-		Issuer: x.URL, Subject: "alice", Audience: jwt.Audience{"forge"},
-		IssuedAt: jwt.NewNumericDate(now), Expiry: jwt.NewNumericDate(now.Add(5 * time.Minute)),
-	}).Claims(map[string]any{"groups": []string{"dev"}, "nonce": nonce}).Serialize()
+	nonce := random32()
+	idToken, err := x.idToken("forge", nonce)
 	if err != nil {
 		e.Fatal(err)
 	}
