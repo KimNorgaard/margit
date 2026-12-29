@@ -89,10 +89,11 @@ Another person can use the same key, and a second login of the same account can 
 - A server MUST NOT acknowledge a pull request, a version, a comment, a close or a description before PostgreSQL has committed it durably together with its key.
 
 After a 503 or a lost reply the change may have been made, and the client sends the request again with the same key and the same intent value (section 5.1).
-The same goes for a 401, 403, 404 or 429, because the last check of section 4 comes after the commit.
+The same goes for a 401, 403, 404 or 429 from an access check, because the last check of section 4 comes after the commit.
 That check withholds the response and undoes nothing, so a retry gets it once the caller has access again.
 An earlier attempt can still be running then, and the second lookup doesn't see it until it commits.
 A 422 about the branches is therefore final only when no other attempt with the key is running.
+The client can't rule out another delivery from the 422 alone, so it keeps the request pending (section 5.1.1).
 
 ### 5.1. The intent value
 
@@ -160,6 +161,47 @@ An edit of section 6.18 is an exception, because a restored database can have an
 The client reads the description again and lets the person make a new edit with a new key.
 
 - A client MUST NOT retry with a new intent value when the account ID or the repository ID differs from that of the first send or wasn't stored, because the key is unknown under other IDs and the server would make the change again.
+
+#### 5.1.1. Recognizing a refusal
+
+A proxy can forward a request and then answer with a 409 of its own.
+A client MUST NOT treat an error as a refusal of a write with an intent value unless the route, status and exact `message` in the error body of section 3 match one row below.
+
+Open is `POST /-/forge/v1/repos/{org}/{repo}/pulls`.
+The other routes start with that path and `/{id}/`.
+Refresh, comment and close use POST on `versions`, `comments` and `close`.
+Edit, assign and merge use POST on `description`, `reviewers` and `merge`.
+Unassign uses DELETE on `reviewers/{handle}`.
+
+| Route | Status | Exact `message` | Action |
+| --- | --- | --- | --- |
+| All eight | 409 | `intent value is stale` | Follow section 5.1 |
+| All eight | 409 | `the Idempotency-Key was used for another request` | Stop |
+| Open, refresh | 409 | `storage refused to register the version, so a new request needs a new Idempotency-Key` | Key settled |
+| Open, refresh | 409 | `another login of this account started the request, and only that login can finish it` | Keep pending |
+| Refresh | 409 | `the pull request was closed, merged or refreshed before the new version was published` | Key settled |
+| Refresh, close, merge | 409 | `the pull request is already closed` | Stop |
+| Assign, unassign | 409 | `the pull request is closed` | Stop |
+| Refresh, close, merge | 409 | `version_id is not the current version of the pull request` | Stop |
+| Refresh, close, assign, unassign, merge | 409 | `the pull request is already merged` | Stop |
+| Refresh, close, assign, unassign | 409 | `a merge of the pull request is pending` | Keep pending |
+| Merge | 409 | `a merge of the pull request is pending` | Stop |
+| Edit | 403 | `only the person who opened the pull request can edit its description` | Stop |
+| Edit | 409 | `the description has changed` | Stop |
+| Assign | 422 | `nobody with this handle can be assigned` | Stop |
+| Merge | 409 | `the merge was canceled, so a new merge needs a new Idempotency-Key` | Key settled |
+| Merge | 409 | `storage doesn't confirm the registration of the version, so it can't be merged now` | Stop |
+| Merge | 422 | `the version isn't registered in storage, so it can't be merged` | Stop |
+| Merge | 422 | `the values of this merge are too large for storage` | Stop |
+
+"Stop" and "Key settled" both end retries.
+With "Stop" the outcome of an earlier send remains unknown.
+The three answers marked "Key settled" also settle an earlier send with that key (sections 5.2 and 6.23).
+Even those answers can't rule out a change lost in a restore.
+After any recognized 409 on a merge except a stale intent, another merge needs fresh confirmation and a new key.
+
+With "Keep pending" the client retains the request, key and intent for retry and reports the outcome as unknown ([ADR 0128](../adr/0128-cli-write-retries.md)).
+It does the same for a lost or malformed reply and any other error, including a 404, a 422 about the branches and a 503 while this merge awaits a receipt.
 
 ### 5.2. Registering in storage
 
@@ -1564,7 +1606,7 @@ After a restore storage refuses to cancel, so a merge without a receipt stays pe
 The last four rows reserve nothing and leave the key free.
 A pending merge isn't a success, so after a 503 a client keeps the request and the key and sends the same request again ([ADR 0099](../adr/0099-forge-writes-after-restore.md#outstanding-requests)).
 A 409 with the message `intent value is stale` (section 5.1) says nothing about the merge.
-Every other 409 means that the forge found no pending merge for the request, so a client that still wants to merge asks the person again and uses a new key.
+Every other 409 from the forge (section 5.1.1) means that it found no pending merge for the request, so a client that still wants to merge asks the person again and uses a new key.
 
 A refusal by storage is a 503 because it proves only that the refused request committed nothing.
 If a proxy delivered the merge twice, the other delivery can still commit ([ADR 0107](../adr/0107-merge-manifest-cap.md#refusal-and-retries)).
@@ -1770,3 +1812,4 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - [ADR 0112](../adr/0112-automatic-pull-request-versions.md).
 - [ADR 0113](../adr/0113-browser-merge-handoff.md).
 - [ADR 0127](../adr/0127-cli-write-destinations.md).
+- [ADR 0128](../adr/0128-cli-write-retries.md).

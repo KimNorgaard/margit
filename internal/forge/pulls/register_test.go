@@ -601,7 +601,10 @@ func TestHandlerRegisterOtherLogin(t *testing.T) {
 		x.s.answers = []http.HandlerFunc{refuse(http.StatusConflict, client.CodeRegistrationConflict)}
 		x.a.want(x.post(aliceToken, "key-1"), http.StatusServiceUnavailable)
 		x.s.want("conflict", 0, 1)
-		x.a.want(x.post(secondLogin, "key-1"), http.StatusConflict)
+		const want = "another login of this account started the request, and only that login can finish it"
+		if got := x.a.want(x.post(secondLogin, "key-1"), http.StatusConflict)["message"]; got != want {
+			t.Errorf("second login: got %q, want %q", got, want)
+		}
 		x.s.want("second login", 0, 0)
 		x.wantAttempts(t, db, "second login", "pending 0")
 		x.wantUnseen(t, db)

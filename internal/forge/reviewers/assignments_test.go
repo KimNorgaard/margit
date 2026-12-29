@@ -138,7 +138,10 @@ func TestHandlerAssignmentMergeStates(t *testing.T) {
 	a.wantAssigned(a.assign("mgt_alice", pr.ID, "again", "bob"), http.StatusCreated)
 
 	assign := func() *http.Request { return a.assign("mgt_alice", pr.ID, "assign", "carl") }
-	remove := func() *http.Request { return a.remove("mgt_alice", pr.ID, "remove", "bob") }
+	// The CLI sends {} so singleSend can prevent a transport retry (ADR 0128).
+	remove := func() *http.Request {
+		return a.change(http.MethodDelete, "mgt_alice", reviewersOf("app", pr.ID)+"/bob", "remove", "{}")
+	}
 	for state, message := range map[string]string{"merging": pullMerging, "merged": pullMerged, "closed": pullClosed} {
 		setState(t, db, state)
 		a.wantConflict(assign(), message)

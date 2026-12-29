@@ -200,7 +200,8 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
   Its [list, view and reviewer commands](architecture.md#cli) are built.
   For writes that need an intent value, [ADR 0127](adr/0127-cli-write-destinations.md) requires separate HTTPS origins and a check of the account and repository IDs before confirmation.
   The [checked GET](spec/14-forge-api.md#51-the-intent-value) is built.
-  The commands still need a decision on output, timeouts, saved requests and retries.
+  [ADR 0128](adr/0128-cli-write-retries.md) defines the eight writes and their retries.
+  These commands aren't built yet.
 - Subcommands for a part that isn't deployed report that it is missing.
   They don't fail in some other way.
 
