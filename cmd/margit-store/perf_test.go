@@ -72,6 +72,10 @@ type latencyProxy struct {
 	n         map[string]int64
 	keepTimes bool        // set before any request, by tests that read manifests
 	manifests []time.Time // when each manifest GET arrived
+
+	// modify, if set, changes the store's replies as ReverseProxy.ModifyResponse does.
+	// Set it before any request.
+	modify func(*http.Response) error
 }
 
 func startLatencyProxy(t *testing.T, backend string, delay time.Duration) (*latencyProxy, string) {
@@ -84,6 +88,12 @@ func startLatencyProxy(t *testing.T, backend string, delay time.Duration) (*late
 	// signs.
 	rp := httputil.NewSingleHostReverseProxy(u)
 	p := &latencyProxy{n: map[string]int64{}}
+	rp.ModifyResponse = func(resp *http.Response) error {
+		if p.modify == nil {
+			return nil
+		}
+		return p.modify(resp)
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		k := r.Method
 		if r.Header.Get("If-Match") != "" || r.Header.Get("If-None-Match") != "" {
