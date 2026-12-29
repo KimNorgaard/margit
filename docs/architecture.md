@@ -2496,7 +2496,7 @@ Search returns the handles of listed people whose handle starts with a given tex
 - The log of a failed search names the route and the step, and never the prefix, the cursor or a handle.
 
 `Forge` in `pkg/client/forge.go` calls the three routes for listing oneself ([ADR 0124](adr/0124-cli-forge-destination.md)).
-No command uses it yet.
+The [reviewer commands](#cli) of the CLI use it.
 
 - `NewForge` takes the forge's origin, which must be `https`, also on a loopback address, and a token that it sends unchanged.
   `Forge` has no storage routes and `Client` has none of the forge's, so neither can call the other host's routes.
@@ -2856,7 +2856,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 ## CLI
 
 `margit` is one Go binary modeled on `gh`.
-It calls the Storage API through `pkg/client` and links no server code.
+It calls the Storage API through `pkg/client`, and the Forge API for the reviewer commands, and links no server code.
 
 - `margit auth login` stores a token for both API calls and git's credential helper.
 - Tokens go in `hosts.json` in the user's config directory, with mode 0600, or in a Docker credential helper that the user names ([ADR 0041](adr/0041-cli-login-and-git-credentials.md)).
@@ -2873,6 +2873,22 @@ It calls the Storage API through `pkg/client` and links no server code.
   A lost reply, redirect, malformed answer or 503 leaves the outcome unknown.
   So does every 500, because a proxy can turn a 503 into one.
   If the 503 message survives a change of status, the client still reports an unknown outcome with the status and request ID it received.
+- `margit pr reviewer opt-in` and `opt-out` list the user as a reviewer in a repository and withdraw the listing, through the [Forge API](#forge-reviewer-listings).
+  They take the forge's host only from `MARGIT_FORGE_HOST` and its token only from `MARGIT_FORGE_TOKEN`, and refuse `--host` ([ADR 0124](adr/0124-cli-forge-destination.md)).
+  They never read `MARGIT_HOST`, `MARGIT_TOKEN` or `hosts.json`, and no other command reads the forge's two variables.
+    - Each gets the consent value, waits for it, and only then asks the user to confirm.
+      No flag skips the question.
+    - The question shows a random code of 6 characters on stderr, made after the consent value arrived, and only the same code on stdin sends the change.
+      Input from before the question, such as a piped `yes`, therefore can't confirm it.
+      This doesn't prove that a person answers, because a program can read the code from stderr.
+    - The command reads at most 64 bytes of the answer, and sends nothing if a read fails or the first line isn't exactly the code.
+    - Each confirmed change gets a new idempotency key.
+      After a lost reply, a 429 or a 5xx, the command sends the same value and key again, up to three sends in all with 10 seconds between them.
+    - If the forge refuses the first send, the command reports that nothing changed.
+      If it refuses a later one, or if the last answer settles nothing, the command reports that the user may be listed or not.
+    - The command never replaces the consent value of a confirmed change.
+      The user runs it again to decide on a new value.
+    - The value and the key are only in memory, so a new run can't repeat a change that an earlier one sent.
 
 ## Prior art
 

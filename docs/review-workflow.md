@@ -66,9 +66,8 @@ These items can proceed at the same time.
 |---|---|---|---|
 | Review storage | R2 and R3 | None | None |
 | Browser review and merge | B4 | B6 after B4 | None |
-| Reviewers | D1 | B9 | None |
+| Reviewers | B9 | None | None |
 
-B9 can start when the server API of D1 is merged, before D1 is checked.
 R2 has to finish before release N+1.
 
 Releases N (R1) and M (R8) are both `v0.1.0-rc.2`.
@@ -684,20 +683,20 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - The forge's `-browser-merge` isn't built yet.
       The trial of the handoff in Chrome, Firefox and Safari and the restore test of ADR 0113 are left too.
     - Done when the tests of ADR 0092 pass, and storage refuses to start with `-browser-merge` unless it enforces ref policy on every merge.
-- [ ] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.
+- [x] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.
   [#721], ADRs [0084], [0097] and [0099].
     - Needs B10, only for the two assignment routes.
     - Merged so far: storage's active accounts route (PRs 790 and 807), the tables (PRs 906 and 921), listings with the consent value (PRs 908, 917 and 923), search (PR 919), storing, removing and reading assignments (PRs 925, 930 and 934), and the handlers that assign and remove with the intent value (PR 936).
       The pull request from branch `feat/serve-reviewers` serves all seven routes with the pull request API, and gives the database role its grants and [recovery.md](recovery.md#restore-with-the-pull-request-api) the restore steps.
-    - Evidence so far: `TestServeReviewers`, `TestServeReviewersWithoutDatabase` and `TestWithAPI` in `cmd/margit-forge`, and in `internal/forge/reviewers` `TestListingAfterRestore`, `TestAssignmentAfterRestore`, `TestReplayAfterReplacement`, `TestSearchPagesPastSuspended`, `TestSearchPrefix`, `TestHandlerAssignRefused`, `TestHandlerAssignRefusedAlike`, `TestHandlerAssignmentAccess`, `TestHandlerAssignmentIntent`, `TestHandlerSelfConsent`, `TestAssignAfterWait`, `TestAssignLostReply` and `TestLostReply`.
+    - Evidence: `TestServeReviewers`, `TestServeReviewersWithoutDatabase` and `TestWithAPI` in `cmd/margit-forge`, and in `internal/forge/reviewers` `TestListingAfterRestore`, `TestAssignmentAfterRestore`, `TestReplayAfterReplacement`, `TestSearchPagesPastSuspended`, `TestSearchPrefix`, `TestHandlerAssignRefused`, `TestHandlerAssignRefusedAlike`, `TestHandlerAssignmentAccess`, `TestHandlerAssignmentIntent`, `TestHandlerSelfConsent`, `TestAssignAfterWait`, `TestAssignLostReply` and `TestLostReply`.
       The rehearsal of a database-only restore that stops without the provider's confirmation passed in the [local drill of 2026-12-29](recovery.md#what-is-tested).
-    - Left: one test of ADR 0097, and D1 stays open until it passes.
-      It covers what a client reports and sends after a stale value or a delayed GET.
-      `Forge` in `pkg/client` calls the routes, but no command uses it yet, so the test waits for the reviewer commands in D10.
+      What a client reports and sends after a stale value, a lost reply or a delayed GET is tested through the CLI, in the pull request from branch `feat/pr-reviewer-command`.
+      Its tests are `TestReviewerDelayedConsent`, `TestReviewerPrefilledAnswer`, `TestReviewerStaleFirstSend`, `TestReviewerLostReply` and `TestReviewerUnknown` in `cmd/margit`.
+      The approval through two logins of ADR 0084 is left to B7.
+      [recovery.md](recovery.md#restore-with-the-pull-request-api) has the [restore steps of ADR 0097](adr/0097-reviewer-consent-after-restore.md#restore) for the database, the bucket and one manifest.
     - Gate: no production build serves `POST` or `DELETE {repo}/reviewers/self` without the [consent value of ADR 0097](adr/0097-reviewer-consent-after-restore.md#api).
       Without it, a delayed opt-in request can bring back a listing that the person has withdrawn.
       It also serves neither assignment route without the [intent value of ADR 0099](adr/0099-forge-writes-after-restore.md#api), because a delayed request can assign a reviewer who was removed.
-    - Done when the tests of ADRs 0084 and 0097 and the assignment tests of ADR 0099 pass, except the approval through two logins (B7), and [recovery.md](recovery.md) has the [restore steps of ADR 0097](adr/0097-reviewer-consent-after-restore.md#restore) for the database, the bucket and one manifest.
 - [x] **B8. ADR for reviewer assignment in the browser.** Decide how a browser session may use the reviewer routes.
   [#53], [#721], ADR [0095].
     - Evidence: PR 907 at `1132d00`, which was merged to accept the ADR.
@@ -721,7 +720,6 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       For the reviewers page, `TestReviewersPage`, `TestReviewersPaging`, `TestReviewersPageRefused`, `TestReviewersLink` and `FuzzReadReviewerQuery` in `internal/transport/webui`, `TestReadSessionPage`, `TestReadSessionPageRefused` and `TestSearchWithoutAccountStates` in `internal/forge/reviewers`, and `TestServeReviewersPage` in `cmd/margit-forge`.
       For its forms, `TestReviewerForms`, `TestReviewerFormRetry`, `TestReviewerFormRetryStaleToken`, `TestReviewerFormStaleToken`, `TestReviewerFormRefused`, `TestReviewerFormOriginAndPath` and `FuzzReadReviewerForm` in `internal/transport/webui`, `TestPostAssignmentAndRemoval`, `TestPostAssignmentRefusedAlike`, `TestPostAssignmentAccessLost` and `TestPostAssignmentRefused` in `internal/forge/reviewers`, and `TestServeAssignment` in `cmd/margit-forge`.
       The rehearsal of a database-only restore that stops without the provider's confirmation passed in the [local drill of 2026-12-29](recovery.md#what-is-tested).
-    - Left: D1, which has to be checked first.
     - Done when the tests of ADR 0095 pass.
 - [ ] **B7. End-to-end run.** Show the result that the [Reviewed changes milestone](../README.md#status) describes.
   [#51], [#721], ADRs [0076] and [0084].
@@ -886,7 +884,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
 
 [features.md](features.md) names protected refs, approvals and CI checks as what the first review workflow needs.
 This checklist also includes reviewer search and assignment (D1, B8, B9 and B11).
-The work below isn't needed for either, except the client tests of ADR [0097] in D10, which D1 waits for, and stays in its milestone.
+The work below isn't needed for either, and stays in its milestone.
 
 | ID | Work | Milestone | State |
 |---|---|---|---|
@@ -898,7 +896,7 @@ The work below isn't needed for either, except the client tests of ADR [0097] in
 | D7 | Review after a restore, [#39] | Reviewed changes | Refused until a new ADR defines reconciliation (ADR [0087]) |
 | D8 | Rules for tags and commit signatures, [#36], [#37], [#47] | Reviewed changes, Git compatibility | Need their own decisions (ADR [0093]) |
 | D9 | OpenFGA, teams, CODEOWNERS and admission webhooks, [#31], [#32], [#42], [#43] | Relationship-based access and policy | Scoped tokens are enough for the first workflow |
-| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | Needs C2 and the Forge API. Owns the tests of ADRs [0097] and [0099] that need a client, and D1 waits for those of ADR 0097 |
+| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | Needs C2 and the Forge API. The reviewer commands are built (ADR [0124]). Owns the tests of ADR [0099] that need a client |
 | D11 | Server-created merge commits, merge queue, reviewer-signed approvals and forks | None | Listed under [Later](features.md#later) |
 
 [#31]: https://github.com/KimNorgaard/margit/issues/31
@@ -949,3 +947,4 @@ The work below isn't needed for either, except the client tests of ADR [0097] in
 [0099]: adr/0099-forge-writes-after-restore.md
 [0112]: adr/0112-automatic-pull-request-versions.md
 [0114]: adr/0114-version-five-review-hash.md
+[0124]: adr/0124-cli-forge-destination.md
