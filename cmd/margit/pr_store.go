@@ -16,6 +16,8 @@ import (
 )
 
 const (
+	prOpen     = "open"
+	prRefresh  = "refresh"
 	prClose    = "close"
 	prEdit     = "edit"
 	prComment  = "comment"
@@ -33,6 +35,8 @@ const (
 	prVersionChanged      = "version_changed"
 	prDescriptionChanged  = "description_changed"
 	prNotOpener           = "not_opener"
+	prRegistrationRefused = "registration_refused"
+	prRefreshSuperseded   = "refresh_superseded"
 	maxPRWriteBytes       = 64 << 10
 )
 
@@ -49,13 +53,16 @@ type savedPRWrite struct {
 	AccountID           string       `json:"account_id"`
 	RepositoryID        string       `json:"repository_id"`
 	Command             string       `json:"command"`
-	PullRequestID       string       `json:"pull_request_id"`
+	PullRequestID       string       `json:"-"`
 	Intent              string       `json:"intent"`
 	IdempotencyKey      string       `json:"-"`
 	VersionID           string       `json:"-"`
 	ParentID            string       `json:"-"`
 	Body                string       `json:"-"`
 	Handle              string       `json:"-"`
+	Title               string       `json:"-"`
+	SourceRef           string       `json:"-"`
+	TargetRef           string       `json:"-"`
 	Description         string       `json:"-"`
 	DescriptionRevision int64        `json:"-"`
 	State               prWriteState `json:"-"`
@@ -68,9 +75,10 @@ type prWriteRecord struct {
 	Format int    `json:"format"`
 	Key    string `json:"key"`
 	Body   string `json:"body"`
-	// Only DELETE has a handle in the path. Distinguish an absent field from null.
-	Handle jsontext.Value `json:"handle,omitzero"`
-	State  map[string]any `json:"state"`
+	// Distinguish absent path arguments from null. Open has no pull request ID.
+	PullRequestID jsontext.Value `json:"pull_request_id,omitzero"`
+	Handle        jsontext.Value `json:"handle,omitzero"`
+	State         map[string]any `json:"state"`
 }
 
 var errPRRecord = errors.New("invalid saved pull request write")
@@ -85,6 +93,20 @@ func (a savedPRWrite) comment() client.CommentRequest {
 func (a savedPRWrite) assignment() client.AssignmentRequest {
 	return client.AssignmentRequest{
 		PullRequestID: a.PullRequestID, Handle: a.Handle, Intent: a.Intent, IdempotencyKey: a.IdempotencyKey,
+	}
+}
+
+func (a savedPRWrite) openRequest() client.OpenRequest {
+	return client.OpenRequest{
+		RepositoryID: a.RepositoryID, Title: a.Title, Description: a.Description,
+		SourceRef: a.SourceRef, TargetRef: a.TargetRef, Intent: a.Intent, IdempotencyKey: a.IdempotencyKey,
+	}
+}
+
+func (a savedPRWrite) refreshRequest() client.RefreshRequest {
+	return client.RefreshRequest{
+		RepositoryID: a.RepositoryID, PullRequestID: a.PullRequestID, VersionID: a.VersionID,
+		Intent: a.Intent, IdempotencyKey: a.IdempotencyKey,
 	}
 }
 
@@ -104,13 +126,23 @@ func (a savedPRWrite) editRequest() client.EditRequest {
 }
 
 func (a savedPRWrite) requestBody() ([]byte, error) {
-	if a.Command != prEdit && (a.Description != "" || a.DescriptionRevision != 0) {
+	if a.Command == prOpen {
+		if a.PullRequestID != "" || a.VersionID != "" || a.Body != "" || a.ParentID != "" || a.Handle != "" || a.DescriptionRevision != 0 {
+			return nil, errPRRecord
+		}
+		return client.CheckOpen(a.Org, a.Repo, a.openRequest())
+	}
+	if a.Title != "" || a.SourceRef != "" || a.TargetRef != "" ||
+		a.Command != prEdit && (a.Description != "" || a.DescriptionRevision != 0) {
 		return nil, errPRRecord
 	}
 	switch a.Command {
-	case prClose:
+	case prClose, prRefresh:
 		if a.Body != "" || a.ParentID != "" || a.Handle != "" {
 			return nil, errPRRecord
+		}
+		if a.Command == prRefresh {
+			return client.CheckRefresh(a.Org, a.Repo, a.refreshRequest())
 		}
 		return client.CheckClose(a.Org, a.Repo, a.closeRequest())
 	case prEdit:
@@ -141,10 +173,14 @@ func (a savedPRWrite) validStop() bool {
 		return !a.State.Unknown || a.Command == prEdit
 	case prKeyReused:
 		return true
+	case prRegistrationRefused:
+		return !a.State.Unknown && (a.Command == prOpen || a.Command == prRefresh)
+	case prRefreshSuperseded:
+		return !a.State.Unknown && a.Command == prRefresh
 	case prPullClosed, prPullMerged:
-		return a.Command == prAssign || a.Command == prUnassign || a.Command == prClose
+		return a.Command == prAssign || a.Command == prUnassign || a.Command == prClose || a.Command == prRefresh
 	case prVersionChanged:
-		return a.Command == prClose
+		return a.Command == prClose || a.Command == prRefresh
 	case prDescriptionChanged, prNotOpener:
 		return a.Command == prEdit
 	case prReviewerUnavailable:
@@ -180,6 +216,12 @@ func (a savedPRWrite) record() (prWriteRecord, error) {
 		return prWriteRecord{}, errPRRecord
 	}
 	r := prWriteRecord{savedPRWrite: a, Format: 1, Key: a.IdempotencyKey, Body: string(body), State: state}
+	if a.Command != prOpen {
+		r.PullRequestID, err = json.Marshal(a.PullRequestID)
+		if err != nil {
+			return prWriteRecord{}, err
+		}
+	}
 	if a.Command == prUnassign {
 		r.Handle, err = json.Marshal(a.Handle)
 	}
@@ -195,6 +237,13 @@ func decodePRWrite(b []byte, key string) (savedPRWrite, error) {
 	}
 	a := r.savedPRWrite
 	a.IdempotencyKey = key
+	if a.Command == prOpen {
+		if r.PullRequestID != nil {
+			return savedPRWrite{}, errPRRecord
+		}
+	} else if json.Unmarshal(r.PullRequestID, &a.PullRequestID) != nil {
+		return savedPRWrite{}, errPRRecord
+	}
 	if a.Command == prUnassign {
 		if json.Unmarshal(r.Handle, &a.Handle) != nil {
 			return savedPRWrite{}, errPRRecord
@@ -207,6 +256,9 @@ func decodePRWrite(b []byte, key string) (savedPRWrite, error) {
 		ParentID            string `json:"parent_id"`
 		Body                string `json:"body"`
 		Handle              string `json:"handle"`
+		Title               string `json:"title"`
+		SourceRef           string `json:"source_ref"`
+		TargetRef           string `json:"target_ref"`
 		Description         string `json:"description"`
 		DescriptionRevision int64  `json:"description_revision"`
 	}
@@ -214,6 +266,7 @@ func decodePRWrite(b []byte, key string) (savedPRWrite, error) {
 		return savedPRWrite{}, errPRRecord
 	}
 	a.VersionID, a.ParentID, a.Body = body.VersionID, body.ParentID, body.Body
+	a.Title, a.SourceRef, a.TargetRef = body.Title, body.SourceRef, body.TargetRef
 	a.Description, a.DescriptionRevision = body.Description, body.DescriptionRevision
 	if a.Command == prAssign {
 		a.Handle = body.Handle

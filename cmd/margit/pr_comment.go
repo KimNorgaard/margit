@@ -274,6 +274,8 @@ func (g *globals) checkPRWrite(ctx context.Context, s *store, a *savedPRWrite, r
 	}
 	if _, err := a.requestBody(); err != nil {
 		switch a.Command {
+		case prOpen:
+			return nil, usagef("check the title, description and distinct refs/heads/ branches, and keep the JSON request within 16 KiB")
 		case prComment:
 			return nil, usagef("comment must be nonempty UTF-8 without NUL and fit in a 16 KiB JSON request")
 		case prAssign, prUnassign:
@@ -294,8 +296,15 @@ func (a savedPRWrite) writeQuestion() string {
 	}
 	var question, fields string
 	switch a.Command {
-	case prClose:
+	case prOpen:
+		question = "Open this pull request?"
+		fields = fmt.Sprintf("title: %s\nsource ref: %s\ntarget ref: %s\ndescription: %s",
+			strconv.QuoteToASCII(a.Title), strconv.QuoteToASCII(a.SourceRef), strconv.QuoteToASCII(a.TargetRef), strconv.QuoteToASCII(a.Description))
+	case prClose, prRefresh:
 		question = "Close this pull request?"
+		if a.Command == prRefresh {
+			question = "Refresh this pull request?"
+		}
 		fields = "version: " + a.VersionID
 	case prEdit:
 		question = "Edit this description?"
@@ -314,34 +323,34 @@ func (a savedPRWrite) writeQuestion() string {
 		}
 		fields = fmt.Sprintf("version: %s\nparent: %s\nbody: %s", a.VersionID, parent, strconv.QuoteToASCII(a.Body))
 	}
+	if a.Command != prOpen {
+		fields = "pull request: " + a.PullRequestID + "\n" + fields
+	}
 	return fmt.Sprintf(`%s%s
 storage: %s
 forge: %s
 repository: %s/%s
 repository ID: %s
 account: %s
-pull request: %s
 %s`, warning, question, strconv.QuoteToASCII(a.StorageOrigin), strconv.QuoteToASCII(a.ForgeOrigin),
-		a.Org, a.Repo, a.RepositoryID, a.AccountID, a.PullRequestID, fields)
+		a.Org, a.Repo, a.RepositoryID, a.AccountID, fields)
 }
 
 func (g *globals) sendPRWrite(ctx context.Context, forge *client.Forge, f *prWriteFile, retry bool) error {
 	a := f.saved
 	var result any // A successful DELETE has no response body and prints null.
 	var fields []string
+	var pull *client.PullRequest
 	var err error
 	switch a.Command {
-	case prClose, prEdit:
-		var pull *client.PullRequest
-		if a.Command == prClose {
-			pull, err = forge.ClosePullRequest(ctx, a.Org, a.Repo, a.closeRequest())
-		} else {
-			pull, err = forge.EditDescription(ctx, a.Org, a.Repo, a.editRequest())
-		}
-		if err == nil {
-			result = pull
-			fields = []string{"pull request", pull.ID, "version", pull.Version.ID}
-		}
+	case prOpen:
+		pull, err = forge.OpenPullRequest(ctx, a.Org, a.Repo, a.openRequest())
+	case prRefresh:
+		pull, err = forge.RefreshPullRequest(ctx, a.Org, a.Repo, a.refreshRequest())
+	case prClose:
+		pull, err = forge.ClosePullRequest(ctx, a.Org, a.Repo, a.closeRequest())
+	case prEdit:
+		pull, err = forge.EditDescription(ctx, a.Org, a.Repo, a.editRequest())
 	case prComment:
 		var c *client.Comment
 		c, err = forge.AddComment(ctx, a.Org, a.Repo, a.comment())
@@ -366,6 +375,10 @@ func (g *globals) sendPRWrite(ctx context.Context, forge *client.Forge, f *prWri
 	}
 	if err != nil {
 		return g.prWriteFailure(f, retry, err)
+	}
+	if pull != nil {
+		result = pull
+		fields = []string{"pull request", pull.ID, "version", pull.Version.ID}
 	}
 	if g.json {
 		err = writeJSON(g.stdout, result)
@@ -394,6 +407,10 @@ func (g *globals) prWriteFailure(f *prWriteFile, retry bool, err error) error {
 		}
 	case errors.Is(err, client.ErrIdempotencyKeyReused):
 		state.Reason = prKeyReused
+	case errors.Is(err, client.ErrRegistrationRefused):
+		state.Reason, state.Unknown = prRegistrationRefused, false
+	case errors.Is(err, client.ErrRefreshSuperseded):
+		state.Reason, state.Unknown = prRefreshSuperseded, false
 	case errors.Is(err, client.ErrPullClosed):
 		state.Reason = prPullClosed
 	case errors.Is(err, client.ErrPullMerged):
@@ -418,8 +435,8 @@ func (g *globals) prWriteFailure(f *prWriteFile, retry bool, err error) error {
 	return g.reportPRFailure(f, nil)
 }
 
-// Report the durable state under the lock. Only a first send's definitive
-// refusal can be retired, and only after the person has seen it.
+// Retire a stopped request only after reporting the refusal under the lock
+// and only if it leaves no earlier attempt unresolved (Spec 14 section 5.1.1).
 func (g *globals) reportPRFailure(f *prWriteFile, failure error) error {
 	var message string
 	a := f.saved
@@ -427,6 +444,9 @@ func (g *globals) reportPRFailure(f *prWriteFile, failure error) error {
 	switch state.Kind {
 	case prPending:
 		message = a.Command + " outcome is unknown, use the retry command above"
+		if errors.Is(failure, client.ErrOriginalLoginRequired) {
+			message = "registration needs the original login and the outcome is unknown, use that login with the retry command above"
+		}
 		if errors.Is(failure, client.ErrMergePending) {
 			message = "a merge is pending and the outcome is unknown, use the retry command above after it finishes"
 		}
@@ -442,11 +462,16 @@ func (g *globals) reportPRFailure(f *prWriteFile, failure error) error {
 			prVersionChanged:      "the version has changed",
 			prDescriptionChanged:  "the description has changed",
 			prNotOpener:           "only the opener can edit the description",
+			prRegistrationRefused: "registration refused by storage, use a new request to try again",
+			prRefreshSuperseded:   "refresh superseded by a close, merge or another refresh before publication",
 		}
 		if a.Command == prEdit {
 			reason[prStaleIntent] = "stale intent, start a new edit after reading the current description"
 		}
 		message = a.Command + " refused: " + reason[state.Reason]
+		if state.Reason == prRegistrationRefused || state.Reason == prRefreshSuperseded {
+			message += ". This cannot rule out changes lost in a restore"
+		}
 		if state.Unknown {
 			message += ", the earlier outcome is unknown and starting over may duplicate the change"
 		}

@@ -15,7 +15,7 @@ import (
 
 var (
 	// ErrForgeRequest reports an origin, token, consent value, idempotency key,
-	// ID, handle, text, revision or list limit that NewForge or a method of Forge
+	// ID, handle, text, branch, revision or list limit that NewForge or a method of Forge
 	// refuses before sending.
 	ErrForgeRequest = errors.New("client: invalid forge request")
 

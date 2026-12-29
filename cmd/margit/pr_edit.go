@@ -14,11 +14,17 @@ import (
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
-func prCloseCmd(g *globals) *cobra.Command {
+func prVersionCmd(g *globals, command string) *cobra.Command {
+	short := "Close a pull request at the specified version"
+	long := "Close the pull request without merging it. It cannot be reopened."
+	if command == prRefresh {
+		short = "Refresh a pull request at the specified version"
+		long = "Record a new version from the current branch tips, even if they have not moved."
+	}
 	return &cobra.Command{
-		Use:   "close <org>/<repo> <pull-request-id> <version-id>",
-		Short: "Close a pull request at the specified version",
-		Long:  "Close the pull request without merging it. It cannot be reopened." + prWriteUsage,
+		Use:   command + " <org>/<repo> <pull-request-id> <version-id>",
+		Short: short,
+		Long:  long + prWriteUsage,
 		Args:  cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			org, repo, err := splitRepo(args[0])
@@ -29,7 +35,7 @@ func prCloseCmd(g *globals) *cobra.Command {
 				return usagef("pull request and version IDs must be ULIDs")
 			}
 			return g.prWrite(cmd.Context(), savedPRWrite{
-				Command: prClose, Org: org, Repo: repo, PullRequestID: args[1], VersionID: args[2],
+				Command: command, Org: org, Repo: repo, PullRequestID: args[1], VersionID: args[2],
 			}, "")
 		},
 	}

@@ -45,6 +45,19 @@ func editToSave() savedPRWrite {
 	return a // Empty text explicitly clears the description.
 }
 
+func openToSave() savedPRWrite {
+	a := closeToSave()
+	a.Command, a.PullRequestID, a.VersionID = prOpen, "", ""
+	a.Title, a.SourceRef, a.TargetRef = "Propose a fix", "refs/heads/topic", "refs/heads/main"
+	return a
+}
+
+func writesToSave() []savedPRWrite {
+	refresh := closeToSave()
+	refresh.Command = prRefresh
+	return []savedPRWrite{commentToSave(), assignmentToSave(prAssign), assignmentToSave(prUnassign), closeToSave(), editToSave(), openToSave(), refresh}
+}
+
 func TestPRWriteRoutes(t *testing.T) {
 	// The first CLI with retries wrote this v1 comment. Its exact body must
 	// survive an upgrade, including the original escaping of '<' and '>'.
@@ -57,7 +70,7 @@ func TestPRWriteRoutes(t *testing.T) {
 		t.Fatalf("v1 comment: %+v, %v", got, err)
 	}
 
-	for _, want := range []savedPRWrite{commentToSave(), assignmentToSave(prAssign), assignmentToSave(prUnassign), closeToSave(), editToSave()} {
+	for _, want := range writesToSave() {
 		r, err := want.record()
 		if err != nil {
 			t.Fatal(err)
@@ -81,12 +94,15 @@ func TestPRWriteRoutes(t *testing.T) {
 			}
 		}
 		check(r, true)
-		for _, command := range []string{prComment, prAssign, prUnassign, prClose, prEdit} {
-			bad := r
-			bad.Command = command
-			if command != want.Command {
-				check(bad, false)
+		for _, other := range writesToSave() {
+			// Close and refresh take the same path arguments and body.
+			if other.Command == want.Command || other.Command == prRefresh && want.Command == prClose ||
+				other.Command == prClose && want.Command == prRefresh {
+				continue
 			}
+			bad := r
+			bad.Command = other.Command
+			check(bad, false)
 		}
 		for _, handle := range []string{`null`, `""`, `"../x"`, `"UPPER"`} {
 			bad := r
@@ -103,12 +119,24 @@ func TestPRWriteRoutes(t *testing.T) {
 			bad.Handle = []byte(`"dev-1"`)
 		}
 		check(bad, false)
+		for reason, commands := range map[string][]string{
+			prRegistrationRefused:     {prOpen, prRefresh},
+			prRefreshSuperseded:       {prRefresh},
+			"original_login_required": {},
+		} {
+			// A settled key cannot leave an unknown earlier outcome.
+			want.State = prWriteState{Kind: prStopped, Reason: reason}
+			r.State = map[string]any{"kind": prStopped, "reason": reason, "unknown": false}
+			check(r, slices.Contains(commands, want.Command))
+			r.State["unknown"] = true
+			check(r, false)
+		}
 		// For a stale intent on retry, only an edit may have a stopped record.
 		for reason, commands := range map[string][]string{
-			prPullClosed:          {prAssign, prUnassign, prClose},
-			prPullMerged:          {prAssign, prUnassign, prClose},
+			prPullClosed:          {prAssign, prUnassign, prClose, prRefresh},
+			prPullMerged:          {prAssign, prUnassign, prClose, prRefresh},
 			prReviewerUnavailable: {prAssign},
-			prVersionChanged:      {prClose},
+			prVersionChanged:      {prClose, prRefresh},
 			prDescriptionChanged:  {prEdit},
 			prNotOpener:           {prEdit},
 			prStaleIntent:         {prEdit},
@@ -116,6 +144,28 @@ func TestPRWriteRoutes(t *testing.T) {
 			want.State = prWriteState{Kind: prStopped, Reason: reason, Unknown: true}
 			r.State = map[string]any{"kind": prStopped, "reason": reason, "unknown": true}
 			check(r, slices.Contains(commands, want.Command))
+		}
+	}
+}
+
+func TestPRWriteOpen(t *testing.T) {
+	a := openToSave()
+	a.Description = "Line <1>\r\n"
+	r, err := a.record()
+	if err != nil || r.PullRequestID != nil || r.Body != `{"title":"Propose a fix","description":"Line \u003c1\u003e\r\n","source_ref":"refs/heads/topic","target_ref":"refs/heads/main"}` {
+		t.Fatalf("open path or body: %+v, %v", r, err)
+	}
+	for _, id := range []string{"", `null`, `""`, `"01JF0000000000000000000002"`} {
+		if id != "" {
+			r.PullRequestID = []byte(id)
+		}
+		data, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := decodePRWrite(data, storedOperation)
+		if id == "" && (err != nil || got != a) || id != "" && !errors.Is(err, errPRRecord) {
+			t.Errorf("open with pull request ID %q: %+v, %v", id, got, err)
 		}
 	}
 }
@@ -495,7 +545,7 @@ func TestPRWriteCrash(t *testing.T) {
 }
 
 func FuzzPRWriteRecord(f *testing.F) {
-	for _, a := range []savedPRWrite{commentToSave(), assignmentToSave(prAssign), assignmentToSave(prUnassign), closeToSave(), editToSave()} {
+	for _, a := range writesToSave() {
 		for _, state := range []prWriteState{{Kind: prPending}, {Kind: prStale}, {Kind: prStopped, Reason: prStaleIntent}} {
 			if a.Command == prEdit && state.Kind == prStale {
 				continue
@@ -522,6 +572,13 @@ func FuzzPRWriteRecord(f *testing.F) {
 			t.Error("accepted a different key or equal origins")
 		}
 		switch got.Command {
+		case prOpen:
+			if got.PullRequestID != "" {
+				t.Fatal("accepted a pull request ID on open")
+			}
+			_, err = client.CheckOpen(got.Org, got.Repo, got.openRequest())
+		case prRefresh:
+			_, err = client.CheckRefresh(got.Org, got.Repo, got.refreshRequest())
 		case prClose:
 			_, err = client.CheckClose(got.Org, got.Repo, got.closeRequest())
 		case prEdit:
