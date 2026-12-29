@@ -1,7 +1,6 @@
 // Package client is a client for the margit Storage API (Spec 13), and in Forge for the
-// reviewer listing of the Forge API (Spec 14).
-// It has the methods the margit CLI and the web UI use, on the types generated
-// from the API's OpenAPI document.
+// pull request reads and reviewer listings of the Forge API (Spec 14).
+// It has the methods the margit CLI and the web UI use.
 package client
 
 import (
@@ -32,18 +31,19 @@ import (
 var ErrName = errors.New("client: invalid name")
 
 // ErrLink reports a Link header whose next URI isn't path-absolute, or isn't
-// the next page of the commit, ref, check result or merge receipt list it came with.
-// From ListChecks it can also report a Link header without a next link.
+// the next page of the commit, ref, check result, merge receipt or pull request list.
+// ListChecks and ListPullRequests also refuse a Link header without a next link.
 var ErrLink = errors.New("client: invalid next link")
 
 // ErrTooLarge reports a response with commits, tags or paths that is over commitsLimit, a list
 // of refs over refsLimit, a page of check results over checksLimit, a WAL entry over
-// walEntryLimit, or a patch over PreviewLimit.
+// walEntryLimit, a patch over PreviewLimit or a pull request response over
+// the limit of ListPullRequests or GetPullRequest.
 var ErrTooLarge = errors.New("client: response too large")
 
 // Error is a non-2xx response, with the body of Spec 13 section 3.2. From
-// VerifiedCaller, GetWALPosition, GetWALHead, ListChecks and the methods that read a patch
-// it can also be a 2xx response other than 200. From SuspendAccount and ReactivateAccount it can be
+// VerifiedCaller, GetWALPosition, GetWALHead, ListChecks, ListPullRequests, GetPullRequest and
+// the patch methods it can also be a 2xx response other than 200. From SuspendAccount and ReactivateAccount it can be
 // any response, together with ErrOutcomeUnknown when the response doesn't settle
 // the outcome, and so it can from RegisterPullRequest, RegisterVersion,
 // SubmitMerge, ApproveVersion, ReportCheck, AddReviewerSelf and RemoveReviewerSelf.

@@ -197,7 +197,7 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
 - The forge reads the WAL through the Storage API and never reads the bucket.
   Its projector cursor lives in Postgres.
 - `margit pr` maps to the Forge API.
-  Only its [reviewer commands](architecture.md#cli) are built.
+  Its [list, view and reviewer commands](architecture.md#cli) are built.
   How a command that needs both the forge and storage chooses its hosts and tokens needs its own decision ([ADR 0124](adr/0124-cli-forge-destination.md#commands-that-need-both-hosts)).
 - Subcommands for a part that isn't deployed report that it is missing.
   They don't fail in some other way.

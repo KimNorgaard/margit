@@ -554,7 +554,7 @@ A pod opens these connections:
 - `git` processes can open no network socket ([Git sandbox](#git-sandbox)).
 - `margit-store token` and `margit-store key revoke` open the object store connections only.
   `margit-store review enable` also connects to the backup bucket of the account directory.
-- The `margit` CLI connects to storage, for login and token refresh to the IdP, and for `margit pr reviewer` to the forge.
+- The `margit` CLI connects to storage, to the IdP for login and token refresh, and to the forge for `margit pr` commands.
   All use HTTPS, except that the CLI accepts `http` for a storage host on a loopback address.
 
 The NetworkPolicy above restricts ingress only.
@@ -1533,7 +1533,7 @@ So drain the sign-ins and fence every old pod first, for a switch in either dire
 ## Operator tasks
 
 Operators use the `margit` CLI, which calls the Storage API ([ADR 0040](adr/0040-cli-commands-and-client.md)).
-Only the [reviewer commands](#reviewers) call the forge, and the host and token rules below don't apply to them.
+The `margit pr` commands [read pull requests](#read-pull-requests-with-the-cli) and [manage reviewer listings](#reviewers) through the forge, with separate host and token settings.
 Releases publish it as `margit_<version>_<os>_<arch>.tar.gz` for Linux and macOS on `amd64` and `arm64`.
 
 | Command | Needs |
@@ -2618,6 +2618,35 @@ A 409 with `the description has changed` means that somebody edited it since, fo
   The warning `forge api: fast_forward unknown` means that reading a pull request succeeded, but storage gave no valid comparison of its branches in time, or too little time was left to ask for one.
 - Remove the flag from every forge pod before you restore the database, the bucket or one manifest, and follow [Restore with the pull request API](recovery.md#restore-with-the-pull-request-api).
   Follow those steps also if the API was on earlier and is off now.
+
+#### Read pull requests with the CLI
+
+`margit pr list` and `margit pr view` need a token with read access even for a public repository ([ADR 0126](adr/0126-cli-pull-request-reads.md)).
+They need no profile, reviewer listing or write access.
+Check the forge's host before giving it the token, because that host receives the token with all its scopes.
+Use HTTPS even on loopback.
+Neither command accepts `--host` or uses a stored login, `MARGIT_HOST` or `MARGIT_TOKEN`.
+
+Sign in at `https://<storage host>/-/auth/login` on the storage that the forge uses.
+Copy the token when storage shows it, then run these commands with your forge's host and repository.
+
+```sh
+read -rs MARGIT_FORGE_TOKEN
+export MARGIT_FORGE_TOKEN MARGIT_FORGE_HOST=forge.example.com
+margit pr list acme/app --limit 50
+```
+
+- The list covers all states and defaults to the newest 30 pull requests.
+  The limit can be 1 to 10,000.
+  `--json` writes one array, empty as `[]`.
+  A notice on stderr says when more items remain, also with `--json`.
+- Copy an ID from the list and run `margit pr view acme/app <pull-request-id>` for the description and a branch comparison.
+  `--json` writes one object.
+  A merged pull request can be outdated because the merge moved the target.
+  If `independent_review_eligible` is false, no approval of this version can count as independent review.
+  A true value doesn't guarantee that an approval counts.
+- Each GET has 60 seconds including the body, so a slow view can time out before the forge's 90 seconds run out.
+  A 404 can mean that the API is off, the repository is unavailable to the caller or the pull request is missing.
 
 #### Register pull requests in storage
 

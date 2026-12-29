@@ -30,14 +30,16 @@ func prCmd(g *globals) *cobra.Command {
 	reviewer := group("reviewer", "List yourself as a reviewer")
 	reviewer.AddCommand(reviewerOptInCmd(g), reviewerOptOutCmd(g))
 	cmd := group("pr", "Work with pull requests on the forge")
-	cmd.AddCommand(reviewer)
+	cmd.AddCommand(prListCmd(g), prViewCmd(g), reviewer)
 	return cmd
 }
 
 const forgeUsage = `
 
 It calls the forge in MARGIT_FORGE_HOST with the access token in MARGIT_FORGE_TOKEN.
-It needs both, and never uses MARGIT_HOST, MARGIT_TOKEN, --host or a stored login.
+It needs both, and never uses MARGIT_HOST, MARGIT_TOKEN, --host or a stored login.`
+
+const reviewerUsage = forgeUsage + `
 
 After the forge has answered, it shows a new code on stderr.
 Type the code exactly as shown to confirm. Any other answer sends nothing.`
@@ -46,7 +48,7 @@ func reviewerOptInCmd(g *globals) *cobra.Command {
 	return &cobra.Command{
 		Use:   "opt-in <org>/<repo>",
 		Short: "List yourself as a reviewer in a repository, or renew the listing",
-		Long:  "List yourself as a reviewer in a repository, or renew the listing." + forgeUsage,
+		Long:  "List yourself as a reviewer in a repository, or renew the listing." + reviewerUsage,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			const notice = `Everyone with write access to %[1]s can then find your handle and assign you as a reviewer of its pull requests.
@@ -80,7 +82,7 @@ func reviewerOptOutCmd(g *globals) *cobra.Command {
 	return &cobra.Command{
 		Use:   "opt-out <org>/<repo>",
 		Short: "Withdraw your listing as a reviewer in a repository",
-		Long:  "Withdraw your listing as a reviewer in a repository. With --json it prints nothing, because the forge's answer has no body." + forgeUsage,
+		Long:  "Withdraw your listing as a reviewer in a repository. With --json it prints nothing, because the forge's answer has no body." + reviewerUsage,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			const notice = `This keeps your assignments, and writers can still see them.
@@ -108,14 +110,11 @@ func acceptedWrite(err error) error {
 // (docs/adr/0097-reviewer-consent-after-restore.md). notice takes the repository and the
 // forge's host.
 func (g *globals) changeReviewer(cmd *cobra.Command, name, notice string, send func(*client.Forge, string, string, client.ReviewerChange) error) error {
-	if cmd.Flags().Changed("host") {
-		return usagef("--host names storage, and %s calls the forge in MARGIT_FORGE_HOST", cmd.CommandPath())
-	}
 	org, repo, err := splitRepo(name)
 	if err != nil {
 		return err
 	}
-	f, host, err := g.forge()
+	f, host, err := g.forge(cmd)
 	if err != nil {
 		return err
 	}
@@ -133,7 +132,10 @@ func (g *globals) changeReviewer(cmd *cobra.Command, name, notice string, send f
 
 // forge returns a client for the forge and its host. They come only from the forge's own
 // variables, so no token reaches the other host (docs/adr/0124-cli-forge-destination.md).
-func (g *globals) forge() (*client.Forge, string, error) {
+func (g *globals) forge(cmd *cobra.Command) (*client.Forge, string, error) {
+	if cmd.Flags().Changed("host") {
+		return nil, "", usagef("--host names storage, and %s calls the forge in MARGIT_FORGE_HOST", cmd.CommandPath())
+	}
 	v, token := g.getenv("MARGIT_FORGE_HOST"), g.getenv("MARGIT_FORGE_TOKEN")
 	if v == "" || token == "" {
 		return nil, "", usagef("this command needs both MARGIT_FORGE_HOST and MARGIT_FORGE_TOKEN")
