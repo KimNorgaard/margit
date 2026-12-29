@@ -921,7 +921,7 @@ The work below isn't needed for either, and stays in its milestone.
 | D7 | Review after a restore, [#39] | Reviewed changes | Refused until a new ADR defines reconciliation (ADR [0087]) |
 | D8 | Rules for tags and commit signatures, [#36], [#37], [#47] | Reviewed changes, Git compatibility | Need their own decisions (ADR [0093]) |
 | D9 | OpenFGA, teams, CODEOWNERS and admission webhooks, [#31], [#32], [#42], [#43] | Relationship-based access and policy | Scoped tokens are enough for the first workflow |
-| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | Needs C2 and the Forge API. The reviewer commands are built (ADR [0124]). Owns the tests of ADR [0099] that need a client |
+| D10 | CLI for status, approve and pull requests, [#44], [#52] | Review tooling | `margit status`, `margit approve` (ADR [0125]) and the reviewer commands (ADR [0124]) are built. The remaining pull request commands ([#52]) need C2 and the Forge API and own the tests of ADR [0099] that need a client |
 | D11 | Server-created merge commits, merge queue, reviewer-signed approvals and forks | None | Listed under [Later](features.md#later) |
 
 [#31]: https://github.com/KimNorgaard/margit/issues/31
@@ -973,3 +973,4 @@ The work below isn't needed for either, and stays in its milestone.
 [0112]: adr/0112-automatic-pull-request-versions.md
 [0114]: adr/0114-version-five-review-hash.md
 [0124]: adr/0124-cli-forge-destination.md
+[0125]: adr/0125-cli-approval-retry.md

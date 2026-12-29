@@ -2883,6 +2883,32 @@ It calls the Storage API through `pkg/client`, and the Forge API for the reviewe
   `--json` returns the review marker and all results.
   Exit 0 means the list was read, even for failed checks or an empty list, which can also mean the commit is unknown.
   The command doesn't decide whether a merge is allowed.
+- `margit approve <org>/<repo> <pull-request-id> <version-id>` sends an approval directly to storage ([ADR 0125](adr/0125-cli-approval-retry.md)).
+  Use the repository ID of the pull request and the full refs in standard base64, tip OIDs and merge base from the [reviewed diff](spec/14-forge-api.md#65-diff).
+  If you lack the review marker, `margit status <org>/<repo> <source-oid> --json` returns it.
+  Give the latest withdrawal receipt's sequence, or zero only if there was no withdrawal.
+  If the sequence is unknown, withdraw again through the [Storage API](spec/13-storage-api.md#46-approvals-and-withdrawals) or use [browser approval](adr/0091-browser-approval.md).
+    - The command verifies the human account with the same token it will send.
+      It shows the host, login and comparison on stderr and asks for a fresh code on every attempt, including with `--json`.
+    - Before the POST it saves the destination, account, subject and exact request without the token in `margit/approvals/<operation-id>.json` under the user's configuration directory.
+      The CLI requires real directories for both `margit` and `approvals` and refuses symlinks.
+      Only the owner may write to `margit`, and `approvals` must have permissions 0700.
+      When saving a new approval, it syncs the file and directories up to the home directory.
+      A configuration directory outside the home directory must already exist, and syncing stops there.
+      It prints the retry command, sends once and waits up to four minutes for response headers.
+    - `margit approve --retry <operation-id>` requires the same storage origin, account and subject.
+      It takes no new request values.
+      A retry can be the first send that reaches storage.
+      Only one attempt can hold the file lock, which covers confirmation on retry, the send, output and cleanup.
+    - A matching receipt gives the sequence of the approval, even if it no longer counts.
+      The command prints that sequence or, with `--json`, the full receipt.
+      It removes the file after successful output or a coded refusal of the first send.
+      After a lost reply the file stays available for retry.
+      The earlier outcome remains unknown even if the retry stops before sending or storage refuses it.
+      Deleting the file abandons recovery and cancels nothing.
+    - A crash while saving can leave a private `.approval-*` file in `approvals` with the reviewer's identity and comparison but no credentials.
+      It can be a hard link to `<operation-id>.json`.
+      Once all `margit approve` processes have stopped, unlink only the `.approval-*` names and keep every `<operation-id>.json` file.
 - `margit signer-key add` runs `ssh-keygen` to prove that the user holds the key, over the URL that it connects to.
   It reads the `.pub` file and never the private key.
 - `margit admin account suspend` and `reactivate` send their request once, also when an HTTP/2 server refuses the stream.

@@ -196,7 +196,6 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
   The Forge API proxies them.
 - The forge reads the WAL through the Storage API and never reads the bucket.
   Its projector cursor lives in Postgres.
-- `margit approve` maps to the Storage API and works without a forge.
 - `margit pr` maps to the Forge API.
   Only its [reviewer commands](architecture.md#cli) are built.
   How a command that needs both the forge and storage chooses its hosts and tokens needs its own decision ([ADR 0124](adr/0124-cli-forge-destination.md#commands-that-need-both-hosts)).

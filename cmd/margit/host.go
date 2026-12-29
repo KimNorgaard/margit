@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -83,6 +84,14 @@ type cred struct {
 // (docs/adr/0041-cli-login-and-git-credentials.md). MARGIT_TOKEN applies
 // only to the host in MARGIT_HOST, and there the store isn't read.
 func (g *globals) target(ctx context.Context) (cred, error) {
+	return g.targetFor(ctx, "")
+}
+
+var errDifferentHost = errors.New("the saved approval is for a different host")
+
+// targetFor checks a saved origin before any refresh, which itself contacts
+// storage. An empty origin lets the caller choose any host.
+func (g *globals) targetFor(ctx context.Context, origin string) (cred, error) {
 	envHost, envToken := g.getenv("MARGIT_HOST"), g.getenv("MARGIT_TOKEN")
 	if envToken != "" && envHost == "" {
 		return cred{}, usagef("MARGIT_TOKEN needs MARGIT_HOST")
@@ -95,6 +104,9 @@ func (g *globals) target(ctx context.Context) (cred, error) {
 		eh, err := normalizeHost(envHost)
 		if err != nil {
 			return cred{}, err
+		}
+		if origin != "" && origin != host {
+			return cred{}, errDifferentHost
 		}
 		if eh == host {
 			return cred{host, envToken, "MARGIT_TOKEN"}, nil
@@ -111,6 +123,9 @@ func (g *globals) target(ctx context.Context) (cred, error) {
 	host, err := g.chosenHost(h)
 	if err != nil {
 		return cred{}, err
+	}
+	if origin != "" && origin != host {
+		return cred{}, errDifferentHost
 	}
 	e := h.Hosts[host]
 	if e == nil {
@@ -162,8 +177,8 @@ func newHTTPClient(headerTimeout time.Duration) *http.Client {
 	}}
 }
 
-// headerTimeout is the response header timeout of every request but verify and
-// the account changes.
+// headerTimeout is the response header timeout of every request except verify,
+// account changes and approvals.
 const headerTimeout = 60 * time.Second
 
 // client returns a Storage API client for the chosen host.

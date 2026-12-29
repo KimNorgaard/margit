@@ -46,6 +46,31 @@ type Approval struct {
 	Request           storageapiv1.ApproveRequest
 }
 
+// CheckApproval validates the request and token before the caller saves an
+// approval. ReviewerAccountID can be empty until VerifiedCaller has identified
+// the account. The caller must use the same token for that check and the POST.
+// ErrName and ErrApprovalRequest identify bad inputs other than the token.
+// Only storage can authenticate the token and decide whether to approve.
+func CheckApproval(org, repo, token string, a Approval) error {
+	if a.ReviewerAccountID != "" && !ulidForm.MatchString(a.ReviewerAccountID) {
+		return ErrApprovalRequest
+	}
+	if _, err := approvalPath(org, repo, a); err != nil {
+		return err
+	}
+	if !decodableToken(token) {
+		return errors.New("client: missing or malformed access token")
+	}
+	return nil
+}
+
+func approvalPath(org, repo string, a Approval) (string, error) {
+	if !validApprovalRequest(a) {
+		return "", fmt.Errorf("%w: missing or malformed value", ErrApprovalRequest)
+	}
+	return registrationPath(org, repo, "/review/pull-requests/"+a.PullRequestID+"/versions/"+a.VersionID+"/approvals")
+}
+
 // ApproveVersion sends the approval once and returns a matching receipt. The receipt
 // says when the approval was recorded, even if it no longer counts.
 //
@@ -66,10 +91,10 @@ type Approval struct {
 // the POST. Errors omit response text, request IDs and errors from the
 // transport and token source, which can all disclose the operation ID or token.
 func (c *Client) ApproveVersion(ctx context.Context, org, repo string, a Approval) (*storageapiv1.ReviewReceipt, error) {
-	if !validApproval(a) {
+	if !ulidForm.MatchString(a.ReviewerAccountID) {
 		return nil, fmt.Errorf("%w: missing or malformed value", ErrApprovalRequest)
 	}
-	path, err := registrationPath(org, repo, "/review/pull-requests/"+a.PullRequestID+"/versions/"+a.VersionID+"/approvals")
+	path, err := approvalPath(org, repo, a)
 	if err != nil {
 		return nil, err
 	}
@@ -119,9 +144,9 @@ func (c *Client) ApproveVersion(ctx context.Context, org, repo string, a Approva
 	return &got, nil
 }
 
-func validApproval(a Approval) bool {
+func validApprovalRequest(a Approval) bool {
 	r := a.Request
-	for _, id := range []string{a.PullRequestID, a.VersionID, a.ReviewerAccountID, r.RepositoryId, r.OperationId} {
+	for _, id := range []string{a.PullRequestID, a.VersionID, r.RepositoryId, r.OperationId} {
 		if !ulidForm.MatchString(id) {
 			return false
 		}
