@@ -408,7 +408,8 @@ func parseReceipts(b []byte, repoID, clientID string) ([]storageapiv1.MergeRecei
 // repository and the forge client.
 func validReceipt(r *storageapiv1.MergeReceipt, repoID, clientID string) bool {
 	b := &r.Binding
-	if !r.Outcome.Valid() || r.Seq == 0 || !validBinding(b) || b.RepositoryId != repoID || b.ForgeClientId != clientID {
+	// Sequence 1 creates the repository, so it can't record a merge or cancellation.
+	if !r.Outcome.Valid() || r.Seq < 2 || !validBinding(b) || b.RepositoryId != repoID || b.ForgeClientId != clientID {
 		return false
 	}
 
