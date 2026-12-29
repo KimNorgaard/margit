@@ -441,16 +441,28 @@ func TestReconcilePrunesBeforeDownload(t *testing.T) {
 	}
 	e.rewrite(func(m *margitv1.Manifest) { m.Packs = []*margitv1.Pack{pack} })
 
+	// The hook runs on a download goroutine, where t.Fatal must not be called.
 	var during []string
+	var duringErr error
 	called := false
 	g := &hookGetter{Getter: e.s, key: pack.GetData().GetKey(), fn: func() {
 		called = true
-		during = e.packFiles()
+		var entries []os.DirEntry
+		entries, duringErr = os.ReadDir(filepath.Join(e.gitDir(), "objects", "pack"))
+		for _, d := range entries {
+			// The index downloads at the same time.
+			if !strings.HasPrefix(d.Name(), "tmp-") {
+				during = append(during, d.Name())
+			}
+		}
 	}}
 	e.c = cache.New(e.dir, g, wal.NewGuard(g, signingtest.Verifier(e.t, fake.New(time.Now))), cache.Options{})
 	e.read()
 	if !called {
 		t.Fatal("the new pack wasn't downloaded")
+	}
+	if duringErr != nil {
+		t.Fatal(duringErr)
 	}
 	for _, f := range during {
 		for _, o := range old {

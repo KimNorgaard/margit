@@ -596,7 +596,7 @@ func TestFullDiskRemovesDownloads(t *testing.T) {
 	}{
 		{"full disk", []error{syscall.ENOSPC}, 2},
 		{"full quota", []error{syscall.EDQUOT}, 2},
-		{"other error", []error{objectstore.ErrUnknownOutcome}, 5},
+		{"other error", []error{objectstore.ErrUnknownOutcome}, 4},
 		{"full disk after another error", []error{context.Canceled, syscall.ENOSPC}, 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -610,8 +610,8 @@ func TestFullDiskRemovesDownloads(t *testing.T) {
 			c3 := e.commit()
 			e.push("refs/heads/main", c2, c3, c3, "^"+c2)
 
-			// The last of the four downloads fails. A second try downloads
-			// only the pack that failed, and its index fails again.
+			// The last of the four requests fails. A second try downloads
+			// only the pack that failed, and its second request fails again.
 			skip := 3
 			for _, want := range tt.errs {
 				e.s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/packs/*", Skip: skip, Times: 1, Fault: fake.Fail(want)})
@@ -632,6 +632,71 @@ func TestFullDiskRemovesDownloads(t *testing.T) {
 			}
 			e.read()
 			git(t, e.gitDir(), nil, "--git-dir=.", "fsck", "--full")
+		})
+	}
+}
+
+// A full disk removes the downloads even when the pack's other file failed first.
+func TestFullDiskAfterOtherFailure(t *testing.T) {
+	for _, full := range []string{".pack", ".idx"} {
+		t.Run("full disk for "+full, func(t *testing.T) {
+			e := newEnv(t)
+			var failing atomic.Bool
+			started := make(chan struct{})
+			g := &bodyGetter{Getter: e.s, body: func(ctx context.Context, key string, b io.ReadCloser) io.ReadCloser {
+				if !failing.Load() || !strings.Contains(key, "/packs/") {
+					return b
+				}
+				read := func() error {
+					select {
+					case <-started:
+						return objectstore.ErrUnknownOutcome
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				if strings.HasSuffix(key, full) {
+					read = func() error {
+						close(started)
+
+						// The group cancels only after it recorded the other error.
+						<-ctx.Done()
+						return syscall.ENOSPC
+					}
+				}
+				return &hookBody{ReadCloser: b, read: read, closed: func() {}}
+			}}
+			e.c = cache.New(e.dir, g, wal.NewGuard(g, signingtest.Verifier(t, fake.New(time.Now))), cache.Options{})
+			c1 := e.commit()
+			e.push("refs/heads/main", "", c1, c1)
+			e.read()
+			before := e.packFiles()
+			c2 := e.commit()
+			e.push("refs/heads/main", c1, c2, c2, "^"+c1)
+			c3 := e.commit()
+			e.push("refs/heads/main", c2, c3, c3, "^"+c2)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			read := func() error {
+				return e.c.Read(ctx, repoID, e.current(), func(context.Context, string, manifest.Snapshot) error { return nil })
+			}
+
+			// The first try leaves one new pack on disk, so that the second has
+			// a download to remove.
+			e.s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/packs/*", Skip: 3, Times: 1, Fault: fake.Fail(objectstore.ErrNotFound)})
+			if err := read(); !errors.Is(err, objectstore.ErrNotFound) {
+				t.Fatalf("Read = %v, want ErrNotFound", err)
+			}
+			if got := e.packFiles(); len(got) != 4 {
+				t.Fatalf("pack files = %v, want 4", got)
+			}
+			failing.Store(true)
+			if err := read(); !errors.Is(err, syscall.ENOSPC) || !errors.Is(err, objectstore.ErrUnknownOutcome) {
+				t.Fatalf("Read = %v, want ENOSPC and ErrUnknownOutcome", err)
+			}
+			if got := e.packFiles(); !slices.Equal(got, before) {
+				t.Fatalf("pack files = %v, want %v", got, before)
+			}
 		})
 	}
 }
@@ -1043,6 +1108,138 @@ func TestFetch(t *testing.T) {
 	e.s.Add(fake.Rule{Op: fake.OpGet, Key: "repos/*/packs/*.pack", Times: 1, Fault: fake.Corrupt()})
 	if err := cache.Fetch(t.Context(), e.s, repoID, filepath.Join(t.TempDir(), "c.git"), packs[:1]); !errors.Is(err, cache.ErrCorrupt) {
 		t.Fatalf("Fetch = %v, want ErrCorrupt", err)
+	}
+}
+
+// bodyGetter passes each body that it gets through body.
+type bodyGetter struct {
+	objectstore.Getter
+
+	body func(ctx context.Context, key string, b io.ReadCloser) io.ReadCloser
+}
+
+func (g *bodyGetter) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
+	o, err := g.Getter.Get(ctx, key, v)
+	if err == nil {
+		o.Body = g.body(ctx, key, o.Body)
+	}
+	return o, err
+}
+
+// hookBody calls read before each Read, and closed on Close.
+type hookBody struct {
+	io.ReadCloser
+
+	read   func() error
+	closed func()
+}
+
+func (b *hookBody) Read(p []byte) (int, error) {
+	if err := b.read(); err != nil {
+		return 0, err
+	}
+	return b.ReadCloser.Read(p)
+}
+
+func (b *hookBody) Close() error {
+	b.closed()
+	return b.ReadCloser.Close()
+}
+
+// The index downloads while the data does, and doesn't land before it. Without the
+// overlap, the data waits forever and synctest reports a deadlock.
+func TestPackDownloadsOverlap(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	e.push("refs/heads/main", "", c1, c1)
+	gitDir := filepath.Join(t.TempDir(), "r.git")
+	pattern := filepath.Join(gitDir, "objects", "pack", "pack-*")
+	synctest.Test(t, func(t *testing.T) {
+		indexDone := make(chan struct{})
+		var early []string
+		g := &bodyGetter{Getter: e.s, body: func(_ context.Context, key string, b io.ReadCloser) io.ReadCloser {
+			if strings.HasSuffix(key, ".idx") {
+				return &hookBody{ReadCloser: b, read: func() error { return nil }, closed: func() { close(indexDone) }}
+			}
+			return &hookBody{ReadCloser: b, read: func() error {
+				<-indexDone
+				early, _ = filepath.Glob(pattern)
+				return nil
+			}, closed: func() {}}
+		}}
+		if err := cache.Fetch(t.Context(), g, repoID, gitDir, e.snap.Manifest.GetPacks()); err != nil {
+			t.Fatal(err)
+		}
+		if len(early) != 0 {
+			t.Errorf("%v on disk before the data was read", early)
+		}
+	})
+	git(t, gitDir, nil, "--git-dir=.", "cat-file", "-e", c1)
+}
+
+// An index without its data would make git fail, so the index stays away when the
+// data can't be renamed.
+func TestIndexLandsAfterData(t *testing.T) {
+	e := newEnv(t)
+	c1 := e.commit()
+	e.push("refs/heads/main", "", c1, c1)
+	packs := e.snap.Manifest.GetPacks()
+	gitDir := filepath.Join(t.TempDir(), "r.git")
+	data := "pack-" + filepath.Base(packs[0].GetData().GetKey())
+
+	// A directory in its place makes the rename fail.
+	if err := os.MkdirAll(filepath.Join(gitDir, "objects", "pack", data), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.Fetch(t.Context(), e.s, repoID, gitDir, packs); err == nil {
+		t.Fatal("Fetch succeeded")
+	}
+	entries, err := os.ReadDir(filepath.Join(gitDir, "objects", "pack"))
+	if err != nil || len(entries) != 1 {
+		t.Errorf("pack directory holds %v, %v, want only %s", entries, err, data)
+	}
+}
+
+// When one of a pack's downloads fails, the other is canceled and has ended by the
+// time the call returns. The caller gets the failure, not the cancellation.
+func TestPackDownloadCancelsOther(t *testing.T) {
+	for _, ext := range []string{".pack", ".idx"} {
+		t.Run("failed "+ext, func(t *testing.T) {
+			e := newEnv(t)
+			c1 := e.commit()
+			e.push("refs/heads/main", "", c1, c1)
+			gitDir := filepath.Join(t.TempDir(), "r.git")
+			synctest.Test(t, func(t *testing.T) {
+				started := make(chan struct{})
+				var closed atomic.Bool
+				g := &bodyGetter{Getter: e.s, body: func(ctx context.Context, key string, b io.ReadCloser) io.ReadCloser {
+					if strings.HasSuffix(key, ext) {
+						return &hookBody{ReadCloser: b, read: func() error {
+							<-started
+							return syscall.ENOSPC
+						}, closed: func() {}}
+					}
+					return &hookBody{ReadCloser: b, read: func() error {
+						close(started)
+						<-ctx.Done()
+
+						// A call that doesn't wait returns during the sleep.
+						time.Sleep(time.Second)
+						return ctx.Err()
+					}, closed: func() { closed.Store(true) }}
+				}}
+				err := cache.Fetch(t.Context(), g, repoID, gitDir, e.snap.Manifest.GetPacks())
+				if !errors.Is(err, syscall.ENOSPC) || errors.Is(err, context.Canceled) {
+					t.Errorf("Fetch = %v, want only ENOSPC", err)
+				}
+				if !closed.Load() {
+					t.Error("Fetch returned before the other download ended")
+				}
+				if left, _ := filepath.Glob(filepath.Join(gitDir, "objects", "pack", "*")); len(left) != 0 {
+					t.Errorf("%v left on disk", left)
+				}
+			})
+		})
 	}
 }
 

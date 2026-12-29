@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -55,7 +57,9 @@ func git(t *testing.T, dir string, stdin io.Reader, args ...string) string {
 	return strings.TrimSpace(out.String())
 }
 
-// hooked is the fake store with hooks that run before each Put and Get.
+// hooked is the fake store with hooks that run before each Put and Get. The data and
+// the index of a pack are read at the same time, so beforeGet can run twice at once.
+// It runs on a download goroutine for them, where t.Fatal must not be called.
 type hooked struct {
 	*fake.Store
 	before    func(key string)
@@ -142,6 +146,15 @@ func (e *env) push() {
 // is nil.
 func (e *env) pushData(data []byte) {
 	e.t.Helper()
+	if err := e.preparePush(data)(); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// preparePush is pushData up to the push itself, which the returned func does.
+// That func never calls e.t.Fatal, so any goroutine can run it.
+func (e *env) preparePush(data []byte) func() error {
+	e.t.Helper()
 	e.n++
 	name := fmt.Sprintf("f%d", e.n)
 	if data == nil {
@@ -157,8 +170,18 @@ func (e *env) pushData(data []byte) {
 	if e.head != "" {
 		revs += "^" + e.head + "\n"
 	}
-	e.write([]*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), OldOid: e.head, NewOid: next}}, e.pack(revs, "--revs"))
-	e.head = next
+	updates, p := []*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), OldOid: e.head, NewOid: next}}, e.pack(revs, "--revs")
+	return func() error {
+		snap, err := manifest.Read(e.t.Context(), e.s, repoID)
+		if err != nil {
+			return err
+		}
+		if _, err := e.w.Push(e.t.Context(), wal.Actor{}, repoID, snap, updates, p, nil); err != nil {
+			return err
+		}
+		e.head = next
+		return nil
+	}
 }
 
 func (e *env) write(updates []*margitv1.RefUpdate, p *wal.Pack) {
@@ -597,10 +620,13 @@ func TestPushDuringRepack(t *testing.T) {
 	for range compact.RepackAt {
 		e.push()
 	}
+	push := e.preparePush(nil)
+	var ran atomic.Bool
 	e.h.beforeGet = func(key string) {
-		if strings.HasSuffix(key, ".pack") {
-			e.h.beforeGet = nil
-			e.push()
+		if strings.HasSuffix(key, ".pack") && ran.CompareAndSwap(false, true) {
+			if err := push(); err != nil {
+				t.Error(err)
+			}
 		}
 	}
 	got, err := e.compactor().Compact(t.Context(), repoID, 0, true)
@@ -686,13 +712,14 @@ func TestRepackAfterOtherCompaction(t *testing.T) {
 	for range compact.RepackAt {
 		e.push()
 	}
+	other := e.compactor()
 	var won manifest.Snapshot
+	var ran atomic.Bool
 	e.h.beforeGet = func(key string) {
-		if strings.HasSuffix(key, ".pack") {
-			e.h.beforeGet = nil
+		if strings.HasSuffix(key, ".pack") && ran.CompareAndSwap(false, true) {
 			var err error
-			if won, err = e.compactor().Compact(t.Context(), repoID, 0, true); err != nil {
-				t.Fatal(err)
+			if won, err = other.Compact(t.Context(), repoID, 0, true); err != nil {
+				t.Error(err)
 			}
 		}
 	}
@@ -717,8 +744,13 @@ func TestRepackGeometric(t *testing.T) {
 	for range compact.RepackAt {
 		e.push()
 	}
+	var mu sync.Mutex
 	var got []string
-	e.h.beforeGet = func(key string) { got = append(got, key) }
+	e.h.beforeGet = func(key string) {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, key)
+	}
 
 	snap, err := e.compactor().Compact(t.Context(), repoID, 0, true)
 	if err != nil {
