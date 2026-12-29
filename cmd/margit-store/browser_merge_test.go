@@ -90,9 +90,11 @@ func TestBrowserMergeRoundTrip(t *testing.T) {
 	testBrowserMerge(t, false)
 }
 
-// While alice has storage's page open, an admin requires a check on main through the
-// Storage API. It then stops her merge until its reporter has reported a success for the
-// source commit. See docs/adr/0098-required-status-checks.md.
+// While alice has storage's page open, an admin requires a check and one approval on main
+// through the Storage API. Her merge of her own pull request then stops until the reporter
+// has reported a success for the source commit and bob has approved the version on
+// storage's page. carol pushed the commits, so only bob is independent.
+// See docs/adr/0092-browser-merge.md and docs/adr/0098-required-status-checks.md.
 func TestBrowserMergeRequiredCheck(t *testing.T) {
 	testBrowserMerge(t, true)
 }
@@ -142,9 +144,16 @@ func testBrowserMerge(t *testing.T, requireCheck bool) {
 		}
 	}
 
-	form, ok := submittedForm(page("open pull request"), pull+"/merge", "Reserve merge")
+	opened := page("open pull request")
+	form, ok := submittedForm(opened, pull+"/merge", "Reserve merge")
 	if !ok {
 		t.Fatal("open pull request: no form to reserve a merge")
+	}
+
+	// The page has the link to approve only until the merge is reserved.
+	approve := approveLink.FindStringSubmatch(opened)
+	if approve == nil {
+		t.Fatal("open pull request: no link to approve")
 	}
 	reserved := checked("reserve", browse(t, forge, pull+"/merge", form, session), http.StatusSeeOther)
 	if to := reserved.Result().Header.Get("Location"); to != pull {
@@ -242,7 +251,7 @@ func testBrowserMerge(t *testing.T, requireCheck bool) {
 	if requireCheck {
 		admin, _ := accountToken(t, adminAccount, time.Now(), "acme/app:admin")
 		put, err := http.NewRequestWithContext(t.Context(), http.MethodPut, api.URL+"/-/api/v1/repos/acme/app/ref-policy", strings.NewReader(
-			`{"revision": "", "rules": [{"ref_raw": "cmVmcy9oZWFkcy9tYWlu", "required_approvals": 0, "required_checks": [{"context": "ci/build", "reporter": "serviceaccount:ci"}]}]}`))
+			`{"revision": "", "rules": [{"ref_raw": "cmVmcy9oZWFkcy9tYWlu", "required_approvals": 1, "required_checks": [{"context": "ci/build", "reporter": "serviceaccount:ci"}]}]}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -253,16 +262,20 @@ func testBrowserMerge(t *testing.T, requireCheck bool) {
 		}
 		before = h.read()
 
-		// blocked fails unless the check stops both the form that alice has and a new page.
-		blocked := func(name string) {
+		const (
+			noCheck    = `"refs/heads/main" requires the check "ci/build", and "serviceaccount:ci" has reported no success for the source commit`
+			noApproval = `"refs/heads/main" requires 1 approvals, and 0 count`
+		)
+
+		// blocked fails unless reason stops both the form that alice has and a new page.
+		blocked := func(name, reason string) {
 			t.Helper()
-			const reason = `"refs/heads/main" requires the check "ci/build", and "serviceaccount:ci" has reported no success for the source commit`
 			if r := press(); r.status != http.StatusConflict || !strings.Contains(html.UnescapeString(r.body), reason) {
-				t.Errorf("%s: confirm: %d, want 409 for the missing check", name, r.status)
+				t.Errorf("%s: confirm: %d, want 409 because %s", name, r.status, reason)
 			}
 			r := h.get(h.srv.URL+callback.location, c)
 			if r.status != http.StatusOK || strings.Contains(r.body, "<form") || !strings.Contains(html.UnescapeString(r.body), reason) {
-				t.Errorf("%s: storage's page: %d with a form: %t, want none for the missing check", name, r.status, strings.Contains(r.body, "<form"))
+				t.Errorf("%s: storage's page: %d with a form: %t, want none because %s", name, r.status, strings.Contains(r.body, "<form"), reason)
 			}
 			unmerged(name)
 		}
@@ -276,26 +289,46 @@ func testBrowserMerge(t *testing.T, requireCheck bool) {
 			}
 			before = h.read()
 		}
-		blocked("no result")
+		blocked("no result", noCheck)
 		succeed("01ARYZ6S41TSV4RRFFQ69G5FC1", h.main)
-		blocked("success for the target commit")
+		blocked("success for the target commit", noCheck)
 		succeed("01ARYZ6S41TSV4RRFFQ69G5FC2", h.dev)
-		unmerged("success for the source commit")
+		blocked("success for the source commit", noApproval)
+
+		// bob signs in to storage from the link and submits the form there.
+		target, ok = strings.CutPrefix(html.UnescapeString(approve[1]), storageOrigin+"/")
+		if !ok {
+			t.Fatalf("link to approve: %q, want %s", withoutQuery(approve[1]), storageOrigin)
+		}
+		h.idp.subject = func(string) string { return "bob" }
+		approval := h.followApproval(api.URL+"/"+target, api)
+		h.idp.subject = func(string) string { return "alice" }
+		ac, _ := h.confirmed(approval)
+		if r := h.submit(api, ac, approvalFields(h.get(api.URL+approval.location, ac))); r.status != http.StatusOK {
+			t.Fatalf("approve: %d", r.status)
+		}
+		bob := h.binding("bob").GetAccountId()
+		if got := h.approvals(); pr.Opener.AccountID != account || bob == account || len(got) != 1 || got[0].GetActorAccountId() != bob ||
+			got[0].GetApprove().GetPullRequestId() != pr.ID || got[0].GetApprove().GetVersionId() != pr.Version.ID {
+			t.Fatalf("approvals %v, want only bob's of version %s, which alice opened", got, pr.Version.ID)
+		}
+		before = h.read()
+		unmerged("approval")
 
 		// alice follows the link again, which gives her a new ticket, sign-in and form.
-		target, ok = strings.CutPrefix(checked("link after the check", follow(link), http.StatusSeeOther).Result().Header.Get("Location"), storageOrigin)
+		target, ok = strings.CutPrefix(checked("link after the approval", follow(link), http.StatusSeeOther).Result().Header.Get("Location"), storageOrigin)
 		if !ok {
-			t.Fatal("link after the check: the redirect leaves storage's origin")
+			t.Fatal("link after the approval: the redirect leaves storage's origin")
 		}
 		callback = h.followApproval(h.srv.URL+target, h.srv)
 		if c = replyCookie(callback, mergeCookie); callback.status != http.StatusSeeOther || c == nil {
-			t.Fatalf("callback after the check: %d with the cookie: %t", callback.status, c != nil)
+			t.Fatalf("callback after the approval: %d with the cookie: %t", callback.status, c != nil)
 		}
 		shown = h.get(h.srv.URL+callback.location, c)
 		if confirm, ok = submittedForm(shown.body, callback.location, "Merge this version"); shown.status != http.StatusOK || !ok {
-			t.Fatalf("storage's page after the check: %d with the form to merge: %t", shown.status, ok)
+			t.Fatalf("storage's page after the approval: %d with the form to merge: %t", shown.status, ok)
 		}
-		unmerged("storage's page after the check")
+		unmerged("storage's page after the approval")
 		tickets = append(tickets, mergeTicketRoute)
 	}
 

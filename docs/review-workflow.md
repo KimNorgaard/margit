@@ -387,8 +387,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - Pushes: `TestCheckRefs` in `internal/admission/policy`, and `TestPushAfterCheckSuccess` in `internal/transport/smarthttp`, which pushes a commit with a success to an existing and a missing branch at 0 approvals.
         - Route: `TestMergePolicy` in `internal/transport/storageapi`.
         - `TestBrowserMergeRequiredCheck` in `cmd/margit-store` covers the merge in the browser, and sets the rule and reports the results through the Storage API.
-          Without a result, and after a success for another commit, storage's page shows no form and a POST of the form from before the rule gets 409.
-          After the success for the source commit, a new sign-in leads to a page with the form.
+          The rule also requires one approval, and the opener of the pull request merges it.
+          Without a result, after a success for another commit, and after the success for the source commit but without an approval, storage's page shows no form and a POST of the form from before the rule gets 409.
+          Another account, which introduced no commit, then approves the registered version on storage's page.
+          After that, a new sign-in of the opener leads to a page with the form.
           Neither the sign-in nor the page moves the branch, and the POST of that form commits the merge.
 - [x] **C2. Report a check.** The scope `check`, and the Storage API routes that commit a result and read the results of a commit.
     - Needs C4 and R8.
