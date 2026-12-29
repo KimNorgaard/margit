@@ -18,6 +18,7 @@ import (
 	"sync"
 	"syscall"
 
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/failpoint"
@@ -517,7 +518,7 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (_ manifest.S
 	}
 
 	for _, f := range metaFiles(snap.Manifest) {
-		if err := writeFile(filepath.Join(dir, f.name), bytes.NewReader(f.data), nil, f.point); err != nil {
+		if err := writeFile(filepath.Join(dir, f.name), bytes.NewReader(f.data), f.point); err != nil {
 			return manifest.Snapshot{}, err
 		}
 	}
@@ -554,7 +555,7 @@ func WriteMeta(gitDir string, m *margitv1.Manifest) error {
 		return fmt.Errorf("cache: %w", err)
 	}
 	for _, f := range metaFiles(m) {
-		if err := writeFile(filepath.Join(gitDir, f.name), bytes.NewReader(f.data), nil, ""); err != nil {
+		if err := writeFile(filepath.Join(gitDir, f.name), bytes.NewReader(f.data), ""); err != nil {
 			return err
 		}
 	}
@@ -576,7 +577,7 @@ func Fetch(ctx context.Context, g objectstore.Getter, id, gitDir string, packs [
 		}
 	}
 	for name, data := range map[string][]byte{"config": []byte(config), "HEAD": []byte("ref: refs/heads/main\n")} {
-		if err := writeFile(filepath.Join(gitDir, name), bytes.NewReader(data), nil, ""); err != nil {
+		if err := writeFile(filepath.Join(gitDir, name), bytes.NewReader(data), ""); err != nil {
 			return err
 		}
 	}
@@ -612,16 +613,46 @@ func packNames(id string, packs []*margitv1.Pack) (map[string]*margitv1.Pack, er
 	return out, nil
 }
 
-// downloadPack downloads a pack unless both its files are on disk. The index
+// downloadPack downloads a pack unless both its files are on disk. It fetches
+// the two at once and renames neither until both match the manifest. The index
 // lands last, because git ignores a pack without one.
 func downloadPack(ctx context.Context, g objectstore.Getter, packDir, name string, p *margitv1.Pack) error {
 	if onDisk(packDir, name) {
 		return nil
 	}
-	if err := download(ctx, g, p.GetData(), filepath.Join(packDir, name+packExt), "cache-rename-pack"); err != nil {
+	data, index := filepath.Join(packDir, name+packExt), filepath.Join(packDir, name+idxExt)
+	var dataTmp, indexTmp string
+	var dataErr, indexErr error
+	eg, egCtx := errgroup.WithContext(ctx)
+	eg.Go(func() error {
+		dataTmp, dataErr = download(egCtx, g, p.GetData(), data)
+		return dataErr
+	})
+	eg.Go(func() error {
+		indexTmp, indexErr = download(egCtx, g, p.GetIndex(), index)
+		return indexErr
+	})
+	err := eg.Wait()
+	defer func() {
+		_ = os.Remove(dataTmp)
+		_ = os.Remove(indexTmp)
+	}()
+	if err != nil {
+		// Wait returns only the first error, but reconcile must see a full disk
+		// even when the other download failed first. A cancellation next to
+		// another error is only its effect.
+		switch {
+		case indexErr != nil && errors.Is(dataErr, context.Canceled):
+			dataErr = nil
+		case dataErr != nil && errors.Is(indexErr, context.Canceled):
+			indexErr = nil
+		}
+		return errors.Join(dataErr, indexErr)
+	}
+	if err := rename(dataTmp, data, "cache-rename-pack"); err != nil {
 		return err
 	}
-	return download(ctx, g, p.GetIndex(), filepath.Join(packDir, name+idxExt), "cache-rename-idx")
+	return rename(indexTmp, index, "cache-rename-idx")
 }
 
 // removePack deletes both files of a pack, if they exist.
@@ -644,38 +675,60 @@ func onDisk(packDir, name string) bool {
 	return true
 }
 
-func download(ctx context.Context, g objectstore.Getter, ref *margitv1.ObjectRef, dst, point string) error {
+// download writes the object to a temporary file next to dst and returns its name.
+func download(ctx context.Context, g objectstore.Getter, ref *margitv1.ObjectRef, dst string) (string, error) {
 	o, err := g.Get(ctx, ref.GetKey(), "")
 	if err != nil {
-		return fmt.Errorf("cache: download %s: %w", ref.GetKey(), err)
+		return "", fmt.Errorf("cache: download %s: %w", ref.GetKey(), err)
 	}
 	defer func() { _ = o.Body.Close() }()
 	// One byte past the size shows a body that is too long.
-	return writeFile(dst, io.LimitReader(o.Body, int64(ref.GetSize())+1), ref, point) // #nosec G115 -- packNames refuses a size above maxPacks, 1 PiB.
+	return writeTemp(dst, io.LimitReader(o.Body, int64(ref.GetSize())+1), ref) // #nosec G115 -- packNames refuses a size above maxPacks, 1 PiB.
 }
 
 // writeFile writes src to a temporary file next to dst and renames it into
-// place, so dst never holds a partial file. When want isn't nil, the content
-// must match its size and SHA-384. point names the failpoint before the rename.
-func writeFile(dst string, src io.Reader, want *margitv1.ObjectRef, point string) error {
+// place, so dst never holds a partial file. point names the failpoint before
+// the rename.
+func writeFile(dst string, src io.Reader, point string) error {
+	tmp, err := writeTemp(dst, src, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp) }()
+	return rename(tmp, dst, point)
+}
+
+// writeTemp writes src to a temporary file next to dst and returns its name.
+// When want isn't nil, the content must match its size and SHA-384. After an
+// error no file is left.
+func writeTemp(dst string, src io.Reader, want *margitv1.ObjectRef) (_ string, err error) {
 	f, err := os.CreateTemp(filepath.Dir(dst), "tmp-")
 	if err != nil {
-		return fmt.Errorf("cache: %w", err)
+		return "", fmt.Errorf("cache: %w", err)
 	}
-	defer func() { _ = os.Remove(f.Name()) }()
+	defer func() {
+		if err != nil {
+			_ = os.Remove(f.Name())
+		}
+	}()
 	h := sha512.New384()
 	n, err := io.Copy(io.MultiWriter(f, h), src)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return fmt.Errorf("cache: write %s: %w", dst, err)
+		return "", fmt.Errorf("cache: write %s: %w", dst, err)
 	}
 	if want != nil && (uint64(n) /* #nosec G115 -- n is a byte count from io.Copy and never negative. */ != want.GetSize() || !bytes.Equal(h.Sum(nil), want.GetSha384())) {
-		return fmt.Errorf("%w: %s", ErrCorrupt, want.GetKey())
+		return "", fmt.Errorf("%w: %s", ErrCorrupt, want.GetKey())
 	}
+	return f.Name(), nil
+}
+
+// rename moves tmp to dst. point names the failpoint before it.
+func rename(tmp, dst, point string) error {
 	failpoint.Hit(point)
-	if err := os.Rename(f.Name(), dst); err != nil {
+	if err := os.Rename(tmp, dst); err != nil {
 		return fmt.Errorf("cache: %w", err)
 	}
 	return nil

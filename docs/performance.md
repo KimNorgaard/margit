@@ -77,7 +77,7 @@ The bot measures each stage from outside git, so the `git fetch` and `git push` 
 ### Review storage
 
 `just perf '^TestPerfReview$'` measures a repository with a [review index](adr/0089-review-index.md), as [ADR 0087](adr/0087-review-storage.md#consequences) requires.
-[Results](#review-storage-under-load) has seven runs of it, two without and five with [#1048](https://github.com/KimNorgaard/margit/pull/1048).
+[Results](#review-storage-under-load) has eleven runs of it, two without and nine with [#1048](https://github.com/KimNorgaard/margit/pull/1048).
 
 The test writes the review state and the ref policy to the bucket itself.
 Every other record comes from a real push or API request to a pod without the injected latency:
@@ -714,6 +714,7 @@ Measured at commit `bf2af0a` with git 2.56.1, otherwise as in [Setup](#setup).
   The test doesn't check the pack set after each compaction.
 - Compaction downloads the merged packs one at a time, with one GET for each pack's data and one for its index.
   About 60 packs need about 120 GETs, which at 20 ms each is about 2.4 of the 3.5 seconds.
+  The two GETs of a pack have since been made to overlap, and these numbers weren't measured again.
 - After a compaction, the pod downloads only the merged pack.
   Before geometric repacking, at commit `4e79f71`, each compaction rewrote the whole repository, and the worst push at 1 GiB took 21 seconds while the pod downloaded it.
 - The worst push at 1 GiB, 9.8 seconds, wasn't traced.
@@ -896,6 +897,34 @@ The sampled Go heap objects of each pod, over the 68.5 seconds until the last up
 
 The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
 The p95 of an update is above the limit of 6 seconds in this run too.
+
+#### Overlapping pack and index downloads
+
+Four more runs compare commit `45e38f1e` with the same commit plus the change that downloads a pack's data and index at the same time.
+Each used the default sizes, a one-minute burst and 20 ms of delay per store request, all on one Mac against an isolated versitygw:
+
+```sh
+MARGIT_PERF_DURATION=1m MARGIT_PERF_STORE_DELAY=20ms just perf '^TestPerfReview$'
+```
+
+The burst has 20 writers on separate branches across three pods.
+The rows are in the order of the runs:
+
+| Variant | Updates/s | Update p95 ms | Accepted `git push` p95 ms | Store requests per update | Retries inside the pods |
+|---|---|---|---|---|---|
+| Base | 2.35 | 12393 | 7560 | 53.8 | 309 |
+| Overlapping | 2.60 | 11046 | 6925 | 53.2 | 330 |
+| Overlapping | 2.60 | 10255 | 6524 | 54.1 | 346 |
+| Base | 2.45 | 12071 | 7737 | 52.8 | 316 |
+
+- Both runs with the change had more updates per second and lower p95s than both base runs.
+  The store requests per update stayed about the same.
+- Two runs per variant are too few to say how large the effect is.
+  Other local activity overlapped the setup, and the load on the machine varied between runs.
+- The runs don't show latency or cost in production.
+
+The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
+The p95 of an update is above the limit of 6 seconds in all four runs.
 
 #### Splitting 1,000 full leaves
 
@@ -1235,8 +1264,10 @@ These hold on the setup above and are lower bounds for a real store.
 - **One repository without a review index took about 4 to 5 pushes per second on 3 pods** in the same benchmark, when 5 or more writers each had their own branch.
   More writers added latency, about 0.23 seconds per writer at that rate.
   Don't plan with these numbers for a repository with a review index.
-  With 20 writers on their own branches, the [review runs](#review-storage-under-load) with #1048 reached 2.32 to 2.38 updates per second with 1.01 to 1.02 attempts per update and a p95 of 12 to 13 seconds.
-  Before #1048 they reached 1.53 to 1.57 updates per second with 2.50 to 2.55 attempts, and some updates gave up.
+  With 20 writers on their own branches, the [review runs](#review-storage-under-load) with #1048 reached 2.32 to 2.45 updates per second and a p95 of 12 to 13 seconds before pack and index downloads overlapped.
+  The two runs with [overlapping downloads](#overlapping-pack-and-index-downloads) reached 2.60 updates per second and a p95 of 10.3 and 11.0 seconds, too few runs to plan with the difference.
+  The five runs with #1048 that report attempts had 1.01 to 1.02 per update.
+  The two runs without #1048 reached 1.53 to 1.57 updates per second with 2.50 to 2.55 attempts, and some updates gave up.
 - **Pod resources.**
   In the 24-hour soak, the busiest pod used at most 0.52 cores and 99 MiB, or 138 MiB with its git processes apart from one 5-minute row at 257 MiB.
   Since [ADR 0072](adr/0072-gc-memory.md), the pod with the maintenance lease holds about 90 bytes for each push of the last 7 days, measured in a unit test, and at most 14 MB for each year that a repository compacts every minute (estimated).

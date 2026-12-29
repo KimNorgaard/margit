@@ -248,9 +248,9 @@ func TestAddPacksRefused(t *testing.T) {
 			"too large": {t.Context(), with(own, maxAdded+1), cache.ErrPackSize, 0},
 			"wrong key": {t.Context(), with("repos/other/packs/", 2), cache.ErrPackKey, 0},
 
-			// The object doesn't exist, so the request shows that the size passed.
-			"largest":  {t.Context(), with(own, maxAdded), objectstore.ErrNotFound, 1},
-			"canceled": {canceled, with(own, 2), context.Canceled, 1},
+			// The objects don't exist, so the requests show that the size passed.
+			"largest":  {t.Context(), with(own, maxAdded), objectstore.ErrNotFound, 2},
+			"canceled": {canceled, with(own, 2), context.Canceled, 2},
 		} {
 			before := e.files()
 			g.n.Store(0)

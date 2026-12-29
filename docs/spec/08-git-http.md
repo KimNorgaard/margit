@@ -141,6 +141,7 @@ Under the exclusive lock, reconciliation executes these steps in order:
    A pack counts as present only when both `.pack` and `.idx` exist.
    Each file MUST stream to a temporary file in `objects/pack/`, MUST be verified against the byte size and SHA-384 digest in the manifest's `ObjectRef` ([Spec 4, Data formats](04-formats.md), Invariant 8 of [Spec 1, Overview and terminology](01-overview.md)), and MUST be renamed into place only after both checks pass.
    The `.pack` file MUST be renamed into place before `.idx`, because Git ignores a pack that lacks an index.
+   A pod MAY download the two files of one pack at the same time, because only the renames need an order.
 1. Delete every file and directory outside the layout.
    This removes packs the manifest no longer names, loose refs written by `git receive-pack`, lock files such as `packed-refs.lock`, and quarantine directories left behind by a killed `git receive-pack`.
 1. Write `config`, `packed-refs`, and `HEAD` to temporary files and rename each into place.
