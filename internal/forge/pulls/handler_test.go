@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -848,6 +849,72 @@ WHERE datname = current_database() AND state = 'idle in transaction'`).Scan(&sto
 	}
 	if got := a.want(a.request("mgt_bob", list, ""), http.StatusOK); !reflect.DeepEqual(got["comments"], []any{first}) {
 		t.Errorf("list: got %v, want only %v", got, first)
+	}
+}
+
+func TestAddCommentClient(t *testing.T) {
+	db, _ := newDatabase(t)
+	pr := mustOpen(t, db, request())
+	a := newAPI(t, db)
+
+	// Lose the first POST's reply, then replace the key as on restore.
+	before := a.handler
+	a.useKey(db, newKey)
+	var restored atomic.Bool
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case restored.Load():
+			a.handler.ServeHTTP(w, r)
+		case r.Method == http.MethodPost:
+			before.ServeHTTP(httptest.NewRecorder(), r)
+			restored.Store(true)
+			panic(http.ErrAbortHandler)
+		default:
+			before.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	forge, err := client.NewForge(srv.URL, "mgt_alice-cli", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	intent := func() string {
+		t.Helper()
+		value, err := forge.CheckedWriteIntent(ctx, "acme", "app", alice, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	r := client.CommentRequest{
+		PullRequestID: pr.ID, VersionID: pr.Version.ID, Body: "Why?",
+		Intent: intent(), IdempotencyKey: "01JK0000000000000000000001",
+	}
+	if _, err := forge.AddComment(ctx, "acme", "app", r); !errors.Is(err, client.ErrOutcomeUnknown) {
+		t.Fatalf("lost response: %v", err)
+	}
+	version := pulls.VersionRef{RepositoryID: repo, PullRequestID: pr.ID, VersionID: pr.Version.ID}
+	stored, _, err := pulls.ListComments(ctx, db, version, "", 100)
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("after lost response: %d comments, %v", len(stored), err)
+	}
+	if _, err := forge.AddComment(ctx, "acme", "app", r); !errors.Is(err, client.ErrWriteIntentStale) {
+		t.Fatalf("old intent: %v", err)
+	}
+	r.Intent = intent()
+	got, err := forge.AddComment(ctx, "acme", "app", r)
+	if err != nil || got.ID != stored[0].ID || got.Body != r.Body || got.ParentID != "" {
+		t.Fatalf("replay: got %+v, %v, want the stored comment", got, err)
+	}
+	r.ParentID, r.Body = got.ID, "Because."
+	if _, err := forge.AddComment(ctx, "acme", "app", r); !errors.Is(err, client.ErrIdempotencyKeyReused) {
+		t.Fatalf("reply with reused key: %v", err)
+	}
+	r.IdempotencyKey = "01JK0000000000000000000002"
+	reply, err := forge.AddComment(ctx, "acme", "app", r)
+	if err != nil || reply.ParentID != got.ID || reply.Body != r.Body || countRecords(t, db).comments != 2 {
+		t.Fatalf("want only the comment and its reply, got %+v, %v", reply, err)
 	}
 }
 

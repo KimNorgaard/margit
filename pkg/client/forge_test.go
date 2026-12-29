@@ -296,12 +296,12 @@ func TestForgeMalformedSuccess(t *testing.T) {
 
 func TestForgeLostReply(t *testing.T) {
 	echo := errors.New("echo " + forgeToken)
-	for _, call := range forgeReviewerCalls() {
+	for _, call := range append(forgeReviewerCalls(), commentCall()) {
 		for _, cause := range []error{
 			echo, &net.OpError{Op: "read", Net: "tcp", Err: echo}, io.ErrUnexpectedEOF,
 			fmt.Errorf("%w: %w", echo, context.Canceled), fmt.Errorf("%w: %w", echo, context.DeadlineExceeded),
 		} {
-			for _, status := range []int{0, 200, 204, 409} {
+			for _, status := range []int{0, 200, 201, 204, 409} {
 				n := 0
 				f := forgeWith(t, func(*http.Request) (*http.Response, error) {
 					n++
@@ -338,7 +338,7 @@ func TestForgeNoRedirect(t *testing.T) {
 				w.Header().Set("Location", location)
 				w.WriteHeader(status)
 			}))
-			for _, call := range forgeReviewerCalls() {
+			for _, call := range append(forgeReviewerCalls(), commentCall()) {
 				err := call.send(t.Context(), forgeOf(t, New(srv.URL, nil, srv.Client())))
 				if e, ok := errors.AsType[*Error](err); !ok || e.StatusCode != status {
 					t.Errorf("%s: err %v, want status %d", call.name, err, status)
@@ -352,7 +352,7 @@ func TestForgeNoRedirect(t *testing.T) {
 // http.Transport takes a request with an Idempotency-Key for one that it can repeat when
 // a connection that it reuses closes before the answer.
 func TestForgeNoReplay(t *testing.T) {
-	for _, call := range forgeWrites() {
+	for _, call := range append(forgeWrites(), commentCall()) {
 		var writes atomic.Int32
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodGet {
@@ -383,7 +383,7 @@ func TestForgeNoReplay(t *testing.T) {
 }
 
 func TestForgeNoHTTP2Replay(t *testing.T) {
-	for _, call := range forgeWrites() {
+	for _, call := range append(forgeWrites(), commentCall()) {
 		// RST_STREAM on stream 1 with REFUSED_STREAM.
 		c, n := refuseHTTP2(t, []byte{0, 0, 4, 3, 0, 0, 0, 0, 1, 0, 0, 0, 7})
 		if err := call.send(t.Context(), forgeOf(t, c)); !errors.Is(err, ErrOutcomeUnknown) {
