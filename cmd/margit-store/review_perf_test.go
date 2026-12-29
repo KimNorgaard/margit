@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -392,6 +393,211 @@ func (r *reviewPerf) pushRetries() float64 {
 	return n
 }
 
+// heapSample is the memory that the Go heap objects of a pod took at one moment. It
+// includes dead objects that the garbage collector hasn't freed yet.
+type heapSample struct {
+	Taken time.Time
+	Bytes uint64
+}
+
+// heapPoll is well below the second between two samples of a pod, so none is missed
+// unless the test itself stalls. heapWait limits the wait for the last sample.
+const (
+	heapPoll = 200 * time.Millisecond
+	heapWait = 30 * time.Second
+)
+
+// collectHeap polls read and keeps each new sample. After it receives the end of the
+// burst, it goes on until it has a later sample, because a pod can publish one long
+// after it took it. It returns an error if none comes within heapWait.
+func collectHeap(read func() (podStats, error), ended <-chan time.Time) ([]heapSample, error) {
+	var samples []heapSample
+	var end, last time.Time
+	var timeout <-chan time.Time
+	tick := time.NewTicker(heapPoll)
+	defer tick.Stop()
+	for {
+		st, err := read()
+		if err != nil {
+			return nil, err
+		}
+		if st.Taken.After(last) {
+			last = st.Taken
+			samples = append(samples, heapSample{st.Taken, st.Memory["heap/objects"]})
+		}
+		if !end.IsZero() && last.After(end) {
+			return samples, nil
+		}
+		select {
+		case end = <-ended:
+			timeout = time.After(heapWait)
+		case <-timeout:
+			return nil, fmt.Errorf("no heap sample from after the burst within %s", heapWait)
+		case <-tick.C:
+		}
+	}
+}
+
+// heapUse sums up the heap samples of one pod.
+type heapUse struct {
+	baseline, peak uint64
+	samples        int // those that peak covers
+
+	// gap is the longest time without a sample, which can hide a higher peak.
+	gap time.Duration
+}
+
+// heapDuring returns the highest sample in burst, and as the baseline the last one in
+// idle, which ends before burst. It returns an error if either has no sample.
+func heapDuring(samples []heapSample, idle, burst span) (heapUse, error) {
+	in := func(s heapSample, w span) bool { return !s.Taken.Before(w.start) && !s.Taken.After(w.end) }
+	var u heapUse
+	last := burst.start
+	for _, s := range samples {
+		switch {
+		case in(s, idle):
+			u.baseline = s.Bytes
+		case in(s, burst):
+			u.peak = max(u.peak, s.Bytes)
+			u.samples++
+			u.gap = max(u.gap, s.Taken.Sub(last))
+			last = s.Taken
+		}
+	}
+	u.gap = max(u.gap, burst.end.Sub(last))
+
+	// The heap of a running pod is never empty.
+	if u.baseline == 0 || u.peak == 0 {
+		return u, fmt.Errorf("incomplete heap measurement: baseline %d bytes, peak %d bytes in %d samples", u.baseline, u.peak, u.samples)
+	}
+	return u, nil
+}
+
+func TestHeapDuring(t *testing.T) {
+	t0 := time.Now()
+	at := func(sec int) time.Time { return t0.Add(time.Duration(sec) * time.Second) }
+	idle, burst := span{at(10), at(12)}, span{at(13), at(20)}
+	older, newer := heapSample{at(9), 900}, heapSample{at(21), 800}
+	for _, tc := range []struct {
+		name    string
+		samples []heapSample
+		want    heapUse
+		ok      bool
+	}{
+		{"samples outside are ignored", []heapSample{older, {at(11), 70}, {at(12), 50}, {at(14), 60}, {at(15), 90}, {at(19), 40}, newer}, heapUse{50, 90, 3, 4 * time.Second}, true},
+		{"the limits belong to the burst", []heapSample{{at(10), 50}, {at(13), 60}, {at(20), 70}}, heapUse{50, 70, 2, 7 * time.Second}, true},
+		{"samples between idle and burst are ignored", []heapSample{{at(12), 50}, {t0.Add(12500 * time.Millisecond), 95}, {at(14), 60}}, heapUse{50, 60, 1, 6 * time.Second}, true},
+		{"a peak below the baseline", []heapSample{{at(12), 50}, {at(14), 30}}, heapUse{50, 30, 1, 6 * time.Second}, true},
+		{"a late first sample", []heapSample{{at(12), 50}, {at(18), 60}}, heapUse{50, 60, 1, 5 * time.Second}, true},
+		{"no baseline", []heapSample{older, {at(14), 60}}, heapUse{0, 60, 1, 6 * time.Second}, false},
+		{"no sample in the burst", []heapSample{{at(12), 50}, newer}, heapUse{50, 0, 0, 7 * time.Second}, false},
+	} {
+		got, err := heapDuring(tc.samples, idle, burst)
+		if got != tc.want || (err == nil) != tc.ok {
+			t.Errorf("%s: %+v, %v, want %+v", tc.name, got, err, tc.want)
+		}
+	}
+}
+
+// The pod takes a sample every second. It publishes the one from second 5, which has
+// the peak, only 3 seconds later, when the burst has been over for 2.5 seconds.
+func TestCollectHeap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now()
+		read := func() (podStats, error) {
+			n := time.Since(t0) / time.Second
+			if n >= 5 && n < 8 {
+				n = 4
+			} else if n == 8 {
+				n = 5
+			}
+			b := uint64(10 + n)
+			if n == 5 {
+				b = 90
+			}
+			return podStats{Taken: t0.Add(n * time.Second), Memory: map[string]uint64{"heap/objects": b}}, nil
+		}
+		ended := make(chan time.Time, 1)
+		time.AfterFunc(5500*time.Millisecond, func() { ended <- time.Now() })
+		samples, err := collectHeap(read, ended)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make([]uint64, len(samples))
+		for i, s := range samples {
+			got[i] = s.Bytes
+		}
+		if want := []uint64{10, 11, 12, 13, 14, 90, 19}; !slices.Equal(got, want) {
+			t.Errorf("samples %d, want %d", got, want)
+		}
+	})
+}
+
+func TestCollectHeapGivesUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now()
+		ended := make(chan time.Time, 1)
+		ended <- t0
+		_, err := collectHeap(func() (podStats, error) { return podStats{Taken: t0}, nil }, ended)
+		if took := time.Since(t0); err == nil || took != heapWait {
+			t.Errorf("%v after %s, want an error after %s", err, took, heapWait)
+		}
+	})
+}
+
+func TestWriteStatsTaken(t *testing.T) {
+	p := &perfPod{stats: t.TempDir() + "/stats"}
+	before := time.Now()
+	if err := writeStats(p.stats); err != nil {
+		t.Fatal(err)
+	}
+	st := p.readStats(t)
+	if st.Memory["heap/objects"] == 0 || st.Taken.Before(before) || st.Taken.After(time.Now()) {
+		t.Errorf("heap of %d bytes taken at %s, want a sample from after %s", st.Memory["heap/objects"], st.Taken, before)
+	}
+}
+
+// watchHeap starts to collect the heap samples of each pod. The function that it
+// returns waits for the last ones and logs the heapUse of each pod.
+func (r *reviewPerf) watchHeap() func(idle, burst span) {
+	type result struct {
+		samples []heapSample
+		err     error
+	}
+	ended, results := make([]chan time.Time, len(r.pods)), make([]chan result, len(r.pods))
+	for i, p := range r.pods {
+		// With the buffers, a test that stops early leaves no collector blocked. It
+		// ends when the directory of the stats is gone.
+		ended[i], results[i] = make(chan time.Time, 1), make(chan result, 1)
+		go func() {
+			samples, err := collectHeap(p.loadStats, ended[i])
+			results[i] <- result{samples, err}
+		}()
+	}
+	return func(idle, burst span) {
+		r.t.Helper()
+		for _, c := range ended {
+			c <- burst.end
+		}
+		r.t.Logf("Go heap objects during the burst, %.1f s with the updates that ended after the deadline", burst.end.Sub(burst.start).Seconds())
+		r.t.Logf("| Pod | Baseline MiB | Sampled peak MiB | Samples | Longest gap s |")
+		r.t.Logf("|---|---|---|---|---|")
+		for i, c := range results {
+			res := <-c
+			if res.err != nil {
+				r.t.Errorf("pod %d: %v", i, res.err)
+				continue
+			}
+			u, err := heapDuring(res.samples, idle, burst)
+			if err != nil {
+				r.t.Errorf("pod %d: %v", i, err)
+				continue
+			}
+			r.t.Logf("| %d | %.1f | %.1f | %d | %.1f |", i, float64(u.baseline)/(1<<20), float64(u.peak)/(1<<20), u.samples, u.gap.Seconds())
+		}
+	}
+}
+
 // A push, an approval and a merge of the most commits that one push may introduce,
 // and then a burst of bots, in a repository with 1,000 pull requests and 100,000
 // introducer records. MARGIT_PERF_INTRODUCERS sets another number of records. The
@@ -460,10 +666,18 @@ func TestPerfReview(t *testing.T) {
 	// added root. Only the first pod has served these pushes.
 	r.checkIndex(introducers+1+len(r.next)+1, reviewPullRequests+run)
 	r.warm()
+
+	// A pod samples its heap once a second, so each has a baseline after this.
+	logHeap := r.watchHeap()
+	idle := span{start: time.Now()}
+	time.Sleep(3 * time.Second)
+	idle.end = time.Now()
+
 	dur := perfDuration(t)
 	t.Logf("store delay %s, %s per row", storeDelay(t), dur)
 	logBurstHeader(t)
 	retries := r.pushRetries()
-	r.burst("review, 3 pods, own branch", "widgets", reviewWriters, true, dur)
+	sum := r.burst("review, 3 pods, own branch", "widgets", reviewWriters, true, dur)
 	t.Logf("push retries inside the pods during the burst: %.0f", r.pushRetries()-retries)
+	logHeap(idle, sum.ran)
 }

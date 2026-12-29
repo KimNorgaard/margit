@@ -338,6 +338,9 @@ var stageNames = [...]string{"git fetch", "local preparation", "git push, accept
 
 // botResult is what one bot measured.
 type botResult struct {
+	// ran lasts from the start of the first bot until the last one ended. Only burst sets it.
+	ran span
+
 	stages   [len(stageNames)][]time.Duration
 	pushes   []span          // each git push, also a rejected one
 	latency  []time.Duration // first attempt to accepted push, per update
@@ -584,7 +587,8 @@ func (e *perfEnv) burst(scenario, repo string, w int, ownRefs bool, dur time.Dur
 	e.t.Helper()
 	conflicts0 := e.metric("margit_pushes_total", `result="conflict"`)
 	req0 := e.proxy.total()
-	deadline := time.Now().Add(dur)
+	ran := span{start: time.Now()}
+	deadline := ran.start.Add(dur)
 	results := make([]botResult, w)
 
 	// Updates/s counts only updates done by the deadline, because the
@@ -606,8 +610,10 @@ func (e *perfEnv) burst(scenario, repo string, w int, ownRefs bool, dur time.Dur
 		})
 	}
 	wg.Wait()
+	ran.end = time.Now()
 
 	sum, err := sumBots(results)
+	sum.ran = ran
 	if err != nil {
 		e.t.Errorf("%s, %d bots: %v", scenario, w, err)
 		return sum
@@ -1184,6 +1190,9 @@ const (
 
 // podStats is what a pod's process knows about itself.
 type podStats struct {
+	// Taken is right before the pod read Memory.
+	Taken time.Time
+
 	Goroutines, Files int
 	Heap              uint64
 
@@ -1258,7 +1267,7 @@ func writeStats(name string) error {
 	if err != nil {
 		return err
 	}
-	st := podStats{Goroutines: runtime.NumGoroutine(), Files: len(fds), Heap: mem.HeapInuse, Memory: memoryClasses()}
+	st := podStats{Taken: time.Now(), Goroutines: runtime.NumGoroutine(), Files: len(fds), Heap: mem.HeapInuse, Memory: memoryClasses()}
 	for _, who := range []int{syscall.RUSAGE_SELF, syscall.RUSAGE_CHILDREN} {
 		var u syscall.Rusage
 		if err := syscall.Getrusage(who, &u); err != nil {
@@ -1276,14 +1285,20 @@ func writeStats(name string) error {
 	return os.Rename(name+".tmp", name)
 }
 
-func (p *perfPod) readStats(t *testing.T) podStats {
-	t.Helper()
+func (p *perfPod) loadStats() (podStats, error) {
+	var st podStats
 	b, err := os.ReadFile(p.stats)
 	if err != nil {
-		t.Fatal(err)
+		return st, err
 	}
-	var st podStats
-	if err := json.Unmarshal(b, &st); err != nil {
+	err = json.Unmarshal(b, &st)
+	return st, err
+}
+
+func (p *perfPod) readStats(t *testing.T) podStats {
+	t.Helper()
+	st, err := p.loadStats()
+	if err != nil {
 		t.Fatal(err)
 	}
 	return st
