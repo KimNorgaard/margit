@@ -67,6 +67,9 @@ The [storage audit](storage-audit.md#entry-and-exit) keeps its own exit criteria
 | Forge API | Forge | Reviewed changes | Pull requests, versions, reviews, comments | [#50](https://github.com/KimNorgaard/margit/issues/50) |
 | Pull requests | Forge | Reviewed changes | Diff, comment, approve, fast-forward merge. A merge in the browser is confirmed on a page that storage serves ([ADR 0092](adr/0092-browser-merge.md)) | [#51](https://github.com/KimNorgaard/margit/issues/51) |
 | Pull requests waiting for you | Forge | Reviewed changes | Section on the front page with the open pull requests that a signed-in person is assigned to review and whose current version they haven't commented on | [#1239](https://github.com/KimNorgaard/margit/issues/1239) |
+| Push and fetch metrics | Storage | Production pilot | First. Prometheus metrics for Git latency, queues, cache lock wait and hold times, reconcile, git processes, WAL publication, manifest CAS and store traffic | [#1328](https://github.com/KimNorgaard/margit/issues/1328) |
+| Approval, merge and PostgreSQL metrics | All | Production pilot | In parallel with #1328. Storage and forge results, connection pool and query time. The forge metrics endpoint needs an ADR | [#1329](https://github.com/KimNorgaard/margit/issues/1329) |
+| Tracing | All | Production pilot | After #1328. Optional OpenTelemetry traces, sent to a collector in the operator's cluster. Needs an ADR | [#1330](https://github.com/KimNorgaard/margit/issues/1330) |
 | ReBAC via OpenFGA | Policy | Relationship-based access and policy | Behind the `authz` interfaces, contextual tuples for margit-owned facts | [#31](https://github.com/KimNorgaard/margit/issues/31) |
 | Organization members and teams | Policy | Relationship-based access and policy | Stored in OpenFGA, managed through the Storage API membership endpoints | [#32](https://github.com/KimNorgaard/margit/issues/32) |
 | Workload identity | Storage | Relationship-based access and policy | CI workloads exchange their platform's JWT for a short-lived access token. Organization admins manage identities through the Storage API | [#593](https://github.com/KimNorgaard/margit/issues/593) |
@@ -128,7 +131,6 @@ Items with tracking issues stay outside the delivery milestones until scheduled.
 | [Associate verified email addresses with commit authors](https://github.com/KimNorgaard/margit/issues/733) | Respect privacy and distinguish profile matches from proof of authorship |
 | Merge queue | For busy repositories, built on the CAS ref update |
 | Notifications | Email and Slack, built from the event stream |
-| Tracing | OpenTelemetry traces |
 | Code search | Index fed from WAL events |
 
 ## Out of scope
