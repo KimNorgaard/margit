@@ -325,10 +325,12 @@ The image build also runs Alpine's `abuild` in a stage that doesn't ship, to col
 
 | Image | Purpose |
 |---|---|
-| `postgres` | Disposable database server for the forge database tests in CI |
-| `golang` | Builds the development server of `just dev` |
-| `alpine` | Base of the development server, and of the release image |
-| `versity/versitygw` | S3 store for `just e2e` and `just dev` |
+| `postgres` | Disposable database server for the forge database tests in CI, and the forge database of `just dev-full` |
+| `golang` | Builds the servers of `just dev` and `just dev-full` |
+| `alpine` | Base of the development servers, and of the release image |
+| `versity/versitygw` | S3 store for `just e2e`, `just dev` and `just dev-full` |
+| `ghcr.io/dexidp/dex` | Identity provider of `just dev-full` |
+| `nginx` | HTTPS proxy of `just dev-full` |
 | `fsouza/fake-gcs-server` | GCS store for `just e2e` |
 | `chrislusf/seaweedfs`, `rustfs/rustfs` | S3 stores in the [backend matrix](adr/0006-backend-matrix.md) |
 | `davidanson/markdownlint-cli2` | Lints Markdown in CI |

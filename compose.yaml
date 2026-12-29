@@ -1,6 +1,7 @@
 ---
-# Local servers for `just e2e`, which `just up` starts, and the development
-# server, which `just dev` starts.
+# Local servers for `just e2e`, which `just up` starts, the development server,
+# which `just dev` starts, and the full development stack, which `just dev-full`
+# starts.
 services:
   versitygw:
     image: versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
@@ -48,6 +49,201 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/readyz"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+
+  # The full development stack. Storage, the forge and the identity provider
+  # share one proxy, and only loopback ports are published. See
+  # docs/quickstart.md#run-the-full-stack.
+  full-init:
+    profiles: [full]
+    image: ${COMPOSE_PROJECT_NAME}-full
+    build: &full-build
+      context: .
+      dockerfile: dev/Dockerfile
+    entrypoint: ["margit-dev-full", "init"]
+    command: []
+    user: "0:0"
+    network_mode: none
+    volumes:
+      - full-config:/config
+
+      # init creates no new secrets while these hold data.
+      - full-keys:/keys:ro
+      - full-postgres-data:/postgres:ro
+
+  full-proxy:
+    profiles: [full]
+    image: nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    volumes:
+      - ./dev/full/nginx.conf:/etc/nginx/nginx.conf:ro
+      - full-config:/config:ro
+    ports:
+      - 127.0.0.1:8443:8443
+    networks:
+      default:
+        # Containers reach the origins that the browser uses.
+        aliases: [store.localhost, forge.localhost, id.localhost]
+    depends_on:
+      full-init:
+        condition: service_completed_successfully
+      full-idp:
+        condition: service_started
+    healthcheck:
+      # Storage and the forge read this document when they start.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "--cacert", "/config/ca.crt", "https://id.localhost:8443/.well-known/openid-configuration"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+
+  full-idp:
+    profiles: [full]
+    image: ghcr.io/dexidp/dex:v2.46.1@sha256:65b72ca0f4b0bf6d4ada84ec21da8851782563404ac7b8f926923d27ceced9ab
+    entrypoint: ["dex", "serve", "/config/idp/dex.yaml"]
+    command: []
+    volumes:
+      - full-config:/config:ro
+      - full-idp-data:/var/dex
+    depends_on:
+      full-init:
+        condition: service_completed_successfully
+
+  full-postgres:
+    profiles: [full]
+    image: postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0
+    command: ["-c", "ssl=on", "-c", "ssl_cert_file=/config/postgres/tls.crt", "-c", "ssl_key_file=/config/postgres/tls.key"]
+    environment:
+      POSTGRES_PASSWORD_FILE: /config/postgres/admin-password
+    volumes:
+      - full-config:/config:ro
+      - full-postgres-data:/var/lib/postgresql/data
+      - ./dev/full/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      default:
+        aliases: [postgres.localhost]
+    depends_on:
+      full-init:
+        condition: service_completed_successfully
+    healthcheck:
+      # The server that runs init.sql doesn't listen on TCP.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "forge"]
+      interval: 1s
+      timeout: 2s
+      retries: 60
+
+  full-database:
+    profiles: [full]
+    image: ${COMPOSE_PROJECT_NAME}-full
+    build: *full-build
+    entrypoint: ["margit-dev-full", "database"]
+    command: []
+    user: "65534:65534"
+    volumes:
+      # Writable for the marker in /config/database, the only directory there
+      # that this user can write to.
+      - full-config:/config
+    depends_on:
+      full-postgres:
+        condition: service_healthy
+
+  # The backup bucket of the account directory, which needs HTTPS, Object Lock
+  # and credentials of its own.
+  full-archive:
+    profiles: [full]
+    image: versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
+    entrypoint: ["sh", "-c", "ROOT_SECRET_KEY=$$(cat /config/archive/secret-key) exec versitygw posix --versioning-dir /versions /data"]
+    command: []
+    environment:
+      ROOT_ACCESS_KEY: archive
+      VGW_PORT: ":7443"
+      VGW_CERT: /config/archive/tls.crt
+      VGW_KEY: /config/archive/tls.key
+      VGW_DISABLE_OTMP: "true"
+    volumes:
+      - full-config:/config:ro
+      - full-archive-data:/data
+      - full-archive-versions:/versions
+    networks:
+      default:
+        aliases: [archive.localhost]
+    depends_on:
+      full-init:
+        condition: service_completed_successfully
+
+  full-store:
+    profiles: [full]
+    image: ${COMPOSE_PROJECT_NAME}-full
+    build: *full-build
+    entrypoint: ["/sbin/tini", "--", "margit-dev-full", "store"]
+    command: []
+    environment:
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: margit
+      AWS_SECRET_ACCESS_KEY: margit-secret
+      S3_ENDPOINT: http://versitygw:7070
+      MARGIT_BUCKET: margit-dev-full
+      SSL_CERT_FILE: /config/ca.crt
+    volumes:
+      # Writable for the marker in /config/store, the only directory there that
+      # this user can write to.
+      - full-config:/config
+      - full-keys:/keys
+    ports:
+      - 127.0.0.1:8082:8081
+    depends_on:
+      versitygw:
+        condition: service_healthy
+      full-archive:
+        condition: service_started
+      full-proxy:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/readyz"]
+      interval: 1s
+      timeout: 2s
+      retries: 120
+
+  full-forge:
+    profiles: [full]
+    image: ${COMPOSE_PROJECT_NAME}-full
+    build: *full-build
+    entrypoint: ["/sbin/tini", "--", "margit-forge", "serve"]
+    command:
+      - -admin-listen=:8091
+      - -public-url=https://forge.localhost:8443
+      - -storage-url=https://store.localhost:8443
+      - -storage-public-url=https://store.localhost:8443
+      - -oidc-issuer=https://id.localhost:8443
+      - -oidc-client-id=margit-forge
+      - -oidc-client-secret-file=/config/forge/oidc-client-secret
+      - -oidc-scopes=openid,email,groups
+      - -session-secret-file=/config/forge/session-secret
+      - -login-key-file=/config/forge/login-key
+      - -csrf-key-file=/config/forge/csrf-key
+      - -database-dsn-file=/config/forge/dsn
+      - -profile-assign-handles
+      - -profile-handle-claim=email
+      - -profile-handle-format=local-part
+      - -reviewer-secret-file=/config/forge/reviewer-secret
+      - -forge-credential-file=/config/forge/credential
+      - -browser-pull-requests
+      - -recover-merges
+      - -api-merges
+    user: "65533:65533"
+    environment:
+      SSL_CERT_FILE: /config/ca.crt
+    volumes:
+      - full-config:/config:ro
+    ports:
+      - 127.0.0.1:8092:8091
+    depends_on:
+      full-database:
+        condition: service_completed_successfully
+      full-store:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8090/-/assets/style.css"]
       interval: 1s
       timeout: 2s
       retries: 30
@@ -100,5 +296,11 @@ services:
 
 volumes:
   dev-keys:
+  full-archive-data:
+  full-archive-versions:
+  full-config:
+  full-idp-data:
+  full-keys:
+  full-postgres-data:
   versitygw-data:
   versitygw-versions:
