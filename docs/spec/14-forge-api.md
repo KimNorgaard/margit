@@ -56,6 +56,7 @@ It takes the caller's access token, asks storage what that token allows, and doe
 - A server MUST resolve the repository in the path to its ID through storage for every request, with the caller's token, so that storage decides whether the caller may read it.
 - A server MUST resolve the repository again after the last database query, list of branches and comparison and before it sends a pull request, a comment, a list of pull requests, versions or comments, a diff, a 409 because the pull request to close or refresh isn't open or has another current version, any answer of section 6.18 after the key was looked up, or a 422 because the branches or the recorded commits of a pull request can't be compared or their patch can't be sent, and MUST NOT send any of it if storage refuses the caller or returns another repository ID, because the repository can turn private in the meantime.
   This includes the response to a POST and to its retry.
+- A server MUST make the same final read check before sending a 422 about the diff for a line comment (section 6.6), because even a missing line can reveal what changed.
 
 A diff needs the second check too, although storage authorizes the comparison itself.
 Its headers (section 6.5) hold the two branch names, which come from the forge's database and not from storage.
@@ -750,15 +751,18 @@ A comment belongs to one version.
 The client names the version its user looked at, so a comment never moves to commits that its author didn't see.
 The version need not be the current one, and the pull request can be closed.
 
-The body of a POST has three fields, and `version_id` and `body` are required.
+A POST requires `version_id` and `body` and can also have either `parent_id` or `position`.
 
 | Field | Value |
 | --- | --- |
 | `version_id` | ID of a version of the pull request in the path |
 | `body` | At least 1 character, without NUL |
 | `parent_id` | ID of the comment that this one replies to, only for a reply |
+| `position` | Object naming a line in the diff of the version, only for a line comment |
 
-A value that isn't a JSON string is 400, except that `null` counts as a missing field.
+For `version_id`, `body` and `parent_id`, a value that isn't a JSON string is 400, except that `null` counts as a missing field.
+A `position` that isn't an object, even `null`, is 400.
+Sending both a parent ID and a position is 422.
 A missing required field, a `version_id` or `parent_id` that isn't a ULID and a `body` that breaks its rule are 422.
 Only the limit of 16 KiB on the whole request (section 3) bounds the length of the text, and JSON escapes count toward it.
 
@@ -775,15 +779,28 @@ The response is the comment:
 A reply also has `parent_id`, in this response and in the list, and any other comment lacks the field.
 The parent can be a reply itself.
 
-In the list, a line comment has a `position` object that names a line in the diff of that version (section 6.5).
+A line comment has the same `position` in the POST, its response and the list.
 Comments on the whole version and replies omit it, even replies to a line comment.
-POST doesn't accept `position` yet.
 
 | Field | Value |
 | --- | --- |
 | `side` | `old` for the merge base or `new` for the source commit |
-| `path_raw` | The path on that side, 1 to 4096 bytes without NUL, in standard base64 with padding |
+| `path_raw` | Raw path on that side (section 6.5.1), in canonical standard base64 with padding |
 | `line` | Line number in the file on that side, an integer from 1 to 2147483647 |
+
+All three fields of `position` are required.
+A missing or `null` field is 422.
+Otherwise `side` and `path_raw` take strings and `line` takes a JSON number without a fraction or exponent.
+A wrong type or number format is 400 and a value outside the rules above is 422.
+
+The server checks a new position against the version's recorded diff (section 6.5).
+Listing comments returns the stored positions even if the commits are gone.
+For a rename, `old` uses the change's `old_path_raw` and `new` uses its `path_raw`.
+An added file has only a new side and a deleted file only an old side.
+For a change of file type, the deletion and addition belong to the same patch.
+Context lines count on both sides.
+A `Subproject commit` line counts where the patch shows it.
+Patch headers and the marker for a missing final newline count on neither side.
 
 The server stores the text as sent and doesn't interpret it, so a client that shows it in a page has to escape it.
 The response doesn't say who wrote the comment.
@@ -798,6 +815,22 @@ A reply can come before its parent, because the clocks of two servers can differ
 
 - A server MUST look the version of a comment up by the repository ID, the pull request ID and the version ID together, for a POST and for a list, and answer 404 unless all three belong together or section 5 requires 409, because a comment could otherwise be added to or read from another repository.
 - A server MUST look the parent of a reply up by the repository ID, the pull request ID, the version ID and the comment ID together, and answer 404 unless all four belong together or section 5 requires 409, because a reply could otherwise point to a comment on other commits or in a repository that the caller can't read.
+- After checking access and intent, a server MUST look up the key of a line comment before reading the diff, because the recorded commits can disappear after a successful POST.
+  A retry returns the saved position without checking it again, even after a push or refresh.
+  Changing the position under the same key is a conflict (section 5).
+- For a new line comment, a server MUST match the raw path on the given side to exactly one listed change and use both paths of a rename for the file patch, because a path alone can show a rename as a deletion or addition.
+  A missing or ambiguous match is 422, even if the comparison is truncated.
+  If a path is missing from a truncated comparison, the message says the comparison was truncated.
+- A server MUST answer 422 if the complete file patch has no hunk showing the line on that side, because the line would be outside the reviewed change.
+  A change that the comparison marks as binary is 422 on both sides, even if a change of type leaves text on one side.
+  The server needs the patch of one file (section 6.5.1) and answers 422 if that patch is missing or over 1 MiB.
+  A rename between `a` and a path under it, such as `a/b`, has no such patch.
+  When a file `a` replaces a directory `a` or the reverse, the answer for `a` is also 422 if the directory holds a file or submodule at any depth.
+  Only the full patch shows these changes ([Spec 13, Storage API](13-storage-api.md#861-the-patch-of-one-file), section 8.6.1).
+  A malformed patch from storage is 503.
+- After checking the diff, a server MUST check write access to the same repository again before storing the comment or answering 422, because access or the repository ID can change during the comparison.
+- Before that 422, a server MUST look up the key again after the write check, because another attempt can have committed meanwhile.
+  The saved result or a key conflict takes precedence.
 
 ### 6.7. Closing
 
@@ -1767,7 +1800,7 @@ Every other answer is a page with a link to the pull request, unless the path is
 | 404 | Unknown path, repository, pull request, version or parent comment, or nobody with the handle to remove is assigned |
 | 409 | An expected ID in section 5.1 differs from the one storage returned, the key was used for another request, or the pull request to close or refresh is closed or merged, or has a pending merge or another current version, or the registration of section 5.2 was refused or belongs to another login, or the pull request whose reviewers to change is closed or merged or has a pending merge, or a merge of section 6.23 was cancelled or not reserved, or the description to edit has another revision, or the intent value or the consent value is stale |
 | 413, 415 | The body is too large or has the wrong content type |
-| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12, 6.13, 6.18 or 6.23, the person can't be assigned, the version to merge isn't registered, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, or a patch is too large |
+| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12, 6.13, 6.18 or 6.23, the person can't be assigned, the version to merge isn't registered, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, a patch is too large, or the diff has no such line |
 | 429 | Storage is busy |
 | 503 | Storage or the database can't answer, the forge is busy, or the merge that the request asked for is pending |
 
@@ -1796,7 +1829,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 ## 9. Not specified yet
 
 - Opening a closed pull request again is not specified yet.
-- Posting a line comment, changing or removing a comment, and naming its author are not specified yet.
+- Changing or removing a comment and naming its author are not specified yet.
 - Approving through this API is not specified yet.
 
 ## References

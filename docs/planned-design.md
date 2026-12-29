@@ -14,7 +14,7 @@ The diagram shows the proposed full deployment.
 The forge UI that runs today browses public repositories, and private ones after sign-in ([ADR 0075](adr/0075-browser-sessions.md)).
 It also shows pull requests, their changes and their comments to signed-in users, who can comment on, close and describe them if the operator turns the [pull request forms](deployment.md#pull-request-forms) on, and open and refresh them if the forge can also [register them](deployment.md#forms-to-open-and-refresh).
 It calls the Storage API directly from the server ([architecture.md](architecture.md#web-ui)).
-The diagram shows the complete Forge API, of which only [pull requests with their versions and descriptions, closing and merging them, their diffs and comments on a version](architecture.md#forge-pull-requests) exist.
+The diagram shows the complete Forge API, of which only [pull requests with their versions and descriptions, closing and merging them, their diffs and comments on a version or a line](architecture.md#forge-pull-requests) exist.
 
 ```mermaid
 flowchart TB
@@ -190,7 +190,7 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
 | API | Served by | Covers |
 |---|---|---|
 | Status compat | Storage | Gitea-compatible subset for commit statuses, so Tekton and Flux work unmodified. Needs its own decision on the order of reports ([ADR 0098](adr/0098-required-status-checks.md#consequences)) |
-| Forge API | Forge | Reviews and posting line comments, besides opening, listing, reading, refreshing, closing and merging pull requests, their diffs, and comments on a version |
+| Forge API | Forge | Reviews, besides opening, listing, reading, refreshing, closing and merging pull requests, their diffs and comments on a version or a line |
 
 - Browse and compare need git objects, so they stay in storage.
   The Forge API proxies them.

@@ -665,9 +665,11 @@ Commenting on an outdated file also failed ([#13041](https://github.com/go-gitea
 - Keep the original anchor when the line disappears.
   Show when the original diff is unavailable or incomplete.
 
-**Partly covered.**
+**Covered for version diffs.**
 Compare reports the resolved tips, the merge base, raw paths and truncation ([Spec 13](spec/13-storage-api.md#86-compare)).
-The forge stores and shows [line positions](spec/14-forge-api.md#66-comments), but the API doesn't accept them on POST yet.
+The forge checks [line positions](spec/14-forge-api.md#66-comments) against the recorded diff and keeps them when the commits disappear.
+`TestHandlerLineComment` in `internal/forge/pulls` covers repeated reads, a rename and a force push.
+`TestChangesOnePatch` and `TestChangesRefused` in `internal/transport/webui` cover an incomplete or unavailable diff.
 
 ### Conditions at merge time
 

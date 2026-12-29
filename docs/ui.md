@@ -307,4 +307,5 @@ The core content is in the initial HTML response, so it is server-rendered.
 - Approval attestations bind to a commit, so a new pull request version needs new approvals.
   Tangled's version model shows this directly: an approval belongs to a version.
 - Comments attach to one pull request version ([Spec 14](spec/14-forge-api.md#66-comments)), so a later push doesn't move them to other commits.
-  Posting line comments is future work ([Spec 14](spec/14-forge-api.md#9-not-specified-yet)).
+  Only the Forge API accepts a position when posting a comment.
+  The page shows the position and offers the same reply form as for other comments.

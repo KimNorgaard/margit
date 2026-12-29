@@ -46,7 +46,7 @@ func PostComment(ctx context.Context, db *sql.DB, storage *client.Client, p Comm
 	if err != nil {
 		return err
 	}
-	req, err := newComment(p.IdempotencyKey, p.VersionID, p.ParentID, p.Body)
+	req, err := newComment(p.IdempotencyKey, p.VersionID, p.ParentID, p.Body, Position{})
 	if err != nil {
 		return err
 	}

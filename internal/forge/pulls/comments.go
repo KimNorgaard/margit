@@ -68,7 +68,7 @@ func AddComment(ctx context.Context, db *sql.DB, r CommentRequest) (Comment, err
 		return Comment{}, err
 	}
 	v := r.Version
-	k := keyUse{v.RepositoryID, r.Author.AccountID, r.IdempotencyKey, r.digest()}
+	k := r.keyUse()
 	var c Comment
 	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, insertComment,
@@ -81,17 +81,40 @@ func AddComment(ctx context.Context, db *sql.DB, r CommentRequest) (Comment, err
 
 		// Without the version or the parent, the insert claimed no key. This is then
 		// ErrNotFound, or ErrConflict if an earlier request used the key.
-		res, err := k.result(ctx, tx)
-		if err != nil {
-			return err
-		}
-		c, err = scanComment(tx.QueryRowContext(ctx, selectComment, v.RepositoryID, v.PullRequestID, v.VersionID, res.commentID))
+		c, err = commentByKey(ctx, tx, v, k)
 		return err
 	})
 	if err != nil {
 		return Comment{}, err
 	}
 	return c, nil
+}
+
+func (r CommentRequest) keyUse() keyUse {
+	return keyUse{r.Version.RepositoryID, r.Author.AccountID, r.IdempotencyKey, r.digest()}
+}
+
+// replayComment looks up a checked request before inspecting the diff, which
+// may no longer be available. ErrNotFound leaves the key free for AddComment.
+func replayComment(ctx context.Context, db *sql.DB, r CommentRequest) (Comment, error) {
+	var c Comment
+	err := collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+		var err error
+		c, err = commentByKey(ctx, tx, r.Version, r.keyUse())
+		return err
+	})
+	if err != nil {
+		return Comment{}, err
+	}
+	return c, nil
+}
+
+func commentByKey(ctx context.Context, tx *sql.Tx, v VersionRef, k keyUse) (Comment, error) {
+	res, err := k.result(ctx, tx)
+	if err != nil {
+		return Comment{}, err
+	}
+	return scanComment(tx.QueryRowContext(ctx, selectComment, v.RepositoryID, v.PullRequestID, v.VersionID, res.commentID))
 }
 
 // ListComments returns up to limit comments on the version, and whether more
@@ -149,7 +172,7 @@ func (r CommentRequest) check() error {
 	}
 	if p := r.Position; p != (Position{}) {
 		if r.ParentID != "" || p.Path == "" || len(p.Path) > maxPathBytes || strings.Contains(p.Path, "\x00") ||
-			p.Side != "old" && p.Side != "new" || p.Line < 1 || p.Line > math.MaxInt32 {
+			p.Side != oldSide && p.Side != newSide || p.Line < 1 || p.Line > math.MaxInt32 {
 			return fmt.Errorf("%w: invalid comment position", ErrInvalid)
 		}
 	}
