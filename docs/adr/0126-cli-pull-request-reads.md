@@ -1,6 +1,6 @@
 # 0126. List and view pull requests in the CLI
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-29
 - Feature: [CLI: pr #52](https://github.com/KimNorgaard/margit/issues/52)
 - Supersedes only for these two commands:
