@@ -284,6 +284,10 @@ func pullStorage(t *testing.T, p *fakeIdP) *httptest.Server {
 	t.Helper()
 	sessions := profileStorage(t, p, map[string]string{"login-1": testAccount})
 	oid := func(digit string) string { return strings.Repeat(digit, 40) }
+	refs := []any{
+		map[string]any{"name": "refs/heads/main", "name_raw": []byte("refs/heads/main"), "oid": oid("2")},
+		map[string]any{"name": "refs/heads/topic", "name_raw": []byte("refs/heads/topic"), "oid": oid("1")},
+	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Header.Get("Authorization") + " " + r.URL.Path {
 		case "Bearer " + registerToken + " /-/api/v1/repos/acme/app":
@@ -293,10 +297,9 @@ func pullStorage(t *testing.T, p *fakeIdP) *httptest.Server {
 				map[string]string{"id": otherAccount, "org": "acme", "name": "app", "visibility": "private", "default_branch": "refs/heads/main"},
 			}})
 		case "Bearer " + registerToken + " /-/api/v1/repos/acme/app/refs":
-			writeJSON(w, map[string]any{"refs": []any{
-				map[string]any{"name": "refs/heads/main", "name_raw": []byte("refs/heads/main"), "oid": oid("2")},
-				map[string]any{"name": "refs/heads/topic", "name_raw": []byte("refs/heads/topic"), "oid": oid("1")},
-			}})
+			writeJSON(w, map[string]any{"refs": refs})
+		case "Bearer " + registerToken + " /-/api/v1/repos/acme/app/branches":
+			writeJSON(w, map[string]any{"branches": refs, "commits": []any{}})
 		case "Bearer " + registerToken + " /-/api/v1/repos/acme/app/compare":
 			if r.Header.Get("Accept") == "text/plain" {
 				if want := (url.Values{"base": {oid("3")}, "head": {oid("1")}}); r.URL.RawQuery != want.Encode() {
@@ -636,23 +639,35 @@ func TestPullPageWhileStorageAnswers(t *testing.T) {
 	}
 }
 
-// Nothing listens on the DSN's port, so the pages are 503 with the reviewer
-// secret, and don't exist without it.
+// The private branches stay readable with collaboration off or its database down.
+// Nothing listens on the DSN's port.
 func TestServePullPagesWithoutDatabase(t *testing.T) {
 	t.Setenv("PGSERVICE", "")
 	p := newIdP(t)
-	args := append(flags(authArgs(t, p.URL)), "-storage-url="+pullStorage(t, p).URL,
-		"-database-dsn-file="+writeFile(t, "postgres://sentinel:sentinel@127.0.0.1:1/sentinel?sslmode=disable"))
-	for want, extra := range map[int][]string{
-		http.StatusNotFound:           nil,
-		http.StatusServiceUnavailable: {"-reviewer-secret-file=" + writeFile(t, keyText(4))},
+	args := append(flags(authArgs(t, p.URL)), "-storage-url="+pullStorage(t, p).URL)
+	dsn := "-database-dsn-file=" + writeFile(t, "postgres://sentinel:sentinel@127.0.0.1:1/sentinel?sslmode=disable")
+	for _, tt := range []struct {
+		extra []string
+		pulls int
+	}{
+		{nil, http.StatusNotFound},
+		{[]string{dsn}, http.StatusNotFound},
+		{[]string{dsn, "-reviewer-secret-file=" + writeFile(t, keyText(4))}, http.StatusServiceUnavailable},
 	} {
-		base, stop := startForge(t, append(slices.Clone(args), extra...))
+		base, stop := startForge(t, append(slices.Clone(args), tt.extra...))
 		session := wantSignIn(t, p, base, "login-1", "kn@netic.dk")
 		for _, path := range []string{"/acme/app/pulls", "/acme/app/pulls/" + testAccount} {
-			if status, body := getPage(t, base, path, session); status != want || strings.Contains(body, "sentinel") {
-				t.Errorf("%s: status %d, want %d:\n%s", path, status, want, body)
+			if status, body := getPage(t, base, path, session); status != tt.pulls || strings.Contains(body, "sentinel") {
+				t.Errorf("%s: status %d, want %d:\n%s", path, status, tt.pulls, body)
 			}
+		}
+
+		const branches = "/acme/app/branches/"
+		if status, body := getPage(t, base, branches, session); status != http.StatusOK || !strings.Contains(body, "<bdi>topic</bdi>") {
+			t.Errorf("signed in: status %d, want 200 and the private branch:\n%s", status, body)
+		}
+		if status, body := getPage(t, base, branches, &http.Cookie{Name: "other", Value: "x"}); status != http.StatusNotFound || strings.Contains(body, "topic") {
+			t.Errorf("anonymous: status %d, want 404 without the private branch:\n%s", status, body)
 		}
 		wantCleanLog(t, stop())
 	}
