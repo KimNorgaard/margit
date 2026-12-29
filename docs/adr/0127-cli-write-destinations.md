@@ -1,6 +1,6 @@
 # 0127. Hosts and identity for CLI writes to the forge
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-29
 - Feature: [CLI: pr #52](https://github.com/KimNorgaard/margit/issues/52) and [Forge API #50](https://github.com/KimNorgaard/margit/issues/50)
 - Supersedes only for CLI writes that need `Margit-Write-Intent`:
