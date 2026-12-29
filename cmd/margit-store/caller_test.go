@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/accounts"
+	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/requestid"
@@ -227,5 +229,51 @@ func TestCallerSignIns(t *testing.T) {
 		if got, err := caller(t, fresh, tok); status(err) != http.StatusUnauthorized {
 			t.Errorf("%s, revoked: %+v, %v, want 401", name, got, err)
 		}
+	}
+}
+
+// A later binding identifies the caller today, but must not change the signed
+// event or give the actor an account retroactively.
+func TestAuditBeforeBinding(t *testing.T) {
+	idp := newForgeIdP(t)
+	b, live, _ := newServedDirectory(t, idp)
+	old := storagePod(t, idp, live)
+	login := cliExchange(t, old, idp)
+	tok := cliToken(t, login)
+	old.Close()
+
+	var id string
+	for _, event := range auditEvents(t, live) {
+		if event.GetTokenIssued() != nil && event.GetRequestId() == login.requestID {
+			id = event.GetId()
+		}
+	}
+	if id == "" {
+		t.Fatal("missing token issuance event")
+	}
+	before := stored(t, live, audit.Prefix+id)
+
+	account := bindAlice(t, b)
+	srv := storagePod(t, idp, live, func(c *storageapi.Config) {
+		c.Accounts, c.Verifier = served(t, b), b.verifier
+	})
+	alice := authn.HumanSubject(idp.URL, "alice")
+	if got, err := caller(t, srv, tok); err != nil || got.Subject != alice || got.AccountId == nil || *got.AccountId != account {
+		t.Fatalf("caller: %+v, %v, want %s with account %s", got, err, alice, account)
+	}
+
+	admin, _ := accountToken(t, adminAccount, time.Now(), "host:admin")
+	req := newRequest(t, http.MethodGet, srv.URL+"/-/api/v1/audit/"+id, nil)
+	req.Header.Set("Authorization", "Bearer "+admin)
+	got := send(t, srv, req)
+	var event storageapiv1.AuditEvent
+	if err := json.Unmarshal([]byte(got.body), &event); err != nil || got.status != http.StatusOK {
+		t.Fatalf("audit: status %d, %v", got.status, err)
+	}
+	if event.Id != id || event.Actor != alice || event.TokenIssued == nil || event.TokenIssued.Subject != alice || strings.Contains(got.body, account) {
+		t.Errorf("audit event: %s, want %s without an account", got.body, alice)
+	}
+	if !bytes.Equal(before, stored(t, live, audit.Prefix+id)) {
+		t.Error("signed event changed after binding")
 	}
 }
