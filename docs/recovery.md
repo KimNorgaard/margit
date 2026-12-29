@@ -1585,6 +1585,9 @@ The [order of a restore](#order-of-a-restore) was not rehearsed as a whole on an
 `TestRestoreGapS3` replaces only the storage writers, and doesn't rehearse stopping pods or the provider's confirmation.
 The `policy decide restore` cases of `TestCrash` stop two pods, restore a manifest with review state and start them with a `restored-` marker.
 Git then works, and no pod takes a registration, an approval or a withdrawal, but these cases don't rehearse the provider's confirmation either.
+`TestReviewRestore` in `cmd/margit-store` restores a manifest or a bucket, each from before and after review was enabled, and starts one pod with a `restored-` marker.
+Pushes and a clone then work, and requests from before the restore, merges and cancellations included, and `review enable` are refused and write nothing.
+It doesn't rehearse the provider's confirmation.
 The `policy merge database restore` cases of `TestCrash` hold the manifest write of a merge until its pod has exited, and start a pod with a new `restored-` marker.
 If the write is dropped before then, the merge never lands.
 If it isn't, the merge commits despite the marker.

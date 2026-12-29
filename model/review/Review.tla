@@ -3,7 +3,8 @@
 (* Garbage collection of the nodes of one repository's review index, and   *)
 (* the races of a merge with its cancellation, with the reports of a       *)
 (* required check, and with approvals, withdrawals and changes to the      *)
-(* number of approvals. The rules are in                                   *)
+(* number of approvals. It also has the review marker and through_seq      *)
+(* after a restore. The rules are in                                       *)
 (* docs/adr/0094-review-node-retention.md,                                 *)
 (* docs/adr/0086-approval-attestations.md,                                 *)
 (* docs/adr/0087-review-storage.md, docs/adr/0093-ref-policy.md and        *)
@@ -48,9 +49,10 @@ VARIABLES
   rec,        \* GC run -> the observation it is about to write
   gc,         \* GC run -> its pass over the nodes
   named,      \* node -> when the last manifest that names it was replaced, for B
-  viol        \* names of violated step properties
+  viol,       \* names of violated step properties
+  epoch       \* a repository of its own, for restores
 
-vars == <<now, obj, man, net, commit, req, obs, rec, gc, named, viol>>
+vars == <<now, obj, man, net, commit, req, obs, rec, gc, named, viol, epoch>>
 
 \* The people who can approve, their requests to approve, requests to withdraw an approval
 \* and writes of the ref policy. Each request has its own ID. These are definitions, so
@@ -59,6 +61,14 @@ Reviewers == {}
 Approvals == {}
 Withdrawals == {}
 Policies == {}
+
+\* The requests around a restore, and how many restores there can be. An operation is a
+\* registration, an approval, a withdrawal, a merge, a cancellation or a check report.
+Pushes == {}
+Settings == {}
+Starts == {}      \* runs of review enable
+Operations == {}
+MaxRestores == 0
 
 \* A tree is a root and one leaf. A commit always replaces the root, and keeps
 \* the leaf unless its records are in it. Every upload has a fresh key.
@@ -103,6 +113,23 @@ FirstDecisions ==
 \* The entry stands for the revision, because every policy write has a fresh one.
 FirstPolicy == [by |-> FirstEntry, approvals |-> IF Reviewers = {} THEN 0 ELSE 1]
 
+\* The kinds of markers. Only an initial- marker is ever in a manifest. A restored- marker
+\* is always new, and nothing compares two of them, so one value stands for all.
+NoMarker == "none"
+Initial == "initial"
+Restored == "restored"
+
+\* The manifest of the restore part has only its last commit, seq and review state, which
+\* is a marker and through_seq. held has the markers that running pods read at startup.
+\* enabled says whether the last restore brought back a manifest with review enabled, and
+\* back that somebody put the initial- marker back after it.
+FirstEpoch ==
+  LET m == [by |-> "init", seq |-> 1, marker |-> NoMarker, through |-> 0]
+  IN [man |-> m, past |-> {m}, net |-> {}, held |-> {Initial}, restores |-> 0,
+      enabled |-> FALSE, back |-> FALSE,
+      req |-> [x \in Pushes \cup Settings \cup Starts \cup Operations |->
+                 [pc |-> "idle", tries |-> 0]]]
+
 M0 == [by |-> <<"init", 0>>, tree |-> {}, refs |-> FirstRefs, receipt |-> NoReceipt, log |-> <<>>,
        checks |-> FirstChecks, policy |-> FirstPolicy, decisions |-> FirstDecisions, reported |-> {}]
 
@@ -124,6 +151,7 @@ Init ==
   /\ rec = [x \in GCs |-> NoObs]
   /\ gc = [x \in GCs |-> G0]
   /\ named = [k \in {} |-> 0]
+  /\ epoch = FirstEpoch
 
 -----------------------------------------------------------------------------
 \* A commit, Spec 5. A writer that dies takes no more steps, and its CAS stays in
@@ -538,6 +566,102 @@ GCEnd(x) ==
   /\ UNCHANGED <<now, obj, man, net, commit, obs, rec, named, viol>>
 
 -----------------------------------------------------------------------------
+\* A restore, ADR 0087 and Spec 4 section 3.5.6. This part shares only viol with the
+\* others, and no configuration has both.
+
+Gap(m) == m.marker # NoMarker /\ m.through # m.seq
+
+SkipsGap(x) ==
+  \/ Broken = "pushClosesGap" /\ x \in Pushes
+  \/ Broken = "settingClosesGap" /\ x \in Settings
+  \/ Broken = "operationSkipsGap" /\ x \in Operations
+
+\* Whether a pod that holds a marker commits the request on the current manifest. Every
+\* operation names the initial- marker, also one that was sent before a restore.
+Accepts(x, marker) ==
+  LET m == epoch.man
+  IN CASE x \in Starts -> /\ m.marker = NoMarker
+                          /\ marker = Initial \/ Broken = "enableRestored"
+       [] x \in Operations -> /\ m.marker = Initial
+                              /\ marker = m.marker \/ Broken = "noPodMarker"
+                              /\ ~Gap(m) \/ SkipsGap(x)
+       [] OTHER -> marker # Restored \/ Broken # "restoredStopsWrites"
+
+\* The manifest that the request writes. A commit that may not raise through_seq leaves
+\* the review state as it is.
+Written(x, marker) ==
+  LET m == epoch.man
+      raises == /\ m.marker # NoMarker
+                /\ ~Gap(m) \/ SkipsGap(x)
+                /\ marker # Restored \/ Broken = "restoredRaises"
+  IN [by |-> x, seq |-> m.seq + 1,
+      marker |-> IF x \in Starts THEN marker ELSE m.marker,
+      through |-> IF x \in Starts \/ raises THEN m.seq + 1 ELSE m.through]
+
+\* A pod reads the manifest, decides and sends its CAS. That is one step, as in PolicySet.
+\* A request whose CAS lost starts over on any pod, but an enable never does.
+EpochSend(x) ==
+  /\ LET q == epoch.req[x]
+         again == q.pc = "wait"
+     IN /\ \/ q.pc = "idle"
+           \/ /\ again /\ x \notin Starts /\ q.tries < MaxRebase
+              /\ \A r \in epoch.net : r.from # x
+        /\ \E marker \in epoch.held :
+             epoch' = IF Accepts(x, marker)
+                      THEN [epoch EXCEPT !.net = @ \cup {[from |-> x, next |-> Written(x, marker)]},
+                                         !.req[x] = [pc |-> "wait",
+                                                     tries |-> IF again THEN @.tries + 1 ELSE 0]]
+                      ELSE [epoch EXCEPT !.req[x].pc = "refused"]
+  /\ UNCHANGED viol
+
+\* Every CAS in net expects the current manifest, as in Apply.
+EpochApply(r) ==
+  LET m == epoch.man
+      reviews == r.from \in Starts \cup Operations
+      changes == reviews \/ r.next.marker # m.marker \/ r.next.through # m.through
+      after == epoch.restores > 0
+      enabledBefore == \E p \in epoch.past : p.marker # NoMarker
+  IN /\ epoch' = [epoch EXCEPT !.man = r.next, !.past = @ \cup {r.next}, !.net = {},
+                               !.req[r.from].pc = "done"]
+     /\ viol' = viol
+          \cup (IF changes /\ after /\ ~epoch.back THEN {"restored"} ELSE {})
+          \cup (IF r.from \in Operations /\ epoch.req[r.from].pc = "ended" THEN {"late"} ELSE {})
+          \cup (IF changes /\ Gap(m) THEN {"gap"} ELSE {})
+          \cup (IF r.from \in Operations /\ epoch.back /\ epoch.enabled THEN {"reopened"} ELSE {})
+          \cup (IF r.from \in Starts /\ epoch.back /\ enabledBefore THEN {"reenabled"} ELSE {})
+
+\* The steps of a restore are one step here, because no pod runs between them. Every pod
+\* has stopped, which ends the requests they were handling, and the provider has confirmed
+\* that no CAS can still land. One that did land is an EpochApply before this step. A
+\* request that no pod has read yet can still arrive afterwards. Any manifest so far can
+\* come back. In an enabled repository, the current one also stands for a restore of only
+\* the forge database, and without the drain it still takes a CAS that was sent before.
+Restore ==
+  /\ epoch.restores < MaxRestores
+  /\ \E m \in epoch.past :
+       epoch' = [epoch EXCEPT !.man = m, !.restores = @ + 1,
+                   !.enabled = m.marker # NoMarker, !.back = FALSE,
+                   !.net = IF Broken = "noDrain" /\ m = epoch.man THEN @ ELSE {},
+                   !.held = IF Broken = "sameMarker" THEN @ ELSE {Restored},
+                   !.req = [x \in DOMAIN @ |-> IF @[x].pc = "wait" THEN [@[x] EXCEPT !.pc = "ended"]
+                                               ELSE @[x]]]
+  /\ UNCHANGED viol
+
+\* Somebody puts the initial- marker back, which ADR 0087 forbids. Pods restart one at a
+\* time, so some can hold either marker from then on.
+MarkerBack ==
+  /\ epoch.restores > 0 /\ ~epoch.back
+  /\ epoch' = [epoch EXCEPT !.held = @ \cup {Initial}, !.back = TRUE]
+  /\ UNCHANGED viol
+
+EpochNext ==
+  /\ \/ \E x \in DOMAIN epoch.req : EpochSend(x)
+     \/ \E r \in epoch.net : EpochApply(r)
+     \/ Restore
+     \/ MarkerBack
+  /\ UNCHANGED <<now, obj, man, net, commit, req, obs, rec, gc, named>>
+
+-----------------------------------------------------------------------------
 
 \* Drops what no longer matters: a CAS after F, in named a node after B, and a
 \* commit that can't send or retry any more.
@@ -562,7 +686,7 @@ Forge ==
   /\ obs' = {[at |-> Latest, time |-> now, tree |-> FirstTree]}
   /\ UNCHANGED <<now, obj, man, net, commit, rec, gc, named, viol>>
 
-Next ==
+ReviewNext ==
   \/ /\ \/ \E x \in Commits : CommitRead(x) \/ CommitUpload(x) \/ CommitSend(x)
         \/ \E r \in net : Apply(r)
         \/ \E x \in GCs : \/ Observe(x) \/ ObservePut(x) \/ GCRead(x) \/ GCList(x)
@@ -577,6 +701,8 @@ Next ==
   \/ \E x \in Decisions : DecisionRead(x) \/ DecisionSend(x) \/ ReqEnd(x)
   \/ \E x \in Policies : PolicySet(x)
 
+Next == (ReviewNext /\ UNCHANGED epoch) \/ EpochNext
+
 Spec == Init /\ [][Next]_vars
 
 \* GC runs are interchangeable, so TLC visits only one order of them.
@@ -585,6 +711,9 @@ AnyGC == Permutations(GCs)
 \* The same goes for reviewers and for the requests of one kind.
 AnyDecision == Permutations(Reviewers) \cup Permutations(Merges) \cup Permutations(Approvals)
                \cup Permutations(Policies)
+
+\* And for the requests around a restore.
+AnyWrite == Permutations(Pushes) \cup Permutations(Operations)
 
 -----------------------------------------------------------------------------
 
@@ -650,6 +779,29 @@ ReportKept ==
 \* No merge is refused once the merge has a receipt, and no report while it is the
 \* current result.
 ReplayAnswered == "replay" \notin viol
+
+\* From a restore until somebody puts the initial- marker back, no enable or operation
+\* commits, and no other commit changes the review state.
+RestoreEndsReview == "restored" \notin viol
+
+\* No operation whose CAS was sent before a restore commits after it.
+NoLateOperation == "late" \notin viol
+
+\* On a manifest with a gap, the same holds whatever marker the pod holds.
+GapKept == "gap" \notin viol
+
+\* No push or settings change is refused because of a restored- marker or a gap.
+WritesAccepted == \A x \in Pushes \cup Settings : epoch.req[x].pc # "refused"
+
+\* Not properties of the protocol. broken.txt expects all four to fail. The first two show
+\* that a push and a settings change commit after a restore, because nothing else leaves a
+\* gap. The others show what a marker put back too early allows. An operation commits if
+\* the restored manifest had review enabled and there is no gap yet. A second enable
+\* commits after a rollback to before the first.
+NoPushAfterRestore == ~(Gap(epoch.man) /\ epoch.man.by \in Pushes)
+NoSettingAfterRestore == ~(Gap(epoch.man) /\ epoch.man.by \in Settings)
+StaysClosed == "reopened" \notin viol
+StaysDisabled == "reenabled" \notin viol
 
 \* Not properties of the protocol. broken.txt expects both to fail, which shows that
 \* a merge and a cancellation can commit.
