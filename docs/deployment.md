@@ -555,7 +555,8 @@ A pod opens these connections:
 - `margit-store token` and `margit-store key revoke` open the object store connections only.
   `margit-store review enable` also connects to the backup bucket of the account directory.
 - The `margit` CLI connects to storage, to the IdP for login and token refresh, and to the forge for `margit pr` commands.
-  All use HTTPS, except that the CLI accepts `http` for a storage host on a loopback address.
+  All use HTTPS, except that the CLI accepts `http` for storage on a loopback address.
+  `margit pr comment` and `retry` require HTTPS for both hosts even on loopback.
 
 The NetworkPolicy above restricts ingress only.
 To restrict egress as well, add `Egress` to its `policyTypes` and allow the rows that apply.
@@ -1533,7 +1534,7 @@ So drain the sign-ins and fence every old pod first, for a switch in either dire
 ## Operator tasks
 
 Operators use the `margit` CLI, which calls the Storage API ([ADR 0040](adr/0040-cli-commands-and-client.md)).
-The `margit pr` commands [read pull requests](#read-pull-requests-with-the-cli) and [manage reviewer listings](#reviewers) through the forge, with separate host and token settings.
+The `margit pr` commands [read pull requests](#read-pull-requests-with-the-cli), [post comments](#comment-with-the-cli) and [manage reviewer listings](#reviewers) through the forge, with separate host and token settings.
 Releases publish it as `margit_<version>_<os>_<arch>.tar.gz` for Linux and macOS on `amd64` and `arm64`.
 
 | Command | Needs |
@@ -2660,6 +2661,30 @@ margit pr list acme/app --limit 50
   A true value doesn't guarantee that an approval counts.
 - Each GET has 60 seconds including the body, so a slow view can time out before the forge's 90 seconds run out.
   A 404 can mean that the API is off, the repository is unavailable to the caller or the pull request is missing.
+
+#### Comment with the CLI
+
+Upgrade all forge pods for the [checked intent](#pull-request-api) first.
+Use separate HTTPS origins for storage and the forge, even on loopback.
+Check both before giving the CLI either token.
+Set `MARGIT_FORGE_HOST` and `MARGIT_FORGE_TOKEN` as [above](#read-pull-requests-with-the-cli), with write access to the repository.
+Use a [storage login](#operator-tasks) for the same human account with read access to the repository.
+`--host` selects storage only.
+
+Set `PULL_ID` and `VERSION_ID` to the IDs of the pull request and the version you reviewed.
+Write the comment in UTF-8 in `comment.txt`.
+
+```sh
+margit pr comment acme/app "$PULL_ID" "$VERSION_ID" --body-file comment.txt --host https://git.example.com
+```
+
+- Add `--parent-id <comment-id>` to reply to a comment on that version.
+  Newlines are preserved and the 16 KiB limit includes JSON escapes and the other fields.
+- Check both hosts and the exact text on stderr before typing the code.
+  Success prints the comment ID or, with `--json`, the comment.
+- Each storage and forge request has three minutes including the response body.
+  The CLI waits up to two minutes for forge headers.
+  If the answer is lost, use the [retry command](recovery.md#retry-a-comment) printed before the send.
 
 #### Register pull requests in storage
 

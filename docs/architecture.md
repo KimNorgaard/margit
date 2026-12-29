@@ -2555,7 +2555,7 @@ The [CLI](#cli) uses `Forge` in `pkg/client` to read pull requests ([ADR 0126](a
 The client limits responses to 256 KiB and accepts only a 201 with a valid comment matching the text and optional parent.
 It recognizes only the [two 409 messages](spec/14-forge-api.md#511-recognizing-a-refusal) for stale intent and key reuse as refusals of this attempt.
 Other failures after sending give `ErrOutcomeUnknown`.
-The [CLI command and retry records](adr/0128-cli-write-retries.md) aren't built yet.
+The [CLI](#cli) saves the request before sending.
 
 ## Forge reviewer assignments
 
@@ -2952,7 +2952,7 @@ It calls the Storage API and the Forge API through `pkg/client` and links no ser
   A lost reply, redirect, malformed answer or 503 leaves the outcome unknown.
   So does every 500, because a proxy can turn a 503 into one.
   If the 503 message survives a change of status, the client still reports an unknown outcome with the status and request ID it received.
-- The `margit pr` commands call only the forge over HTTPS, using `MARGIT_FORGE_HOST` and `MARGIT_FORGE_TOKEN` ([ADR 0124](adr/0124-cli-forge-destination.md)).
+- `margit pr list`, `view` and `reviewer` call only the forge over HTTPS, using `MARGIT_FORGE_HOST` and `MARGIT_FORGE_TOKEN` ([ADR 0124](adr/0124-cli-forge-destination.md)).
   They require both, refuse `--host` and never read `MARGIT_HOST`, `MARGIT_TOKEN` or `hosts.json`.
   The CLI neither stores nor refreshes the forge token.
 - `margit pr list <org>/<repo> [--limit N]` shows the newest N pull requests across all states, with ID, state and quoted title ([ADR 0126](adr/0126-cli-pull-request-reads.md)).
@@ -2962,6 +2962,17 @@ It calls the Storage API and the Forge API through `pkg/client` and links no ser
 - `margit pr view <org>/<repo> <pull-request-id>` also shows the description and its revision, the recorded comparison and what the forge knows about the branches now.
   It shows missing or null movement and fast-forward results as unknown.
   Neither command decides whether a merge is allowed.
+- `margit pr comment` posts a comment on a version or replies to another comment on it ([ADR 0128](adr/0128-cli-write-retries.md)).
+  `margit pr retry <key>` takes the same inputs from the saved request.
+    - Before any send, the CLI checks both HTTPS origins, then checks the account and repository IDs with storage and the forge ([ADR 0127](adr/0127-cli-write-destinations.md)).
+      It shows both origins and the exact inputs, including the text quoted as ASCII, and requires a fresh confirmation code.
+    - It saves the normalized origins, IDs, path arguments, exact JSON body, intent and key without credentials in `margit/pr-writes/<key>.json` in the user's configuration directory.
+      The CLI locks the 0700 directory through output and cleanup, because a state change replaces the 0600 file.
+      It syncs the record and directories, prints the retry command on stderr and sends once.
+    - A retry of a pending comment sends the saved key, body and intent even if the checked GET returned a different intent.
+      Only a [stale refusal on retry](recovery.md#retry-a-comment) allows a later confirmation to replace the intent.
+      A lost reply or failed output leaves the request pending.
+      The CLI removes the record after successful output or after reporting a refusal of the first send.
 - `margit pr reviewer opt-in` and `opt-out` list the user as a reviewer in a repository and withdraw the listing, through the [Forge API](#forge-reviewer-listings).
     - Each gets the consent value, waits for it, and only then asks the user to confirm.
       No flag skips the question.

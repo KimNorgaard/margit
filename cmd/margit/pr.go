@@ -30,7 +30,7 @@ func prCmd(g *globals) *cobra.Command {
 	reviewer := group("reviewer", "List yourself as a reviewer")
 	reviewer.AddCommand(reviewerOptInCmd(g), reviewerOptOutCmd(g))
 	cmd := group("pr", "Work with pull requests on the forge")
-	cmd.AddCommand(prListCmd(g), prViewCmd(g), reviewer)
+	cmd.AddCommand(prListCmd(g), prViewCmd(g), prCommentCmd(g), prRetryCmd(g), reviewer)
 	return cmd
 }
 
@@ -136,6 +136,10 @@ func (g *globals) forge(cmd *cobra.Command) (*client.Forge, string, error) {
 	if cmd.Flags().Changed("host") {
 		return nil, "", usagef("--host names storage, and %s calls the forge in MARGIT_FORGE_HOST", cmd.CommandPath())
 	}
+	return g.forgeFromEnv(g.forgeHTTPClient())
+}
+
+func (g *globals) forgeFromEnv(hc *http.Client) (*client.Forge, string, error) {
 	v, token := g.getenv("MARGIT_FORGE_HOST"), g.getenv("MARGIT_FORGE_TOKEN")
 	if v == "" || token == "" {
 		return nil, "", usagef("this command needs both MARGIT_FORGE_HOST and MARGIT_FORGE_TOKEN")
@@ -146,7 +150,7 @@ func (g *globals) forge(cmd *cobra.Command) (*client.Forge, string, error) {
 	if err != nil {
 		return nil, "", usagef("MARGIT_FORGE_HOST must be host[:port] or https://host[:port]")
 	}
-	f, err := client.NewForge(host, token, g.forgeHTTPClient())
+	f, err := client.NewForge(host, token, hc)
 	if err != nil {
 		return nil, "", usagef("MARGIT_FORGE_HOST or MARGIT_FORGE_TOKEN: %w", err)
 	}

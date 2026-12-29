@@ -18,6 +18,9 @@ import (
 // errUsage marks an invalid command line. main exits 2 for it.
 var errUsage = errors.New("usage")
 
+// errReported means the command printed its failure while holding a lock.
+var errReported = errors.New("failure already reported")
+
 // usagef returns an error that run reports with exit code 2. Its format may
 // wrap another error with %w.
 func usagef(format string, a ...any) error {
@@ -53,6 +56,9 @@ func run(ctx context.Context, args []string, e env) int {
 	err := root.ExecuteContext(ctx)
 	if err == nil {
 		return 0
+	}
+	if errors.Is(err, errReported) {
+		return 1
 	}
 	_, _ = fmt.Fprintln(e.stderr, "margit:", sanitize(err.Error()))
 	// Cobra reports unknown commands and flags and wrong argument counts
