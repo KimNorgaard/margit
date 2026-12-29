@@ -2,6 +2,7 @@
 
 This runbook covers damaged objects, going back to an earlier state, and the loss of a pod, a bucket or the [forge database](#forge-database).
 For the deployment itself see [deployment.md](deployment.md), and for the object keys [Spec 3](spec/03-bucket-layout.md).
+To move Git history to another server, see [Move a repository](migration.md).
 
 The bucket holds all repositories, so most of this is about restoring objects.
 margit has no restore command yet ([#34](https://github.com/KimNorgaard/margit/issues/34)), so the steps use the AWS CLI.
