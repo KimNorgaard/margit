@@ -377,13 +377,17 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       Merges check the results from C3.
 - [x] **C3. Enforce required checks.** A branch with required checks moves only through a merge, which needs `success` from the named reporter for the exact source commit.
     - Evidence: the pull request from branch `feat/merge-required-checks`.
-      The tests write the results and the policy as fixtures, because C2 and C5 come in a later release.
+      Except for the browser test, the tests write the results and the policy as fixtures, because C2 and C5 come in a later release.
         - Results that block a merge: `TestMergeRequiredChecks` in `internal/usecases/decide` covers a missing, pending, skipped, failed and errored result, and a success from another account, commit or repository.
           `TestCheckMerge` in `internal/admission/policy` covers several checks together with approvals.
         - Unreadable index: `TestMergeUnreadableCheck` in `internal/usecases/decide` loses or damages only the leaf that holds the result.
         - Races: `TestMergeChecksLostCAS` there loses the CAS to a `failure`, a new run and a policy change, and expects the retry to be refused.
         - Pushes: `TestCheckRefs` in `internal/admission/policy`, and `TestPushAfterCheckSuccess` in `internal/transport/smarthttp`, which pushes a commit with a success to an existing and a missing branch at 0 approvals.
         - Route: `TestMergePolicy` in `internal/transport/storageapi`.
+        - `TestBrowserMergeRequiredCheck` in `cmd/margit-store` covers the merge in the browser, and sets the rule and reports the results through the Storage API.
+          Without a result, and after a success for another commit, storage's page shows no form and a POST of the form from before the rule gets 409.
+          After the success for the source commit, a new sign-in leads to a page with the form.
+          Neither the sign-in nor the page moves the branch, and the POST of that form commits the merge.
 - [x] **C2. Report a check.** The scope `check`, and the Storage API routes that commit a result and read the results of a commit.
     - Needs C4 and R8.
     - Evidence: PR 1227 for the scope, PR 1243 for the commit and the reads, PR 1246 for the Storage API routes, PR 1260 for the measurement, PR 1293 for the test with two pods, and the pull request that checks this box for the client in `pkg/client`.
