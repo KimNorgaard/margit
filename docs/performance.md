@@ -257,7 +257,7 @@ The [performance gate](review-workflow.md#production-rollout) (R2) stays open un
 ### Check reports
 
 `just perf '^TestPerfCheckReports$'` measures what check reports cost the pushes to the same repository, as [ADR 0098](adr/0098-required-status-checks.md#consequences) requires.
-See [one run](#check-report-cost).
+See [one run on macOS](#check-report-cost) and [two on Linux](#check-reports-on-linux).
 
 The test makes two runs, one without reports and one with 20 reports for each push.
 Both start from copies of the same objects in a fresh bucket, with one compacted repository that has review enabled and about 1,000 branches.
@@ -1161,6 +1161,46 @@ The run has these limits, besides those of [the test](#check-reports):
 - The test counts no compare-and-swap that a report lost inside storage.
 - The pods, the bots and versitygw shared one machine.
   A real object store wasn't measured.
+
+#### Check reports on Linux
+
+On 2026-12-29, two runs of `TestPerfCheckReports` compared the code before and after two changes, for [#1254](https://github.com/KimNorgaard/margit/issues/1254) and [#40](https://github.com/KimNorgaard/margit/issues/40).
+[#1309](https://github.com/KimNorgaard/margit/pull/1309) downloads a pack and its index at the same time.
+[#1314](https://github.com/KimNorgaard/margit/pull/1314) reads the root of the review index during the search for introduced commits.
+Commit `d7028357` has neither change and `240b21a8` has both.
+
+Each revision ran once, `d7028357` first, with the default sizes, 20 ms of delay per store request and a fresh local versitygw.
+The setup was that of [Burst on Linux](#burst-on-linux), with `TestPerfCheckReports` as the test to run.
+
+All 200 updates finished in each scenario.
+
+| Code | Scenario | Updates | Attempts per update | p50 ms | p95 ms | max ms | Gave up | 429 | CAS conflicts | Push retries in pods | Store requests | Store requests per update | Total s |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Before | No reports | 200 of 200 | 1.00 | 2941 | 5071 | 5364 | 0 | 0 | 0 | 350 | 8841 | 44.2 | 53.2 |
+| Before | 20 reports per push | 200 of 200 | 1.00 | 3003 | 5184 | 5516 | 0 | 0 | 0 | 380 | 59091 | 295.5 | 1325.3 |
+| After | No reports | 200 of 200 | 1.00 | 2465 | 4256 | 4649 | 0 | 0 | 0 | 354 | 8816 | 44.1 | 44.6 |
+| After | 20 reports per push | 200 of 200 | 1.00 | 2458 | 4331 | 4552 | 0 | 0 | 0 | 370 | 58968 | 294.8 | 1317.4 |
+
+One client sent the reports one at a time.
+
+| Code | Reports planned | Recorded | Refused | Unknown | Not sent | Resent requests | Overlapped a push | Pushes that overlapped a report | p50 ms | p95 ms | max ms | Recorded per s |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Before | 4000 | 4000 | 0 | 0 | 0 | 0 | 19 | 200 of 200 | 320 | 350 | 5535 | 3.02 |
+| After | 4000 | 4000 | 0 | 0 | 0 | 0 | 17 | 200 of 200 | 321 | 351 | 4787 | 3.04 |
+
+- The update p95 was lower after the changes, by 815 ms without reports and by 853 ms with them.
+  One run per revision, always in this order, doesn't show how much of that comes from the changes.
+  Other pull requests merged between the two commits.
+- The runs with reports sent about 12.5 more store requests per report than those without, before and after the changes.
+  That includes the pods' maintenance during the roughly 1,272 seconds that the part with reports took longer.
+  Neither comparison establishes a repeatable saving in store requests.
+- One client recorded about 3 reports per second in both runs.
+- Every push overlapped a report, but only 19 and 17 of the 4,000 reports overlapped a push.
+  The update latencies therefore don't show the effect of 20 reports competing with each push.
+
+These runs don't replace the burst of the [performance gate](review-workflow.md#production-rollout) (R2), which stays open.
+Here each of the 20 bots makes one update per round, and the next round waits for all reports.
+In the [R2 burst](#burst-on-linux), the bots push continuously for one minute to a repository with a much larger review index.
 
 ### Concurrent check report cost
 
