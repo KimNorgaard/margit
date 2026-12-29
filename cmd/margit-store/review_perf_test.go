@@ -702,8 +702,18 @@ func TestPerfReview(t *testing.T) {
 	dur := perfDuration(t)
 	t.Logf("store delay %s, %s per row", storeDelay(t), dur)
 	logBurstHeader(t)
+	const scenario = "review, 3 pods, own branch"
 	retries := r.pushRetries()
-	sum := r.burst("review, 3 pods, own branch", "widgets", reviewWriters, true, dur)
+	sum := r.burst(scenario, "widgets", reviewWriters, true, dur)
 	t.Logf("push retries inside the pods during the burst: %.0f", r.pushRetries()-retries)
+
+	// Markdown needs a blank line between two tables.
+	t.Log("")
+	t.Logf("| Scenario | Bots | Stage | Count | Total ms | p50 ms | p95 ms | max ms |")
+	t.Logf("|---|---|---|---|---|---|---|---|")
+	for _, row := range stageRows(scenario, reviewWriters, sum) {
+		t.Log(row)
+	}
+	t.Log("")
 	logHeap(idle, sum.ran)
 }
