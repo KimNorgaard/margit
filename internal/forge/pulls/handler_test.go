@@ -805,6 +805,51 @@ func TestHandlerReply(t *testing.T) {
 	}
 }
 
+// Lose the connection after inserting the comment and its key, before commit.
+// The same handler must authorize the retry again and recover on a new connection.
+func TestHandlerCommentInterrupted(t *testing.T) {
+	db, cfg := newDatabase(t)
+	stopped := false
+	traced := cfg.Copy()
+	traced.Tracer = afterQuery(func(sql string) {
+		if stopped || !strings.Contains(sql, "INSERT INTO margit_collaboration.pull_request_comments") {
+			return
+		}
+		if err := db.QueryRowContext(t.Context(), `
+SELECT pg_terminate_backend(pid, 10000) FROM pg_stat_activity
+WHERE datname = current_database() AND state = 'idle in transaction'`).Scan(&stopped); err != nil {
+			t.Errorf("stop comment writer: %v", err)
+		}
+	})
+	a := newAPI(t, connect(t, traced))
+	_, id, diff := a.open(pullsPath, "open-1")
+	list, version := commentsOf(diff)
+	post := func() *http.Request { return a.comment("mgt_alice", "key-1", id, version, "Why?") }
+
+	before := countRecords(t, db)
+	a.want(post(), http.StatusServiceUnavailable)
+	if !stopped {
+		t.Fatal("did not stop the comment writer")
+	}
+	if got := countRecords(t, db); got != before {
+		t.Fatalf("interrupted comment changed rows from %+v to %+v", before, got)
+	}
+
+	a.writers["mgt_alice"] = false
+	a.want(post(), http.StatusForbidden)
+	if got := countRecords(t, db); got != before {
+		t.Fatalf("forbidden retry changed rows from %+v to %+v", before, got)
+	}
+	a.writers["mgt_alice"] = true
+	first := a.want(post(), http.StatusCreated)
+	if got := a.want(post(), http.StatusCreated); !reflect.DeepEqual(got, first) {
+		t.Errorf("replay: got %v, want %v", got, first)
+	}
+	if got := a.want(a.request("mgt_bob", list, ""), http.StatusOK); !reflect.DeepEqual(got["comments"], []any{first}) {
+		t.Errorf("list: got %v, want only %v", got, first)
+	}
+}
+
 func TestHandlerCommentReplay(t *testing.T) {
 	db, _ := newDatabase(t)
 	a := newAPI(t, db)
