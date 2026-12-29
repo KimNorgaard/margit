@@ -1,6 +1,6 @@
 # 0124. Forge host and token for the reviewer commands
 
-- Status: accepted, the limit of three routes on `Forge` in "Client", only for `margit pr list` and `margit pr view`, superseded by [0126](0126-cli-pull-request-reads.md)
+- Status: accepted, the limit of three routes on `Forge` in "Client", only for `margit pr list` and `margit pr view`, superseded by [0126](0126-cli-pull-request-reads.md), the route limit on `Forge` and the allowance for loopback HTTP to storage, only for CLI writes that need `Margit-Write-Intent`, superseded by [0127](0127-cli-write-destinations.md)
 - Date: 2026-12-29
 - Feature: [CLI: pr #52](https://github.com/KimNorgaard/margit/issues/52)
 - Supersedes, only for the reviewer commands below: the sources of the host and `http` on a loopback address in [0040](0040-cli-commands-and-client.md#host) and [0041](0041-cli-login-and-git-credentials.md#hosts-and-tokens), and the sources of the token in 0041
