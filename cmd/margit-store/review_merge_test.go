@@ -26,6 +26,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/requestid"
+	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/transport/reviewpage"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
@@ -504,5 +505,82 @@ func TestReviewMergeFlow(t *testing.T) {
 	}
 	if h.read().Version != after.Version || len(h.grants()) != 1 {
 		t.Error("the second form or the page changed the manifest or wrote a grant")
+	}
+}
+
+// main requires one approval, and the only one is by alice, who then merges carol's pull
+// request in the browser. A reviewer may merge, and the approval still counts. See
+// docs/adr/0092-browser-merge.md.
+func TestReviewMergeByReviewer(t *testing.T) {
+	h := newReviewHost(t, "alice")
+	f, cfg := h.mergeSetup(h.b)
+	b := h.aliceMerge("forge")
+
+	admin, _ := accountToken(t, adminAccount, time.Now(), "acme/app:admin")
+	put, err := http.NewRequestWithContext(t.Context(), http.MethodPut, h.srv.URL+"/-/api/v1/repos/acme/app/ref-policy", strings.NewReader(
+		`{"revision": "", "rules": [{"ref_raw": "cmVmcy9oZWFkcy9tYWlu", "required_approvals": 1}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	put.Header.Set("Authorization", "Bearer "+admin)
+	put.Header.Set("Content-Type", "application/json")
+	if r := send(t, h.srv, put); r.status != http.StatusOK {
+		t.Fatalf("set the ref policy: %d %s", r.status, r.body)
+	}
+
+	approve := h.signInToApprove(h.srv)
+	ac, _ := h.confirmed(approve)
+	if r := h.submit(h.srv, ac, approvalFields(h.get(h.srv.URL+approve.location, ac))); r.status != http.StatusOK {
+		t.Fatalf("approve: %d\n%s", r.status, r.body)
+	}
+	if got := h.approvals(); len(got) != 1 || got[0].GetActorAccountId() != b.GetActorAccountId() {
+		t.Fatalf("approvals %v, want one by the account that merges", got)
+	}
+	before := h.read()
+	review, err := reviewindex.EvaluateMerge(t.Context(), h.st, reviewindex.Tree{
+		RepoID: h.repo, ManifestVersion: before.Manifest.GetSchemaVersion(), Review: before.Manifest.GetReview(),
+	}, b, []string{h.dev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := cfg.AccountStates.CountApprovals(t.Context(), review); err != nil || n != 1 {
+		t.Fatalf("%d approvals count, %v, want 1", n, err)
+	}
+
+	ticket, err := h.askTicket(b, time.Now().Add(15*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.serveMerges(f, cfg, "forge")
+	callback := h.openTicket(ticket)
+	c := replyCookie(callback, mergeCookie)
+	if callback.status != http.StatusSeeOther || c == nil {
+		t.Fatalf("callback: %d with the cookie: %t", callback.status, c != nil)
+	}
+	page := h.get(h.srv.URL+callback.location, c)
+	form, ok := submittedForm(page.body, callback.location, "Merge this version")
+	if page.status != http.StatusOK || !ok || h.read().Version != before.Version {
+		t.Fatalf("page: %d with the form to merge: %t, want one and no commit yet", page.status, ok)
+	}
+	req := newRequest(t, http.MethodPost, h.srv.URL+callback.location, form)
+	req.Header.Set("Origin", "null")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.AddCookie(c)
+	merged := send(t, h.srv, req)
+	after := h.read().Manifest
+	if merged.status != http.StatusOK || !strings.Contains(merged.body, "<h1>Merge committed</h1>") ||
+		h.target() != h.dev || after.GetSeq() != before.Manifest.GetSeq()+1 {
+		t.Fatalf("merge: %d with main at %s and seq %d after %d\n%s", merged.status, h.target(), after.GetSeq(), before.Manifest.GetSeq(), merged.body)
+	}
+	entries := after.GetEntries()
+	_, e, err := wal.Read(t.Context(), h.st, signingtest.Verifier(t, fake.New(nil)), h.repo, entries[len(entries)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.GetPush().GetMerge().GetOperationId() != b.GetOperationId() || e.GetActor() != b.GetActorSubject() || e.GetActorAccountId() != b.GetActorAccountId() {
+		t.Errorf("entry %v, want the reviewer's merge %s", e, b.GetOperationId())
+	}
+	if rules := after.GetRefPolicy().GetRules(); len(rules) != 1 || string(rules[0].GetRef()) != "refs/heads/main" || rules[0].GetRequiredApprovals() != 1 {
+		t.Errorf("rules %v after the merge, want 1 required approval on main", rules)
 	}
 }

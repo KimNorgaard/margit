@@ -701,6 +701,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       The pull request stays `merging`, the operation stays pending, and the manifest and the target branch stay as restored.
       The test restores one manifest in an object store in memory, and moves the deadline in the database.
       It doesn't cover a restore of the bucket or the database, a merge that committed before the restore, a ticket or a confirmation page from before it, or the provider's confirmation.
+    - Built so far: `TestReviewMergeByReviewer` in `cmd/margit-store` is the test of ADR 0092 that merges as a reviewer whose approval counts.
+      It requires one approval on the target branch through the Storage API, approves in the browser and counts that one approval.
+      The same account then merges with a ticket, a sign-in and the form on storage's page.
+      It starts at storage's ticket route and doesn't cover the forge's merge form.
     - The forge's `-browser-merge` isn't built yet.
       The trial of the handoff in Chrome, Firefox and Safari is left too.
     - Done when the tests of ADR 0092 pass, and storage refuses to start with `-browser-merge` unless it enforces ref policy on every merge.
