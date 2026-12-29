@@ -1,8 +1,9 @@
 // Closes the menus, filters the repositories, branches and tags, finds files while the visitor types,
 // copies the clone URL, commands, commit IDs, files and links to them, marks the lines in the
-// address, and changes the theme without a new page, which would lose a comment that isn't
-// sent. The server rendered every name and link, and the script only hides or shows them,
-// or takes them from the page that the form for files opens.
+// address, opens storage's approval page in a small window, and changes the theme without a
+// new page, which would lose a comment that isn't sent. The server rendered every name and
+// link, and the script only hides or shows them, or takes them from the page that the form
+// for files opens.
 "use strict";
 for (const menu of document.querySelectorAll(".menu")) {
   const input = menu.querySelector("input:not([type=hidden])");
@@ -57,6 +58,9 @@ if (navigator.clipboard) for (const button of document.querySelectorAll("[data-c
 
 for (const code of document.querySelectorAll(".code:has(.mark)")) lines(code);
 
+const note = document.getElementById("approve-note");
+if (note) approve(note.previousElementSibling, note, document.getElementById("approve-blocked"));
+
 // Marks the lines that the address names, as in #L3 or #L3-L7. A click on a number names
 // that line, and one with shift extends it to a range.
 function lines(code) {
@@ -101,6 +105,25 @@ function lines(code) {
   if (rows) addEventListener("resize", show);
   show();
   jump();
+}
+
+// Opens the link in a small window. If the browser blocks the window, the page stays, because
+// it can hold a comment that isn't sent, and shows a plain link that opens in this tab.
+function approve(link, note, blocked) {
+  note.hidden = false;
+  link.setAttribute("aria-describedby", note.id);
+  link.addEventListener("click", (e) => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+
+    // With "noopener", open returns null even when it works, which would hide a blocked
+    // window. So the window starts empty, and loses its opener before it loads storage's page.
+    const opened = window.open("", "_blank", "popup,width=900,height=800");
+    blocked.hidden = !!opened;
+    if (!opened) return;
+    opened.opener = null;
+    opened.location.replace(link.href);
+  });
 }
 
 function theme(menu) {

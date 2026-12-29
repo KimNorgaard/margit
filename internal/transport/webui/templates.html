@@ -366,9 +366,11 @@
   <a href="{{.Pull.Reviewers}}">Reviewers</a>
   {{- end}}
   {{- if .Pull.Approve}}
-  <a href="{{.Pull.Approve}}">Approve</a>
+  <a href="{{.Pull.Approve}}">Approve</a> <span class="muted" id="approve-note" hidden>(opens in a new window)</span>
   {{- end}}
 </p>
+{{if .Pull.Approve}}<div role="status"><p class="notice" id="approve-blocked" hidden>The browser blocked the new window. <a href="{{.Pull.Approve}}">Continue in this tab</a> to leave this page. Text that you haven't sent can be lost.</p></div>
+{{end -}}
 {{with .Pull.Version}}<p class="notice">This page only shows version <code>{{.ID}}</code>, recorded {{.Date}}, with its own comments. <a href="{{$.Pull.URL}}">{{if .Current}}Open the pull request{{else}}Open the current version{{end}}</a></p>
 {{end}}{{template "bidi" .}}{{with .Pull}}{{if .Description}}<section class="description" aria-label="Description">
 {{if .DescriptionHTML}}<section class="md" dir="auto">{{.DescriptionHTML}}</section>{{else}}<div class="message" dir="auto">{{.Description}}</div>{{end}}
