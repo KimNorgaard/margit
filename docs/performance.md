@@ -77,7 +77,7 @@ The bot measures each stage from outside git, so the `git fetch` and `git push` 
 ### Review storage
 
 `just perf '^TestPerfReview$'` measures a repository with a [review index](adr/0089-review-index.md), as [ADR 0087](adr/0087-review-storage.md#consequences) requires.
-[Results](#review-storage-under-load) has six runs of it, two without and four with [#1048](https://github.com/KimNorgaard/margit/pull/1048).
+[Results](#review-storage-under-load) has seven runs of it, two without and five with [#1048](https://github.com/KimNorgaard/margit/pull/1048).
 
 The test writes the review state and the ref policy to the bucket itself.
 Every other record comes from a real push or API request to a pod without the injected latency:
@@ -105,7 +105,7 @@ A single `git push` over smart HTTP then creates 5,000 branches at the tip of `m
 
 For `TestPerfReview`, three new pods then serve the repository with the injected latency and run their normal maintenance.
 The test clones it once from each pod before the first table, and again before the burst, which starts after 3 idle seconds.
-The test prints three tables:
+The test prints four tables:
 
 - A push of 1,000 new commits, their approval and their merge into a branch that requires one approval, 10 times in a row through one pod.
   The registration between the push and the approval isn't timed.
@@ -113,6 +113,8 @@ The test prints three tables:
 - 20 bots, each on its own branch, as in the last row of `TestPerfPush`.
   The [push criterion](#scale-targets) applies to this table.
   The test fails if no update succeeds.
+- The time that these bots spent in each stage of their attempts, with the same stages and limits as the [second table of `TestPerfPush`](#running-the-measurements).
+  The first six runs in [Results](#review-storage-under-load) predate this table.
 - The Go heap of each pod during that burst.
 
 After the second table, the test prints how much `margit_push_retries_total` grew during the burst, summed over the three pods.
@@ -127,7 +129,7 @@ One push can add several retries and still end as a conflict, and the last CAS t
 The two numbers therefore don't add up to the number of lost CASes.
 The test fails if a pod doesn't report the counter, so a printed 0 means that no push was retried.
 
-The third table has the memory of the Go heap objects of each pod, the `heap/objects` class of `runtime/metrics`.
+The fourth table has the memory of the Go heap objects of each pod, the `heap/objects` class of `runtime/metrics`.
 Each pod reads it about once a second, and the test collects the samples with their times.
 
 - The baseline is the last sample from the 3 idle seconds between the clones and the burst.
@@ -847,6 +849,53 @@ The Go heap objects of each pod, over the 68.7 seconds until the last update end
 
 The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
 The p95 of the burst is above the limit of 6 seconds in this run too.
+
+#### Stages during the burst
+
+A seventh run on 2026-12-29 used the default sizes, a one-minute burst and 20 ms of delay per store request, and reported the stages of the bots' attempts for the first time ([what it measures](#review-storage)).
+It ran on an Apple M3 Pro against a dedicated local versitygw 1.12.0.
+The code was `52c3a3e0`, with only the stage output added to the test.
+No heavy local test suite ran at the same time.
+
+| 1,000 commits | Runs | p50 ms | Max ms | Store requests, mean |
+|---|---|---|---|---|
+| Push | 10 | 2788 | 2865 | 1115.2 |
+| Approval | 10 | 1906 | 1989 | 570.8 |
+| Merge | 10 | 2231 | 2280 | 573.0 |
+
+The burst started with 110,002 introducer records and 1,010 pull requests.
+In one minute, 20 writers on separate branches across three pods completed 2.43 updates per second.
+The median update took 7,722 ms, the p95 took 12,083 ms and the slowest took 13,688 ms.
+There were 1.01 attempts and 53.4 store requests per update, no 429 responses and no writer gave up.
+The pods retried pushes 314 times and returned 2 CAS conflicts to clients.
+
+The 166 accepted updates took 168 attempts, including those that ended after the deadline:
+
+| Stage | Count | Total ms | p50 ms | p95 ms | Max ms |
+|---|---|---|---|---|---|
+| `git fetch` | 168 | 489868 | 2634 | 6343 | 7562 |
+| Local preparation | 168 | 14867 | 71 | 233 | 318 |
+| `git push`, accepted | 166 | 764461 | 4766 | 7550 | 8547 |
+| `git push`, failed | 2 | 10251 | 5365 | 5365 | 5365 |
+| Backoff | 2 | 198 | 155 | 155 | 155 |
+
+- The bots measure the stages from outside git, so the `git fetch` and `git push` times contain both client and server work.
+  Retries inside a pod happen during `git push`, and the run doesn't time them separately.
+- Each percentile is taken over its own stage, so the p95s don't add up to the p95 of an update.
+- The failed pushes and backoffs have only two samples each, so their percentiles say little.
+- It is one run of this workload on one machine with a local store.
+  It doesn't show why a stage takes as long as it does.
+
+The sampled Go heap objects of each pod, over the 68.5 seconds until the last update ended, with the same limits as in the [sixth run](#heap-during-the-burst):
+
+| Pod | Baseline MiB | Sampled peak MiB | Samples | Longest gap s |
+|---|---|---|---|---|
+| 0 | 5.8 | 9.7 | 68 | 1.0 |
+| 1 | 4.7 | 11.0 | 68 | 1.0 |
+| 2 | 4.0 | 9.5 | 68 | 1.0 |
+
+The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
+The p95 of an update is above the limit of 6 seconds in this run too.
 
 #### Splitting 1,000 full leaves
 

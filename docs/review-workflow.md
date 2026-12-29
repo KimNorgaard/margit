@@ -798,6 +798,9 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
           That excludes other memory of the pod and its git processes.
           In the same run the p95 of an update was 12,061 ms, fetch, local commit and retries included, which misses the push criterion.
           The run didn't report how long `git push` itself took.
+          [A later local run](performance.md#stages-during-the-burst) with 20 writers timed the stages at the client.
+          The p95 was 6,343 ms for `git fetch`, 7,550 ms for an accepted `git push` and 12,083 ms for a whole update, which also misses the criterion.
+          Its highest heap sample was 11.0 MiB.
           [Local benchmarks](performance.md#introduced-commit-cost), separate from `just perf`, measured the pack index check and repeated history walks.
           The check includes reading the indexes as well as hashing them, so its time isn't the cost of hashing alone.
           The benchmarks run one attempt at a time without server traffic and don't measure the heap, so they don't cover the full concurrent burst.
