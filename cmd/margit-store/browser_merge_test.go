@@ -52,11 +52,12 @@ func withoutQuery(location string) string {
 // mergeTicketRoute is storage's route for the ticket of a merge in acme/app.
 const mergeTicketRoute = "/-/api/v1/repos/acme/app/review/merge-tickets"
 
-// mergingForge is registeringForge with the merge form and the link to confirm.
-func mergingForge(t *testing.T, p *registerPod, db *sql.DB, csrfKey [32]byte) (http.Handler, *registerTransport) {
+// mergingForge is registeringForge with the merge form and the link to confirm. change
+// edits the configuration last.
+func mergingForge(t *testing.T, p *registerPod, db *sql.DB, csrfKey [32]byte, change ...func(*webui.Auth)) (http.Handler, *registerTransport) {
 	t.Helper()
 	credential := "forge:" + forgeSecret(7)
-	return registeringForge(t, p, db, csrfKey, func(a *webui.Auth) {
+	merges := func(a *webui.Auth) {
 		a.MergePull = func(ctx context.Context, c *client.Client, p webui.MergePost) error {
 			return pulls.PostMerge(ctx, db, c, credential, pulls.MergePost(p))
 		}
@@ -66,7 +67,8 @@ func mergingForge(t *testing.T, p *registerPod, db *sql.DB, csrfKey [32]byte) (h
 		a.MergeLink = func(ctx context.Context, c *client.Client, p webui.MergeContinuation) (string, error) {
 			return pulls.MergeLink(ctx, db, c, pulls.MergeContinuation(p))
 		}
-	})
+	}
+	return registeringForge(t, p, db, csrfKey, append([]func(*webui.Auth){merges}, change...)...)
 }
 
 // followMergeLink requests target as a browser does for a link on the forge's own page.

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"html"
 	"net/http"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/forge/profiles"
+	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	"github.com/KimNorgaard/margit/internal/forge/reviewers"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
@@ -20,6 +22,61 @@ import (
 	"github.com/KimNorgaard/margit/pkg/api/reviewdigest"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
+
+// reviewerForms adds the pages and forms to list oneself, search and assign to a forge pod.
+func reviewerForms(db *sql.DB) func(*webui.Auth) {
+	return func(a *webui.Auth) {
+		a.ListReviewer = func(ctx context.Context, c *client.Client, p webui.ListingPost) error {
+			return reviewers.PostListing(ctx, db, c, reviewers.ListingPost(p))
+		}
+		a.ReadReviewers = func(ctx context.Context, c *client.Client, q webui.ReviewerQuery) ([]string, string, error) {
+			return reviewers.ReadSessionPage(ctx, db, c, forgeSecret(3), reviewers.PageRequest(q))
+		}
+		a.AssignReviewer = func(ctx context.Context, c *client.Client, p webui.AssignmentPost) error {
+			return reviewers.PostAssignment(ctx, db, c, forgeSecret(3), reviewers.AssignmentPost(p))
+		}
+	}
+}
+
+// openApproval follows the link on the page of pull to storage, which has a sign-in of
+// its own, and returns the page to approve.
+func (h *reviewHost) openApproval(forge http.Handler, pull string, session *http.Cookie) (*http.Cookie, *margitv1.ReviewConfirmation, reply) {
+	h.t.Helper()
+	m := approveLink.FindStringSubmatch(browse(h.t, forge, pull, nil, session).Body.String())
+	if m == nil {
+		h.t.Fatal("the pull request has no link to approve")
+	}
+	target, ok := strings.CutPrefix(html.UnescapeString(m[1]), storageOrigin+"/")
+	if !ok {
+		h.t.Fatalf("link to %s, want %s", m[1], storageOrigin)
+	}
+	callback := h.followApproval(h.srv.URL+"/"+target, h.srv)
+	c, rc := h.confirmed(callback)
+	return c, rc, h.get(h.srv.URL+callback.location, c)
+}
+
+// countReviewers returns how many approvals of pr's version count for a merge by its
+// opener, by the account states of cfg's pod.
+func (h *reviewHost) countReviewers(cfg storageapi.Config, pr pulls.PullRequest) int {
+	h.t.Helper()
+	b := &margitv1.MergeBinding{
+		OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA3", Marker: sessionMarker, ForgeClientId: "forge",
+		RepoId: h.repo, PullRequestId: pr.ID, VersionId: pr.Version.ID,
+		SourceRef: []byte(pr.Version.SourceRef), TargetRef: []byte(pr.Version.TargetRef), SourceOid: h.dev, TargetOid: h.main, MergeBase: h.main,
+		ActorAccountId: pr.Opener.AccountID, ActorSubject: pr.Opener.Subject,
+	}
+	b.RequestDigest = reviewdigest.Merge(b)
+	m := h.read().Manifest
+	review, err := reviewindex.EvaluateMerge(h.t.Context(), h.st, reviewindex.Tree{RepoID: h.repo, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}, b, []string{h.dev})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	n, err := cfg.AccountStates.CountApprovals(h.t.Context(), review)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return n
+}
 
 // alice has two independent logins, each with its own session cookies. The test drives
 // them through the HTTP handlers and runs no browser. In each login she assigns herself
@@ -46,17 +103,7 @@ func TestReviewerTwoLogins(t *testing.T) {
 	pr := h.openRegistered(db)
 	pull := "/acme/app/pulls/" + pr.ID
 
-	forge, _ := registeringForge(t, h.registerPod, db, [32]byte{2}, func(a *webui.Auth) {
-		a.ListReviewer = func(ctx context.Context, c *client.Client, p webui.ListingPost) error {
-			return reviewers.PostListing(ctx, db, c, reviewers.ListingPost(p))
-		}
-		a.ReadReviewers = func(ctx context.Context, c *client.Client, q webui.ReviewerQuery) ([]string, string, error) {
-			return reviewers.ReadSessionPage(ctx, db, c, forgeSecret(3), reviewers.PageRequest(q))
-		}
-		a.AssignReviewer = func(ctx context.Context, c *client.Client, p webui.AssignmentPost) error {
-			return reviewers.PostAssignment(ctx, db, c, forgeSecret(3), reviewers.AssignmentPost(p))
-		}
-	})
+	forge, _ := registeringForge(t, h.registerPod, db, [32]byte{2}, reviewerForms(db))
 	person := "alice"
 	h.idp.subject = func(string) string { return person }
 	logins := []*http.Cookie{signIn(t, forge, forge), signIn(t, forge, forge)}
@@ -118,43 +165,9 @@ WHERE repository_id = $1 AND account_id = $2 AND idempotency_key = $3`,
 		t.Errorf("%d assignments, want 1", assignments)
 	}
 
-	// open follows the link on the pull request's page to storage, which has a sign-in of
-	// its own, and returns the page to approve.
-	open := func(session *http.Cookie) (*http.Cookie, *margitv1.ReviewConfirmation, reply) {
-		t.Helper()
-		m := approveLink.FindStringSubmatch(browse(t, forge, pull, nil, session).Body.String())
-		if m == nil {
-			t.Fatal("the pull request has no link to approve")
-		}
-		target, ok := strings.CutPrefix(html.UnescapeString(m[1]), storageOrigin+"/")
-		if !ok {
-			t.Fatalf("link to %s, want %s", m[1], storageOrigin)
-		}
-		callback := h.followApproval(h.srv.URL+"/"+target, h.srv)
-		c, rc := h.confirmed(callback)
-		return c, rc, h.get(h.srv.URL+callback.location, c)
-	}
-
-	// counted returns how many approvals of the version count for a merge by carol.
 	counted := func() int {
 		t.Helper()
-		b := &margitv1.MergeBinding{
-			OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA3", Marker: sessionMarker, ForgeClientId: "forge",
-			RepoId: h.repo, PullRequestId: pr.ID, VersionId: pr.Version.ID,
-			SourceRef: []byte(pr.Version.SourceRef), TargetRef: []byte(pr.Version.TargetRef), SourceOid: h.dev, TargetOid: h.main, MergeBase: h.main,
-			ActorAccountId: pr.Opener.AccountID, ActorSubject: pr.Opener.Subject,
-		}
-		b.RequestDigest = reviewdigest.Merge(b)
-		m := h.read().Manifest
-		review, err := reviewindex.EvaluateMerge(t.Context(), h.st, reviewindex.Tree{RepoID: h.repo, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}, b, []string{h.dev})
-		if err != nil {
-			t.Fatal(err)
-		}
-		n, err := cfg.AccountStates.CountApprovals(t.Context(), review)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return n
+		return h.countReviewers(cfg, pr)
 	}
 	if n := counted(); n != 0 {
 		t.Fatalf("%d reviewers count before an approval, want 0", n)
@@ -165,7 +178,7 @@ WHERE repository_id = $1 AND account_id = $2 AND idempotency_key = $3`,
 	want, submits := make([]string, len(logins)), make([]func(), len(logins))
 	confirmations := make([]*margitv1.ReviewConfirmation, len(logins))
 	for i, session := range logins {
-		c, rc, page := open(session)
+		c, rc, page := h.openApproval(forge, pull, session)
 		confirmations[i] = rc
 		want[i] = strings.Join([]string{pr.ID, pr.Version.ID, alice, subject, rc.GetOperationId(), rc.GetTokenId()}, " ")
 		submits[i] = func() {
@@ -200,7 +213,7 @@ WHERE repository_id = $1 AND account_id = $2 AND idempotency_key = $3`,
 	}
 
 	person = "dave"
-	c, _, page := open(signIn(t, forge, forge))
+	c, _, page := h.openApproval(forge, pull, signIn(t, forge, forge))
 	if r := h.submit(h.srv, c, approvalFields(page)); r.status != http.StatusOK {
 		t.Fatalf("dave: approve: %d\n%s", r.status, r.body)
 	}
