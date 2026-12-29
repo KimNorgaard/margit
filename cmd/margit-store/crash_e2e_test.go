@@ -739,19 +739,25 @@ func (e *crashEnv) verify(want string) {
 	}
 }
 
-// checkPolicy checks that m has the ref policy of the seed with its revision, and
-// that the entry that set it and every later one sign its hash. Without a policy in
-// the seed, m must have none and no entry may sign one.
+// checkPolicy checks that m has the ref policy of the seed with its revision, and that
+// the log ends with it. Each change must replace the policy before it, and its entry and
+// every later one up to the next change must sign its hash. Without a policy in the
+// seed, m must have none and no entry may sign one.
 func (e *crashEnv) checkPolicy(m *margitv1.Manifest, log []*margitv1.Entry) {
 	e.Helper()
 	if !proto.Equal(m.GetRefPolicy(), e.seed.policy) {
 		e.Fatalf("the manifest has ref policy %v, want %v", m.GetRefPolicy(), e.seed.policy)
 	}
+	var last *margitv1.RefPolicy
 	var want []byte
 	for _, entry := range log {
 		if set := entry.GetSetRefPolicy(); set != nil {
+			if !proto.Equal(set.GetOld(), last) {
+				e.Fatalf("entry %d replaces ref policy %v, want %v", entry.GetSeq(), set.GetOld(), last)
+			}
+			last = set.GetNew()
 			var err error
-			if want, err = wal.RefPolicyHash(e.seed.policy); err != nil {
+			if want, err = wal.RefPolicyHash(last); err != nil {
 				e.Fatal(err)
 			}
 		}
@@ -759,8 +765,8 @@ func (e *crashEnv) checkPolicy(m *margitv1.Manifest, log []*margitv1.Entry) {
 			e.Fatalf("entry %d signs ref policy hash %x, want %x", entry.GetSeq(), got, want)
 		}
 	}
-	if (want != nil) != (e.seed.policy != nil) {
-		e.Fatalf("the log sets a ref policy: %t, want %t", want != nil, e.seed.policy != nil)
+	if !proto.Equal(last, e.seed.policy) {
+		e.Fatalf("the log ends with ref policy %v, want %v", last, e.seed.policy)
 	}
 }
 
@@ -1068,10 +1074,11 @@ func (e *crashEnv) rival(oid string) faultproxy.Rule {
 
 // TestCrash kills a process at every point of docs/adr/0059-crash-failpoints.md,
 // and around the writes of a settings change, a registration, an approval, a
-// withdrawal, a merge and its cancellation, and of review enable, and checks that
-// readers see a whole state and that a restart recovers.
+// withdrawal, a merge and its cancellation, a policy change, and of review enable, and
+// checks that readers see a whole state and that a restart recovers.
 // It also restores manifests with review state, which ends review, and lets a merge
 // that was sent before a restore of only the forge database land after it.
+// Last, it lets a policy change race a merge.
 func TestCrash(t *testing.T) {
 	isolate(t)
 	seed := newCrashSeed(t)
@@ -1104,6 +1111,8 @@ func TestCrash(t *testing.T) {
 	// A merge does, and the rule of its target makes it count approvals.
 	crashMerge(t, protected)
 	restoreMerge(t, protected)
+	racePolicy(t, protected)
+	crashPolicy(t, protected)
 }
 
 // crashPush kills a pod around every store request of a push, and at each step

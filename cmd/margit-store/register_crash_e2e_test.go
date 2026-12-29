@@ -335,15 +335,11 @@ func reviewCrashes() []reviewCrash {
 	return points
 }
 
-// crashReview sends req to the child with the fault p, and checks that the manifest
-// has the commit only if it landed. want is the answer of a pod that commits, and moved
-// what the commit does to the branches. It returns the address of the pod that the
-// client asks next.
-func (e *crashEnv) crashReview(p reviewCrash, req *http.Request, want any, moved ...*margitv1.RefUpdate) string {
+// sendFault sends req to the child with the fault p. want is the answer of a pod that
+// commits. It returns the address of the pod that the client asks next.
+func (e *crashEnv) sendFault(p reviewCrash, req *http.Request, want any) string {
 	e.Helper()
-	before, addr := e.manifest(), e.second
 	if p.lost {
-		addr = e.addr
 		p.rule.Times, p.rule.Fault = 1, faultproxy.DropResponse()
 		e.proxy.Add(p.rule)
 		if p.landed {
@@ -352,18 +348,29 @@ func (e *crashEnv) crashReview(p reviewCrash, req *http.Request, want any, moved
 			e.Fatalf("%s after a lost reply: %d %s, %v, want 500", req.URL.Path, status, b, err)
 		}
 		e.checkLostReply(p.landed)
-	} else {
-		e.proxy.Add(e.hold(p.rule, p.applied))
-		e.crashDuring(func() {
-			// The pod answers only if it never reached the crash point.
-			if status, _, err := roundTrip(req); err == nil {
-				e.Errorf("the pod answered %d", status)
-			}
-		})
-
-		// Before the retry, so the manifest is the one that the crash left.
-		e.checkCache(e.seed.base)
+		return e.addr
 	}
+	e.proxy.Add(e.hold(p.rule, p.applied))
+	e.crashDuring(func() {
+		// The pod answers only if it never reached the crash point.
+		if status, _, err := roundTrip(req); err == nil {
+			e.Errorf("the pod answered %d", status)
+		}
+	})
+
+	// Before the retry, so the manifest is the one that the crash left.
+	e.checkCache(e.seed.base)
+	return e.second
+}
+
+// crashReview sends req to the child with the fault p, and checks that the manifest
+// has the commit only if it landed. want is the answer of a pod that commits, and moved
+// what the commit does to the branches. It returns the address of the pod that the
+// client asks next.
+func (e *crashEnv) crashReview(p reviewCrash, req *http.Request, want any, moved ...*margitv1.RefUpdate) string {
+	e.Helper()
+	before := e.manifest()
+	addr := e.sendFault(p, req, want)
 	if p.landed {
 		e.checkOneCommit(before.Manifest, moved...)
 	} else if e.manifest().Version != before.Version {
