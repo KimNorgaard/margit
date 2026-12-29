@@ -1,4 +1,5 @@
-// Package client is a client for the margit Storage API (Spec 13).
+// Package client is a client for the margit Storage API (Spec 13), and in Forge for the
+// reviewer listing of the Forge API (Spec 14).
 // It has the methods the margit CLI and the web UI use, on the types generated
 // from the API's OpenAPI document.
 package client
@@ -26,7 +27,8 @@ import (
 
 // ErrName reports an organization, repository or file name that would change
 // the request path, such as "", "." or a name with a "/". The registration methods,
-// SubmitMerge and ReportCheck also return it for every other name that storage refuses.
+// SubmitMerge, ReportCheck and the methods of Forge also return it for every other name that
+// storage refuses.
 var ErrName = errors.New("client: invalid name")
 
 // ErrLink reports a Link header whose next URI isn't path-absolute, or isn't
@@ -44,7 +46,7 @@ var ErrTooLarge = errors.New("client: response too large")
 // it can also be a 2xx response other than 200. From SuspendAccount and ReactivateAccount it can be
 // any response, together with ErrOutcomeUnknown when the response doesn't settle
 // the outcome, and so it can from RegisterPullRequest, RegisterVersion,
-// SubmitMerge and ReportCheck.
+// SubmitMerge, ReportCheck, AddReviewerSelf and RemoveReviewerSelf.
 type Error struct {
 	StatusCode int
 
@@ -96,6 +98,10 @@ type Client struct {
 	// forgeClient is the forge's credential for one registration, merge or receipt call. It
 	// is set only on the copy of the client that makes the call.
 	forgeClient string
+
+	// reviewerChange has the headers of one change of a reviewer listing. It is set only on
+	// the copy of a Forge's client that makes the call.
+	reviewerChange *ReviewerChange
 }
 
 // New returns a client for baseURL, such as https://git.example.com.
@@ -121,7 +127,7 @@ type Client struct {
 //   - log or export the body of a check report or its answer, because a link can hold a
 //     secret that nothing recognizes.
 //   - send the POST of an account change, a registration, a merge, a cancellation or a
-//     check report more than once, whatever the answer or the error. The client would see only the
+//     check report, or the POST or DELETE of a reviewer listing, more than once, whatever the answer or the error. The client would see only the
 //     last answer. That can be a refusal, although the first request can still commit,
 //     and the error then lacks ErrOutcomeUnknown. The client clears GetBody on these
 //     requests, which stops http.Transport but not a wrapper that buffers the body.
@@ -238,6 +244,10 @@ func (c *Client) roundTrip(ctx context.Context, method, path, accept string, in 
 	}
 	if c.forgeClient != "" {
 		req.Header.Set("Margit-Forge-Client", c.forgeClient)
+	}
+	if c.reviewerChange != nil {
+		req.Header.Set("Margit-Reviewer-Consent", c.reviewerChange.Consent)
+		req.Header.Set("Idempotency-Key", c.reviewerChange.IdempotencyKey)
 	}
 
 	resp, err := c.hc.Do(req)

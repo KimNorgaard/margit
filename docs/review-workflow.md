@@ -537,7 +537,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Evidence: the pull request from branch `feat/forge-write-intent`.
       `TestHandlerIntent`, `TestIntentAfterRestore`, `TestIntentLostReply` and `TestIntentCommentFromOlderBuild` in `internal/forge/pulls`, `TestHandlerSelfConsent` in `internal/forge/reviewers`, and `TestServePullsWithoutDatabase` and `TestServeComment` in `cmd/margit-forge`.
       [recovery.md](recovery.md#restore-with-the-pull-request-api) has the restore steps.
-      margit has no client of the Forge API yet, so D10 owns the ADR's tests of what a client does.
+      margit has no client of the routes with an intent value yet, so D10 owns the ADR's tests of what a client does.
       D1 owns the tests for assignments, and B5 those for merges.
 - [x] **B5. Merge reservation and recovery.** `merge_operations`, the state `merging`, the merge route of the Forge API and recovery on every pod.
   [#50], [#51], ADRs [0076], [0078], [0092], [0099], [0107](adr/0107-merge-manifest-cap.md) and [0108](adr/0108-merge-receipt-credentials.md).
@@ -693,7 +693,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       The rehearsal of a database-only restore that stops without the provider's confirmation passed in the [local drill of 2026-12-29](recovery.md#what-is-tested).
     - Left: one test of ADR 0097, and D1 stays open until it passes.
       It covers what a client reports and sends after a stale value or a delayed GET.
-      margit has no client of these routes, so it waits for the client in D10.
+      `Forge` in `pkg/client` calls the routes, but no command uses it yet, so the test waits for the reviewer commands in D10.
     - Gate: no production build serves `POST` or `DELETE {repo}/reviewers/self` without the [consent value of ADR 0097](adr/0097-reviewer-consent-after-restore.md#api).
       Without it, a delayed opt-in request can bring back a listing that the person has withdrawn.
       It also serves neither assignment route without the [intent value of ADR 0099](adr/0099-forge-writes-after-restore.md#api), because a delayed request can assign a reviewer who was removed.

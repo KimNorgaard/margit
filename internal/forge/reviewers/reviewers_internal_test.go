@@ -20,6 +20,41 @@ import (
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
+// client.Forge knows a refusal by its message, so another wording here would turn it into
+// an unknown outcome there.
+func TestClientKnowsRefusals(t *testing.T) {
+	for _, tt := range []struct {
+		err    error
+		remove bool // Whether a withdrawal can get err too.
+	}{
+		{ErrStaleConsent, true},
+		{ErrConflict, true},
+		{ErrNoProfile, false},
+	} {
+		h := &handler{log: slog.New(slog.DiscardHandler)}
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.fail(w, r, changeError(tt.err))
+		}))
+		f, err := client.NewForge(srv.URL, "x", srv.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		change := client.ReviewerChange{Consent: ConsentValue([32]byte{1}, "account", "repository"), IdempotencyKey: "key"}
+		_, err = f.AddReviewerSelf(t.Context(), "acme", "app", change)
+		errs := []error{err}
+		if tt.remove {
+			errs = append(errs, f.RemoveReviewerSelf(t.Context(), "acme", "app", change))
+		}
+		for _, err := range errs {
+			if _, ok := errors.AsType[*client.Error](err); !ok || errors.Is(err, client.ErrOutcomeUnknown) ||
+				errors.Is(err, client.ErrConsentStale) != errors.Is(tt.err, ErrStaleConsent) {
+				t.Errorf("%v: the client got %v", tt.err, err)
+			}
+		}
+		srv.Close()
+	}
+}
+
 // Nothing listens at the storage URL, so a request that gets a slot is a 503
 // with another message.
 func TestHandlerSelfBusy(t *testing.T) {

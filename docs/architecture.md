@@ -2495,6 +2495,22 @@ Search returns the handles of listed people whose handle starts with a given tex
 - The `Link` header of a page repeats the prefix and the limit and carries the cursor.
 - The log of a failed search names the route and the step, and never the prefix, the cursor or a handle.
 
+`Forge` in `pkg/client/forge.go` calls the three routes for listing oneself ([ADR 0124](adr/0124-cli-forge-destination.md)).
+No command uses it yet.
+
+- `NewForge` takes the forge's origin, which must be `https`, also on a loopback address, and a token that it sends unchanged.
+  `Forge` has no storage routes and `Client` has none of the forge's, so neither can call the other host's routes.
+- It follows no redirect and sends no cookie.
+- `ReviewerConsent` gets the consent value.
+  `AddReviewerSelf` and `RemoveReviewerSelf` take that value and an idempotency key from the caller, and never get or make one themselves.
+- Each change is sent once, with the body `{}`.
+  Go's HTTP transport sends a request with an `Idempotency-Key` again by itself if it has no body, and the caller would then see only the last answer.
+- A request changed nothing only if the answer has the status and the exact message of a refusal that the forge sends for that method.
+  Any other failure after sending is `ErrOutcomeUnknown`, also a 409 or a 422 with another message, because a proxy can answer after it passed the request on.
+  A stale consent value is `ErrConsentStale`, which says nothing about an earlier request with the same key.
+- No error has text from the transport, or a message that holds the token or a control character.
+- The caller asks the person, stores the value and the key, and decides whether to send them again.
+
 ## Forge reviewer assignments
 
 `internal/forge/reviewers` also assigns a listed person to a pull request as a reviewer, removes an assignment and lists who is assigned ([ADR 0084](adr/0084-reviewer-search-and-assignment.md#assignment)).
