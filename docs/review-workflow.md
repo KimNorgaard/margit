@@ -498,11 +498,14 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - The test of ADR 0091 with a forge that holds all its secrets, including the reviewer secret, and a visitor's session.
           It expects no approval without a POST from storage's page, for each credential alone and for their combinations.
           It also covers the rest of the ADR's POST with every other credential, because `TestSubmitCookie` sends only an access token and a confirmation under another cookie name.
-        - The test of ADR 0091 that finishes a sign-in on an older pod and expects no token.
-          A one-off check with the callback handler from `c610b2b0`, before `LoginState` version 2, returned 400 without redeeming the code or issuing a token.
-          The same handler completed an ordinary sign-in.
-          The check ran in separate Go test processes with a local identity provider and did not exercise a deployed pod.
-          `TestReviewOff` and `TestBrowserApprovalState` run the current code with approvals off.
+    - Built so far: `TestSignInAcrossUpgrade` in `internal/compat` is the test of ADR 0091 that finishes a sign-in on an older pod.
+      It runs pods of `c610b2b0`, before `LoginState` version 2, and of the current code on one bucket, and starts each sign-in on the current one.
+      The older pod completes an ordinary sign-in.
+      It answers one for an approval with 400 and logs the reason `login schema version 2`, without redeeming the code, writing an audit event or setting the confirmation cookie, and the page holds no token.
+      The current code completes a new sign-in for the same approval.
+      The test is skipped by default, and [Releasing](releasing.md#previous-release) has the command.
+      It passed on 2026-12-29 with the current code at `5cb077f9`.
+      `TestReviewOff` and `TestBrowserApprovalState` run the current code with approvals off.
     - Built so far: the `ReviewGrant` audit event of [ADR 0109](adr/0109-review-grant-event.md) and its body in the Storage API.
       `TestReviewGrantAudit` in `internal/transport/storageapi` covers it.
       The callback writes it for an approval, and B4 and B6 own the ADR's tests of their sign-ins.
