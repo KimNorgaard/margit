@@ -32,6 +32,9 @@ type ReviewReceipt struct {
 	// Seq is the sequence of the commit.
 	Seq       uint64
 	Operation *margitv1.ReviewOperation
+
+	// Replayed is set if an earlier call committed the operation.
+	Replayed bool
 }
 
 // Approve commits r, the approval of a registered version by a, on top of snap.
@@ -350,7 +353,7 @@ func (w *Writer) decide(ctx context.Context, a Actor, repoID string, snap manife
 			!bytes.Equal(got.GetWithdraw().GetRequestDigest(), want.GetWithdraw().GetRequestDigest()) {
 			return ReviewReceipt{}, ErrOperationReused
 		}
-		return ReviewReceipt{Seq: rec.Seq, Operation: got}, nil
+		return ReviewReceipt{Seq: rec.Seq, Operation: got, Replayed: true}, nil
 	}
 	if err := check(pctx); err != nil {
 		return ReviewReceipt{}, err

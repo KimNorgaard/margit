@@ -48,7 +48,7 @@ func (h *handler) merge(w http.ResponseWriter, r *http.Request, c *call) {
 		Forge: decide.Forge{ClientID: c.forgeClient, Authorize: func(ctx context.Context) (string, error) {
 			again := &call{route: c.route, repoID: c.repoID}
 			if !h.fromForge(w, r.WithContext(ctx), again) {
-				return "", errAnswered
+				return "", errDenied
 			}
 			return again.forgeClient, nil
 		}},

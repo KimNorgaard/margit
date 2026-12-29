@@ -4,8 +4,17 @@ import (
 	"context"
 	"math"
 	"sync"
+	"time"
 
 	"golang.org/x/sync/semaphore"
+
+	"github.com/KimNorgaard/margit/internal/metrics"
+)
+
+// The values of the mode label.
+const (
+	shared    = "shared"
+	exclusive = "exclusive"
 )
 
 // rwLock is a readers-writer lock whose waits end with their context. A
@@ -17,6 +26,12 @@ type rwLock struct {
 	mu      sync.Mutex
 	waiters int
 	next    chan struct{}
+
+	// wait and hold are LockWait and LockHold of Options.
+	wait, hold *metrics.Histogram
+
+	// locked is when the exclusive holder got the lock. Only that holder uses it.
+	locked time.Time
 }
 
 // lockUnits is what Lock takes, and RLock takes one.
@@ -27,6 +42,25 @@ func newRWLock() *rwLock {
 }
 
 func (l *rwLock) Lock(ctx context.Context) error {
+	start := time.Now()
+	err := l.acquire(ctx)
+	l.waited(start, exclusive, err)
+	if err == nil {
+		l.locked = time.Now()
+	}
+	return err
+}
+
+// waited records a wait since start that ended with err.
+func (l *rwLock) waited(start time.Time, mode string, err error) {
+	result := metrics.Acquired
+	if err != nil {
+		result = metrics.Canceled
+	}
+	l.wait.Observe(time.Since(start).Seconds(), mode, string(result))
+}
+
+func (l *rwLock) acquire(ctx context.Context) error {
 	if l.sem.TryAcquire(lockUnits) {
 		return nil
 	}
@@ -47,10 +81,42 @@ func (l *rwLock) Lock(ctx context.Context) error {
 	return err
 }
 
-func (l *rwLock) RLock(ctx context.Context) error { return l.sem.Acquire(ctx, 1) }
-func (l *rwLock) TryLock() bool                   { return l.sem.TryAcquire(lockUnits) }
-func (l *rwLock) Unlock()                         { l.sem.Release(lockUnits) }
-func (l *rwLock) RUnlock()                        { l.sem.Release(1) }
+func (l *rwLock) RLock(ctx context.Context) error {
+	start := time.Now()
+	err := l.sem.Acquire(ctx, 1)
+	l.waited(start, shared, err)
+	return err
+}
+
+func (l *rwLock) RUnlock() { l.sem.Release(1) }
+
+// holdShared is RLock with a release that records how long the lock was held. The
+// caller calls it once.
+func (l *rwLock) holdShared(ctx context.Context) (release func(), err error) {
+	if err := l.RLock(ctx); err != nil {
+		return nil, err
+	}
+	locked := time.Now()
+	return func() {
+		held := time.Since(locked)
+		l.RUnlock()
+		l.hold.Observe(held.Seconds(), shared)
+	}, nil
+}
+
+func (l *rwLock) TryLock() bool {
+	if !l.sem.TryAcquire(lockUnits) {
+		return false
+	}
+	l.locked = time.Now()
+	return true
+}
+
+func (l *rwLock) Unlock() {
+	held := time.Since(l.locked)
+	l.sem.Release(lockUnits)
+	l.hold.Observe(held.Seconds(), exclusive)
+}
 
 // Waiting returns a channel that the next Lock call to wait closes, or that
 // one already waiting has closed.

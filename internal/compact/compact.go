@@ -21,6 +21,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/checkpoint"
 	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -78,6 +79,7 @@ type Compactor struct {
 	git    *gitexec.Runner
 	runDir string
 	now    func() time.Time
+	cas    *metrics.Counter
 }
 
 // New returns a Compactor that builds packs with git in temporary
@@ -85,6 +87,18 @@ type Compactor struct {
 // wal.MaxCommitDelay and sets ULIDs.
 func New(s store, git *gitexec.Runner, runDir string, now func() time.Time) *Compactor {
 	return &Compactor{s: s, git: git, runDir: runDir, now: now}
+}
+
+// casOperation is the label value of a compaction's manifest CAS.
+const casOperation = "compaction"
+
+// WithMetrics returns a copy of c that counts each manifest CAS in cas, the counter of
+// wal.Writer.WithMetrics.
+func (c *Compactor) WithMetrics(cas *metrics.Counter) *Compactor {
+	n := *c
+	n.cas = cas
+	wal.InitCAS(cas, casOperation)
+	return &n
 }
 
 // plan is one compaction, built against one manifest.
@@ -373,6 +387,7 @@ func (c *Compactor) commit(ctx context.Context, p *plan, base manifest.Snapshot)
 		rctx, cancel := context.WithTimeout(ctx, requestTimeout)
 		v, err := c.s.Put(rctx, manifest.Key(p.repoID), bytes.NewReader(mb), int64(len(mb)), objectstore.IfMatch(base.Version))
 		cancel()
+		wal.CountCAS(c.cas, casOperation, err)
 		if err == nil {
 			return manifest.Snapshot{Manifest: next, Version: v}, nil
 		}

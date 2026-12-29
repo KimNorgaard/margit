@@ -383,7 +383,7 @@ func (g *git) capture(ctx context.Context, limit int, args ...string) (*capped, 
 
 // captureInput is capture for a git that reads stdin.
 func (g *git) captureInput(ctx context.Context, limit int, stdin []byte, args ...string) (*capped, error) {
-	out, over, err := gitexec.Capture(ctx, limit, func(ctx context.Context) *exec.Cmd {
+	out, over, err := gitexec.Capture(ctx, limit, func(ctx context.Context) *gitexec.Cmd {
 		cmd := g.command(ctx, args...)
 		cmd.Stdin = bytes.NewReader(stdin)
 		return cmd

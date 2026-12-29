@@ -22,6 +22,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
@@ -108,7 +109,7 @@ func readObject(t *testing.T, s objectstore.Getter, key string) []byte {
 func TestUploadReviewNodes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, w, nodes := newReviewUpload()
-		if err := w.uploadReviewNodes(t.Context(), nodes); err != nil {
+		if err := w.uploadReviewNodes(t.Context(), nodes, &publication{}); err != nil {
 			t.Fatal(err)
 		}
 		if len(s.puts) != len(nodes) || s.peak != 32 || s.active != 0 {
@@ -146,7 +147,7 @@ func TestUploadReviewNodesFailure(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				if err := w.uploadReviewNodes(t.Context(), nodes); !errors.Is(err, tc.want) {
+				if err := w.uploadReviewNodes(t.Context(), nodes, &publication{}); !errors.Is(err, tc.want) {
 					t.Errorf("got %v, want %v", err, tc.want)
 				}
 				if len(s.puts) != 32 || s.puts[key] != 1 || s.active != 0 {
@@ -170,7 +171,7 @@ func TestUploadReviewNodesTimeout(t *testing.T) {
 		s, w, nodes := newReviewUpload()
 		s.delay[nodes[0].Ref.GetKey()] = time.Hour
 		start := time.Now()
-		err := w.uploadReviewNodes(t.Context(), nodes[:1])
+		err := w.uploadReviewNodes(t.Context(), nodes[:1], &publication{})
 		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != requestTimeout {
 			t.Errorf("got %v after %v, want a timeout after %v", err, time.Since(start), requestTimeout)
 		}
@@ -190,11 +191,40 @@ func TestUploadReviewNodesCanceled(t *testing.T) {
 				s, w, nodes := newReviewUpload()
 				ctx, cancel := context.WithTimeout(t.Context(), tc.after)
 				defer cancel()
-				if err := w.uploadReviewNodes(ctx, nodes); !errors.Is(err, context.DeadlineExceeded) {
+				if err := w.uploadReviewNodes(ctx, nodes, &publication{}); !errors.Is(err, context.DeadlineExceeded) {
 					t.Errorf("got %v, want context.DeadlineExceeded", err)
 				}
 				if len(s.puts) != tc.want || s.active != 0 {
 					t.Errorf("%d nodes sent and %d left, want %d and 0", len(s.puts), s.active, tc.want)
+				}
+			})
+		})
+	}
+}
+
+// A commit that is canceled before its first node is sent is no publication.
+func TestPublishCanceled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		after time.Duration
+		want  uint64
+	}{
+		"before":   {0, 0},
+		"half way": {500 * time.Millisecond, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, w, nodes := newReviewUpload()
+				w.publishSeconds = metrics.NewRegistry().Histogram("publish", "Publish.", metrics.DefBuckets, "result")
+				ctx, cancel := context.WithTimeout(t.Context(), tc.after)
+				defer cancel()
+				pub := &publication{}
+				_, err := w.publish(ctx, reviewRepo, manifest.Snapshot{}, &margitv1.Manifest{}, "entry", nil, nodes, time.Now(), pub, false)
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("got %v, want context.DeadlineExceeded", err)
+				}
+				w.published(pub, err)
+				if n := w.publishSeconds.Count("error"); n != tc.want || (len(s.puts) > 0) != (tc.want > 0) {
+					t.Errorf("%d publications recorded after %d uploads, want %d", n, len(s.puts), tc.want)
 				}
 			})
 		})
@@ -227,7 +257,8 @@ func publishNodes(t *testing.T, faults ...fake.Rule) (s *slowStore, nodes []revi
 	}
 
 	snap := manifest.Snapshot{Manifest: m, Version: v}
-	got, err := w.publish(t.Context(), reviewRepo, snap, next, entryKey, []byte("entry"), nodes, time.Now(), &firstEntry, true)
+	pub := &publication{retries: true}
+	got, err := w.publish(t.Context(), reviewRepo, snap, next, entryKey, []byte("entry"), nodes, time.Now(), pub, true)
 	stored, rerr := manifest.Read(t.Context(), s, reviewRepo)
 	if rerr != nil {
 		t.Fatal(rerr)
@@ -242,7 +273,7 @@ func publishNodes(t *testing.T, faults ...fake.Rule) (s *slowStore, nodes []revi
 	if stored.Version != want.Version {
 		t.Errorf("manifest has version %s, want %s", stored.Version, want.Version)
 	}
-	return s, nodes, entryKey, firstEntry, err
+	return s, nodes, entryKey, pub.entry, err
 }
 
 func TestPublishNodesOrder(t *testing.T) {
@@ -602,7 +633,7 @@ func indexedSnapshot(t *testing.T) (*slowStore, *Writer, manifest.Snapshot) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.uploadReviewNodes(t.Context(), nodes); err != nil {
+	if err := w.uploadReviewNodes(t.Context(), nodes, &publication{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -785,7 +816,7 @@ func commitNodes(t *testing.T, s *slowStore, w *Writer, snap manifest.Snapshot, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.uploadReviewNodes(t.Context(), nodes); err != nil {
+	if err := w.uploadReviewNodes(t.Context(), nodes, &publication{}); err != nil {
 		t.Fatal(err)
 	}
 	next.Review = &margitv1.ReviewState{Marker: r.GetMarker(), ThroughSeq: next.GetSeq(), Root: root}

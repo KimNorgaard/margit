@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/usecases/decide"
@@ -64,7 +65,7 @@ var errMergeConfirmation = errors.New("reviewpage: invalid or expired merge conf
 // errBusy means that no read slot came free in time.
 var errBusy = errors.New("reviewpage: no free read slot")
 
-// Config configures the routes. Every field except Merge is required.
+// Config configures the routes. Every field except Merge and ReadQueue is required.
 type Config struct {
 	// Start is oidc.StartApproval with the pod's OIDC configuration. It redirects to
 	// the IdP, or returns an error and has written nothing. The names and IDs in v are
@@ -82,6 +83,9 @@ type Config struct {
 	// ReadSlots bounds the git processes of the page. It is the channel that fetches
 	// and the Storage API use.
 	ReadSlots chan struct{}
+
+	// ReadQueue records the waits for ReadSlots. It is optional.
+	ReadQueue *metrics.Queue
 
 	// Origin is the origin of storage's -public-url, as a browser sends it.
 	Origin string
@@ -449,19 +453,25 @@ func writeMessage(w http.ResponseWriter, status int, title, text string, refusal
 // slot runs fn while it holds a read slot, and returns errBusy if none came free within
 // readWait or before ctx's deadline. The caller holds the repository's cache lock.
 func (h *handler) slot(ctx context.Context, fn func() error) error {
+	waited := h.ReadQueue.Wait()
 	select {
 	case h.ReadSlots <- struct{}{}:
+		waited(metrics.Acquired)
 	default:
 		timer := time.NewTimer(readWait)
 		defer timer.Stop()
 		select {
 		case h.ReadSlots <- struct{}{}:
+			waited(metrics.Acquired)
 		case <-timer.C:
+			waited(metrics.TimedOut)
 			return errBusy
 		case <-ctx.Done():
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				waited(metrics.TimedOut)
 				return fmt.Errorf("%w: %w", errBusy, ctx.Err())
 			}
+			waited(metrics.Canceled)
 			return ctx.Err()
 		}
 	}

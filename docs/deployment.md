@@ -690,8 +690,106 @@ No label carries a repository, organization, principal or URL, so the series cou
 | `margit_eventbridge_sweep_duration_seconds` | histogram | Sweeps longer than the 10-second interval |
 | `margit_compaction_duration_seconds` | histogram | Long compactions, which keep queued repositories waiting when every `-max-compactions` slot is busy |
 | `margit_manifest_refused_total` | counter | Any increase: a corrupt manifest, one written outside margit, or one restored from a backup ([ADR 0052](adr/0052-signed-state-hash.md), [ADR 0060](adr/0060-corrupt-metadata.md)) |
+| `margit_push_duration_seconds{result}` | histogram | Slow pushes. The time includes the client's upload |
+| `margit_fetch_duration_seconds{request,result}` | histogram | Slow fetches. The time includes the client's download |
+| `margit_queue_depth{queue}` | gauge | Requests that wait for a push turn, a push slot or a read slot |
+| `margit_queue_wait_seconds{queue,result}` | histogram | `result="timeout"`, which the client saw as `429` |
+| `margit_cache_lock_wait_seconds{mode,result}` | histogram | Pushes and fetches of one repository that hold each other up |
+| `margit_cache_lock_hold_seconds{mode}` | histogram | Long `exclusive` holds, which block every fetch of that repository on the pod |
+| `margit_cache_reconcile_duration_seconds{result}` | histogram | Slow `updated` reconciles, which download packs |
+| `margit_git_process_duration_seconds{command}` | histogram | Which git command takes the time |
+| `margit_wal_publish_duration_seconds{result}` | histogram | Slow commits to the store, and `unknown_outcome` |
+| `margit_manifest_cas_attempts_total{operation,result}` | counter | `conflict`, by the kind of write that lost |
+| `margit_store_operations_total{operation,workload}` | counter | Which work reads and writes the bucket |
+| `margit_review_request_duration_seconds{operation,result}` | histogram | `denied`, `unknown_outcome` and `error` for approvals and merges |
 
 Only the pod that holds the webhook lease reports `margit_webhook_backlog_entries`, so a dashboard takes the maximum over pods.
+[Spec 12](spec/12-operations.md#5-metrics) defines each metric, its label values and its buckets.
+
+### Find where the time goes
+
+Start with the 95th percentile of the pushes or fetches, then look at the parts.
+These durations nest, so compare them and don't add them up ([Spec 12](spec/12-operations.md#516-durations-that-overlap)).
+
+```promql
+histogram_quantile(0.95, sum by (le) (rate(margit_push_duration_seconds_bucket[5m])))
+histogram_quantile(0.95, sum by (le, request) (rate(margit_fetch_duration_seconds_bucket[5m])))
+```
+
+| Cause | Sign | Query |
+|---|---|---|
+| Queueing | Waits grow, and the depth stays above 0 | `histogram_quantile(0.95, sum by (le, queue) (rate(margit_queue_wait_seconds_bucket[5m])))` and `sum by (queue) (margit_queue_depth)` |
+| Cache lock | Waits for the lock grow | `histogram_quantile(0.95, sum by (le, mode) (rate(margit_cache_lock_wait_seconds_bucket[5m])))` |
+| Downloads to the cache | `updated` reconciles are slow or frequent | `sum by (result) (rate(margit_cache_reconcile_duration_seconds_sum[5m]))` |
+| git | One command takes most of the time | `sum by (command) (rate(margit_git_process_duration_seconds_sum[5m]))` |
+| Object store | Publications and single requests are slow | `histogram_quantile(0.95, sum by (le) (rate(margit_wal_publish_duration_seconds_bucket[5m])))` and `histogram_quantile(0.95, sum by (le, method) (rate(margit_store_request_duration_seconds_bucket[5m])))` |
+| Contention on the manifest | A growing share of the writes lose | `sum by (operation) (rate(margit_manifest_cas_attempts_total{result="conflict"}[5m]))` |
+| Client's network | The push or fetch is slow and none of the above is | |
+
+Tell the queues apart before you change a flag.
+
+- A long `push_turn` wait means that several pushes go to one repository, and `-max-pushes` doesn't help.
+- A long `push_slot` wait means that pushes to different repositories fill the pod, so raise `-max-pushes` or add pods.
+- A long `read_slot` wait means that git processes for reads fill the pod, so raise `-max-reads` or add pods.
+
+`receive-pack` includes the publication of the push, and `upload-pack` includes the client's download, so neither alone shows that git is slow.
+
+### Measure a pipeline or a poller
+
+These queries give the latency, the retries and the store traffic of a test run with CI pipelines or with clients that poll for changes.
+Run each at the end of the run, with the length of the run in place of `30m`.
+
+The series of a histogram appears with its first observation, and `increase()` and `rate()` can't see the step from no series to 1.
+They therefore miss the first event of each label value on each pod, which matters most for rare results such as a timeout.
+To count that event too, take the value of a series that is newer than the window as it is, and `increase()` for the others.
+The query for `429` below does this, and the same form works for any `_count`, `_sum` or `_bucket` series.
+This form assumes continuous scraping.
+If a scrape outage covers the `offset` timestamp, an existing series looks new, and the query can count every event since the pod started.
+The other histogram queries below can miss the first event, so use that form for them when a run has few requests.
+The counters below start at 0 and don't need it.
+
+| Measure | Query |
+|---|---|
+| Push latency | `histogram_quantile(0.95, sum by (le) (increase(margit_push_duration_seconds_bucket{result="committed"}[30m])))` |
+| Fetch and poll latency | `histogram_quantile(0.95, sum by (le, request) (increase(margit_fetch_duration_seconds_bucket{result="ok"}[30m])))` |
+| Requests by result | `sum by (result) (increase(margit_push_duration_seconds_count[30m]))` and `sum by (request, result) (increase(margit_fetch_duration_seconds_count[30m]))` |
+| Refused with `429` | `sum by (queue) ((margit_queue_wait_seconds_count{result="timeout"} unless margit_queue_wait_seconds_count{result="timeout"} offset 30m) or increase(margit_queue_wait_seconds_count{result="timeout"}[30m]))` |
+| Push retries | `sum(increase(margit_push_retries_total[30m]))` |
+| Lost manifest writes | `sum by (operation) (increase(margit_manifest_cas_attempts_total{result="conflict"}[30m]))` |
+| Store operations by work | `sum by (workload, operation) (increase(margit_store_operations_total[30m]))` |
+| Store HTTP requests | `sum by (method, code) (increase(margit_store_request_duration_seconds_count[30m]))` |
+
+With Git protocol version 2, which current git clients use by default, a poll with `git ls-remote` is a fetch with `request="ls_refs"`.
+A fetch that finds nothing new is one too, because git lists the refs first and then stops.
+With version 0 or 1, the refs come in the ref advertisement, which `margit_fetch_duration_seconds` leaves out.
+Such a poll doesn't appear in that metric at all, so measure its latency in the client.
+Its store operations still count under `fetch`.
+A pipeline's clones and pushes count under `fetch` and `push`, and only its check reports under `check_report`.
+No metric has the latency of a check report, so measure that in the client.
+The metrics cover the whole pod, so run nothing else against it during a measurement.
+
+### Approvals and merges
+
+`margit_review_request_duration_seconds` counts and times approvals, withdrawals, merges and merge cancellations.
+
+```promql
+sum by (operation, result) (
+  (margit_review_request_duration_seconds_count unless margit_review_request_duration_seconds_count offset 1h)
+  or increase(margit_review_request_duration_seconds_count[1h])
+)
+```
+
+The first part counts the first approval or merge with a result on a pod, which [`increase()` alone misses](#measure-a-pipeline-or-a-poller).
+Use the same form in an alert on `unknown_outcome` or `error`, or the first one doesn't fire it.
+A scrape outage 1 hour earlier can make such an alert fire falsely, because the query may then count [every event since the pod started](#measure-a-pipeline-or-a-poller).
+
+`replayed` is a repeated request that got the result of the first one, so don't count it as another approval or merge.
+A merge that ended as `unknown_outcome` and then as `replayed` may have committed without a `committed` in this metric.
+`denied` is a refusal by a rule or by missing access.
+A repository whose marker doesn't match the pod's marker file refuses every request this way, so check [the marker file](#review-markers) if nothing but `denied` appears.
+The forge asks again until it knows the result of a merge, so one merge in the forge can be several requests here.
+
+### Logs
 
 Pods log JSON to stderr.
 

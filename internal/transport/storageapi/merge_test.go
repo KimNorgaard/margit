@@ -18,6 +18,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn/forgeclient"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
@@ -758,6 +759,7 @@ func TestMergeReauthorized(t *testing.T) {
 			m := newMergeEnv(t)
 			people, cas := 0, 0
 			changed := 0
+			decisions := metrics.NewRegistry().Histogram("decisions", "Decisions.", metrics.DefBuckets, "operation", "result")
 			var forge *changing
 			e := m.merging(func(c *storageapi.Config) {
 				clients, ok := c.ForgeClients.(*forgeclient.Clients)
@@ -765,7 +767,7 @@ func TestMergeReauthorized(t *testing.T) {
 					t.Fatalf("ForgeClients is a %T", c.ForgeClients)
 				}
 				forge = &changing{Clients: clients, id: tc.client, err: tc.err}
-				c.ForgeClients = forge
+				c.ForgeClients, c.DecisionSeconds = forge, decisions
 				c.Authn = authnAccount(func(*http.Request) (authn.Principal, string, error) {
 					if people++; tc.person != nil && people == changed {
 						return tc.person.p, tc.person.account, tc.person.err
@@ -814,6 +816,15 @@ func TestMergeReauthorized(t *testing.T) {
 					at(0)
 					m.settled(s.name+" again", s.send(e, body), body, outcome, receipt)
 				})
+
+				// Only a check that couldn't decide is an error.
+				failed := map[bool]string{true: "error", false: "denied"}[want == http.StatusInternalServerError]
+				operation := map[bool]string{true: "merge_cancellation", false: "merge"}[s == doCancel]
+				for _, result := range []string{"denied", "error"} {
+					if got := decisions.Count(operation, result); got != map[bool]uint64{true: 6}[result == failed] {
+						t.Errorf("%d of %s ended as %s, want all 6 failed checks as %s", got, operation, result, failed)
+					}
+				}
 
 				// The next route needs the branches where they were.
 				if s == doMerge {

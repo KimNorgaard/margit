@@ -3,10 +3,12 @@ package storageapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/ulid"
+	"github.com/KimNorgaard/margit/internal/usecases/decide"
 	"github.com/KimNorgaard/margit/internal/usecases/register"
 	"github.com/KimNorgaard/margit/internal/wal"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
@@ -25,6 +27,21 @@ const (
 
 // errAnswered means that the request already has its answer.
 var errAnswered = errors.New("storageapi: request answered")
+
+// errDenied is the errAnswered of a request that was refused, so that its decision
+// counts as denied. A check that couldn't decide gives errAnswered alone.
+var errDenied = fmt.Errorf("%w: %w", errAnswered, decide.ErrNoAccess)
+
+// statusWriter keeps the status of the answer.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
 
 // registerPullRequest registers a pull request with its first version, for a forge
 // on behalf of the person who opens it. See docs/adr/0087-review-storage.md.
@@ -114,12 +131,16 @@ func (h *handler) admitAgain(ctx context.Context, w http.ResponseWriter, r *http
 	r = r.WithContext(ctx)
 	again := &call{route: c.route, org: c.org, repo: c.repo}
 	again.route.act, again.route.kind = act, repository
-	if !h.admit(w, r, again) {
-		return nil, errAnswered
+	answer := &statusWriter{ResponseWriter: w}
+	if !h.admit(answer, r, again) {
+		if answer.status >= http.StatusInternalServerError {
+			return nil, errAnswered
+		}
+		return nil, errDenied
 	}
 	if again.repoID != c.repoID {
 		h.errorCode(w, r, http.StatusConflict, refused, otherRepository)
-		return nil, errAnswered
+		return nil, errDenied
 	}
 	return again, nil
 }

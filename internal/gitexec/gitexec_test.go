@@ -17,6 +17,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
+	"github.com/KimNorgaard/margit/internal/metrics"
 )
 
 // fakeGit puts a git script first on PATH.
@@ -137,7 +138,7 @@ func TestCapture(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fakeGit(t, tc.script+"\n")
 			r := gitexectest.PassThrough(t)
-			out, over, err := gitexec.Capture(t.Context(), limit, func(ctx context.Context) *exec.Cmd {
+			out, over, err := gitexec.Capture(t.Context(), limit, func(ctx context.Context) *gitexec.Cmd {
 				cmd := r.Command(ctx, "", gitexec.NoAccess, nil, "version")
 				cmd.Stdin = strings.NewReader(tc.stdin)
 				return cmd
@@ -174,7 +175,7 @@ func TestCaptureStops(t *testing.T) {
 				time.AfterFunc(time.Second, cancel)
 			}
 			start := time.Now()
-			_, over, err := gitexec.Capture(ctx, 10, func(ctx context.Context) *exec.Cmd {
+			_, over, err := gitexec.Capture(ctx, 10, func(ctx context.Context) *gitexec.Cmd {
 				return r.Command(ctx, "", gitexec.NoAccess, nil, "version")
 			})
 			if over != tc.over || (err == nil) != tc.over {
@@ -229,9 +230,19 @@ func TestExitKillsGroup(t *testing.T) {
 	// git exits while its child keeps running, as when the OOM killer takes
 	// upload-pack and leaves pack-objects behind.
 	fakeGit(t, fmt.Sprintf("sleep 300 >/dev/null 2>&1 &\necho $! > %s\n", pidFile))
-	if err := gitexec.Run(gitexectest.PassThrough(t).Command(t.Context(), "", gitexec.NoAccess, nil, "upload-pack")); err != nil {
-		t.Fatal(err)
-	}
+	r := gitexectest.PassThrough(t)
+
+	// A histogram without the label command panics, which shows that the kill waits for
+	// no metric.
+	r.Seconds = metrics.NewRegistry().Histogram("git_seconds", "Git.", metrics.DefBuckets)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the run recorded no time")
+			}
+		}()
+		_ = gitexec.Run(r.Command(t.Context(), "", gitexec.NoAccess, nil, "upload-pack"))
+	}()
 	b, err := os.ReadFile(pidFile)
 	if err != nil {
 		t.Fatal(err)
@@ -264,9 +275,9 @@ func TestInheritsOnlyStdio(t *testing.T) {
 
 	// exec drops the shell's own descriptor for the script.
 	fakeGit(t, fmt.Sprintf("exec ls /dev/fd/ > '%s'\n", out))
-	list := func(run func(*exec.Cmd) error, cmd *exec.Cmd) []int {
+	list := func(run func() error) []int {
 		t.Helper()
-		if err := run(cmd); err != nil {
+		if err := run(); err != nil {
 			t.Fatal(err)
 		}
 		b, err := os.ReadFile(out)
@@ -287,11 +298,13 @@ func TestInheritsOnlyStdio(t *testing.T) {
 		slices.Sort(fds)
 		return fds
 	}
-	got := list(gitexec.Run, gitexectest.PassThrough(t).Command(t.Context(), "", gitexec.NoAccess, nil, "version"))
+	got := list(func() error {
+		return gitexec.Run(gitexectest.PassThrough(t).Command(t.Context(), "", gitexec.NoAccess, nil, "version"))
+	})
 
 	// ls opens descriptors of its own to read the listing, one on Linux and
 	// two on macOS, so a bare child with only stdio gives the baseline.
-	want := list((*exec.Cmd).Run, exec.CommandContext(t.Context(), "git", "version"))
+	want := list(exec.CommandContext(t.Context(), "git", "version").Run)
 	if !slices.Equal(got, want) || len(want) < 3 || !slices.Equal(want[:3], []int{0, 1, 2}) {
 		t.Fatalf("git's open descriptors = %v, want %v", got, want)
 	}
@@ -359,5 +372,37 @@ func TestCallerStderr(t *testing.T) {
 	cmd.Stderr = &stderr
 	if err := gitexec.Run(cmd); err != nil || stderr.String() != "warned\n" {
 		t.Fatalf("Run = %v, stderr %q", err, stderr.String())
+	}
+}
+
+// Every process that started is recorded once, whether it succeeds, fails or is killed.
+func TestSeconds(t *testing.T) {
+	fakeGit(t, "case $1 in log) exit 1;; diff) sleep 300;; esac\n")
+	r := gitexectest.PassThrough(t)
+	r.Seconds = metrics.NewRegistry().Histogram("git_seconds", "Git.", metrics.DefBuckets, "command")
+	if err := gitexec.Run(r.Command(t.Context(), "", gitexec.NoAccess, nil, "rev-parse")); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitexec.Run(r.Command(t.Context(), "", gitexec.NoAccess, nil, "log")); err == nil {
+		t.Fatal("a failing git succeeded")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	cmd := r.Command(ctx, "", gitexec.NoAccess, nil, "diff")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gitexec.Wait(cmd); err == nil {
+		t.Fatal("a killed git succeeded")
+	}
+	missing := *r
+	missing.Exe = filepath.Join(t.TempDir(), "missing")
+	if err := gitexec.Run(missing.Command(t.Context(), "", gitexec.NoAccess, nil, "fsck")); err == nil {
+		t.Fatal("a missing binary ran")
+	}
+	for command, want := range map[string]uint64{"rev-parse": 1, "log": 1, "diff": 1, "fsck": 0, "other": 0} {
+		if got := r.Seconds.Count(command); got != want {
+			t.Errorf("%d runs of %s, want %d", got, command, want)
+		}
 	}
 }

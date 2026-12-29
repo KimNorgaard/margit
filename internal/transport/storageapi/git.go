@@ -13,6 +13,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/refname"
 	"github.com/KimNorgaard/margit/internal/writedeadline"
 )
@@ -109,19 +110,25 @@ func (h *handler) browse(w http.ResponseWriter, r *http.Request, c *call, fn fun
 func (h *handler) read(ctx context.Context, fn func() error) error {
 	// A free slot is taken before ctx is looked at, so a request whose
 	// timeout ran out before it got here answers 503, not 429.
+	waited := h.ReadQueue.Wait()
 	select {
 	case h.ReadSlots <- struct{}{}:
+		waited(metrics.Acquired)
 	default:
 		timer := newReadTimer(readWait)
 		defer timer.Stop()
 		select {
 		case h.ReadSlots <- struct{}{}:
+			waited(metrics.Acquired)
 		case <-timer.C:
+			waited(metrics.TimedOut)
 			return errBusy
 		case <-ctx.Done():
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				waited(metrics.TimedOut)
 				return fmt.Errorf("%w: %w", errBusy, ctx.Err())
 			}
+			waited(metrics.Canceled)
 			return ctx.Err()
 		}
 	}
@@ -160,7 +167,7 @@ type git struct {
 
 // command returns git with args, which may only read the repository. Paths in
 // args are never patterns.
-func (g *git) command(ctx context.Context, args ...string) *exec.Cmd {
+func (g *git) command(ctx context.Context, args ...string) *gitexec.Cmd {
 	return g.run.Command(ctx, g.dir, gitexec.Read, []string{"GIT_DIR=" + g.dir, "GIT_LITERAL_PATHSPECS=1"}, args...)
 }
 

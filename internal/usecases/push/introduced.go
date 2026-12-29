@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -150,7 +149,7 @@ func revList(ctx context.Context, req Request, stdin []byte, each func(id string
 // runSilent runs cmd and returns an error if git wrote anything to stderr. Git
 // can exit 0 after it failed to read a pack index, and then reports the objects
 // in that pack as missing.
-func runSilent(cmd *exec.Cmd) error {
+func runSilent(cmd *gitexec.Cmd) error {
 	stderr := gitexec.NewBuffer(maxStderr)
 	cmd.Stderr = stderr
 	if err := gitexec.Run(cmd); err != nil {

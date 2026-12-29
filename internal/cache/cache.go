@@ -17,12 +17,14 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/failpoint"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -78,7 +80,8 @@ const (
 	idxExt  = ".idx"
 )
 
-// Options sets the cache's size budget. See docs/adr/0037-cache-eviction.md.
+// Options sets the cache's size budget and its metrics. See
+// docs/adr/0037-cache-eviction.md.
 type Options struct {
 	// MaxBytes is the budget for the repositories on disk. 0 turns eviction
 	// off.
@@ -90,6 +93,14 @@ type Options struct {
 	// OnCorrupt, when set, is called with each file that Check finds changed,
 	// relative to the repository's directory.
 	OnCorrupt func(repoID, file string)
+
+	// LockWait records each wait for a repository's lock, with the labels mode and
+	// result, and LockHold how long each lock was held, with the label mode.
+	LockWait, LockHold *metrics.Histogram
+
+	// ReconcileSeconds records each reconcile, with the label result: current,
+	// updated, canceled or error.
+	ReconcileSeconds *metrics.Histogram
 }
 
 // Cache holds the repositories under one directory.
@@ -188,10 +199,11 @@ func (r *repo) current(target manifest.Snapshot, highWater uint64) bool {
 // readIfCurrent runs fn and returns true when the files are current. It also
 // returns true with the context's error when ctx ends before it gets the lock.
 func (r *repo) readIfCurrent(ctx context.Context, target manifest.Snapshot, highWater uint64, gitDir string, fn func(context.Context, string, manifest.Snapshot) error) (bool, error) {
-	if err := r.RLock(ctx); err != nil {
+	release, err := r.holdShared(ctx)
+	if err != nil {
 		return true, err
 	}
-	defer r.RUnlock()
+	defer release()
 	if !r.current(target, highWater) {
 		return false, nil
 	}
@@ -305,6 +317,7 @@ func (c *Cache) acquire(id string) (*repo, error) {
 	r, ok := c.repos[id]
 	if !ok {
 		r = &repo{rwLock: newRWLock()}
+		r.wait, r.hold = c.o.LockWait, c.o.LockHold
 		c.repos[id] = r
 	}
 	r.pins++
@@ -446,9 +459,27 @@ func (c *Cache) gitDir(id string) string {
 	return filepath.Join(c.dir, id+".git")
 }
 
+// reconciled records a reconcile that began at start and ended with err. current tells
+// that it found nothing to change.
+func (c *Cache) reconciled(ctx context.Context, start time.Time, current bool, err error) {
+	result := "updated"
+	switch {
+	case err != nil && ctx.Err() != nil:
+		result = "canceled"
+	case err != nil:
+		result = "error"
+	case current:
+		result = "current"
+	}
+	c.o.ReconcileSeconds.Observe(time.Since(start).Seconds(), result)
+}
+
 // reconcile makes the files match the current manifest. The caller holds r
 // exclusive.
 func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (_ manifest.Snapshot, err error) {
+	defer func(start time.Time, before *manifest.Snapshot) {
+		c.reconciled(ctx, start, r.snap == before, err)
+	}(time.Now(), r.snap)
 	snap, err := c.guard.Read(ctx, id)
 	if err != nil {
 		return manifest.Snapshot{}, err

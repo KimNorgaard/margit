@@ -196,6 +196,14 @@ func (g *Gauge) Set(v float64, values ...string) {
 	g.s.update(values, func(float64) float64 { return v })
 }
 
+// Add adds delta, which may be negative, to the series with the label values.
+func (g *Gauge) Add(delta float64, values ...string) {
+	if g == nil {
+		return
+	}
+	g.s.update(values, func(v float64) float64 { return v + delta })
+}
+
 // Reset removes every series.
 func (g *Gauge) Reset() {
 	if g == nil {
@@ -284,6 +292,20 @@ func (h *Histogram) Observe(v float64, values ...string) {
 	}
 	s.sum += v
 	s.count++
+}
+
+// Count returns the number of observations with the label values, 0 if there are none.
+func (h *Histogram) Count(values ...string) uint64 {
+	if h == nil {
+		return 0
+	}
+	k := h.f.key(values)
+	h.f.mu.Lock()
+	defer h.f.mu.Unlock()
+	if s := h.series[k]; s != nil {
+		return s.count
+	}
+	return 0
 }
 
 func (h *Histogram) write(b *bytes.Buffer) {

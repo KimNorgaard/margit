@@ -295,16 +295,19 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 
-	st, err := newStore(ctx, c.storeConfig, reg.Histogram("margit_store_request_duration_seconds", "Duration of object store HTTP requests up to the response headers, by method and status code.", metrics.DefBuckets, "method", "code"))
+	bucket, err := newStore(ctx, c.storeConfig, reg.Histogram("margit_store_request_duration_seconds", "Duration of object store HTTP requests up to the response headers, by method and status code.", metrics.DefBuckets, "method", "code"))
 	if err != nil {
 		return err
 	}
+	m := newServeMetrics(reg)
+	st := newCountingStore(bucket, m.storeOps)
 	if err := setup.openAccounts(ctx, c, signer, log); err != nil {
 		return err
 	}
 	revs := token.NewRevocationCache(st, time.Now)
 	aw := audit.NewWriter(st, signer, time.Now)
 	guard, walWriter := newWAL(st, signer, c, reg, log)
+	walWriter = walWriter.WithMetrics(m.publish, m.cas)
 	setup.useRepos(repoAccess{names.NewCache(st), guard, builtin.New()}, c.reviewForgeURL, revs, walWriter)
 	auth, provider, err := setup.handlers(ctx, revs, aw, log)
 	if err != nil {
@@ -320,7 +323,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 	run := filepath.Join(cacheDir, runDir)
-	hooks, git, err := startGit(ctx, run, c.git, log)
+	hooks, git, err := startGit(ctx, run, c.git, m.git, log)
 	if err != nil {
 		return err
 	}
@@ -332,11 +335,11 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		func() float64 { return float64(dirSize(cacheDir)) })
 	nudge, stop := startBridge(ctx, st, c, reg, log)
 	defer stop()
-	defer startMaintenance(ctx, newMaintainer(st, compact.New(st, git, run, time.Now), c, guard, reg, log, tokenKeys))()
+	defer startMaintenance(ctx, newMaintainer(st, compact.New(st, git, run, time.Now).WithMetrics(m.cas), c, guard, reg, log, tokenKeys))()
 	repos := cache.New(cacheDir, st, guard, cacheOptions(c.cacheMax, reg, log))
 	defer startCacheChecks(ctx, repos, log)()
 	reads := make(chan struct{}, c.maxReads)
-	h := smarthttp.New(smarthttp.Config{
+	h := smarthttp.New(m.gitHTTP(smarthttp.Config{
 		Guard: guard, Names: setup.repos.names, Refs: policy.RefChecker{},
 		Cache:     repos,
 		WAL:       walWriter,
@@ -348,13 +351,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		Admit:     policy.New(setup.repos.authz),
 		Log:       log,
 		Committed: nudge,
-		MaxPushes: c.maxPushes,
-		ReadSlots: reads,
-		Pushes:    reg.Counter("margit_pushes_total", "Pushes that reached the commit or were refused a slot, by result.", "result"),
-		Retries:   reg.Counter("margit_push_retries_total", "Push commits checked again on a newer manifest after another write won the manifest CAS."),
-	})
+		MaxPushes: c.maxPushes, ReadSlots: reads,
+	}))
 	ready.Store(true)
-	api, sessions, review := setup.apiHandlers(provider, st, revs, storageapi.Config{Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, ForgeClients: c.forgeClients, Admit: policy.New(setup.repos.authz), Refs: policy.RefChecker{}, AccountAdmin: setup.admin, ActorAccounts: setup.actors, SignerKeys: setup.signerKeys, PublicURL: c.oidc.publicURL, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, RunDir: run})
+	api, sessions, review := setup.apiHandlers(provider, st, revs, storageapi.Config{Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, ForgeClients: c.forgeClients, Admit: policy.New(setup.repos.authz), Refs: policy.RefChecker{}, AccountAdmin: setup.admin, ActorAccounts: setup.actors, SignerKeys: setup.signerKeys, PublicURL: c.oidc.publicURL, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, ReadQueue: m.reads, DecisionSeconds: m.decisions, RunDir: run})
 	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withReview(withSessions(withAuth(h, auth), sessions), review), api)), writeIdle))
 }
 
@@ -442,7 +442,7 @@ func startBridge(ctx context.Context, st store, c config, reg *metrics.Registry,
 			"Duration of each full event bridge sweep.", []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 25, 60}),
 		Workers: c.sweepWorkers,
 	})
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(metrics.WithWorkload(ctx, metrics.WorkloadWebhooks))
 	done := make(chan struct{})
 	go func() {
 		bridge.Run(ctx)
@@ -495,7 +495,7 @@ func reviewObservations(c config, guard *wal.Guard, keys token.Keys) gc.Observat
 // startMaintenance runs m while this pod holds the maintenance lease. The
 // returned stop returns once the lease is written free.
 func startMaintenance(ctx context.Context, m *maintenance.Maintainer) (stop func()) {
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(metrics.WithWorkload(ctx, metrics.WorkloadMaintenance))
 	done := make(chan struct{})
 	go func() {
 		m.Run(ctx)
@@ -627,7 +627,7 @@ func startCacheChecks(ctx context.Context, c *cache.Cache, log *slog.Logger) (st
 }
 
 // cacheOptions returns the options of the repository cache, with its counters
-// in reg.
+// and durations in reg.
 func cacheOptions(maxBytes int64, reg *metrics.Registry, log *slog.Logger) cache.Options {
 	evictions := reg.Counter("margit_cache_evictions_total", "Repositories evicted from the cache to stay under -cache-max-bytes.")
 	evicted := reg.Counter("margit_cache_evicted_bytes_total", "Bytes of the repositories evicted from the cache.")
@@ -635,13 +635,20 @@ func cacheOptions(maxBytes int64, reg *metrics.Registry, log *slog.Logger) cache
 	evictions.Add(0)
 	evicted.Add(0)
 	corrupt.Add(0)
-	return cache.Options{MaxBytes: maxBytes, OnEvict: func(n int64) {
-		evictions.Inc()
-		evicted.Add(float64(n))
-	}, OnCorrupt: func(repoID, file string) {
-		log.Error("cached file changed on disk, fetching it again", "repo", repoID, "file", file)
-		corrupt.Inc()
-	}}
+	return cache.Options{
+		MaxBytes: maxBytes,
+		OnEvict: func(n int64) {
+			evictions.Inc()
+			evicted.Add(float64(n))
+		},
+		OnCorrupt: func(repoID, file string) {
+			log.Error("cached file changed on disk, fetching it again", "repo", repoID, "file", file)
+			corrupt.Inc()
+		},
+		LockWait:         reg.Histogram("margit_cache_lock_wait_seconds", "Time requests waited for the lock of a cached repository, by mode and by how the wait ended.", workBuckets, "mode", "result"),
+		LockHold:         reg.Histogram("margit_cache_lock_hold_seconds", "Time the lock of a cached repository was held, by mode.", workBuckets, "mode"),
+		ReconcileSeconds: reg.Histogram("margit_cache_reconcile_duration_seconds", "Time to check a cached repository against the bucket and download what it lacks, by result.", workBuckets, "result"),
+	}
 }
 
 // runDir holds the hook, its socket and spooled push bodies.
@@ -758,7 +765,7 @@ func serveHTTP(ctx context.Context, ln net.Listener, h http.Handler) error {
 
 // startGit serves the pre-receive hook under run and returns the Runner that
 // starts git with it. It fails when the sandbox can't run git.
-func startGit(ctx context.Context, run string, limits gitLimits, log *slog.Logger) (*hook.Server, *gitexec.Runner, error) {
+func startGit(ctx context.Context, run string, limits gitLimits, seconds *metrics.Histogram, log *slog.Logger) (*hook.Server, *gitexec.Runner, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, nil, err
@@ -767,7 +774,7 @@ func startGit(ctx context.Context, run string, limits gitLimits, log *slog.Logge
 	if err != nil {
 		return nil, nil, err
 	}
-	git := &gitexec.Runner{Exe: exe, Hooks: hooks.HooksDir(), MaxCPU: limits.maxCPU, MaxMemory: limits.maxMemory}
+	git := &gitexec.Runner{Exe: exe, Hooks: hooks.HooksDir(), MaxCPU: limits.maxCPU, MaxMemory: limits.maxMemory, Seconds: seconds}
 	if err := probeSandbox(ctx, git); err != nil {
 		_ = hooks.Close()
 		return nil, nil, err

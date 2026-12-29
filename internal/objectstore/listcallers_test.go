@@ -15,6 +15,8 @@ import (
 // repositories and names, to read audit/, by GC, and by margit-store key
 // revoke (docs/architecture.md, Storage invariants).
 var listCallers = map[string]string{
+	"cmd/margit-store/metrics.go countingStore.List":                  "forwards a listed caller's call",
+	"cmd/margit-store/metrics.go countingStore.ListAfter":             "forwards a listed caller's call",
 	"internal/gc/gc.go (*GC).repos":                                   "GC",
 	"internal/gc/gc.go (*GC).named":                                   "GC",
 	"internal/gc/gc.go (*GC).candidates":                              "GC",

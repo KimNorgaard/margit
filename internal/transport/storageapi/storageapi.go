@@ -29,6 +29,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/requestid"
@@ -196,6 +197,11 @@ type Config struct {
 	// shares it with Smart HTTP. See
 	// docs/adr/0050-read-and-request-limits.md.
 	ReadSlots chan struct{}
+
+	// ReadQueue, if set, records the waits for ReadSlots, and DecisionSeconds the
+	// approvals and merges as decide.Decider.Seconds.
+	ReadQueue       *metrics.Queue
+	DecisionSeconds *metrics.Histogram
 
 	// RunDir is where verify's git check writes a repository's packs.
 	RunDir string
@@ -397,7 +403,7 @@ func newHandler(c Config) *handler {
 		signers:   make(chan struct{}, maxSignerRequests),
 		lists:     make(chan struct{}, maxLists),
 		registrar: register.Registrar{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git},
-		decider:   decide.Decider{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git},
+		decider:   decide.Decider{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git, Seconds: c.DecisionSeconds},
 	}
 	h.registrar.Slot, h.decider.Slot = h.read, h.read
 	h.merger = decide.Merger{Decider: h.decider, Admit: c.Admit, Refs: c.Refs}
@@ -443,6 +449,9 @@ func (h *handler) wrap(rt route) http.Handler {
 		// receiptRequest checks the query of the others, after the credentials.
 		if rt.caller != receiptReader && !h.query(w, r) {
 			return
+		}
+		if rt.act == authz.Check {
+			r = r.WithContext(metrics.WithWorkload(r.Context(), metrics.WorkloadCheckReport))
 		}
 		c := &call{route: rt, org: r.PathValue("org"), repo: r.PathValue("repo")}
 		if !validPath(c) {

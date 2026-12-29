@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -90,7 +91,8 @@ type MergeRequest struct {
 //
 // Only a receipt ends the merge for the forge. After any error, another send of the
 // same merge can still commit.
-func (m Merger) Merge(ctx context.Context, r MergeRequest) (wal.ReviewReceipt, error) {
+func (m Merger) Merge(ctx context.Context, r MergeRequest) (got wal.ReviewReceipt, err error) {
+	defer func(start time.Time) { m.Decider.record(opMerge, start, got, err) }(time.Now())
 	if err := m.ready(); err != nil {
 		return wal.ReviewReceipt{}, err
 	}
@@ -221,7 +223,8 @@ func (m Merger) checkRules(ctx context.Context, r MergeRequest, snap manifest.Sn
 // committed first. It doesn't check that storage would allow the merge, or ever got it.
 // The errors are as for Merge, and none holds a value of b or the client ID. An error
 // of f.Authorize is wrapped as it is.
-func (d Decider) CancelMerge(ctx context.Context, f Forge, requestID, repoID string, b *margitv1.MergeBinding) (wal.ReviewReceipt, error) {
+func (d Decider) CancelMerge(ctx context.Context, f Forge, requestID, repoID string, b *margitv1.MergeBinding) (got wal.ReviewReceipt, err error) {
+	defer func(start time.Time) { d.record(opMergeCancellation, start, got, err) }(time.Now())
 	if err := f.check(); err != nil {
 		return wal.ReviewReceipt{}, err
 	}

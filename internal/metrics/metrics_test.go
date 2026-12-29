@@ -119,7 +119,13 @@ func TestNil(t *testing.T) {
 	c.Inc("x")
 	h.Observe(1, "x")
 	g.Set(1, "x")
+	g.Add(1, "x")
 	g.Reset()
+	if h.Count("x") != 0 {
+		t.Fatal("nil histogram has observations")
+	}
+	var q *metrics.Queue
+	q.Wait()(metrics.Acquired)
 	if c.Value("x") != 0 {
 		t.Fatal("nil counter has a value")
 	}

@@ -30,6 +30,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
+	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
@@ -519,11 +520,17 @@ func TestConfirmAccountRefusedSame(t *testing.T) {
 func TestConfirmBusy(t *testing.T) {
 	defer reviewpage.SetReadWait(10 * time.Millisecond)()
 	p := newPod(t)
+	reg := metrics.NewRegistry()
+	wait, depth := reg.Histogram("wait", "Wait.", metrics.DefBuckets, "queue", "result"), reg.Gauge("depth", "Depth.", "queue")
+	p.cfg.ReadQueue = metrics.NewQueue("read_slot", wait, depth)
 	p.cfg.ReadSlots <- struct{}{}
 	w := p.send("/-/review/confirm", cookie+"="+p.confirmation(0, nil))
 	refused(t, w, http.StatusTooManyRequests, "busy")
 	if w.Header().Get("Retry-After") != "10" || w.Header().Get("Connection") != "close" || len(p.cfg.ReadSlots) != 1 {
 		t.Errorf("headers %v, %d slots taken", w.Header(), len(p.cfg.ReadSlots))
+	}
+	if v, _ := depth.Value("read_slot"); v != 0 || wait.Count("read_slot", "timeout") != 1 {
+		t.Errorf("depth %v after %d timeouts, want 0 after 1", v, wait.Count("read_slot", "timeout"))
 	}
 }
 
