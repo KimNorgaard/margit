@@ -33,6 +33,7 @@ Report what breaks in an [issue](https://github.com/KimNorgaard/margit/issues), 
 The next goal is to use margit for its own development.
 An optional [web UI](docs/deployment.md#web-ui) browses public repositories, and private ones after OIDC sign-in.
 Reviewing and merging changes with required CI checks comes next.
+Work on metrics starts alongside it, so that measurements guide any further performance tuning.
 Policy and forge design can proceed during the [initial storage audit](docs/storage-audit.md#entry-and-exit).
 Once the audit meets its exit criteria, implementation and ongoing storage assurance can proceed in parallel.
 
@@ -42,6 +43,7 @@ Once the audit meets its exit criteria, implementation and ongoing storage assur
 | [Core storage](https://github.com/KimNorgaard/margit/milestone/2) | Serve Git over HTTP from object storage with scoped access, a signed log and disposable caches. |
 | [Repository access and browsing](https://github.com/KimNorgaard/margit/milestone/7) | Browse private repositories using built-in access controls. Work on repository lifecycle and recovery in parallel with the browser. |
 | [Reviewed changes](https://github.com/KimNorgaard/margit/milestone/4) | Use margit to review its own changes. Protect the target branch, collect approvals and CI results, and merge through the same admission checks as a push. |
+| [Production pilot](https://github.com/KimNorgaard/margit/milestone/9) | Run one private GitOps workload in an air-gapped Kubernetes cluster, with Tekton, a registry, Flux and OpenFGA. Measure how competing writers affect it. |
 | [Relationship-based access and policy](https://github.com/KimNorgaard/margit/milestone/3) | Use OpenFGA for teams and membership. Add workload identity, ownership rules and external admission checks. |
 | [Git compatibility](https://github.com/KimNorgaard/margit/milestone/5) | Support SSH, trusted proxies, signed commits, push certificates and Git LFS. |
 | [Review tooling](https://github.com/KimNorgaard/margit/milestone/6) | Extend the web review workflow to CLI users with pull requests, status and approvals. |
