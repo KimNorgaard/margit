@@ -1310,6 +1310,31 @@ After a stale intent, never resend a description edit.
 Get the new intent before reading the description again and making a new edit with a new key.
 The new CSRF key applies to every repository, also after a restore of one manifest.
 
+#### Retry a comment
+
+After an interruption or an unknown outcome, use the command that [`margit pr comment`](deployment.md#comment-with-the-cli) printed before sending.
+If you lost the command, find the saved request in `margit/pr-writes` under the user's configuration directory.
+Set `KEY` to its filename without `.json`.
+Use the original storage host in place of `git.example.com`, the original forge and the same account.
+
+```sh
+margit pr retry "$KEY" --host https://git.example.com
+```
+
+- A `pending` request may already have committed.
+  Confirm the saved text to send the same request and key again.
+  A stale intent on the first send stops the request.
+- A stale intent on retry leaves the earlier outcome unknown and marks the record `stale`.
+  Run the retry command again only if you accept the risk of a duplicate.
+  After checking both hosts and IDs and asking again, the CLI saves the new intent as `pending` before sending.
+  A restored database can lack the key and accept the comment as new.
+- A `stopped` record repeats the refusal locally.
+  Key reuse on retry leaves the earlier outcome unknown.
+  Deleting the record abandons recovery and cancels nothing.
+
+A crash can leave private `.pr-write-*` files containing the comment and intent.
+After all comment and retry commands have stopped, remove only those temporary names and preserve the `<key>.json` files.
+
 ### Delete reviewer listings
 
 This section applies to every restore of a database at schema version 7 or later, also one from a physical backup or a WAL archive.

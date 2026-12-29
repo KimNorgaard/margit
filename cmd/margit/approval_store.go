@@ -112,7 +112,7 @@ func (s *store) makeApprovalDir(dir string, syncFile func(*os.File) error) error
 		}
 	}
 	if _, err := os.Stat(parent); err != nil {
-		return fmt.Errorf("approval config root: %w", err)
+		return fmt.Errorf("config root: %w", err)
 	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
@@ -172,7 +172,7 @@ func checkApprovalDir(dir string) error {
 		return err
 	}
 	if !privateApprovalDir(fi.Mode()) {
-		return errors.New("approvals must be a private directory with mode 0700")
+		return fmt.Errorf("%s must be a private directory with mode 0700", filepath.Base(dir))
 	}
 	return nil
 }
