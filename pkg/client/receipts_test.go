@@ -260,6 +260,12 @@ func TestMergeReceiptsMalformed(t *testing.T) {
 		change(&r.Binding)
 		bodies[name] = receiptJSON(t, r)
 	}
+	for _, outcome := range []storageapiv1.MergeReceiptOutcome{storageapiv1.Committed, receiptCanceled} {
+		r := receipt(receiptOp)
+		r.Outcome = outcome
+		r.Seq, r.EntryKey = 1, strings.Replace(r.EntryKey, "07-", "01-", 1)
+		bodies[string(outcome)+" at repository creation"] = receiptJSON(t, r)
+	}
 	for name, change := range map[string]func(*storageapiv1.MergeReceipt){
 		"other repository":           func(r *storageapiv1.MergeReceipt) { r.Binding.RepositoryId = activeB },
 		"committed off the target":   func(r *storageapiv1.MergeReceipt) { r.Binding.MergeBase = strings.Repeat("d", 40) },
@@ -765,7 +771,7 @@ func FuzzMergeReceipts(f *testing.F) {
 			committed := r.Outcome == storageapiv1.Committed
 			if r.Binding.RepositoryId != activeRepo || r.Binding.ForgeClientId != "forge-1" || !requestDigest.MatchString(b.RequestDigest) ||
 				committed && (b.MergeBase != b.TargetOid || b.SourceOid == b.TargetOid) ||
-				r.Seq == 0 || !r.Outcome.Valid() || r.Binding.OperationId <= last {
+				r.Seq < 2 || !r.Outcome.Valid() || r.Binding.OperationId <= last {
 				t.Fatalf("accepted %+v after %q", r, last)
 			}
 			last = r.Binding.OperationId
@@ -803,7 +809,7 @@ func FuzzMergeReceipt(f *testing.F) {
 		switch {
 		case err == nil:
 			if fmt.Sprintf("%+v", got.Binding) != fmt.Sprintf("%+v", want) || got.Outcome != storageapiv1.Committed && got.Outcome != receiptCanceled ||
-				got.Seq == 0 || !strings.HasPrefix(got.EntryKey, fmt.Sprintf("repos/%s/wal/%020d-", activeRepo, got.Seq)) {
+				got.Seq < 2 || !strings.HasPrefix(got.EntryKey, fmt.Sprintf("repos/%s/wal/%020d-", activeRepo, got.Seq)) {
 				t.Fatalf("accepted %+v", got)
 			}
 		case errors.Is(err, ErrReceiptMismatch):
