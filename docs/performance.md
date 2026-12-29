@@ -190,6 +190,19 @@ The fixture has these limits:
 `TestReviewLeafPlan` checks how the test picks leaves and commits, on a small index in memory.
 It needs no servers, and measures nothing.
 
+The GC run that [ADR 0094](adr/0094-review-node-retention.md#consequences) requires hasn't been measured, and only its fixture exists.
+The fixture stores a review index, unreachable nodes and an observation whose ULIDs are 8 to 20 days old.
+GC takes the age of an object from the `LastModified` in a listing, which an S3 client can't set, so the proxy that injects the latency also replaces it.
+
+- The proxy changes only listings of the seeded repository, and in them only the `LastModified` of the seeded nodes and the seeded observation, to the time in their ULIDs.
+  Objects that pods write keep their real dates.
+- GC runs with its production window and clock.
+- If the proxy can't date a listing, the pod gets a 502 and the test fails.
+  It also refuses a page above 4 MiB and a node with a seeded tag that the seed didn't store.
+
+`just perf '^TestReviewGCSeedAged$'` checks the fixture with 500 live and 200 unreachable nodes, and measures nothing.
+GC keeps every node without the proxy, and with it deletes exactly the unreachable ones.
+
 The [performance gate](review-workflow.md#production-rollout) (R2) stays open until every workload it lists has been measured.
 
 ### Check reports
