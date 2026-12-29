@@ -278,7 +278,19 @@ dev:
 dev-token:
     @docker compose exec -T margit-store margit-dev token
 
-# Stop every local server, the one of `just dev` included, and delete their data.
+# Build storage and the forge from this checkout and serve them over HTTPS with PostgreSQL and a local identity provider, on https://forge.localhost:8443. See docs/quickstart.md#run-the-full-stack.
+dev-full:
+    docker compose up -d --build --wait full-forge
+
+# Print the password of alice and bob for the servers that `just dev-full` starts.
+dev-full-password:
+    @docker compose exec -T full-proxy cat /config/login-password && echo
+
+# Print the CA certificate of the servers that `just dev-full` starts.
+dev-full-ca:
+    @docker compose exec -T full-proxy cat /config/ca.crt
+
+# Stop every local server, those of `just dev` and `just dev-full` included, and delete their data.
 down:
     docker compose --profile '*' down -v
 
