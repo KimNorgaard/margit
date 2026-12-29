@@ -812,7 +812,12 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
       The `drained` case drops the CAS first, and expects an unchanged manifest.
       Both expect the new pod to refuse a delayed request for the merge.
       The restore of the database is simulated, because it changes nothing in the bucket.
-      The other tests of this item are left.
+    - Mixed release test: `TestReviewAcrossReleases` in `internal/compat` runs release N, `v0.1.0-rc.2`, and the current code on one bucket, once with each of them doing the maintenance.
+        - The current code enables review, sets a policy with an approval and a check, registers a pull request and reports the check.
+        - `v0.1.0-rc.2` has to refuse a push to the protected branch, and a merge before the check and the approval are there.
+          It then has to record the approval and commit the merge, and the current code has to return the same receipt.
+        - After pushes through both, each has to clone and verify the compacted repository, and the review index has to be complete.
+        - The test stays on `v0.1.0-rc.2`, so it doesn't cover later pairs of adjacent releases, a manifest of version 3 or 5, or the published release N+1.
 - [x] **R4. Restore runbook.** Update [recovery.md](recovery.md), [deployment.md](deployment.md) and [threat-model.md](threat-model.md), and rehearse the restore.
   [#36], [#39], ADRs [0086], [0087], [0093], [0094] and [0097].
     - Needs S9, S14 and P3.

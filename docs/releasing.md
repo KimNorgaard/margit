@@ -117,6 +117,11 @@ The tag message becomes the release notes.
 It also expects that release to refuse a push to and a merge into a branch with required checks ([ADR 0098](adr/0098-required-status-checks.md#consequences)).
 That release is the constant `beforeVersion3`, which stays the same when `previousRelease` changes, also when `previousRelease` is `""`.
 
+`TestReviewAcrossReleases` in `internal/compat` runs `v0.1.0-rc.2` and the current code on one bucket.
+The current code enables review and sets a ref policy with an approval and a check, and the test expects `v0.1.0-rc.2` to enforce both, merge and compact the repository.
+That release is release N of [ADR 0087](adr/0087-review-storage.md#rollout), which can't enable review itself.
+It is the constant `beforeReviewEnable`, which also stays the same when `previousRelease` changes.
+
 `TestPreviousReviewReader` in `internal/wal` checks that a build that knows only manifest versions up to 4 refuses a version 5 manifest stored as version 3 or 4 because of its review hash ([ADR 0114](adr/0114-version-five-review-hash.md#releases-that-dont-know-version-5)).
 No release is such a build, so the test is skipped by default and runs by hand in a checkout of commit `5e569068`.
 Run it after a change to the review hash or to the way a push commits to a version 5 manifest.

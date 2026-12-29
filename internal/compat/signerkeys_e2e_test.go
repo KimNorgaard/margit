@@ -34,7 +34,7 @@ func (e *env) writeSignerKeys(bin string, p *pod, x *external, pinFile string) {
 		output(e.T, bin, e.storeArgs(all...)...)
 	}
 	command("init", "-confirm-fresh-install")
-	accountID, tok := e.addAlice(bin, x, pinFile)
+	accountID, tok := e.addPerson(bin, x, pinFile, "alice")
 	key := newSSHKey(e.T)
 	x.secrets = append(x.secrets, tok, string(key.Seed()))
 
