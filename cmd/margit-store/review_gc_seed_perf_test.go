@@ -177,16 +177,24 @@ func (g gcSeed) nodeID(n int, tag string) string {
 // seededGarbage counts the unreachable nodes of a gcSeed that are left in repoID. It
 // leaves out nodes that later pushes replaced, and keeps no keys.
 func seededGarbage(ctx context.Context, s objectstore.Lister, repoID string) (int, error) {
-	prefix, n := "repos/"+repoID+"/review/", 0
+	_, n, err := storedNodes(ctx, s, repoID)
+	return n, err
+}
+
+// storedNodes counts all review nodes in repoID, and those of them that seededGarbage
+// counts.
+func storedNodes(ctx context.Context, s objectstore.Lister, repoID string) (all, seeded int, err error) {
+	prefix := "repos/" + repoID + "/review/"
 	for e, err := range s.List(ctx, prefix, "") {
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
+		all++
 		if id := strings.TrimPrefix(e.Key, prefix); ulid.Valid(id) && id[10:18] == seedDeadTag {
-			n++
+			seeded++
 		}
 	}
-	return n, nil
+	return all, seeded, nil
 }
 
 // uploadGauge is a store that counts the review nodes being uploaded.
@@ -308,8 +316,9 @@ func TestReviewGCSeed(t *testing.T) {
 				}
 				garbage := func(want int) {
 					t.Helper()
-					if n, err := seededGarbage(t.Context(), h.live, h.repo); err != nil || n != want {
-						t.Errorf("%d seeded unreachable nodes left, %v, want %d", n, err, want)
+					all, n, err := storedNodes(t.Context(), h.live, h.repo)
+					if err != nil || n != want || all != tc.live+pushed+want {
+						t.Errorf("%d nodes left with %d seeded unreachable ones, %v, want %d with %d", all, n, err, tc.live+pushed+want, want)
 					}
 				}
 				garbage(tc.dead)
