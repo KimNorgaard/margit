@@ -831,6 +831,12 @@ func (e *crashEnv) checkIndex(m *margitv1.Manifest, refs []*margitv1.ObjectRef, 
 			})
 		}
 
+		// A later report replaces the result of an earlier one. Reports have no receipt.
+		if c := entry.GetReportCheck(); c != nil {
+			k := key(reviewindex.CheckResultKey(c.GetCommit(), c.GetResult().GetContext(), c.GetResult().GetReporterSubject()))
+			want[k], values[k] = entry.GetSeq(), c.GetResult()
+		}
+
 		// A merge and its cancellation have the same key. The updates below give the
 		// ref record of a merge.
 		binding, outcome := entry.GetPush().GetMerge(), margitv1.ReviewOutcome_REVIEW_OUTCOME_COMMITTED
@@ -906,6 +912,8 @@ func (e *crashEnv) checkIndex(m *margitv1.Manifest, refs []*margitv1.ObjectRef, 
 			rec, err = reviewindex.DecodeApproval(records[k])
 		case *margitv1.ReviewWithdrawal:
 			rec, err = reviewindex.DecodeWithdrawal(records[k])
+		case *margitv1.ReviewCheckResult:
+			rec, err = reviewindex.DecodeCheckResult(records[k])
 		default:
 			rec, err = reviewindex.DecodeOperation(e.seed.repoID, records[k])
 		}
