@@ -461,6 +461,32 @@ The results don't choose an interval between rounds.
 Storage that never answers is a different case, because then every question uses its whole time limit.
 With 100 versions per page, a round without a change waits for 10 timeouts of 90 seconds one after the other, which is 900 seconds (calculated).
 
+### Finding introduced commits
+
+These benchmarks measure the local work of one commit attempt that finds the commits a push introduces ([Spec 4](spec/04-formats.md#356-changing-records)).
+They run real git through the sandbox on a local cache and need no servers.
+
+```sh
+go test -run '^$' -bench '^BenchmarkIntroduced' -count 10 -timeout 1h ./internal/usecases/push
+```
+
+- `BenchmarkIntroducedPacks` has 128,000 commits in 1, 16 or 64 packs, and prints the total size of the pack indexes.
+  `check` compares the local packs and indexes with the manifest.
+  It looks up the type and size of every pack and index file, and opens, reads and hashes every index, so its time isn't the cost of hashing alone.
+  `attempt` is a whole attempt for a push of one commit, `check` included.
+- `BenchmarkIntroducedWalks` has 20,016 shared commits in 1, 4 or 16 unrelated histories, each with a branch that ends in 20 more commits.
+  Only the number of shared commits is fixed, so the total grows from 20,036 commits with 1 history to 20,336 with 16.
+  Compare `backdated=true` and `backdated=false` at the same number of histories.
+  The push adds one commit to each history.
+  With `backdated=true`, the 20 commits are far older than the rest, so git lists commits that the branch already reaches.
+  Each history is long enough to fill the list of 1,001 commits, so the walks start over once per history.
+
+Every timed attempt must return exactly the new commits, but the benchmarks don't count its git commands.
+Before the timing starts, one untimed attempt runs through a script that counts git commands, and the benchmark fails if the number doesn't match the expected rounds.
+`git-commands/op` is the count from that attempt.
+`check` has no such count of its own.
+The benchmarks repeat each attempt on the same files, so they don't cover reads from a cold disk.
+
 ## Results
 
 ### Pushes on one repository
@@ -779,6 +805,51 @@ On 2026-12-28, one run of `TestPerfReviewRefs` created 5,000 branches without ne
 The pod sent 51 store requests with 20 ms of injected delay per request, and the repository ended with 6,002 refs.
 It ran on an Apple M3 Pro with Go 1.27.5, git 2.98.0 and versitygw 1.12.0, with the [review storage setup](#review-storage) at `fe93aeb6` and the benchmark changes.
 This measures one push through one pod, so it doesn't establish a latency percentile or cover contention.
+
+### Introduced commit cost
+
+`BenchmarkIntroducedWalks` and `BenchmarkIntroducedPacks`, 10 runs per case on 2026-12-29 ([what they measure](#finding-introduced-commits)).
+They ran at `0e361919` with the benchmark changes, on macOS with an Apple M3 Pro, Go 1.27.5 and git 2.98.0.
+Each run reports its mean time per attempt, and the tables show the median, lowest and highest of the 10 means.
+
+An attempt with 20,016 shared commits, split over unrelated histories:
+
+| Histories | Backdated | Git commands | Median ms | Min ms | Max ms |
+|---|---|---|---|---|---|
+| 1 | No | 2 | 53.7 | 51.2 | 58.1 |
+| 4 | No | 2 | 54.8 | 48.5 | 59.2 |
+| 16 | No | 2 | 54.5 | 49.4 | 55.7 |
+| 1 | Yes | 5 | 272.1 | 263.6 | 277.0 |
+| 4 | Yes | 14 | 918.1 | 894.3 | 932.8 |
+| 16 | Yes | 50 | 3237.1 | 3127.1 | 3313.0 |
+
+The pack checks, and a whole attempt that includes them, with 128,000 commits:
+
+| Packs | Index bytes, total | Check median ms | Check min to max ms | Attempt median ms | Attempt min to max ms |
+|---|---|---|---|---|---|
+| 1 | 3,585,100 | 2.21 | 2.20 to 2.22 | 48.3 | 47.5 to 50.3 |
+| 16 | 3,601,180 | 3.77 | 3.71 to 3.85 | 58.0 | 52.4 to 60.1 |
+| 64 | 3,652,636 | 8.86 | 8.60 to 9.41 | 63.9 | 59.0 to 66.9 |
+
+- **Repeated walks.**
+  Without backdated commits, the number of histories made little difference.
+  With them, the walks start over for each history, and the median attempt with 16 histories took 3.2 seconds.
+- **Pack checks.**
+  From 1 to 64 packs, the median check took 4.0 times as long, while the index bytes to hash grew by 1.9%.
+  Most of that growth therefore comes from the number of files, not from hashing more bytes (inferred).
+
+The results have these limits:
+
+- They cover only the local work of finding introduced commits.
+  They leave out all server traffic, such as HTTP and store requests, and the other steps of a push.
+- Attempts run one at a time, so the results don't cover concurrent pushes, and the benchmarks don't measure the heap.
+- The case with 16 backdated histories is one push that updates 16 unrelated histories, built to make the walks start over.
+  It doesn't describe the [benchmark with 20 writers](#review-storage-under-load), so its 3.2 seconds don't explain the latency there.
+- Each of the 10 runs of that case timed a single attempt.
+- The attempts read the same files again and again, so a cold disk can take longer.
+- They ran on one machine, and its other load wasn't recorded.
+
+The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
 
 ### Check report cost
 
