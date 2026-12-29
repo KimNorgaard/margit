@@ -14,7 +14,7 @@ In scope, as in the [audit plan](storage-audit.md#scope):
 - Everything behind Smart HTTP and the Storage API: object store backends, WAL and manifest, local cache, signing, names and organizations, the `git` subprocess, compaction, retention and GC.
 - Authentication, authorization and the audit log.
 - Webhooks.
-- The CLI's handling of credentials on the user's machine.
+- The CLI's handling of credentials and pending approvals on the user's machine.
 - Browser sign-in, sessions and private repository pages in `margit-forge` ([ADR 0075](adr/0075-browser-sessions.md)), and the profile a sign-in assigns and the profile page shows ([ADR 0082](adr/0082-forge-profiles.md)).
 - Opening, listing, reading, refreshing, describing, closing and merging pull requests, their diffs, and comments on them, through the forge's API ([ADR 0076](adr/0076-pull-request-versions.md)).
 - Listing oneself as a reviewer, and finding, assigning and removing reviewers, through the same API ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
@@ -127,6 +127,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | Signing private keys | Secret at `-signing-key-dir`, pod memory | Confidentiality |
 | Token HMAC keys | Secret at `-token-key-dir`, pod memory | Confidentiality |
 | Access tokens | Client host, CLI `hosts.json` or a Docker credential helper, `MARGIT_TOKEN` and `MARGIT_FORGE_TOKEN` in the user's environment, Flux and Tekton Secrets | Confidentiality |
+| Pending approvals, including the reviewer's subject and the reviewed refs | CLI configuration directory, `margit/approvals/` | Confidentiality, integrity, availability for retry |
 | Token revocations | Bucket (`auth/revocations`) | Integrity, freshness |
 | Account bindings and suspensions | Live bucket (`auth/accounts`), recovery bucket (`accounts/`) | Confidentiality, integrity, completeness and freshness |
 | Signer keys, which say whose SSH key signed a commit | Bucket (`auth/signer-keys`) | Integrity, freshness |
@@ -170,7 +171,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | B5 | Pod, forge and CLI to identity provider | Discovery, JWKS, the device and authorization-code flows |
 | B6 | Pod to webhook receivers | Push event delivery |
 | B7 | Operator to pod | Flags, Secrets, `margit-store` commands, the admin listener |
-| B8 | CLI on the client host | Token storage and git credential helpers |
+| B8 | CLI on the client host | Token storage, git credential helpers and approval retries |
 | B9 | Browser to forge | Sign-in, logout, repository pages, pull request pages with optional forms to comment, close and edit the description, and optional pages to list oneself as a reviewer and to see, search, assign and remove reviewers |
 | B10 | Forge to pod | The session routes under `/-/sessions`, one of which also takes the forge's reviewer secret, Storage API reads with a session's token, the active accounts route with a caller's token and the forge's reviewer secret, and the registration routes with a caller's token, or a browser session and the session secret, and the forge client credential |
 | B11 | Pod to separately administered account recovery bucket | Reads of records and retention settings, create-only writes of signed account history using separate credentials |
@@ -384,6 +385,9 @@ Server-side request forgery becomes a threat when users can manage webhooks, and
 | T8.2 | I | The token is sent to another host or over plain HTTP | `cmd/margit/host.go` `normalizeHost` (https, or http only on loopback), `target`, `pkg/client` `New` (no redirects) | `TestNormalizeHost`, `FuzzNormalizeHost`, `TestNoTokenForOtherHost`, `client` `TestNoRedirect` | Controlled |
 | T8.3 | I | Another git credential helper keeps the token | `cmd/margit/credential.go` `answer`: an ephemeral Bearer credential for git 2.46 and later ([ADR 0046](adr/0046-ephemeral-git-credential.md)) | `TestCredentialGet`, e2e `TestCLIGitCredential` | Accepted for helpers that ignore `ephemeral` and for git before 2.46, as ADR 0046 states. The deployment guide tells users to remove other helpers for margit's hosts |
 | T8.4 | I | A token for storage reaches the forge, or the forge's token reaches storage or another host | `cmd/margit/pr.go` `(*globals).forge` takes the host and the token only from `MARGIT_FORGE_HOST` and `MARGIT_FORGE_TOKEN`, needs both, and accepts only `https`, also on a loopback address. `(*globals).changeReviewer` refuses `--host`. No other command reads the two variables. `pkg/client` `NewForge` follows no redirect, and its type has no storage routes | `TestReviewerUsage`, `TestReviewerCredentials`, `TestReviewerRedirect`, `TestTLS`, `client` `TestForgeNoRedirect` | Controlled. Accepted: the CLI can't tell whether `MARGIT_FORGE_HOST` is the right forge, so a wrong value gives the token to that host ([ADR 0124](adr/0124-cli-forge-destination.md)) |
+| T8.5 | S, T | A retry approves as a different person or sends a different comparison or destination | `cmd/margit/approve.go` `approvalLogin` checks the saved origin before contact and the account and subject with the token for the POST. `approveCmd` refuses overrides. `confirm` requires a fresh code after showing the saved comparison, with refs and subject quoted as ASCII | `TestApproveRetryIdentity`, `TestApproveRetry`, `TestApproveInvalid` | Controlled. A program that can read stderr can answer the prompt ([ADR 0125](adr/0125-cli-approval-retry.md)) |
+| T8.6 | I, T | Another local user reads or changes a pending approval, or a concurrent retry uses a replaced file | `cmd/margit/approval_store.go` publishes a locked 0600 file without credentials in a 0700 directory. `loadApproval` refuses symlinks. `check` compares the path and the locked file before reading, sending and removing | `TestApprovalStore`, `TestApprovalStoreUnsafe`, `TestApprovalStoreReplaced`, `TestApproveRetry` | Controlled. The CLI trusts the user's account and configuration directory |
+| T8.7 | R | A lost reply or a refused retry hides an approval that committed | `cmd/margit/approve.go` `approve` saves the exact request before sending. `approvalFailure` keeps an uncertain operation for retry even after a later refusal. `pkg/client` `ApproveVersion` checks the receipt and omits request IDs that could echo private values | `TestApproveRetry`, `TestApproveInterrupted`, `TestApproveTimeout`, `TestApprovalStoreSync`, `client` `TestApproveVersionReceipt` | Controlled while the retry file survives. Losing it can leave the outcome unknown |
 
 ### B9: browser to forge
 

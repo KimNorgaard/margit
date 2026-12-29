@@ -54,6 +54,8 @@ func (g *globals) store() (*store, error) {
 
 func (s *store) path() string { return filepath.Join(s.dir, "hosts.json") }
 
+var errHostsMode = errors.New("run chmod 600 on it")
+
 // load reads hosts.json. Only a missing file reads as empty, so a damaged
 // file is never overwritten.
 func (s *store) load() (*hostsFile, error) {
@@ -72,7 +74,7 @@ func (s *store) load() (*hostsFile, error) {
 		return nil, err
 	}
 	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
-		return nil, fmt.Errorf("%s has mode %v, which other users can access: run chmod 600 on it", s.path(), perm)
+		return nil, fmt.Errorf("%s has mode %v, which other users can access: %w", s.path(), perm, errHostsMode)
 	}
 	// An older CLI refuses fields it doesn't know, so it never drops them.
 	if err := json.UnmarshalRead(f, h, json.RejectUnknownMembers(true)); err != nil {

@@ -190,3 +190,29 @@ func TestApproveVersionLostReply(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckApproval(t *testing.T) {
+	a := approval()
+	if err := CheckApproval("acme", "app", "mgt_xQ", a); err != nil {
+		t.Fatal(err)
+	}
+	a.ReviewerAccountID = ""
+	if err := CheckApproval("acme", "app", "mgt_xQ", a); err != nil {
+		t.Fatalf("before identifying the reviewer: %v", err)
+	}
+	if err := CheckApproval("acme", "app.git", "mgt_xQ", a); !errors.Is(err, ErrName) {
+		t.Errorf("repository name: %v", err)
+	}
+	if err := CheckApproval("acme", "app", "mgt_x", a); err == nil || errors.Is(err, ErrApprovalRequest) {
+		t.Errorf("malformed token: %v", err)
+	}
+	a.ReviewerAccountID = "alice"
+	if err := CheckApproval("acme", "app", "mgt_xQ", a); !errors.Is(err, ErrApprovalRequest) {
+		t.Errorf("reviewer: %v", err)
+	}
+	a = approval()
+	a.Request.LatestWithdrawalSeq = nil
+	if err := CheckApproval("acme", "app", "mgt_xQ", a); !errors.Is(err, ErrApprovalRequest) {
+		t.Errorf("missing withdrawal: %v", err)
+	}
+}

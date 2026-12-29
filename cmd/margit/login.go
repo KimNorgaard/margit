@@ -281,6 +281,12 @@ func needsRefresh(tok string) bool {
 // errLogin asks the user for a new login.
 var errLogin = errors.New("run margit auth login")
 
+// A helper failure can quote the secret it tried to store. The approval
+// command reports the failed write without repeating the helper's text.
+type refreshWriteError struct{ error }
+
+func (e refreshWriteError) Unwrap() error { return e.error }
+
 // refresh gets a new token for host with its stored refresh token, under the
 // store's lock (docs/adr/0041-cli-login-and-git-credentials.md).
 func (g *globals) refresh(ctx context.Context, s *store, host string) (string, error) {
@@ -301,15 +307,21 @@ func (g *globals) refresh(ctx context.Context, s *store, host string) (string, e
 			return errUnchanged
 		}
 		save := func() error {
+			var writeErr error
 			if e.CredentialStore != "" {
 				// An interrupt must not lose a refresh token the IdP has
 				// already rotated.
 				sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 				defer cancel()
-				return dockerHelper(e.CredentialStore).store(sctx, host, sec)
+				writeErr = dockerHelper(e.CredentialStore).store(sctx, host, sec)
+			} else {
+				e.Token, e.RefreshToken = sec.Token, sec.RefreshToken
+				writeErr = s.write(h)
 			}
-			e.Token, e.RefreshToken = sec.Token, sec.RefreshToken
-			return s.write(h)
+			if writeErr != nil {
+				return refreshWriteError{writeErr}
+			}
+			return nil
 		}
 		// The IdP may spend the refresh token, so the store must take the
 		// new one before the IdP sees the old.

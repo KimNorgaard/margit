@@ -178,6 +178,12 @@ func TestUsage(t *testing.T) {
 		{"status", "acme/app", "abcdef"},
 		{"status", "acme/app", strings.Repeat("A", 40)},
 		{"status", "acme/app", strings.Repeat("0", 40)},
+		{"approve"},
+		{"approve", "acme/app", "pr", "version"},
+		{"approve", "--retry="},
+		{"approve", "--retry", "../op"},
+		{"approve", "--retry", strings.Repeat("0", 26), "--marker="},
+		{"approve", "--retry", strings.Repeat("0", 26), "acme/app"},
 		{"version", "x"},
 	} {
 		api := &fakeAPI{}
@@ -301,4 +307,52 @@ func TestSanitize(t *testing.T) {
 
 func isUsage(err error) bool {
 	return errors.Is(err, errUsage)
+}
+
+// A refresh contacts storage, so a retry must compare origins even before
+// it refreshes a stored login.
+func TestApprovalTargetBeforeRefresh(t *testing.T) {
+	dir := t.TempDir()
+	writeHosts(t, dir, map[string]*entry{"https://other.example": {RefreshToken: "refresh"}})
+	g := &globals{env: env{getenv: func(string) string { return "" }, configDir: func() (string, error) { return dir, nil }}}
+	if _, err := g.targetFor(t.Context(), "https://git.example"); !errors.Is(err, errDifferentHost) {
+		t.Errorf("got %v, want a different host before refresh", err)
+	}
+}
+
+func TestApprovalRefreshWriteFailure(t *testing.T) {
+	const host = "https://git.example"
+	dir := t.TempDir()
+	secrets := useFakeHelper(t)
+	seedHelper(t, secrets, host, secret{RefreshToken: "r1"})
+	idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Fail the save after the IdP rotates the token, not the initial
+		// test of whether the helper can still write.
+		t.Setenv("FAKE_HELPER_FAIL", "store")
+		w.Header().Set("Content-Type", "application/json")
+		writeTestJSON(w, map[string]string{"access_token": "at", "refresh_token": "rotated", "id_token": "idt"})
+	}))
+	t.Cleanup(idp.Close)
+	writeHosts(t, dir, map[string]*entry{host: {CredentialStore: "test", TokenEndpoint: idp.URL, ClientID: "cli"}})
+	code, _, errs := runIdP(t, dir, idp.Client().Transport, nil, append([]string{"approve"}, approveArgs()...)...)
+	if code != 1 || !strings.Contains(errs, "could not save the storage login") || strings.Contains(errs, "boom") || strings.Contains(errs, "rotated") {
+		t.Errorf("exit %d, stderr %q", code, errs)
+	}
+}
+
+func TestApprovalLoginErrors(t *testing.T) {
+	args := append([]string{"approve"}, approveArgs()...)
+	for _, tc := range []struct {
+		host string
+		code int
+		want string
+	}{
+		{"https://user:secret@git.example", 2, "MARGIT_HOST"},
+		{"https://git.example", 1, "run margit auth login"},
+	} {
+		code, _, errs := runIn(t, t.TempDir(), map[string]string{"MARGIT_HOST": tc.host}, args...)
+		if code != tc.code || !strings.Contains(errs, tc.want) || strings.Contains(errs, "secret") {
+			t.Errorf("exit %d, stderr %q", code, errs)
+		}
+	}
 }

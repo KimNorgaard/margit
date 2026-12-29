@@ -88,6 +88,7 @@ func newRoot(e env, ran *bool) *cobra.Command {
 		orgCmd(g),
 		repoCmd(g),
 		statusCmd(g),
+		approveCmd(g),
 		adminCmd(g),
 		authCmd(g),
 		signerKeyCmd(g),
