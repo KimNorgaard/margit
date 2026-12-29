@@ -3,6 +3,7 @@ package waltest_test
 import (
 	"bytes"
 	"errors"
+	"runtime"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
@@ -197,6 +199,83 @@ func TestAddReviewRecord(t *testing.T) {
 	rec, found, err := reviewindex.Lookup(t.Context(), s, reviewindex.Tree{RepoID: repoID, ManifestVersion: m.GetSchemaVersion(), Review: r}, key)
 	if err != nil || !found || rec.Seq != m.GetSeq() || string(rec.UncheckedValue) != "garbage" {
 		t.Errorf("record = %v, %t, %v, want garbage at seq %d", rec, found, err, m.GetSeq())
+	}
+}
+
+// The new index replaces the old one whole, in a manifest that a guard accepts.
+func TestSetReviewRoot(t *testing.T) {
+	const repoID, id = "01JF0000000000000000000000", "01ARYZ6S41TSV4RRFFQ69G5FA5"
+	s := fake.New(time.Now)
+	guard := wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now)))
+	if _, err := wal.NewWriter(s, guard, signingtest.Signer(), time.Now).Create(t.Context(), wal.Actor{}, repoID, "acme", "app", []byte("refs/heads/main")); err != nil {
+		t.Fatal(err)
+	}
+	empty := waltest.EnableReview(t, s, signingtest.Signer(), repoID, "initial-01ARYZ6S41TSV4RRFFQ69G5FAV").Manifest.GetReview().GetRoot()
+	key, err := reviewindex.WithdrawalKey(id, id, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := waltest.AddReviewRecord(t, s, signingtest.Signer(), repoID, reviewindex.Record{Key: key, UncheckedValue: []byte("x")})
+
+	want := waltest.SetReviewRoot(t, s, signingtest.Signer(), repoID, snap, empty).Manifest
+	got, err := guard.Read(t.Context(), repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := got.Manifest
+	r := m.GetReview()
+	if !proto.Equal(m, want) || m.GetSeq() != snap.Manifest.GetSeq()+1 || r.GetThroughSeq() != m.GetSeq() || !proto.Equal(r.GetRoot(), empty) {
+		t.Errorf("manifest = %v, want %v with a complete index at root %v", m, want, empty)
+	}
+	if _, found, err := reviewindex.Lookup(t.Context(), s, reviewindex.Tree{RepoID: repoID, ManifestVersion: m.GetSchemaVersion(), Review: r}, key); err != nil || found {
+		t.Errorf("record of the old index found: %t, %v", found, err)
+	}
+}
+
+// fatalTB records the arguments of Fatal instead of failing the test.
+type fatalTB struct {
+	testing.TB
+	fatal []any
+}
+
+func (f *fatalTB) Fatal(args ...any) {
+	f.fatal = args
+	runtime.Goexit()
+}
+
+// A commit after the snapshot was read keeps its index.
+func TestSetReviewRootStale(t *testing.T) {
+	const repoID, id = "01JF0000000000000000000000", "01ARYZ6S41TSV4RRFFQ69G5FA5"
+	s := fake.New(time.Now)
+	guard := wal.NewGuard(s, signingtest.Verifier(t, fake.New(time.Now)))
+	if _, err := wal.NewWriter(s, guard, signingtest.Signer(), time.Now).Create(t.Context(), wal.Actor{}, repoID, "acme", "app", []byte("refs/heads/main")); err != nil {
+		t.Fatal(err)
+	}
+	stale := waltest.EnableReview(t, s, signingtest.Signer(), repoID, "initial-01ARYZ6S41TSV4RRFFQ69G5FAV")
+	key, err := reviewindex.WithdrawalKey(id, id, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := waltest.AddReviewRecord(t, s, signingtest.Signer(), repoID, reviewindex.Record{Key: key, UncheckedValue: []byte("x")})
+
+	tb, done := &fatalTB{TB: t}, make(chan struct{})
+	go func() {
+		defer close(done)
+		waltest.SetReviewRoot(tb, s, signingtest.Signer(), repoID, stale, stale.Manifest.GetReview().GetRoot())
+	}()
+	<-done
+	if len(tb.fatal) != 1 {
+		t.Fatalf("Fatal got %v, want one error", tb.fatal)
+	}
+	if err, ok := tb.fatal[0].(error); !ok || !errors.Is(err, objectstore.ErrPreconditionFailed) {
+		t.Errorf("Fatal got %v, want %v", tb.fatal[0], objectstore.ErrPreconditionFailed)
+	}
+	got, err := guard.Read(t.Context(), repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Version != want.Version || !proto.Equal(got.Manifest, want.Manifest) {
+		t.Errorf("manifest = %v, want %v", got.Manifest, want.Manifest)
 	}
 }
 
