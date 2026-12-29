@@ -34,8 +34,8 @@ const (
 	// mean that admission, the ref policy or another rule refused the merge.
 	CodeMergeRefused = "merge_refused"
 
-	// CodeOperationReused means that storage has a receipt of another merge under the
-	// operation ID.
+	// CodeOperationReused means that storage has a receipt of another request
+	// under the operation ID. ApproveVersion can also return it.
 	CodeOperationReused = "operation_reused"
 
 	// CodeMergeConflict means that other writes won every attempt.

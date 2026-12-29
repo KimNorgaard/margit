@@ -27,8 +27,8 @@ import (
 
 // ErrName reports an organization, repository or file name that would change
 // the request path, such as "", "." or a name with a "/". The registration methods,
-// SubmitMerge, ReportCheck and the methods of Forge also return it for every other name that
-// storage refuses.
+// ApproveVersion, SubmitMerge, ReportCheck and the methods of Forge also return it
+// for every other name that storage refuses.
 var ErrName = errors.New("client: invalid name")
 
 // ErrLink reports a Link header whose next URI isn't path-absolute, or isn't
@@ -46,7 +46,7 @@ var ErrTooLarge = errors.New("client: response too large")
 // it can also be a 2xx response other than 200. From SuspendAccount and ReactivateAccount it can be
 // any response, together with ErrOutcomeUnknown when the response doesn't settle
 // the outcome, and so it can from RegisterPullRequest, RegisterVersion,
-// SubmitMerge, ReportCheck, AddReviewerSelf and RemoveReviewerSelf.
+// SubmitMerge, ApproveVersion, ReportCheck, AddReviewerSelf and RemoveReviewerSelf.
 type Error struct {
 	StatusCode int
 
@@ -57,8 +57,8 @@ type Error struct {
 
 	// Code tells apart errors with the same status, such as
 	// CodeInvalidReviewerClient. It is empty for most errors. From the
-	// registration, receipt and check methods it is empty for a code that isn't one
-	// of theirs.
+	// registration, receipt, approval and check methods it is empty for a code
+	// that isn't one of theirs.
 	Code string
 
 	// Account is the confirmed state of the account in a 409 from
@@ -124,10 +124,13 @@ type Client struct {
 //     ListMergeReceipts and in the Link header of its answer.
 //   - log or export the body of a merge, cancellation, receipt or merge ticket request,
 //     or of its answer. These hold the merge binding and the ticket.
+//   - log or export the body of an approval or its receipt, which hold the
+//     operation ID.
 //   - log or export the body of a check report or its answer, because a link can hold a
 //     secret that nothing recognizes.
-//   - send the POST of an account change, a registration, a merge, a cancellation or a
-//     check report, or the POST or DELETE of a reviewer listing, more than once, whatever the answer or the error. The client would see only the
+//   - send the POST of an account change, a registration, a merge, a cancellation,
+//     an approval or a check report, or the POST or DELETE of a reviewer listing,
+//     more than once, whatever the answer or the error. The client would see only the
 //     last answer. That can be a refusal, although the first request can still commit,
 //     and the error then lacks ErrOutcomeUnknown. The client clears GetBody on these
 //     requests, which stops http.Transport but not a wrapper that buffers the body.

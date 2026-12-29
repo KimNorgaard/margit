@@ -552,6 +552,36 @@ func TestClientRegistrationNames(t *testing.T) {
 	}
 }
 
+// A proxy replaces the reply after storage records the approval. Repeating the
+// request must recover the original receipt without recording another approval.
+func TestClientApproveVersion(t *testing.T) {
+	d := newDecisionEnv(t)
+	e := d.registering(nil)
+	a := client.Approval{
+		PullRequestID: decidedPull, VersionID: decidedVersion, ReviewerAccountID: carolID,
+		Request: storageapiv1.ApproveRequest{
+			RepositoryId: d.repoID, Marker: reviewMarker, OperationId: operation(1), LatestWithdrawalSeq: new(uint64),
+			SourceRefRaw: []byte("refs/heads/proposal"), TargetRefRaw: []byte("refs/heads/release"),
+			SourceOid: d.source, TargetOid: d.target, MergeBase: d.mergeBase,
+		},
+	}
+	proxied := clientOf(t, e, http.StatusBadGateway, "")
+	if got, err := proxied.ApproveVersion(t.Context(), "acme", "app", a); got != nil || !errors.Is(err, client.ErrOutcomeUnknown) {
+		t.Fatalf("replaced answer: got %+v, %v, want an unknown outcome", got, err)
+	}
+	want := storageapiv1.ReviewReceipt{
+		RepositoryId: d.repoID, Marker: reviewMarker, OperationId: operation(1),
+		PullRequestId: decidedPull, VersionId: decidedVersion, ReviewerAccountId: carolID,
+		Seq: read(t, d.env, d.repoID).Manifest.GetSeq(),
+	}
+	d.unchanged("again", func() {
+		got, err := clientOf(t, e, 0, "").ApproveVersion(t.Context(), "acme", "app", a)
+		if err != nil || got == nil || *got != want {
+			t.Errorf("again: got %+v, %v, want %+v", got, err, want)
+		}
+	})
+}
+
 // A reporter whose reply a proxy replaced sends the same report again and gets its result.
 // A newer run then keeps its late success out, and a list ends with the next commit.
 func TestClientChecks(t *testing.T) {

@@ -845,7 +845,7 @@ Only `pulls.MergeTicket` calls `IssueMergeTicket`, and no build calls that yet.
   A custom transport must not log or export the operation ID in a receipt URL either ([Spec 13](spec/13-storage-api.md#471-reading-receipts)).
   That ID is the last path segment of a lookup, and the cursor in the query and the `Link` header of a list.
   A custom transport must not log or export the body of a request or an answer, because these hold the binding and the ticket.
-- A custom transport must not retry the POST of a merge, a cancellation, a registration, an account change or a [check report](#check-reports) either.
+- A custom transport must not retry the POST of a merge, a cancellation, a registration, an account change, an approval or a [check report](#check-reports) either.
   The client sees only the last answer.
   If the first request gets a 503 with `outcome_unknown` and a retry gets a 409 with `merge_refused`, for example from a pod with another marker, `SubmitMerge` reports a refusal although the first request can still commit.
   The client clears `GetBody` on these requests, which keeps Go's own transport from sending the body again, but it can't stop a wrapper that buffers the body.
@@ -866,6 +866,20 @@ It has two routes, below `/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pul
 - A request without `latest_withdrawal_seq` is 422, because the code below reads `0` as a statement that there is no withdrawal.
 - A refusal, a reused operation ID, a lost race and a full manifest are 409 with a code each, and an unknown outcome is 503 with the code `outcome_unknown`.
 - Git takes a read slot, as for a registration.
+
+`ApproveVersion` in `pkg/client` sends one approval with the reviewer's access token.
+
+- The caller stores the operation ID, destination, login and exact request before sending.
+  The client requires an explicit withdrawal sequence, including zero to state there is none.
+  Sequence 1 always creates the repository, so it can name neither a withdrawal nor an approval.
+- A 200 must carry a receipt with the same repository ID, marker, operation ID, pull request ID and version ID, the expected reviewer account and a sequence after the stated withdrawal.
+  The receipt says when storage recorded the approval.
+  It can have gone stale or been withdrawn since.
+- Only a 409 with one of the four refusal codes proves that this send recorded nothing.
+  After any other failure once sent, the outcome stays unknown until the same request under the same login gets its receipt.
+  A refusal on retry doesn't settle an earlier send.
+- A custom transport must keep the operation ID out of logs, including the bodies of the request and response.
+  Errors omit the request ID because a proxy can put the operation ID there.
 
 The code that decides works as follows.
 
