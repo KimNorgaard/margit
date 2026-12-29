@@ -126,7 +126,11 @@ WHERE repository_id = $1 AND account_id = $2 AND idempotency_key = $3`,
 		if m == nil {
 			t.Fatal("the pull request has no link to approve")
 		}
-		callback := h.followApproval(h.srv.URL+strings.TrimPrefix(html.UnescapeString(m[1]), storageOrigin), h.srv)
+		target, ok := strings.CutPrefix(html.UnescapeString(m[1]), storageOrigin+"/")
+		if !ok {
+			t.Fatalf("link to %s, want %s", m[1], storageOrigin)
+		}
+		callback := h.followApproval(h.srv.URL+"/"+target, h.srv)
 		c, rc := h.confirmed(callback)
 		return c, rc, h.get(h.srv.URL+callback.location, c)
 	}
