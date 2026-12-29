@@ -112,7 +112,7 @@ func archiveServer(t *testing.T, st *fake.Store) *httptest.Server {
 // registrant is a person with an account at a forge.
 type registrant struct{ subject, accountID string }
 
-// withAccounts returns the seed, which has review state, with accounts for alice and
+// withAccounts returns the seed, which has markers, with accounts for alice and
 // bob, and flags that turn on accounts and the forge client in every pod.
 func (s *crashSeed) withAccounts(t *testing.T) (seeded *crashSeed, alice, bob registrant) {
 	t.Helper()
