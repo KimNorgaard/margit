@@ -589,7 +589,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `call.merge` then calls `ReplayMerge`, and gets the registration from storage again only if that finds no operation for the key (`TestReplayMerge`).
       `TestMergeIntent` and `TestConfirmRegistration` run without a database.
       `TestMergePreflight`, `TestMergePreflightLaterVersion`, `TestMergePreflightRefused`, `TestMergePreflightRaces` and `TestMergePreflightLosesRead` cover the order, the refusals and the races.
-      `TestMergePreflightAutomatic` and `TestInconsistentAutomaticVersion` cover the refusals for an automatic version, which no build makes yet, and the first also covers a reservation and its retry.
+      `TestMergePreflightAutomatic` and `TestInconsistentAutomaticVersion` cover the refusals for an automatic version, which the forge does not yet poll for, and the first also covers a reservation and its retry.
       `TestConfirmAutomaticRegistration` runs without a database.
       `TestMergePreflightRaces` runs for a version that a person registered and for an automatic one.
       In each case another request reserves a merge with the same or another key, closes or refreshes the pull request, or takes away write access, while storage looks up the registration.
@@ -847,7 +847,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
     - Version 5, for [#1122] and ADRs [0112] and [0114]: release N reads, commits to and compacts a manifest that already has it.
       It never raises a manifest to version 5 and never registers an automatic version.
         - Existing manifests: `TestVersion5RoundTrip` in `internal/manifest`, `TestCommitsKeepVersion5` and `TestPushRetryAcrossVersion5` in `internal/wal`, and the version 5 cases of `TestCompactKeepsReview`, `TestVerifyStoredReview` and `TestMaintainerReviewNodes`.
-        - No registration in release N: [`TestRegisterAutomatic`](https://github.com/KimNorgaard/margit/blob/a122debf/internal/wal/automatic_test.go) checks the signing refusal in that release, and `TestServeBadForgeClients` in `cmd/margit-store` checks that `serve` refuses a client file with `automatic_versions`.
+        - No registration in release N: [`TestRegisterAutomatic`](https://github.com/KimNorgaard/margit/blob/a122debf/internal/wal/automatic_test.go) checks the signing refusal in that release, and [`TestServeBadForgeClients`](https://github.com/KimNorgaard/margit/blob/a122debf/cmd/margit-store/forgeclients_test.go) checks that the same release refuses a client file with `automatic_versions`.
         - Version 5 stored as version 3 or 4: `TestGuardRefusesVersion5StoredLower` in `internal/wal` covers the current code.
           `TestPreviousReviewReader` passed all six cases against commit `5e569068`, which knows only versions up to 4.
           It runs [by hand](releasing.md#previous-release), and that commit isn't a release.

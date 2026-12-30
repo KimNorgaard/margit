@@ -395,7 +395,7 @@ A client compares `automatic` with the value it expects, like every other value.
 An automatic version where the client expects a person's is well formed, so it is a registration with other values and not a malformed answer.
 
 A client reads a missing `automatic` as false, so the answer of a server from before automatic versions means what it always did.
-No release can grant the permission to register an automatic version yet.
+Release `v0.1.0-rc.2` reads automatic versions but can't register one.
 
 #### 4.5.1. Registering
 
@@ -488,7 +488,7 @@ It has a check of its own instead, because a forge that may act on a repository 
 | `POST /-/api/v1/repos/{org}/{repo}/review/moved-versions` | The forge credential of section 4.4 alone, and the permission for automatic versions | 200 and a `MovedVersions` |
 
 The permission belongs to a client and a repository ID.
-No configuration can give it yet, so no forge can use this route.
+The operator grants it through `automatic_versions` in [the forge client file](12-operations.md#7-the-forge-client-file).
 
 The body is a `MovedVersionsRequest`, and all its fields are required.
 
