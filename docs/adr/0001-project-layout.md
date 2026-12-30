@@ -1,6 +1,6 @@
 # 0001. Project layout
 
-- Status: accepted, the Storage API types as protobuf in `pkg/api/` superseded by [0038](0038-storage-api-openapi.md), the gosec suppression syntax superseded by [0085](0085-gosec-exceptions.md), the rules that the store and the forge never share internal packages and that forge packages never import store packages, only for imports of `internal/metrics` by `cmd/margit-forge`, superseded by [0129](0129-forge-metrics-listener.md)
+- Status: accepted, the Storage API types as protobuf in `pkg/api/` superseded by [0038](0038-storage-api-openapi.md), the gosec suppression syntax superseded by [0085](0085-gosec-exceptions.md), the rules that the store and the forge never share internal packages and that forge packages never import store packages, only for imports of `internal/metrics` by `cmd/margit-forge`, superseded by [0129](0129-forge-metrics-listener.md), and only for imports of `internal/tracing` by `cmd/margit-forge`, superseded by [0130](0130-optional-request-tracing.md)
 - Date: 2026-12-10
 - Feature: Project foundations (phase 0)
 
