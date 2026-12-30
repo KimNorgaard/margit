@@ -1,6 +1,6 @@
 # 0132. Show a branch move that returned to the reviewed commit
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-30
 - Feature: [Pull requests #51](https://github.com/KimNorgaard/margit/issues/51), [automatic versions #1122](https://github.com/KimNorgaard/margit/issues/1122)
 
