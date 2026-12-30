@@ -392,6 +392,17 @@ type pod struct {
 	err            error
 }
 
+// podArgs returns the arguments of a pod with its cache in the directory cache and the
+// extra flags in args.
+func (e *env) podArgs(cache string, args ...string) []string {
+	e.Helper()
+	return e.storeArgs(append([]string{
+		"serve", "-listen=127.0.0.1:0", "-admin-listen=127.0.0.1:0", "-cache-dir=" + cache,
+		"-token-key-dir=" + tokenKeyDir, "-token-issue-key-id=" + tokenKeyID(e.T), "-trusted-key-ids=" + e.trusted,
+		"-webhooks=" + e.webhooks, "-public-url=" + publicURL,
+	}, args...)...)
+}
+
 // serve runs bin with the extra flags in args until it listens.
 func (e *env) serve(bin string, args ...string) *pod {
 	e.Helper()
@@ -409,12 +420,7 @@ func (e *env) serve(bin string, args ...string) *pod {
 		e.Fatal(err)
 	}
 	defer func() { _ = stderr.Close() }()
-	args = append([]string{
-		"serve", "-listen=127.0.0.1:0", "-admin-listen=127.0.0.1:0", "-cache-dir=" + cache,
-		"-token-key-dir=" + tokenKeyDir, "-token-issue-key-id=" + tokenKeyID(e.T), "-trusted-key-ids=" + e.trusted,
-		"-webhooks=" + e.webhooks, "-public-url=" + publicURL,
-	}, args...)
-	p.cmd = exec.Command(bin, e.storeArgs(args...)...) //nolint:noctx // stop ends it.
+	p.cmd = exec.Command(bin, e.podArgs(cache, args...)...) //nolint:noctx // stop ends it.
 	p.cmd.Stderr = stderr
 	if err := p.cmd.Start(); err != nil {
 		e.Fatal(err)
