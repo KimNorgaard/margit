@@ -16,8 +16,18 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   The front page now lists the repositories, so each request for it makes storage read up to 500 of them.
 - Update log queries and alerts that match the message `image failed` of `margit-forge`.
   It is now `file failed`, and also covers raw files ([ADR 0116](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0116-raw-files.md)).
-- Upgrade every storage pod to `v0.1.0-rc.2` or later before an admin sets a ref policy through the new Storage API route.
-  Older pods refuse a repository that has a policy, also an empty one, and there is no way back for it ([ADR 0093](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0093-ref-policy.md)).
+- Run `v0.1.0-rc.2` or later on every storage pod, with no older pod left, before you enable review, set a ref policy or use required checks.
+  `v0.1.0-rc.2` is the first release that enforces all three, but it can't turn them on.
+  Builds after it add `margit-store review enable`, the route that sets a ref policy, also with `required_checks`, and the route that reports check results.
+    - Upgrade storage with the `Recreate` strategy.
+      The minimum of `v0.1.0-rc.2` doesn't make rolling upgrades supported.
+    - Before you enable review, meet the [conditions for the repository](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#enable-review-in-a-repository), such as accounts and an `initial-` marker on every pod.
+      No command turns review off again.
+    - Don't set `required_checks` in a repository without review, because its branch then [can't move](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#storage-api-routes).
+    - Once a repository has review or a ref policy, never go back to a storage release before `v0.1.0-rc.2`.
+      Older releases refuse the repository, and removing its checks or emptying its policy [doesn't change that](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#roll-back-storage-after-review-or-merging).
+    - The same limit applies after you restore a manifest or the bucket, because the restore steps [set a policy, which can be empty](https://github.com/KimNorgaard/margit/blob/main/docs/recovery.md#renew-the-ref-policy), in every restored repository.
+      The restore also ends review there for good, so a branch that requires approvals or checks can't move until an admin removes both requirements.
 
 ## v0.1.0-rc.2 (2026-12-28)
 
