@@ -1383,7 +1383,11 @@ The [record](spec/04-formats.md#512-gitea-commit-statuses) holds up to 30 rows i
 Each row keeps the request ID, service account subject and token ID.
 The reader distinguishes absence from corruption and refuses the whole record if a row is invalid or the object exceeds 64 KiB.
 The codec preserves unknown fields on the list and each retained row.
-Publication and the HTTP routes are still planned.
+
+`Publish` prepends one row with a conditional write and requires the caller to confirm access and identity before each PUT.
+If the reply is ambiguous, [read-back](spec/04-formats.md#5121-publishing-a-report) can find that row even after other writers have prepended theirs.
+The writer retries on a new version only when it can rule out eviction of its row.
+The HTTP routes are still planned.
 
 ### Check result format
 
@@ -1545,6 +1549,8 @@ The formats of its two review index records, of its WAL entry and of manifest ve
 - WAL read gives each entry an `entry_id`, a hash of its stored signatures, and the signed `repository_id` ([ADR 0115](adr/0115-wal-entry-id.md)).
   They let a consumer notice after a restore that another entry has the `seq` of its cursor.
   The ID stays the same across compaction, key rotation and endorsements, and `entryID` in `internal/transport/storageapi` computes it on each read.
+- [Gitea commit statuses](#gitea-commit-status-format) are unsigned display rows.
+  They produce neither a WAL entry nor a host audit event, and eviction removes the reporter's attribution.
 - A host action, such as issuing a token or creating an organization, is a signed event under `audit/`.
   The event is written before the action, and a failed write stops the action.
   Publishing a pod's new signing key is the exception, because its event is signed with that key.
