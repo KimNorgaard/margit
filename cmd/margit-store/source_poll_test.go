@@ -227,3 +227,71 @@ func TestSourcePollRoundStorage(t *testing.T) {
 		t.Errorf("manifest sequence %d, want one registration after %d", got, seq)
 	}
 }
+
+// The original comment and approval stay on their version, even at identical tips.
+func TestAutomaticVersionKeepsReviewHistory(t *testing.T) {
+	db := newForgeDatabase(t)
+	h := newReviewHost(t, "alice")
+	file := withAutomatic(clientsJSON(strings.Repeat("\x07", 32)), `["`+markerRepo+`"]`)
+	clients, err := loadForgeClients(writeFile(t, "clients", strings.ReplaceAll(file, markerRepo, h.repo)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg storageapi.Config
+	h.srv = h.pod(h.b, h.st, func(c *storageapi.Config) {
+		setForgeClients(c, clients)
+		cfg = *c
+	})
+
+	pr := h.openRegistered(db)
+	forge, _ := registeringForge(t, h.registerPod, db, [32]byte{2})
+	h.idp.subject = func(string) string { return "alice" }
+	session := signIn(t, forge, forge)
+	cookie, _, shown := h.openApproval(forge, "/acme/app/pulls/"+pr.ID, session)
+	if r := h.submit(h.srv, cookie, approvalFields(shown)); r.status != http.StatusOK {
+		t.Fatalf("approval returned %d", r.status)
+	}
+	if n := h.countReviewers(cfg, pr); n != 1 {
+		t.Fatalf("got %d reviewers before move", n)
+	}
+	ref := pulls.VersionRef{RepositoryID: h.repo, PullRequestID: pr.ID, VersionID: pr.Version.ID}
+	note, err := pulls.AddComment(t.Context(), db, pulls.CommentRequest{Version: ref, Author: pr.Opener, IdempotencyKey: "comment-1", Body: "Check the proposed change"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h.moveDev(h.dev, h.next)
+	h.moveDev(h.next, h.dev)
+	seq := h.read().Manifest.GetSeq()
+	credential := "forge:" + forgeSecret(7)
+	storage, _ := h.pollStorage(credential)
+	poll := pulls.SourcePoll{ForgeClientID: "forge", Moved: pulls.AskMoved(storage, credential), Register: pulls.RegisterAutomatic(storage, credential)}
+	for range 2 {
+		if err := poll.Round(t.Context(), db, 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	current, err := pulls.Get(t.Context(), db, h.repo, pr.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := current.Version
+	if v.ID == pr.Version.ID || v.SourceOID != pr.Version.SourceOID || v.TargetOID != pr.Version.TargetOID || v.Author != (pulls.Actor{}) || h.read().Manifest.GetSeq() != seq+1 {
+		t.Fatal("expected exactly one new automatic registration with identical tips")
+	}
+	if n := h.countReviewers(cfg, current); n != 0 {
+		t.Errorf("%d reviewers counted for the new version", n)
+	}
+	old := h.approvals()
+	if len(old) != 1 || old[0].GetApprove().GetVersionId() != pr.Version.ID {
+		t.Error("original approval missing")
+	}
+	for id, want := range map[string][]pulls.Comment{pr.Version.ID: {note}, v.ID: nil} {
+		ref.VersionID = id
+		comments, more, err := pulls.ListComments(t.Context(), db, ref, "", 10)
+		if err != nil || more || !slices.Equal(comments, want) {
+			t.Errorf("version %s: got %v, more %t, err %v, want %v", id, comments, more, err, want)
+		}
+	}
+}
