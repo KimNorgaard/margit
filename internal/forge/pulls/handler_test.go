@@ -85,6 +85,9 @@ type fakeStorage struct {
 	review        any
 	registrations http.Handler
 
+	// moved answers the route for moved versions, without mu.
+	moved http.Handler
+
 	// sessions answers the session routes, without mu, and merges those that send,
 	// cancel and look up a merge.
 	sessions http.Handler
@@ -138,6 +141,10 @@ func refuse(status int, code string) http.HandlerFunc {
 }
 
 func (f *fakeStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if f.moved != nil && r.URL.Path == movedPath {
+		f.moved.ServeHTTP(w, r)
+		return
+	}
 	if f.registrations != nil && strings.HasPrefix(r.URL.Path, reviewPath) {
 		f.registrations.ServeHTTP(w, r)
 		return
@@ -258,6 +265,8 @@ type api struct {
 	forge   string   // the forge's own credential of handler
 	log     bytes.Buffer
 	link    string // the Link header of the last response
+
+	automatic bool // whether handler has automatic versions
 }
 
 // newAPI checks after the test that the log names no person, organization or
@@ -283,7 +292,7 @@ func (a *api) useKey(db *sql.DB, key [32]byte) { a.usePod(db, key, false) }
 
 func (a *api) usePod(db *sql.DB, key [32]byte, merges bool) {
 	a.key = key
-	a.handler = pulls.NewHandler(db, a.client, secret, a.forge, key, merges, slog.New(slog.NewJSONHandler(&a.log, nil)))
+	a.handler = pulls.NewHandler(db, a.client, secret, a.forge, key, merges, a.automatic, slog.New(slog.NewJSONHandler(&a.log, nil)))
 }
 
 // setIntent gives r the current intent value of tok's account for the repository

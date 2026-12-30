@@ -3139,6 +3139,11 @@ A target move alone does not create a version.
 A merge in progress delays publication.
 A registered pull request without a stored repository name needs a manual refresh first.
 
+With the flag, the API's GET of an open, registered pull request also asks storage whether a branch moved and came back ([ADR 0132](adr/0132-matched-branch-movement.md)).
+It then answers `outdated` as true although both branches are at the recorded commits, because storage refuses to approve that version.
+Each GET costs up to one extra question, and a reported move up to one more of them and two comparisons.
+The pages of the web UI don't show such a move.
+
 1. Upgrade every storage pod to `v0.1.0-rc.2` before upgrading to a build that can register automatic versions.
    Use `Recreate`.
    After the first automatic version, that repository needs at least `v0.1.0-rc.2`.
@@ -3149,6 +3154,8 @@ A registered pull request without a stored repository name needs a manual refres
    Storage refuses those outside the grant, and the round continues with the others.
    Even one such repository causes a `poll for automatic versions` warning on every round on every pod.
    It counts failed pages and requests but describes only the first failure, so an expected refusal can hide another problem.
+   A GET of a pull request in such a repository logs `branch moves unknown` and answers from the branches alone.
+   Each such refusal counts toward the limit on how many storage logs.
 1. Give only the role of the polling forge the extra grants below.
    Check the grants, then add `-automatic-versions` to every forge pod.
 

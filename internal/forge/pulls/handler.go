@@ -71,6 +71,9 @@ type handler struct {
 	slots      chan struct{}
 
 	forgeCredential string // "" never starts a registration
+
+	// moved asks storage which branches have moved. It is nil without automatic versions.
+	moved func(context.Context, MovedScope, []VersionRef) (MovedReport, error)
 }
 
 // NewHandler returns the handler for the paths under PathPrefix. It calls
@@ -85,10 +88,17 @@ type handler struct {
 //
 // merges adds the merge route, which needs forgeCredential. Only MergeRecovery ends a
 // merge whose receipt a request doesn't get, so the caller must run it too.
-func NewHandler(db *sql.DB, storage *client.Client, credential, forgeCredential string, csrfKey [32]byte, merges bool, log *slog.Logger) http.Handler { //nolint:revive // argument-limit: both credentials of the forge and its key.
+//
+// automatic adds storage's record of branch moves to the GET of an open, registered pull
+// request. It needs forgeCredential, whose client needs the permission for automatic
+// versions (docs/adr/0132-matched-branch-movement.md).
+func NewHandler(db *sql.DB, storage *client.Client, credential, forgeCredential string, csrfKey [32]byte, merges, automatic bool, log *slog.Logger) http.Handler { //nolint:revive // argument-limit: both credentials of the forge and its key.
 	h := &handler{
 		db: db, storage: storage, credential: credential, forgeCredential: forgeCredential, csrfKey: csrfKey, log: log,
 		mux: http.NewServeMux(), slots: make(chan struct{}, maxRequests),
+	}
+	if automatic {
+		h.moved = AskMoved(storage, forgeCredential)
 	}
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/write-intent", h.route(h.getIntent))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/write-intent/checked", h.route(h.getCheckedIntent))
@@ -300,7 +310,17 @@ func (h *handler) getPull(r *http.Request, c call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	m, compareErr, err := c.movement(ctx, pr.Version, reviewTimeout, accessReserve)
+	var match func(context.Context, Movement) Movement
+	var matchErr error
+
+	// The mux also sends HEAD here.
+	if r.Method == http.MethodGet && h.moved != nil && pr.State == stateOpen && pr.Registered {
+		match = func(ctx context.Context, m Movement) Movement {
+			m, matchErr = c.matchMoves(ctx, h.db, h.moved, pr, m)
+			return m
+		}
+	}
+	m, compareErr, err := c.movement(ctx, pr.Version, reviewTimeout, accessReserve, match)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -309,6 +329,9 @@ func (h *handler) getPull(r *http.Request, c call) (int, any, error) {
 	}
 	if compareErr != nil {
 		h.log.WarnContext(ctx, "forge api: fast_forward unknown", "route", r.Pattern, "error", compareErr)
+	}
+	if matchErr != nil {
+		h.log.WarnContext(ctx, "forge api: branch moves unknown", "route", r.Pattern, "error", matchErr)
 	}
 	b := body(pr)
 	b.Version.movementBody = &movementBody{m.Outdated, m.SourceMoved, m.TargetMoved, m.FastForward, m.Reason}

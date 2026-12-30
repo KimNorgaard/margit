@@ -48,8 +48,9 @@ func (t tip) moved(recorded string) *bool {
 }
 
 // Movement says what the branches of a version have done since it was recorded.
-// All of it but Reason comes from one snapshot. FastForward and Reason have the values
-// of Spec 14 section 6.2.
+// All of it but Reason comes from one snapshot, or from a comparison and storage's record
+// of branch moves whose sequences match. FastForward and Reason have the values of Spec 14
+// section 6.2.
 type Movement struct {
 	Outdated                 bool
 	SourceMoved, TargetMoved *bool // nil if unknown
@@ -106,41 +107,52 @@ func (m Movement) checkRefresh() error {
 // movement returns what the branches of v have done. compareErr says why
 // FastForward is nil if the comparison failed after the page of branches had shown
 // that v is outdated. That comparison is bounded by limit and reserve, as in withReserve.
-func (c call) movement(ctx context.Context, v Version, limit, reserve time.Duration) (m Movement, compareErr, err error) {
+//
+// match, unless it is nil, gets the result of these checks and returns it with the moves
+// that they can't show, or as it is. It shares the bound of the comparison.
+func (c call) movement(ctx context.Context, v Version, limit, reserve time.Duration, match func(context.Context, Movement) Movement) (m Movement, compareErr, err error) {
 	source, target, err := c.tips(ctx, v)
 	if err != nil {
 		return Movement{}, nil, err
 	}
 	m = newMovement(v, source, target)
-	switch {
-	case source.gone(), target.gone():
-		m.Reason = new(reasonBranchGone)
-		return m, nil, nil
-	case !m.Outdated && source.known && target.known:
-		// These are the recorded tips, and the merge base follows from them.
-		m.FastForward = fastForward(v.SourceOID, v.TargetOID, v.MergeBaseOID)
-		return m, nil, nil
-	case !m.Outdated:
-		m, err = c.compareMovement(ctx, v)
-		return m, nil, err
+	decided := m.Outdated || source.known && target.known
+	if !decided {
+		if m, err = c.compareMovement(ctx, v); err != nil {
+			return Movement{}, nil, err
+		}
 	}
 
-	// The page has an answer without the comparison, so a slow one must not use up
-	// the time of the request.
+	// There is an answer without any later call, so slow ones must not use up the time
+	// of the request.
 	ctx, cancel := withReserve(ctx, limit, reserve)
 	defer cancel()
-	compared, compareErr := c.compareMovement(ctx, v)
-	if compareErr != nil {
-		m.Reason = new(reasonFailed)
-		return m, compareErr, nil
+	switch {
+	case !decided:
+	case source.gone(), target.gone():
+		m.Reason = new(reasonBranchGone)
+	case !m.Outdated:
+		// These are the recorded tips, and the merge base follows from them.
+		m.FastForward = fastForward(v.SourceOID, v.TargetOID, v.MergeBaseOID)
+	default:
+		var compared Movement
+		compared, compareErr = c.compareMovement(ctx, v)
+		switch {
+		case compareErr != nil:
+			m.Reason = new(reasonFailed)
+		case compared.FastForward == nil:
+			m.Reason = compared.Reason
+		default:
+			// The branches can have moved since the page, so nothing of it is used.
+			m = compared
+		}
 	}
-	if compared.FastForward == nil {
-		m.Reason = compared.Reason
-		return m, nil, nil
+	if match != nil && ctx.Err() == nil {
+		if m = match(ctx, m); m.FastForward != nil {
+			compareErr = nil
+		}
 	}
-
-	// The branches can have moved since the page, so nothing of it is used.
-	return compared, nil, nil
+	return m, compareErr, nil
 }
 
 // withReserve returns ctx with a deadline after limit, or at reserve before the deadline

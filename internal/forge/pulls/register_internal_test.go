@@ -57,7 +57,7 @@ func TestRegisterAnswers(t *testing.T) {
 			defer srv.Close()
 
 			storage := client.New(srv.URL, nil, srv.Client())
-			h, ok := NewHandler(nil, storage, strings.Repeat("s", 43), "forge:secret", [32]byte{1}, false, slog.New(slog.DiscardHandler)).(*handler)
+			h, ok := NewHandler(nil, storage, strings.Repeat("s", 43), "forge:secret", [32]byte{1}, false, false, slog.New(slog.DiscardHandler)).(*handler)
 			if !ok {
 				t.Fatal("NewHandler returned another type")
 			}

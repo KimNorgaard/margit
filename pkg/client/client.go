@@ -684,14 +684,14 @@ func (c *Client) CompareSigned(ctx context.Context, org, repo, base, head string
 	return cmp, err
 }
 
-// CompareForRegistration is Compare for a caller that registers a pull request. It
-// asks for the review marker too, and Review is never nil without an error. A nil
-// Marker means that review is off or has ended. An answer without a well-formed
-// review, as for an anonymous caller or from a server that predates it, is an error,
-// because it doesn't say whether review is on. SourceSeq and TargetSeq are nil when the
-// server doesn't know them or predates them, which doesn't mean that a branch never
-// moved. The review counts toward the size limit, so ErrTooLarge doesn't show that a
-// comparison which fits Compare changed.
+// CompareForRegistration is Compare for a caller that registers a pull request or matches
+// its branches with GetMovedVersions. It asks for the review marker too, and Review is
+// never nil without an error. A nil Marker means that review is off or has ended. An
+// answer without a well-formed review, as for an anonymous caller or from a server that
+// predates it, is an error, because it doesn't say whether review is on. SourceSeq and
+// TargetSeq are nil when the server doesn't know them or predates them, which doesn't mean
+// that a branch never moved. The review counts toward the size limit, so ErrTooLarge
+// doesn't show that a comparison which fits Compare changed.
 func (c *Client) CompareForRegistration(ctx context.Context, org, repo, base, head string) (*storageapiv1.Comparison, error) {
 	params := compareParams(base, head)
 	params.Set("review", "true")

@@ -1540,7 +1540,7 @@ With `review=true` it also returns the review marker in that manifest to a signe
 It adds the `seq` of the last update of each compared ref, from the review index of that manifest, because equal tips don't show that a branch never moved ([ADR 0112](adr/0112-automatic-pull-request-versions.md)).
 Either `seq` is null when it is unknown, also when the index can't be read, which is logged and doesn't refuse the comparison.
 A pod with a missing or wrong `initial-` marker still returns the manifest's, so that a mistake in its marker file doesn't look like the end of review.
-Only a client that registers a pull request asks for it, and it refuses an answer without a well-formed one.
+Only a client that registers a pull request or matches its [branch moves](#forge-pull-requests) asks for it, and it refuses an answer without a well-formed one.
 It also refuses a malformed `seq`, but takes a missing one as unknown, because an older server sends none.
 The marker counts toward the client's 16 MiB limit, so a comparison near the limit can be refused for registration and still fit without it.
 Every patch comes with the commits it starts and ends at in the headers `Margit-Merge-Base` and `Margit-Head-Oid`, because the patch doesn't name them.
@@ -1870,12 +1870,19 @@ To open a pull request, the handler makes these calls to storage with the caller
   If the page doesn't decide it, the handler compares the branches and uses only the tips of that comparison, so both always come from one manifest.
   The version is then also outdated if storage finds no branch or no merge base, or if the comparison is too large.
 - The API's answer also says which branch has moved and whether the target can fast-forward to the source ([ADR 0112](adr/0112-automatic-pull-request-versions.md), [Spec 14](spec/14-forge-api.md#62-reading)).
-  A tip that differs from the recorded one, or is gone, means moved, and an equal one means unknown, because a branch can move away and back.
+  A tip that differs from the recorded one, or is gone, means moved, and an equal one alone means unknown, because a branch can move away and back.
   For an outdated version whose branches both exist, the handler therefore compares the branches even if the page decides the rest, and then uses only the comparison.
   If that comparison gives no answer, the rest comes from the page, `fast_forward` is null and `fast_forward_reason` says why.
   A comparison that failed also puts a warning in the log.
   That comparison ends at least 10 seconds before the request does, so that the last access check has time to run.
-  The web UI's page of an open pull request uses the same code, with at most 10 seconds for that comparison.
+- With `-automatic-versions`, the API's GET of an open, registered pull request also uses storage's record of branch moves ([ADR 0132](adr/0132-matched-branch-movement.md)).
+  `call.matchMoves` in `internal/forge/pulls/matched.go` asks for it with the forge credential, unless both branches are already known to have moved or can't be compared.
+  If the record adds a move, it compares the branches with `review=true` and the caller's token.
+  It uses the pair only if the marker and both `seq` match, and asks for both once more if a `seq` differs.
+  Otherwise the answer of the tips stays, and a failed call puts a warning in the log.
+  These calls share the time limit of the comparison above.
+  The marker comes from the registration in the database, which needs only the grants to register.
+- The web UI's page of an open pull request uses the same code without storage's record, with at most 10 seconds for that comparison.
   It ends at least 30 seconds before the page's time does, which leaves 20 for the recorded diff and 10 for the access checks around it.
   For any other pull request the page reads only whether the version is outdated, because nobody can refresh it.
   If the pull request is open once its comments are read, because a merge was cancelled meanwhile, `pulls.ReadPull` reads the branches and the comments again.

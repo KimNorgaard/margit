@@ -115,7 +115,7 @@ func ReadPull(ctx context.Context, db *sql.DB, storage *client.Client, r PageReq
 	for {
 		if pr.State == stateOpen {
 			var m Movement
-			m, v.CompareErr, err = c.movement(ctx, pr.Version, pageCompareTimeout, pageReserve)
+			m, v.CompareErr, err = c.movement(ctx, pr.Version, pageCompareTimeout, pageReserve, nil)
 			v.Outdated, v.Movement, v.Refreshable = m.Outdated, &m, m.checkRefresh() == nil
 		} else {
 			v.Outdated, err = c.outdated(ctx, pr.Version)
