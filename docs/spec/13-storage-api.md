@@ -20,10 +20,10 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, ref policies, refs, trees, files, history, compare, tags, registrations, approvals and their withdrawals, check results, merges, their cancellations and the receipts of both, merge tickets, moved versions, automatic versions, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
+This version covers the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, ref policies, refs, trees, files, history, compare, tags, registrations, approvals and their withdrawals, check results, Gitea commit statuses, merges, their cancellations and the receipts of both, merge tickets, moved versions, automatic versions, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
 Section 17 defines the digest that storage computes for a review request, and section 18 lists what later revisions add.
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md) and [ADR 0038](../adr/0038-storage-api-openapi.md).
-The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route under `/-/api/v1/` and the schema of every body, and the Go types are generated from it.
+The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes the routes under `/-/api/v1/` and `/api/v1/` and the schema of each body.
 This spec gives the rules a schema can't express, such as the order of the checks and what a response may reveal.
 
 ## 2. Requirements language
@@ -32,15 +32,16 @@ The key words "MUST", "MUST NOT", "SHOULD", "SHOULD NOT" and "MAY" in this docum
 
 ## 3. Conventions
 
-Every path starts with `/-/api/v1/`, except the session routes of section 14.
-Sections 3 and 4 don't apply to those, apart from what section 14 takes from them.
-No organization name starts with `-`, so the prefix can never be the Git path of a repository, and the API needs no reserved organization name ([Spec 6, Names and repository creation](06-names.md)).
+Paths start with `/-/api/v1/`, except for the Gitea routes under `/api/v1/` (section 4.10) and the session routes of section 14.
+Sections 3 and 4 apply to session routes only where section 14 says so.
+No organization name starts with `-`, and `api` is reserved ([Spec 6, Names and repository creation](06-names.md)).
 The `v1` segment names the API version.
 Until margit `v0.1.0`, any release MAY change the API without changing the segment.
 
 ### 3.1. Encoding
 
 Request and response bodies are JSON objects with `snake_case` fields, each described by a schema in `openapi.json`.
+The Gitea status list is a JSON array (section 4.10).
 A server MUST emit every field a schema marks required, including empty strings and empty lists, so a client never has to tell an absent list from an empty one.
 Integers are JSON numbers.
 Counts and sizes stay below 2^53 in practice, so a JavaScript client reads them exactly.
@@ -83,7 +84,7 @@ A 401 response carries `WWW-Authenticate: Bearer realm="margit"`, except from th
 
 ### 3.4. Pagination
 
-A list takes `limit`, from 1 to 100 with a default of 30, and an opaque `cursor`.
+Except for Gitea statuses (section 4.10), a list takes `limit`, from 1 to 100 with a default of 30, and an opaque `cursor`.
 Any other `limit` is 422.
 A query string that doesn't parse as `application/x-www-form-urlencoded`, including one with `;` separators, is 400 on every route.
 A server checks this before the credentials, except on the routes of section 4.7.1, which check it after them.
@@ -91,7 +92,7 @@ A page can hold fewer items than `limit` even when more follow, because some lis
 When more items follow, the response carries a `Link` header with `rel="next"` and a path-absolute URI for the next page.
 A client MUST follow that URI and MUST NOT build a cursor itself.
 The cursor of a list of check results ends with the next commit to the repository (section 4.9.2).
-There are no page numbers and no totals, because counting the items would mean reading all of them.
+Cursor pages have no page numbers or totals, because counting the items would mean reading all of them.
 
 ## 4. Authorization
 
@@ -120,9 +121,9 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 
 | Target | Used by |
 | --- | --- |
-| The host | Caller identity, account suspension, signer keys, organization create and get, audit log, tokens, verify, usage |
+| The host | Caller identity, Gitea version probe, account suspension, signer keys, organization create and get, audit log, tokens, verify, usage |
 | The organization in the path | Repository create |
-| The repository in the path | Repository get and update, ref policy, active accounts, registrations, approvals and withdrawals, check results, merges, refs, browse, write-ahead log |
+| The repository in the path | Repository get and update, ref policy, active accounts, registrations, approvals and withdrawals, check results, Gitea status list, merges, refs, browse, write-ahead log |
 
 The two repository lists check `Read` on each item instead (sections 6.1 and 6.2).
 The cancellation of a merge, the reads of merge receipts, the request for a merge ticket, the question about moved versions and the registration of an automatic version have no action, because there is no principal to check it for.
@@ -1116,6 +1117,40 @@ On a repository with constant writes, a list of several pages can need several s
 Review is unavailable if it was never enabled, if the marker that the server holds isn't the one in `review`, or if `through_seq` isn't `seq`.
 
 A pod of an older version answers 404 on both routes.
+
+### 4.10. Gitea commit statuses
+
+The Forgejo SDK v3.0.0 asks for a version before listing statuses.
+The answer covers only this compatibility interface ([ADR 0131](../adr/0131-gitea-commit-statuses.md)).
+The server omits the reporter, and the unsigned rows never satisfy a required check.
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `GET /api/v1/version` | Signed in, `ReadSelf` on the host | 200 and `{"version":"1.11.0+margit.status"}` |
+| `GET /api/v1/repos/{org}/{repo}/commits/{sha}/statuses` | Signed in, `Read` on the repository | 200 and a JSON array in reverse write order |
+
+A server MUST keep both routes off by default and answer 404 while they are off.
+Even when enabled, `POST /api/v1/repos/{org}/{repo}/statuses/{sha}` returns 404 in this release.
+The list requires a signed-in caller even for a public repository.
+A percent escape in either path gives 404.
+Only these routes accept `Authorization: token <margit-token>` as `Bearer` ([Spec 9, Authentication and authorization](09-auth.md#42-http-credentials)).
+A server MUST answer 401 to multiple `Authorization` headers or to a `Sudo`, `Margit-Forge-Client` or `Margit-Reviewer-Client` header.
+
+Either request may omit the body or send an empty JSON object.
+The version probe accepts no query parameters.
+The list accepts only `page=1` and `limit=0`, each optional and at most once.
+The list has no `Link` to another page.
+Neither route accepts a query credential or `sudo`.
+After authorization, the server MUST answer 422 for an unknown or repeated query parameter or an invalid value.
+`{sha}` is a full lowercase commit ID ([Spec 3, Bucket layout](03-bucket-layout.md#35-git-commit-ids)).
+
+The server reads up to 30 rows in one object ([Spec 4, Data formats](04-formats.md#512-gitea-commit-statuses)), without checking whether Git has the commit.
+It MUST return `[]` only for an absent object and fail the whole list with 500 if the object is unreadable or corrupt.
+Before returning even an empty list, the server MUST repeat authentication and authorization and require the same repository ID and caller.
+If access still passes but the repository ID, subject, token ID, account ID, scopes or groups changed, the answer is 403.
+Each row MUST contain exactly four strings, `status` from `state`, `context`, `description` and `target_url`.
+An absent description or URL becomes the empty string.
+Descriptions and URLs are untrusted text.
 
 ## 5. Organizations
 
@@ -2200,7 +2235,7 @@ A pod of an older version answers 404 with the message `not found`, which has no
 
 ## 15. Status codes
 
-This table covers the routes under `/-/api/v1/`.
+This table covers the routes under `/-/api/v1/` and `/api/v1/`.
 
 | Cause | Status |
 | --- | --- |
@@ -2261,6 +2296,7 @@ This table covers the routes under `/-/api/v1/`.
 | The commit or the query of a list of check results fails its check (section 4.9.2) | 422 |
 | A list of check results names another repository ID, finds review unavailable or has a cursor from before another commit (section 4.9.2) | 409 |
 | A list of check results runs past a time limit for the index (section 4.9.2) | 503 |
+| A Gitea version or status query fails its check, or the commit ID of a status list is invalid (section 4.10) | 422 |
 | The `account_ids` of an active accounts request fail their check (section 4.2) | 422 |
 | The `subject` or `suspension_event_id` of a suspension or reactivation fails its check (section 4.3) | 422 |
 | The subject of a suspension or reactivation has no account (section 4.3) | 404 |
@@ -2290,7 +2326,7 @@ A retry after the first create succeeded gets 409, and the read tells the two ca
 
 ## 16. Security considerations
 
-Every route under `/-/api/v1/` passes the single check of section 4, with the forge credential in place of a principal for a cancellation, a read of merge receipts, a merge ticket, a question about moved versions and the registration of an automatic version, and each route declares its action and target in one place, so no route can skip the check.
+Every route under `/-/api/v1/` or `/api/v1/` passes the single check of section 4, with the forge credential in place of a principal for a cancellation, a read of merge receipts, a merge ticket, a question about moved versions and the registration of an automatic version, and each route declares its action and target in one place, so no route can skip the check.
 Responses never depend on whether a repository exists unless the caller may read it, including the `Link` header of a list.
 The list of all repositories is the exception (section 6.2).
 Its `incomplete` tells a caller that the server has more than 500 names, or that a repository can't be read, whether or not the caller may read it.
@@ -2323,7 +2359,7 @@ A stolen token with a `write` scope can register the thief's SSH key for its own
 Revoking the token doesn't remove the key.
 Adding a key tells its holder whether another account has it, which only the holder of the private key can ask.
 A browse request accepts only full ref names and object IDs, so git's revision syntax, which can search the whole history, and option syntax never reach git.
-The API accepts only bearer tokens and Basic credentials, never cookies, so a cross-site request carries no credential.
+The API accepts bearer tokens (including the `token` alias in section 4.10) and Basic credentials, never cookies.
 That holds for the session routes too, because the forge sends its own secret and never the browser's cookies.
 The forge's secret alone starts and uses no session.
 Its holder also needs an ID token issued to the forge, or the ID and secret of a session.
@@ -2454,3 +2490,4 @@ The source ref ends in the byte `0xe9` and isn't valid UTF-8.
 - [Spec 9, Authentication and authorization](09-auth.md).
 - [Spec 11, Audit log](11-audit-log.md).
 - [Spec 12, Operations](12-operations.md).
+- [ADR 0131, Gitea commit statuses for display](../adr/0131-gitea-commit-statuses.md).

@@ -533,9 +533,8 @@ func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, check func(
 		result = resultBusy
 	case errors.Is(err, errUnauthorized), errors.Is(err, errForbidden):
 		result = resultRejected
-	case ctx.Err() != nil:
-		// A failed write to the client ends ctx too.
-		result = resultCanceled
+	default:
+		result = failedTransfer(r.Context(), ctx)
 	}
 	if h.refused(w, r, err) || h.busy(w, r, repoID, err) {
 		return
@@ -649,13 +648,13 @@ func (h *handler) runPush(w http.ResponseWriter, r *http.Request, p authn.Princi
 		}
 		return err
 	})
-	*result = pushResult(ctx, committed, commands, err)
+	*result = pushResult(r.Context(), ctx, committed, commands, err)
 	h.finish(w, r, out, repoID, err)
 }
 
 // pushResult returns the result of a push that git ran with err. committed is what
 // commit returned. It is empty if git didn't call the hook.
-func pushResult(ctx context.Context, committed string, commands bool, err error) string {
+func pushResult(request, git context.Context, committed string, commands bool, err error) string {
 	switch {
 	case committed != "":
 		return committed
@@ -663,7 +662,14 @@ func pushResult(ctx context.Context, committed string, commands bool, err error)
 		return resultRejected
 	case err == nil:
 		return resultProbe
-	case ctx.Err() != nil:
+	}
+	return failedTransfer(request, git)
+}
+
+// A cache or slot wait can see the request end before cancellation reaches
+// the git context. A failed response write cancels only the git context.
+func failedTransfer(request, git context.Context) string {
+	if request.Err() != nil || git.Err() != nil {
 		return resultCanceled
 	}
 	return resultError

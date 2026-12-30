@@ -2413,7 +2413,32 @@ An empty optional string and an absent one mean the same thing.
 Section 6.1 preserves unknown fields on the list and on every retained row.
 An unknown field with a known number could overwrite a checked value when the object is encoded again.
 
-Publication is not specified yet.
+#### 5.12.1. Publishing a report
+
+A writer reads the list and stops on any error except absence.
+It refuses a request ID already present, since it needs that ID to recognize its own write.
+The writer MUST prepend the same row on every attempt, dropping only the oldest row when the list is full.
+It uses a fresh `writer_token` to create a missing list or replace the version it read ([Spec 3, Bucket layout](03-bucket-layout.md#42-contended-objects)).
+Before every PUT, including a resend, the writer MUST require confirmation of access, repository ID, subject and token.
+
+The writer MUST limit publication to 60 seconds from the initial read, including read-back, and each store request to ten seconds or the remaining time, whichever is shorter.
+An earlier caller deadline takes precedence.
+A successful PUT settles the report.
+On precondition failure or unknown outcome the writer MUST read the list back and apply the first matching rule below.
+The writer retries failed read-back requests until the deadline, stopping on corruption.
+Read retries, resends and retries on a new version use the jittered waits of [Spec 5, The write-ahead log and commit protocol](05-wal.md#5-resolving-a-failed-cas), capped at two seconds.
+Two rows match only if all fields agree, including the exact bytes of unknown fields.
+
+| Observation | Result |
+| --- | --- |
+| The exact row survives anywhere in the list | Success |
+| The request ID matches a different row | Unknown outcome |
+| The version is unchanged, including continued absence | Resend identical bytes with the same condition up to three times, then report unknown outcome |
+| A new version lacks the request ID and retains the former first row, or a competing creation lacks the ID and has fewer than 30 rows | Retry with a fresh writer token on the new version, starting at most five retries in the first ten seconds of publication, then report contention |
+| Anything else, including corruption, a failed resend or loss of access before a resend | Unknown outcome |
+
+A later write would evict the former first row before it could evict the new one.
+Without evidence that the writer lost the race, another attempt on a new version could publish the same report twice.
 
 ## 6. Evolution rules
 

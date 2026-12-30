@@ -1,0 +1,14 @@
+[
+  {
+    "context": "ci/check",
+    "description": "Canceled",
+    "status": "warning",
+    "target_url": "https://ci.invalid/runs/42"
+  },
+  {
+    "context": "ci/check",
+    "description": "",
+    "status": "failure",
+    "target_url": ""
+  }
+]

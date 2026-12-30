@@ -14,7 +14,7 @@ Bucket write access can delete one, and this document says what that means.
 ## 1. Introduction
 
 An audit log answers three questions after the fact: who acted, what they did, and when.
-margit has two kinds of action, and they are recorded in two places.
+margit records repository changes and host actions separately.
 
 A repository change already produces a signed WAL entry ([Spec 5, The write-ahead log and commit protocol](05-wal.md)).
 The entry is committed in the same manifest compare-and-swap as the change, so it cannot exist without the change or the change without it.
@@ -25,7 +25,9 @@ It has no WAL to go into, and we do not want one shared log for the whole host.
 A shared log would need one contended object that every host action on every pod writes, and every such action would wait on it.
 So each host action writes its own immutable object, `audit/<ulid>`, and nothing else ever names it.
 
-The design follows [ADR 0026](../adr/0026-audit-log.md).
+The design follows [ADR 0026](../adr/0026-audit-log.md) with one exception for Gitea commit statuses ([ADR 0131](../adr/0131-gitea-commit-statuses.md)).
+These unsigned display rows produce neither a WAL entry nor a host audit event ([Spec 4, Data formats](04-formats.md#512-gitea-commit-statuses)).
+Each row names the reporter subject, token ID and request ID, but a bucket writer can alter them and eviction removes the attribution.
 
 ## 2. Actors
 
@@ -52,7 +54,7 @@ A writer MUST NOT sign an audit event whose `actor` starts with `forge:`.
 The rule covers the actor that a reader decodes from the signed bytes, because an encoder can write a second `actor` from the unknown fields after the known one, and a decoder uses the last value.
 Reading has no such check, so an operator can still find an event that breaks the rule.
 
-`actor_token_id` lets an operator who revokes a leaked token find everything that token did.
+`actor_token_id` lets an operator who revokes a leaked token find the audited actions that used it.
 A pod generates `request_id` for each HTTP request, returns it in the `X-Request-Id` response header, and logs it, so a record can be matched with the log lines of its request.
 A pod MUST generate the request ID itself and MUST NOT take it from the client, because a client could otherwise make two requests look like one.
 
@@ -382,3 +384,4 @@ This specification relies on the BCP 14 requirement keywords and the companion s
 - [ADR 0075, Browser sessions for the web UI](../adr/0075-browser-sessions.md).
 - [ADR 0101, Actor of a merge cancellation](../adr/0101-forge-cancellation-actor.md).
 - [ADR 0109, Audit event for a review sign-in](../adr/0109-review-grant-event.md).
+- [ADR 0131, Gitea commit statuses for display](../adr/0131-gitea-commit-statuses.md).

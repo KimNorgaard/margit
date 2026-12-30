@@ -83,6 +83,7 @@ type config struct {
 	oidc         oidcConfig
 	accounts     accountServeConfig
 	webhooks     []eventbridge.Webhook
+	giteaStatus  bool
 
 	// reviewForgeURL is the forge's origin. Empty turns the approval page off.
 	reviewForgeURL string
@@ -122,6 +123,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&revoked, "revoked-key-ids", "", "comma-separated revoked signing key `IDs`, trusted only for endorsed messages")
 	addOIDCFlags(fs, &c.oidc)
 	addAccountServeFlags(fs, &c.accounts)
+	fs.BoolVar(&c.giteaStatus, "gitea-status", false, "serve the Gitea version probe and read-only commit status list")
 	fs.StringVar(&webhooks, "webhooks", "", "JSON `file` with the webhooks that get push events")
 	fs.StringVar(&reviewMarkers, "review-markers-file", "", "JSON `file` that maps repository IDs to review markers; doesn't enable review")
 	fs.StringVar(&forgeClients, "forge-clients-file", "", "JSON `file` with the ID, secret digests and repository IDs of each forge client")
@@ -352,7 +354,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		MaxPushes: c.maxPushes, ReadSlots: reads,
 	}))
 	ready.Store(true)
-	apiConfig := storageapi.Config{Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, Admit: policy.New(setup.repos.authz), Refs: policy.RefChecker{}, AccountAdmin: setup.admin, ActorAccounts: setup.actors, SignerKeys: setup.signerKeys, PublicURL: c.oidc.publicURL, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, ReadQueue: m.reads, DecisionSeconds: m.decisions, RunDir: run}
+	apiConfig := storageapi.Config{GiteaStatus: c.giteaStatus, Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, Admit: policy.New(setup.repos.authz), Refs: policy.RefChecker{}, AccountAdmin: setup.admin, ActorAccounts: setup.actors, SignerKeys: setup.signerKeys, PublicURL: c.oidc.publicURL, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, ReadQueue: m.reads, DecisionSeconds: m.decisions, RunDir: run}
 	setForgeClients(&apiConfig, c.forgeClients)
 	api, sessions, review := setup.apiHandlers(provider, st, revs, apiConfig)
 	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withReview(withSessions(withAuth(h, auth), sessions), review), api)), writeIdle))
@@ -587,11 +589,11 @@ func withSessions(next, sessions http.Handler) http.Handler {
 	})
 }
 
-// withAPI sends /-/api/ to api and the rest to next. No organization name
-// starts with "-", so /-/api/ shadows no repository.
+// The Gitea paths live outside /-/api/. Keep the dispatch narrow so
+// api/v1/info/refs and api/v1.git/info/refs still go through Smart HTTP.
 func withAPI(next, api http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/-/api/") {
+		if p := r.URL.Path; strings.HasPrefix(p, "/-/api/") || p == "/api/v1/version" || strings.HasPrefix(p, "/api/v1/repos/") {
 			api.ServeHTTP(w, r)
 			return
 		}

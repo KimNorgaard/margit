@@ -1,4 +1,4 @@
-// Package status reads Gitea commit statuses for display. Admission never
+// Package status stores Gitea commit statuses for display. Admission never
 // reads these objects. See docs/adr/0131-gitea-commit-statuses.md.
 package status
 
@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	maxSize = 64 << 10
-	maxRows = 30
+	requestTimeout = 10 * time.Second
+	maxSize        = 64 << 10
+	maxRows        = 30
 )
 
 // ErrCorrupt means the object or its key failed validation.
@@ -32,6 +33,8 @@ type Snapshot struct {
 	Version  objectstore.Version
 }
 
+func key(repoID, commit string) string { return "compat/statuses/" + repoID + "/" + commit }
+
 func validKey(repoID, commit string) bool {
 	return ulid.Valid(repoID) && reviewindex.ValidCommit(commit)
 }
@@ -42,9 +45,9 @@ func Read(ctx context.Context, g objectstore.Getter, repoID, commit string) (Sna
 	if !validKey(repoID, commit) {
 		return Snapshot{}, fmt.Errorf("%w: invalid key", ErrCorrupt)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	o, err := g.Get(ctx, "compat/statuses/"+repoID+"/"+commit, "")
+	o, err := g.Get(ctx, key(repoID, commit), "")
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("status: get: %w", err)
 	}

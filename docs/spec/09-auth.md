@@ -175,6 +175,7 @@ A pod parses `Authorization` as follows.
 1. If more than one `Authorization` header is present, or if the header value exceeds 8192 bytes, the pod MUST reject the request with HTTP 401.
 1. If the header begins with the `Bearer` scheme (RFC 6750), compared case-insensitively, the pod splits the header at the first space character and takes everything after that space as the token string.
    Extra spaces after the first become part of the token string and fail the `mgt_` prefix check.
+1. On the Gitea version and status list routes alone ([Spec 13, Storage API](13-storage-api.md#410-gitea-commit-statuses)), the pod treats the `token` scheme, compared case-insensitively, as `Bearer`.
 1. Otherwise, if the header uses HTTP Basic authentication (RFC 7617), with the `Basic` scheme compared case-insensitively and standard padded base64 of `user:password` (the colon is required), the pod takes the password as the token string and ignores the user name.
 1. Any other `Authorization` header value, including an empty header, MUST fail with HTTP 401.
 
@@ -1235,7 +1236,7 @@ The active accounts route of the Storage API checks `Write` too, and needs a cli
 No route asks for it yet.
 An authorizer MUST NOT allow `Check` or `ReportStatus` to any principal whose subject isn't `serviceaccount:<name>` with a valid name, whatever its scopes, because a person could otherwise report a success for their own change.
 `HostAdmin` covers actions on the host as a whole, such as creating an organization.
-`ReadSelf` covers a caller reading its own identity ([Spec 13, Storage API](13-storage-api.md), section 4.1).
+`ReadSelf` covers a caller reading its own identity or the Gitea compatibility version ([Spec 13, Storage API](13-storage-api.md), sections 4.1 and 4.10).
 No scope grants `ReadSelf`, because the built-in authorizer allows it for every named principal.
 A server MUST NOT let `ReadSelf` alone open any other route, because that would open the route to everyone who can sign in.
 The access check of an approval in the browser asks for it too, but only together with `Read` and `Write` (Section 8.5).

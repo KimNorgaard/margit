@@ -79,6 +79,33 @@ func (e FileChangeStatus) Valid() bool {
 	}
 }
 
+// Defines values for GiteaState.
+const (
+	GiteaStateError   GiteaState = "error"
+	GiteaStateFailure GiteaState = "failure"
+	GiteaStatePending GiteaState = "pending"
+	GiteaStateSuccess GiteaState = "success"
+	GiteaStateWarning GiteaState = "warning"
+)
+
+// Valid indicates whether the value is a known member of the GiteaState enum.
+func (e GiteaState) Valid() bool {
+	switch e {
+	case GiteaStateError:
+		return true
+	case GiteaStateFailure:
+		return true
+	case GiteaStatePending:
+		return true
+	case GiteaStateSuccess:
+		return true
+	case GiteaStateWarning:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MergeReceiptOutcome.
 const (
 	Cancelled MergeReceiptOutcome = "cancelled"
@@ -662,6 +689,23 @@ type FileChange struct {
 
 // FileChangeStatus How the file changed.
 type FileChangeStatus string
+
+// GiteaCommitStatus defines model for GiteaCommitStatus.
+type GiteaCommitStatus struct {
+	Context     string     `json:"context"`
+	Description string     `json:"description"`
+	Status      GiteaState `json:"status"`
+	TargetUrl   string     `json:"target_url"`
+}
+
+// GiteaState defines model for GiteaState.
+type GiteaState string
+
+// GiteaVersion defines model for GiteaVersion.
+type GiteaVersion struct {
+	// Version 1.11.0+margit.status
+	Version string `json:"version"`
+}
 
 // HostRepositoryList The repositories of all organizations that the caller may read, in the order of their names in the bucket.
 type HostRepositoryList struct {
@@ -1667,6 +1711,12 @@ type ListWALParams struct {
 
 	// Cursor Opaque. Take it from the Link header, never build it.
 	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ListStatusesParams defines parameters for ListStatuses.
+type ListStatusesParams struct {
+	Page  *int `form:"page,omitempty" json:"page,omitempty"`
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // ReactivateAccountJSONRequestBody defines body for ReactivateAccount for application/json ContentType.

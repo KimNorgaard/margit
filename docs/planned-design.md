@@ -176,7 +176,7 @@ That is a later ADR.
 
 - A push certificate is signed by the client, so it proves the pusher's intent.
   `pre-receive` checks both `GIT_PUSH_CERT_STATUS` and `GIT_PUSH_CERT_NONCE_STATUS`, because git doesn't reject a bad certificate on its own.
-- Approvals and status checks posted through the API are signed by margit, so they prove which authenticated principal reported them.
+- Approvals and native status checks posted through the API are signed by margit, so they prove which authenticated principal reported them.
   An approval signed with the reviewer's own key is a later addition.
 - Storing attestations as WAL entries makes them ordered, signed and atomic with ref updates, with no ref namespace to manage.
 
@@ -190,7 +190,7 @@ One API is planned.
 
 | API | Served by | Covers |
 |---|---|---|
-| Status compat | Storage | Forgejo SDK v3.0.0 version probe, `CreateStatus` and `ListStatuses` for display only ([ADR 0131](adr/0131-gitea-commit-statuses.md)). Storage already implements the [scope](architecture.md#policy) and [record format](architecture.md#gitea-commit-status-format) |
+| Status compat | Storage | Forgejo SDK v3.0.0 `CreateStatus` for display only ([ADR 0131](adr/0131-gitea-commit-statuses.md)). Storage already implements the [version probe, `ListStatuses` and conditional writer](architecture.md#gitea-commit-status-format) |
 
 - Browse and compare need git objects, so they stay in storage.
   The Forge API proxies them.

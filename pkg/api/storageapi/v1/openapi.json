@@ -3,7 +3,7 @@
   "info": {
     "title": "margit Storage API",
     "version": "v1",
-    "description": "The Storage API serves the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, ref policies, refs, browse, compare, registrations, approvals, check results, merges, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
+    "description": "The Storage API serves the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, ref policies, refs, browse, compare, registrations, approvals, check results, Gitea commit statuses, merges, the write-ahead log, the audit log and admin actions. docs/spec/13-storage-api.md is the normative text. Every response carries X-Content-Type-Options: nosniff, Cache-Control: no-store, Content-Security-Policy: sandbox and X-Request-Id.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -24,6 +24,180 @@
     }
   ],
   "paths": {
+    "/api/v1/version": {
+      "get": {
+        "operationId": "giteaVersion",
+        "summary": "Probe Gitea status compatibility. Needs a signed-in caller with ReadSelf.",
+        "description": "Enabled by -gitea-status. The version covers only the Forgejo SDK v3.0.0 status interface. No query parameters or body fields are accepted.",
+        "responses": {
+          "200": {
+            "description": "The compatibility level.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GiteaVersion"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          },
+          {
+            "tokenAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/repos/{org}/{repo}/commits/{sha}/statuses": {
+      "get": {
+        "operationId": "listStatuses",
+        "summary": "List Gitea commit statuses for display. Needs a signed-in caller with Read.",
+        "description": "Enabled by -gitea-status. Only page=1 and limit=0 are allowed, each at most once. No body fields are accepted. These reports never satisfy a required check.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "sha",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "description": "The full lowercase commit ID, never all zeros."
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "All retained rows, newest write first. An absent list returns an empty array.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "maxItems": 30,
+                  "items": {
+                    "$ref": "#/components/schemas/GiteaCommitStatus"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          },
+          {
+            "tokenAuth": []
+          }
+        ]
+      }
+    },
     "/-/api/v1/accounts/reactivate": {
       "post": {
         "operationId": "reactivateAccount",
@@ -4468,6 +4642,58 @@
   },
   "components": {
     "schemas": {
+      "GiteaVersion": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "1.11.0+margit.status"
+          }
+        },
+        "required": [
+          "version"
+        ]
+      },
+      "GiteaCommitStatus": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/GiteaState"
+          },
+          "context": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "target_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "context",
+          "description",
+          "target_url"
+        ]
+      },
+      "GiteaState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "success",
+          "error",
+          "failure",
+          "warning"
+        ],
+        "x-enum-varnames": [
+          "GiteaStatePending",
+          "GiteaStateSuccess",
+          "GiteaStateError",
+          "GiteaStateFailure",
+          "GiteaStateWarning"
+        ]
+      },
       "AccountConflict": {
         "type": "object",
         "description": "The error body for a suspension or a reactivation that doesn't apply to the account or was superseded. It has the confirmed current state and doesn't say whether the request changed the account.",
@@ -7360,6 +7586,12 @@
       }
     },
     "securitySchemes": {
+      "tokenAuth": {
+        "type": "apiKey",
+        "name": "Authorization",
+        "in": "header",
+        "description": "token <margit-token>, on the Gitea compatibility routes only."
+      },
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
