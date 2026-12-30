@@ -137,7 +137,7 @@ func (c authConfig) readSecrets() (authSecrets, error) {
 }
 
 // newAuth discovers the issuer. The secrets come from c.readSecrets.
-func newAuth(ctx context.Context, c authConfig, secrets authSecrets, storageURL string) (*webui.Auth, error) {
+func newAuth(ctx context.Context, c authConfig, secrets authSecrets, storageURL string, storage *http.Client) (*webui.Auth, error) {
 	self, err := origin(c.publicURL)
 	if err != nil {
 		return nil, fmt.Errorf("-public-url: %w", err)
@@ -157,7 +157,7 @@ func newAuth(ctx context.Context, c authConfig, secrets authSecrets, storageURL 
 		AuthCodeURL: p.authCodeURL,
 		Redeem:      p.redeem,
 		Issuer:      c.issuer,
-		Sessions:    client.NewSessions(storageURL, base64.RawURLEncoding.EncodeToString(secrets.session[:]), nil),
+		Sessions:    client.NewSessions(storageURL, base64.RawURLEncoding.EncodeToString(secrets.session[:]), storage),
 		LoginKey:    secrets.login,
 		CSRFKey:     secrets.csrf,
 		Now:         time.Now,

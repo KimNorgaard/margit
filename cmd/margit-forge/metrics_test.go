@@ -148,9 +148,15 @@ func TestMetricsRoutes(t *testing.T) {
 	}
 
 	// Without a database there is nothing to say about one.
-	if body := scrape(t, admin); !strings.Contains(body, "margit_forge_merge_request_duration_seconds") || strings.Contains(body, "margit_forge_db_") {
+	body := scrape(t, admin)
+	if !strings.Contains(body, "margit_forge_merge_request_duration_seconds") || strings.Contains(body, "margit_forge_db_") {
 		t.Errorf("without a database:\n%s", body)
 	}
+	wantLines(t, "tracing disabled", body,
+		`margit_trace_spans_dropped_total{reason="active_limit"} 0`,
+		`margit_trace_spans_dropped_total{reason="span_limit"} 0`,
+		`margit_trace_spans_dropped_total{reason="sealed"} 0`,
+		`margit_trace_spans_dropped_total{reason="queue_full"} 0`)
 	wantOrgPage(t, base)
 }
 
@@ -278,7 +284,9 @@ func TestMetricsWithoutReachableDatabase(t *testing.T) {
 	}
 	defer func() { _ = store.db.Close() }()
 	reg := metrics.NewRegistry()
-	ctx := observeDatabase(t.Context(), reg, store.db)
+	var m forgeMetrics
+	m.observeDatabase(reg, store.db)
+	ctx := m.background(t.Context())
 	if err := collabdb.Read(ctx, store.db, func(*sql.Tx) error { return nil }); err == nil {
 		t.Error("a read succeeded")
 	}
@@ -312,7 +320,9 @@ func TestMetricsExhaustedPool(t *testing.T) {
 	}
 	defer func() { _ = store.db.Close() }()
 	reg := metrics.NewRegistry()
-	ctx, cancel := context.WithCancel(observeDatabase(t.Context(), reg, store.db))
+	var m forgeMetrics
+	m.observeDatabase(reg, store.db)
+	ctx, cancel := context.WithCancel(m.background(t.Context()))
 	defer cancel()
 	read := func(ctx context.Context) { _ = collabdb.Read(ctx, store.db, func(*sql.Tx) error { return nil }) }
 	done := make(chan struct{})
@@ -354,7 +364,8 @@ func TestMetricsOutput(t *testing.T) {
 	}
 	srv := httptest.NewTLSServer(&lostMergeStorage{t: t, rest: &registerStorage{t: t, registered: map[any]map[string]any{}}})
 	defer srv.Close()
-	base, admin := startWithMetrics(t, append(flags(authArgs(t, newIdP(t).URL)), "-storage-url="+srv.URL, "-database-dsn-file="+file,
+	opts, got := traceCollector(t, false)
+	base, admin := startWithMetrics(t, append(append(flags(authArgs(t, newIdP(t).URL)), opts...), "-storage-url="+srv.URL, "-database-dsn-file="+file,
 		"-reviewer-secret-file="+writeFile(t, keyText(4)), "-forge-credential-file="+writeFile(t, "forge:"+keyText(5)),
 		"-recover-merges", "-api-merges")...)
 
@@ -392,6 +403,7 @@ func TestMetricsOutput(t *testing.T) {
 
 	out := scrape(t, admin)
 	wantLines(t, "merges", out, settled,
+		`margit_trace_spans_dropped_total{reason="queue_full"} 0`,
 		`margit_forge_merge_request_duration_seconds_count{result="pending"} 1`,
 		`margit_forge_merge_request_duration_seconds_count{result="replayed"} 1`,
 		`margit_forge_merge_request_duration_seconds_count{result="conflict"} 1`)
@@ -402,6 +414,16 @@ func TestMetricsOutput(t *testing.T) {
 	}
 
 	hidden := []string{"acme", "topic", "Add search", pr.ID, pr.Version.ID, testAccount, reviewerRepo, "127.0.0.1", "postgres", "SELECT", "margit_collaboration"}
+	for _, root := range []string{"forge.request", "forge.merge", "forge.merge", "forge.merge"} {
+		b := wantTrace(t, got, root)
+		if !strings.Contains(b, "storage.call") || !strings.Contains(b, "postgres.transaction") {
+			t.Error("missing calls in trace")
+		}
+		b = strings.ReplaceAll(b, "postgres.transaction", "")
+		if slices.ContainsFunc(hidden, func(s string) bool { return strings.Contains(b, s) }) {
+			t.Error("private data in trace")
+		}
+	}
 	if i := slices.IndexFunc(hidden, func(s string) bool { return strings.Contains(out, s) }); i >= 0 {
 		t.Errorf("the metrics show %q:\n%s", hidden[i], out)
 	}

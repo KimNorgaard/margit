@@ -602,7 +602,7 @@ func TestPullPageWhileStorageAnswers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			auth, err := newAuth(t.Context(), c, secrets, srv.URL)
+			auth, err := newAuth(t.Context(), c, secrets, srv.URL, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

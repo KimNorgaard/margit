@@ -98,7 +98,7 @@ Server components and the CLI are written in Go.
 ## Request trace recorder
 
 `internal/tracing` records requests in memory, encodes one sealed trace per OTLP message and reads the collector's rejection count ([ADR 0130](adr/0130-optional-request-tracing.md)).
-Neither server uses it yet.
+The forge can [send traces](deployment.md#forge-request-tracing) independently of storage and its own metrics listener.
 The depguard rule `tracing` allows only the standard library, the four OTLP message packages and `google.golang.org/protobuf/proto`.
 
 With no collector settings and the default sampling percentage, `tracing.New` returns a nil recorder and starts no worker.
@@ -123,7 +123,14 @@ The groups have separate limits to keep cold reads, git processes and review nod
 
 The last two groups each cover all six rounds even if individual store requests exceed their limits.
 A push uses one publication slot across its retries.
+
 Forge traces share all 127 child slots between storage calls and PostgreSQL transactions.
+`cmd/margit-forge` starts a trace at the public handler, except under `/-/assets/`, and seals it when the handler returns.
+It times both Storage API and session calls through their HTTP transports.
+`forgeMetrics.observe` combines tracing and [metrics](#forge-metrics) for a sampled request.
+After a transaction ends, `Trace.Transaction` uses its reported duration, including time spent waiting for a connection.
+The merge request observer renames the root to `forge.merge`, so a browser reservation stays `forge.request`.
+Background work has no request root.
 
 The collector transport opens a fresh [mutual TLS](cryptography.md#tls) connection per trace and sends one HTTP/1.1 POST to `/v1/traces`.
 Using `http.Request.Write` and `http.ReadResponse` keeps the dial, handshake and exchange on a single two-second deadline without proxies, redirects, retries or compression.
@@ -133,8 +140,9 @@ Only a protobuf 200 reply without trailers and with a valid rejection count conf
 The transport discards diagnostics and returns only the count and whether delivery was confirmed.
 The worker warns at most once per minute each for unconfirmed delivery and rejected spans, with only the rejection count as extra data.
 
-The caller runs `Stop` alongside server shutdown and reports its fixed error on timeout.
+The forge runs `Stop` alongside server shutdown.
 `Stop` ends recording and gives the worker two seconds to drain, then cancels any exchange and discards remaining traces without waiting for a blocked log writer.
+On timeout the forge waits up to another 100 ms to log a fixed warning.
 
 ## Storage
 
@@ -914,7 +922,9 @@ Only `pulls.MergeTicket` calls `IssueMergeTicket`, and no build calls that yet.
   If the first request gets a 503 with `outcome_unknown` and a retry gets a 409 with `merge_refused`, for example from a pod with another marker, `SubmitMerge` reports a refusal although the first request can still commit.
   The client clears `GetBody` on these requests, which keeps Go's own transport from sending the body again, but it can't stop a wrapper that buffers the body.
 - Custom root CAs are supported, and so are wrappers for metrics or tracing that redact these values.
-  `cmd/margit-forge` passes no HTTP client to `client.New`, so it uses Go's default transport, which adds no credentials to these requests.
+  With [tracing](#request-trace-recorder) on, `cmd/margit-forge` wraps Go's default transport in `tracedTransport` for both `client.New` and `client.NewSessions`.
+  The wrapper can see the credentials and body.
+  It passes each request to the default transport once, unchanged, and records only the fixed span name `storage.call` and its timing.
 - None of them retries, and what a missing receipt means is left to the caller.
   Go's HTTP transport can still send the GET again if a reused connection closes before the answer, which is safe because the routes only read.
 - No error holds text from the response, the transport or the token source, or a value of the binding.

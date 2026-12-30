@@ -12,6 +12,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/forge/collabdb"
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	"github.com/KimNorgaard/margit/internal/metrics"
+	"github.com/KimNorgaard/margit/internal/tracing"
 )
 
 const metricsPath = "/metrics"
@@ -24,44 +25,70 @@ var (
 	transactionBuckets = []float64{.001, .005, .025, .1, .25, .5, 1, 2.5, 5, 10, 30}
 )
 
-// startMetrics serves the metrics at addr until stop is called, and returns ctx with the
-// observers that record them. With addr "" it does nothing. store is nil without a
-// database.
-func startMetrics(ctx context.Context, addr string, store *profileStore, log *slog.Logger) (observed context.Context, stop func(), err error) {
+type forgeMetrics struct {
+	requests, settled, transactions *metrics.Histogram
+	stop                            func()
+}
+
+// startMetrics serves the metrics at addr until stop is called. With addr ""
+// the nil histograms record nothing. store is nil without a database.
+func startMetrics(ctx context.Context, addr string, store *profileStore, traces *tracing.Recorder, log *slog.Logger) (forgeMetrics, error) {
 	if addr == "" {
-		return ctx, func() {}, nil
+		return forgeMetrics{stop: func() {}}, nil
 	}
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
-		return nil, nil, err
+		return forgeMetrics{}, err
 	}
 	reg := metrics.NewRegistry()
-	observed = observeMerges(ctx, reg)
+	reg.Collect(func(r *metrics.Registry) { traceMetrics(r, traces.Drops()) })
+	var m forgeMetrics
+	m.requests = reg.Histogram("margit_forge_merge_request_duration_seconds",
+		"Duration of merge requests to the Forge API until their answer is ready, by result.", requestBuckets, "result")
+	m.settled = reg.Histogram("margit_forge_merge_duration_seconds",
+		"Time from the reservation of a merge until the forge recorded its outcome, by outcome.", settleBuckets, "result")
 	if store != nil {
-		observed = observeDatabase(observed, reg, store.db)
+		m.observeDatabase(reg, store.db)
 	}
 	log.InfoContext(ctx, "serving metrics", "addr", ln.Addr().String())
-	return observed, serveMetrics(ctx, ln, reg, log), nil
+	m.stop = serveMetrics(ctx, ln, reg, log)
+	return m, nil
 }
 
-func observeMerges(ctx context.Context, reg *metrics.Registry) context.Context {
-	requests := reg.Histogram("margit_forge_merge_request_duration_seconds",
-		"Duration of merge requests to the Forge API until their answer is ready, by result.", requestBuckets, "result")
-	settled := reg.Histogram("margit_forge_merge_duration_seconds",
-		"Time from the reservation of a merge until the forge recorded its outcome, by outcome.", settleBuckets, "result")
-	return pulls.WithMergeObserver(ctx, pulls.MergeObserver{
-		Request: func(result string, took time.Duration) { requests.Observe(took.Seconds(), result) },
-		Settled: func(result string, age time.Duration) { settled.Observe(age.Seconds(), result) },
-	})
+func traceMetrics(reg *metrics.Registry, drops tracing.DropCounts) {
+	c := reg.Counter("margit_trace_spans_dropped_total", "Trace spans dropped before export, by reason.", "reason")
+	c.Add(float64(drops.ActiveLimit), "active_limit")
+	c.Add(float64(drops.SpanLimit), "span_limit")
+	c.Add(float64(drops.Sealed), "sealed")
+	c.Add(float64(drops.QueueFull), "queue_full")
 }
 
 // observeDatabase adds the metrics of db to reg. Stats reads only memory.
-func observeDatabase(ctx context.Context, reg *metrics.Registry, db *sql.DB) context.Context {
+func (m *forgeMetrics) observeDatabase(reg *metrics.Registry, db *sql.DB) {
 	reg.Collect(func(r *metrics.Registry) { poolMetrics(r, db.Stats()) })
-	seconds := reg.Histogram("margit_forge_db_transaction_duration_seconds",
+	m.transactions = reg.Histogram("margit_forge_db_transaction_duration_seconds",
 		"Duration of database transactions, the wait for a connection included, by operation and result.", transactionBuckets, "operation", "result")
+}
+
+// Recovery and unsampled requests keep the original metrics observers.
+func (m forgeMetrics) background(ctx context.Context) context.Context {
+	if m.requests == nil && m.transactions == nil {
+		return ctx
+	}
+	return m.observe(ctx, tracing.Trace{})
+}
+
+func (m forgeMetrics) observe(ctx context.Context, tr tracing.Trace) context.Context {
+	ctx = pulls.WithMergeObserver(ctx, pulls.MergeObserver{
+		Request: func(result string, took time.Duration) {
+			tr.Rename("forge.merge")
+			m.requests.Observe(took.Seconds(), result)
+		},
+		Settled: func(result string, age time.Duration) { m.settled.Observe(age.Seconds(), result) },
+	})
 	return collabdb.WithObserver(ctx, func(operation, result string, took time.Duration) {
-		seconds.Observe(took.Seconds(), operation, result)
+		tr.Transaction(took)
+		m.transactions.Observe(took.Seconds(), operation, result)
 	})
 }
 
