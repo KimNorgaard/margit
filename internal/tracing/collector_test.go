@@ -111,7 +111,7 @@ func TestCollectorSettings(t *testing.T) {
 	}
 }
 
-func testCollector(t *testing.T, client identity, handler http.HandlerFunc) (*collectorTransport, *httptest.Server) {
+func collectorServer(t *testing.T, client identity, handler http.HandlerFunc) (Config, *httptest.Server) {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(handler)
 	t.Cleanup(srv.Close)
@@ -121,7 +121,13 @@ func testCollector(t *testing.T, client identity, handler http.HandlerFunc) (*co
 	}
 	srv.StartTLS()
 	ca := writeFile(t, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
-	c, err := newCollector(srv.URL, ca, client.cert, client.key)
+	return Config{Collector: srv.URL, CAFile: ca, CertFile: client.cert, KeyFile: client.key, Percent: 100}, srv
+}
+
+func testCollector(t *testing.T, client identity, handler http.HandlerFunc) (*collectorTransport, *httptest.Server) {
+	t.Helper()
+	cfg, srv := collectorServer(t, client, handler)
+	c, err := newCollector(cfg.Collector, cfg.CAFile, cfg.CertFile, cfg.KeyFile)
 	if err != nil {
 		t.Fatal(err)
 	}
