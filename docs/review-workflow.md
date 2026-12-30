@@ -798,7 +798,9 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - The opener's search finds that handle only after the reviewer has listed themselves.
         - The reviewer assigns themselves and approves in two logins, which leaves one assignment and one counted reviewer.
         - Without the check, storage's page shows the reason and no form to merge.
-          After the reporter's success for the source commit, the same page has the form, the merge commits, and the forge's recovery loop finds the pending operation and settles it from storage's receipt.
+          After a success for the source commit, the page has the form.
+          CI starts another run before the user submits it, and storage refuses the merge with 409 and leaves the manifest unchanged.
+          Once the new run succeeds, the merge commits and the forge's recovery loop finds the pending operation and settles it from storage's receipt.
         - After that, a new `git clone` of `main` from the same Git server has the pushed commit and its file.
     - The test doesn't meet the criterion below, because `serve` and `margit-forge` can't turn on browser merges yet (B6).
       Its limits are:
@@ -807,8 +809,6 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - The fixture writes the first commits of `main` and `dev` to the log without a push.
         - It calls the functions that count approvals for a merge directly.
           The merge itself shows only that at least one counts.
-        - It sends no merge form while the check is missing, because the page has none.
-          `TestBrowserMergeRequiredCheck` sends one and gets 409.
     - Done when an end-to-end test protects a branch, opens a pull request as one account, finds and assigns a listed reviewer in the browser, approves as that reviewer, reports the required check and merges it in the browser.
       The same test must see a direct push, a self-approval and a merge without the check refused.
       It also assigns and approves through two logins of one account, and expects one assignment and one counted reviewer.
