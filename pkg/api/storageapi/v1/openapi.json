@@ -1982,6 +1982,150 @@
         ]
       }
     },
+    "/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/automatic-versions": {
+      "post": {
+        "operationId": "registerAutomaticVersion",
+        "summary": "Register a version of a pull request after its source branch moved, without a person. Needs only the forge's client credential.",
+        "description": "The request must have no Authorization header, and the client needs a permission of its own for automatic versions, which no release can give yet. Storage takes the branches from the pull request and the commits from its current manifest. The same request by the same client returns the first answer, also after a branch has moved.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "pull_request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The ULID of the pull request."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterAutomaticVersionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The version, registered by this request or an earlier one with the same values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomaticVersion"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "The request has an Authorization header, or its Margit-Forge-Client header is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Margit-Forge-Client realm=\"margit\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The repository doesn't exist, or the client may not act on it or has no permission for automatic versions there.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The path has an invalid name, or the server doesn't know the route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "With one of these codes, this request registered nothing, but an earlier copy of it still can. The code is source_seq_ahead if the source branch has no move as late as source_seq yet, and superseded, which is final, if source_seq isn't its last move, isn't later than the previous version or already has an automatic version. It is registration_mismatch if the version ID is otherwise in use, and registration_refused if the pull request or the previous version isn't registered, or if the repository, its marker, a missing branch, a missing merge base or a limit doesn't allow the version. It is registration_conflict if another write to the repository came first, and manifest_too_large if the repository's manifest has no room. The same request can be sent again after every code except superseded. A 409 without one of these codes proves nothing, because a proxy can have sent it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "description": "An ID isn't a ULID, the marker is empty, the version and the previous version are the same, or source_seq is below 2. A null field counts as missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "With the code outcome_unknown, the version can exist or still appear, and the same request can be sent again. Without a code, a time limit ended the request before it could register anything.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "forgeClient": []
+          }
+        ]
+      }
+    },
     "/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}": {
       "get": {
         "operationId": "getRegistration",
@@ -4603,6 +4747,97 @@
           "source_seq",
           "target_moved",
           "target_seq"
+        ]
+      },
+      "RegisterAutomaticVersionRequest": {
+        "type": "object",
+        "description": "The version that a forge registers by itself. It names no branch, commit or person.",
+        "additionalProperties": false,
+        "properties": {
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository that the forge means. It must be that of the repository in the path."
+          },
+          "marker": {
+            "type": "string",
+            "description": "The review marker that the forge expects the repository to have."
+          },
+          "version_id": {
+            "type": "string",
+            "description": "The ULID of the new version, which the forge chose."
+          },
+          "previous_version_id": {
+            "type": "string",
+            "description": "The ULID of the registered version that the new one follows."
+          },
+          "source_seq": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 2,
+            "description": "The sequence number of the last move of the source branch that the forge observed, from MovedVersion."
+          }
+        },
+        "required": [
+          "repository_id",
+          "marker",
+          "version_id",
+          "previous_version_id",
+          "source_seq"
+        ]
+      },
+      "AutomaticVersion": {
+        "type": "object",
+        "description": "A version that a forge registered by itself. It names no branch, person or forge client.",
+        "properties": {
+          "repository_id": {
+            "type": "string",
+            "description": "The ULID of the repository."
+          },
+          "marker": {
+            "type": "string",
+            "description": "The review marker of the repository."
+          },
+          "pull_request_id": {
+            "type": "string",
+            "description": "The ULID of the pull request."
+          },
+          "version_id": {
+            "type": "string",
+            "description": "The ULID of the version."
+          },
+          "previous_version_id": {
+            "type": "string",
+            "description": "The ULID of the version that it follows."
+          },
+          "source_seq": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 2,
+            "description": "The sequence number of the source branch's move that the version is for."
+          },
+          "source_oid": {
+            "type": "string",
+            "description": "The commit that the source branch was at when the version was registered. Lowercase hex."
+          },
+          "target_oid": {
+            "type": "string",
+            "description": "The commit that the target branch was at. Lowercase hex."
+          },
+          "merge_base": {
+            "type": "string",
+            "description": "The merge base of both commits. Lowercase hex."
+          }
+        },
+        "required": [
+          "repository_id",
+          "marker",
+          "pull_request_id",
+          "version_id",
+          "previous_version_id",
+          "source_seq",
+          "source_oid",
+          "target_oid",
+          "merge_base"
         ]
       },
       "MergeReceipt": {

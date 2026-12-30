@@ -375,7 +375,7 @@ Users have no personal namespaces, and only a host admin creates organizations.
 ## Authentication
 
 Every request resolves to a principal before any authorization runs, and a request without credentials resolves to the anonymous one.
-The exceptions are the Storage API routes that cancel a merge, read merge receipts, issue merge tickets and tell which versions have moved, which authenticate only the forge ([ADR 0101](adr/0101-forge-cancellation-actor.md), [ADR 0108](adr/0108-merge-receipt-credentials.md), [ADR 0110](adr/0110-merge-ticket-credential.md), [ADR 0112](adr/0112-automatic-pull-request-versions.md#storage-routes)).
+The exceptions are the Storage API routes that cancel a merge, read merge receipts, issue merge tickets, report moved versions and register automatic versions, which authenticate only the forge ([ADR 0101](adr/0101-forge-cancellation-actor.md), [ADR 0108](adr/0108-merge-receipt-credentials.md), [ADR 0110](adr/0110-merge-ticket-credential.md), [ADR 0112](adr/0112-automatic-pull-request-versions.md#storage-routes)).
 A principal carries a subject, groups and token scopes.
 No subject starts with `forge:`, which is reserved for the actor of a merge cancellation and of the registration of an automatic version ([ADR 0101](adr/0101-forge-cancellation-actor.md), [ADR 0112](adr/0112-automatic-pull-request-versions.md#formats)).
 Token and session code refuses to issue or accept one.
@@ -566,8 +566,8 @@ Its log names the kind of failure without the text of the store's error.
 `internal/authn/forgeclient` verifies the credential that a forge will send with review requests ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
 
 - `serve` reads the clients from `-forge-clients-file`, with digests of their secrets and the IDs of the repositories each may act on.
-  The registration, moved versions, merge, cancellation, merge receipt and merge ticket routes require the credential.
-  Without the file they refuse every request, those for registrations and merges only after the caller's own checks.
+  The registration, moved versions, automatic versions, merge, cancellation, merge receipt and merge ticket routes require the credential.
+  Without the file they refuse every request, those for a person's registrations and merges only after the caller's own checks.
 - A pod refuses to start if a client's secret is also a session secret, a reviewer secret or the OIDC client secret.
 - The credential has its own header and is never an access token.
 
@@ -669,12 +669,17 @@ It checks the manifest cap and has its own 60 seconds for one commit attempt.
 If the compare-and-swap loses, `Automatic` returns `wal.ErrConflict`.
 Only a new call reads a fresh snapshot and repeats the checks.
 
+POST `/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/automatic-versions` uses the same `automaticForge` checks as the poll below ([Spec 13](spec/13-storage-api.md#453-automatic-versions)).
+After the initial manifest check and the body, `(Registrar).Automatic` takes a fresh snapshot for the registration.
+The forge supplies the IDs, marker and source sequence.
+Storage supplies the commits and takes the client ID from the credential.
+
 `getMovedVersions` answers POST `/-/api/v1/repos/{org}/{repo}/review/moved-versions` ([Spec 13](spec/13-storage-api.md#452-moved-versions)).
 
 - `admitForge` checks the forge credential as for a merge ticket.
   It then asks `storageapi.Config.AutomaticVersions` whether that client may use the routes for automatic versions of this repository ID, and only then reads the manifest and the body.
 - Without that function it refuses every client, with the 403 of a missing repository.
-  `serve` doesn't set it, and `internal/authn/forgeclient` still refuses the member `automatic_versions` in the client file, so only tests can use the route.
+  `serve` doesn't set it, and `internal/authn/forgeclient` still refuses the member `automatic_versions` in the client file, so only tests can use these two routes.
 - One request takes 1 to 100 versions.
   The reads of the index have 30 seconds together.
   In the [measured rounds](performance.md#round-results) over 1,000 open pull requests, the most expensive request read 26 index nodes with 100 versions per request and 101 with 1,000.
@@ -1079,7 +1084,7 @@ The same callback completes the sign-in for a merge ([Spec 9](spec/09-auth.md#74
 
 `internal/usecases/decide` also merges a version and cancels a merge ([Spec 5](spec/05-wal.md#371-who-may-merge)).
 The Storage API has a route for each, `merge` and `cancelMerge` in `internal/transport/storageapi/merge.go`.
-The routes for a cancellation, for merge receipts, for merge tickets and for moved versions are the only ones whose entries in the route table take no principal.
+The routes for a cancellation, for merge receipts, for merge tickets, for moved versions and for automatic versions are the only ones whose entries in the route table take no principal.
 `admitForge` checks the forge credential there instead, and refuses any `Authorization` header.
 A cancellation keeps the Bearer challenge in its 401.
 
@@ -1393,7 +1398,6 @@ No command calls `ReportCheck` yet.
 
 An automatic version is one that the forge registers by itself after a source branch moved ([ADR 0112](adr/0112-automatic-pull-request-versions.md)).
 The formats of its two review index records, of its WAL entry and of manifest version 5 exist, with their validation and the decoding of index nodes that hold the records (`internal/reviewindex`, `internal/wal`, `internal/manifest`).
-The storage API has no route to call `(Registrar).Automatic` yet.
 
 - One record holds the forge client, the previous version, the `seq` of the source move, both tips and the merge base.
   The other holds the last source move of a pull request that has an automatic version.

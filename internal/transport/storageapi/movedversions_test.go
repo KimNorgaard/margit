@@ -223,11 +223,12 @@ func TestForgeOnlyLookupRedacted(t *testing.T) {
 		c.AutomaticVersions = func(string, string) bool { return true }
 	})
 	for route, send := range map[string]func() response{
-		"moved versions": func() response { return askMoved(e, m.movedRequest(versionRef(pullRequestID, firstVersionID))) },
-		"ticket":         func() response { return askTicket(e, ticketRequest(m.binding(1))) },
-		"cancellation":   func() response { return doCancel.send(e, m.binding(1)) },
-		"receipt":        func() response { return getWithForge(e, m.receiptsPath(operation(1)), "", mergeCredential) },
-		"receipts":       func() response { return getWithForge(e, m.receiptsPath(""), "", mergeCredential) },
+		"moved versions":    func() response { return askMoved(e, m.movedRequest(versionRef(pullRequestID, firstVersionID))) },
+		"automatic version": func() response { return askAutomatic(e, m.automaticRequest()) },
+		"ticket":            func() response { return askTicket(e, ticketRequest(m.binding(1))) },
+		"cancellation":      func() response { return doCancel.send(e, m.binding(1)) },
+		"receipt":           func() response { return getWithForge(e, m.receiptsPath(operation(1)), "", mergeCredential) },
+		"receipts":          func() response { return getWithForge(e, m.receiptsPath(""), "", mergeCredential) },
 	} {
 		for _, tc := range []struct {
 			fault fake.Fault
@@ -328,7 +329,7 @@ func TestMovedVersionsRefused(t *testing.T) {
 		fault     fake.Fault
 		status    int
 	}{
-		{"unreadable index", root, fake.Fail(errors.New("bucket down")), http.StatusInternalServerError},
+		{"unreadable index", root, fake.Fail(errors.New("unexpected private ref")), http.StatusInternalServerError},
 		{"corrupt index", root, fake.Corrupt(), http.StatusInternalServerError},
 		{"slow index", root, fake.Delay(time.Minute), http.StatusServiceUnavailable},
 		{"slow manifest", manifest.Key(m.repoID), fake.Delay(time.Minute), http.StatusInternalServerError},

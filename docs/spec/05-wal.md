@@ -452,7 +452,7 @@ A size refusal proves only that this attempt committed nothing.
 Compaction can make room, and another attempt can still commit.
 After a size refusal or an unknown outcome, the forge retries the same request while it remains pending ([ADR 0112](../adr/0112-automatic-pull-request-versions.md#forge)).
 It has no person's token for a registration lookup, and the first row returns an existing registration on a retry.
-The storage route is not specified yet.
+[Spec 13, Storage API](13-storage-api.md), section 4.5.3, specifies the route.
 Only the index of a version `5` manifest can hold an automatic version or a source move record ([Spec 4, Data formats](04-formats.md), section 3.5.15), so with an older manifest the first row never applies and no move has a version.
 
 ### 3.5. Approvals and withdrawals

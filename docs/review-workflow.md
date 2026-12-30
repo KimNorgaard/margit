@@ -30,7 +30,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   The policy routes (P3) set one, also with required checks (C5).
   The release that ships them is N+1, and R5 lists what it needs.
 - Storage can load forge clients and verify their credential.
-  Only the routes for registrations, moved versions, merges, merge cancellations, merge tickets and merge receipts accept it.
+  Only the routes for registrations, moved versions, automatic versions, merges, merge cancellations, merge tickets and merge receipts accept it.
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
   In the browser they can do the same.
 - The Forge API refuses to open, refresh, comment, close, merge, edit a description, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
