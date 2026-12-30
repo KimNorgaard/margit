@@ -9,12 +9,12 @@ When a feature is built, its text moves to `architecture.md` and the [specs](spe
 ## Overview
 
 The storage pods gain SSH, OpenFGA and the rest of policy.
-The optional forge adds review, and merging in the browser, to the repository browser and the pull requests it has today.
+The optional forge adds a projector for repository activity.
 The diagram shows the proposed full deployment.
 The forge UI that runs today browses public repositories, and private ones after sign-in ([ADR 0075](adr/0075-browser-sessions.md)).
 It also shows pull requests, their changes and their comments to signed-in users, who can comment on, close and describe them if the operator turns the [pull request forms](deployment.md#pull-request-forms) on, and open and refresh them if the forge can also [register them](deployment.md#forms-to-open-and-refresh).
 It calls the Storage API directly from the server ([architecture.md](architecture.md#web-ui)).
-The diagram shows the complete Forge API, of which only [pull requests with their versions and descriptions, closing and merging them, their diffs and comments on a version or a line](architecture.md#forge-pull-requests) exist.
+The [Forge API](architecture.md#forge-pull-requests) already serves pull requests, versions, diffs, comments, approvals and merges.
 
 ```mermaid
 flowchart TB
@@ -185,12 +185,12 @@ Most of the work is trust-root management: which keys are valid for which identi
 
 ## APIs and CLI
 
-The Storage API gains rename, transfer, provenance, getting and listing merges, and membership, one API is added and the [Forge API](spec/14-forge-api.md) grows:
+The Storage API gains rename, transfer, provenance, getting and listing merges, and membership.
+One API is planned.
 
 | API | Served by | Covers |
 |---|---|---|
 | Status compat | Storage | Gitea-compatible subset for commit statuses, so Tekton and Flux work unmodified. Needs its own decision on the order of reports ([ADR 0098](adr/0098-required-status-checks.md#consequences)) |
-| Forge API | Forge | Reviews, besides opening, listing, reading, refreshing, closing and merging pull requests, their diffs and comments on a version or a line |
 
 - Browse and compare need git objects, so they stay in storage.
   The Forge API proxies them.
@@ -205,7 +205,6 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
 [ADR 0078](adr/0078-forge-persistence.md) separates collaboration records from indexes that the forge can rebuild.
 
 - PostgreSQL holds the [profiles](architecture.md#forge-profiles), [pull requests with their versions and comments](architecture.md#forge-pull-requests) and [operation records](architecture.md#forge-database-migrations).
-  The forge can reserve an approval operation ID, but the Forge API route to submit the approval is still planned.
   Only a version that the forge [registered in storage](spec/14-forge-api.md#52-registering-in-storage) can qualify for independent review.
   A pull request that was opened without registration never does.
   Back up these records separately from the bucket.

@@ -548,6 +548,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - An internal `-storage-url`: `TestServeRegistrationForms`.
     - Done when the tests of ADR 0091 pass, including a forge that holds all its secrets and still can't approve.
       The changed forge database test of ADR 0086 passes too.
+- [x] **B12. Approve through the Forge API.** The reviewer supplies the comparison and the forge reserves an operation ID for every [approval](spec/14-forge-api.md#625-approving-a-version).
+  [#50], [#51], ADRs [0076], [0078], [0086] and [0087].
+    - Needs B1 and S13.
+    - `TestHandlerApprove`, `TestHandlerApprovalAccess`, `TestHandlerApprovalRetry`, `TestHandlerApprovalRace`, `TestHandlerApprovalRefused` and `TestHandlerApprovalRecheck` in `internal/forge/pulls` cover the route.
 - [x] **B10. Intent value for Forge API writes.** GET `{repo}/write-intent`, and the `Margit-Write-Intent` header on the open, refresh, comment and close routes.
   [#50], [#51], ADR [0099].
     - Evidence: the pull request from branch `feat/forge-write-intent`.
@@ -1013,7 +1017,6 @@ The work below isn't needed for either.
 | D2 | Host baseline policy, [#35] | Reviewed changes | Needs its own decision (ADR [0093]) |
 | D3 | Commit status compat API, [#41] | Reviewed changes | Needs C2 and its own decision on the order of reports (ADR [0098]) |
 | D4 | WAL projector, [#49] | Reviewed changes | ADR [0078] is accepted, not built |
-| D5 | Forge API approvals route, [#50], [#51] | Reviewed changes | The pending approvals route can use the storage routes of S13 |
 | D6 | [Withdrawal in the browser](https://github.com/KimNorgaard/margit/issues/1327) | None | Listed under [Later](features.md#later). The Storage API has a route for it ([#39], S13). No accepted ADR covers browser withdrawal |
 | D7 | Review after a restore, [#39] | Reviewed changes | Refused until a new ADR defines reconciliation (ADR [0087]) |
 | D8 | Rules for tags and commit signatures, [#36], [#37], [#47] | Reviewed changes, Git compatibility | Need their own decisions (ADR [0093]) |

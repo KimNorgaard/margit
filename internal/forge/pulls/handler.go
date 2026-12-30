@@ -103,6 +103,7 @@ func NewHandler(db *sql.DB, storage *client.Client, credential, forgeCredential 
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/diff/file", h.route(h.getFilePatch))
 	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/comments", h.route(h.addComment))
 	h.mux.HandleFunc("GET "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/versions/{version}/comments", h.route(h.listComments))
+	h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/approvals", h.route(h.approvePull))
 	if merges {
 		h.mux.HandleFunc("POST "+PathPrefix+"repos/{org}/{repo}/pulls/{id}/merge", h.route(h.mergePull))
 	}
