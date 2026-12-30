@@ -71,17 +71,22 @@ Random values come from Go's `crypto/rand`.
 | ULIDs, in object keys and token IDs | 80, after 48 bits of time |
 | Writer tokens, lease holders, startup probe keys and push IDs for the `pre-receive` hook | 128 |
 | OIDC `state`, nonce and PKCE verifier | 256 each |
+| Trace IDs and span IDs in `internal/tracing` | 128 and 64 respectively, excluding zero |
 
 ### TLS
 
 Pods serve plain HTTP, so margit uses TLS only as a client.
 The connections are listed in [Deployment](deployment.md#networking).
 
-- Go's `crypto/tls` implements it, with its default versions, cipher suites and key exchanges.
-  margit overrides none of them.
+- Go's `crypto/tls` implements it, with its default cipher suites and key exchanges.
 - The minimum version is TLS 1.2.
+  The trace collector transport sets this minimum explicitly.
 - The defaults offer hybrid ML-KEM key exchange, in FIPS mode too.
 - No code turns certificate verification off.
+
+The collector transport in `internal/tracing` verifies the hostname against only the supplied CA certificates and requires the collector to request a client certificate ([ADR 0130](adr/0130-optional-request-tracing.md)).
+It loads the PEM files locally and leaves expiry checks to the handshake.
+Neither server uses this transport yet.
 
 ## Keys
 
@@ -90,6 +95,7 @@ The connections are listed in [Deployment](deployment.md#networking).
 | Signing private keys, one ML-DSA-87 and one ECDSA P-384 | Operator, with OpenSSL 3.5 or later | Secret at `-signing-key-dir` | At startup | [Two rollouts](deployment.md#signing-keys), or revocation after a compromise |
 | Signing public keys | Derived from the private keys | `auth/signing-keys` in the bucket, trusted when `-trusted-key-ids` names them, and for endorsed messages only when `-revoked-key-ids` does | When an unknown key ID is needed | Never removed |
 | Token keys, 32 to 128 bytes | Operator, from a random source | Secret at `-token-key-dir` | At startup | [Add, switch, remove](deployment.md#token-keys), at most 366 days |
+| Dedicated collector client key, certificate chain and CA bundle | Operator | Separate PEM files | Once when creating the transport | Replace the files and restart |
 | Webhook secrets, at least 32 bytes | Operator | File named by `secret_file` | At startup | Change the file and the receiver, then restart. Only one secret is active, so deliveries fail and are retried until both sides match. |
 | OIDC client secret | Identity provider | `-oidc-client-secret-file` | At startup | Change the file and restart |
 | Identity provider's public keys | Identity provider | Memory only | From its JWKS, kept at most 15 minutes ([ADR 0051](adr/0051-idp-key-refresh.md)) | By the identity provider |
