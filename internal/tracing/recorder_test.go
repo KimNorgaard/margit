@@ -7,11 +7,11 @@ import (
 
 func recorder(t *testing.T) *Recorder {
 	t.Helper()
-	r, err := New(100)
+	r, err := newRecorder(100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(r.Stop)
+	t.Cleanup(func() { _ = r.Stop() })
 	return r
 }
 
@@ -36,16 +36,16 @@ func TestDisabled(t *testing.T) {
 	tr.Step("cache.wait").End()
 	tr.CommitRequest().End()
 	tr.End("committed", false)
-	r.Stop()
+	_ = r.Stop()
 	if tr.request != nil {
 		t.Fatal("recording when disabled")
 	}
 	for _, percent := range []int{-1, 0, 101} {
-		if _, err := New(percent); err == nil {
+		if _, err := newRecorder(percent); err == nil {
 			t.Errorf("accepted %d percent", percent)
 		}
 	}
-	if _, err := New(1); err != nil {
+	if _, err := newRecorder(1); err != nil {
 		t.Fatal(err)
 	}
 	if sample(0) {
@@ -125,8 +125,8 @@ func TestReservedSlots(t *testing.T) {
 	tr.CommitRequest().End()
 	tr.End("committed", false)
 	d := next(t, r)
-	if d.n != 127 || r.dropped.spanLimit != 75+452+3 {
-		t.Fatalf("got %d children, drops %+v", d.n, r.dropped)
+	if d.n != 127 || r.Drops().SpanLimit != 75+452+3 {
+		t.Fatalf("got %d children, drops %+v", d.n, r.Drops())
 	}
 	seen := map[[8]byte]bool{d.root.id: true}
 	if d.id == [16]byte{} || d.root.id == [8]byte{} {
@@ -167,8 +167,8 @@ func TestSeal(t *testing.T) {
 	tr.Rename(listRefs)
 	tr.Step("git.upload-pack").End()
 	tr.End("canceled", true)
-	if *d != before || r.dropped.sealed != 49 || r.dropped.spanLimit != 1 || r.active != 0 || len(r.queue) != 0 {
-		t.Errorf("changed sealed recording or wrong drops %+v", r.dropped)
+	if *d != before || r.Drops() != (DropCounts{Sealed: 49, SpanLimit: 1}) || r.active != 0 || len(r.queue) != 0 {
+		t.Errorf("changed sealed recording or wrong drops %+v", r.Drops())
 	}
 }
 
@@ -180,7 +180,7 @@ func TestProbeAndLimits(t *testing.T) {
 	}
 	probe.End("", false)
 	probe.Step("cache.wait").End()
-	if len(r.queue) != 0 || r.dropped.sealed != 0 || r.dropped.spanLimit != 0 {
+	if len(r.queue) != 0 || r.Drops() != (DropCounts{}) {
 		t.Fatal("counted an empty probe")
 	}
 	var active [64]Trace
@@ -196,8 +196,8 @@ func TestProbeAndLimits(t *testing.T) {
 		full.Step("storage.call").End()
 	}
 	full.End("", false)
-	if len(r.queue) != 64 || r.active != 0 || r.dropped.activeLimit != 1 || r.dropped.queueFull != 128 || r.dropped.spanLimit != 1 {
-		t.Fatalf("active %d, queued %d, drops %+v", r.active, len(r.queue), r.dropped)
+	if len(r.queue) != 64 || r.active != 0 || r.Drops() != (DropCounts{ActiveLimit: 1, QueueFull: 128, SpanLimit: 1}) {
+		t.Fatalf("active %d, queued %d, drops %+v", r.active, len(r.queue), r.Drops())
 	}
 	if a, b := next(t, r), next(t, r); a.id == b.id || a.root.id == b.root.id {
 		t.Fatal("reused IDs")
@@ -220,8 +220,9 @@ func TestConcurrentEnd(t *testing.T) {
 	d := next(t, r)
 	before := *d
 	wg.Wait()
-	if *d != before || uint64(d.n)+r.dropped.sealed+r.dropped.spanLimit != 128 || r.active != 0 || len(r.queue) != 0 {
-		t.Fatalf("got %d children, drops %+v", d.n, r.dropped)
+	drops := r.Drops()
+	if *d != before || uint64(d.n)+drops.Sealed+drops.SpanLimit != 128 || r.active != 0 || len(r.queue) != 0 {
+		t.Fatalf("got %d children, drops %+v", d.n, drops)
 	}
 }
 
@@ -230,13 +231,13 @@ func TestStop(t *testing.T) {
 	r.Start(fetch).End("ok", false)
 	tr := r.Start(fetch)
 	s := tr.Step("cache.wait")
-	r.Stop()
-	r.Stop()
+	_ = r.Stop()
+	_ = r.Stop()
 	tr.Rename(listRefs)
 	s.End()
 	tr.Step("cache.wait").End()
 	tr.End("error", true)
-	if r.Start(merge).request != nil || r.active != 0 || r.dropped.sealed != 0 || next(t, r).root.name != fetch {
+	if r.Start(merge).request != nil || r.active != 0 || r.Drops().Sealed != 0 || next(t, r).root.name != fetch {
 		t.Fatal("recorded after Stop or lost queued trace")
 	}
 	if _, ok := <-r.queue; ok {
@@ -255,14 +256,14 @@ func TestConcurrentStop(t *testing.T) {
 			tr.End("", false)
 		})
 	}
-	r.Stop()
+	_ = r.Stop()
 	wg.Wait()
 	for d := range r.queue {
 		if d.root.name != forgeMerge || d.n != 1 || d.children[0].end.IsZero() {
 			t.Fatal("queued partial trace at shutdown")
 		}
 	}
-	if r.active != 0 || r.dropped.sealed != 0 || r.dropped.queueFull != 0 {
-		t.Fatalf("active %d, drops %+v", r.active, r.dropped)
+	if r.active != 0 || r.Drops() != (DropCounts{}) {
+		t.Fatalf("active %d, drops %+v", r.active, r.Drops())
 	}
 }

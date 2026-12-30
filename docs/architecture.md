@@ -100,8 +100,13 @@ Server components and the CLI are written in Go.
 `internal/tracing` records requests in memory, encodes one sealed trace per OTLP message and reads the collector's rejection count ([ADR 0130](adr/0130-optional-request-tracing.md)).
 Neither server uses it yet.
 The depguard rule `tracing` allows only the standard library, the four OTLP message packages and `google.golang.org/protobuf/proto`.
+
+With no collector settings and the default sampling percentage, `tracing.New` returns a nil recorder and starts no worker.
+With a collector, one worker takes sealed traces from the queue and sends them one at a time.
 A recorder admits up to 64 active requests and queues up to 64 sealed traces without waiting for space.
 Ending a root detaches the recording from all handles and drops unfinished children.
+`Drops` reports spans lost to active and span limits, sealing and a full queue.
+Shutdown and export failures leave these counts unchanged.
 
 Each trace has one root and up to 127 direct children.
 Storage claims slots when steps start, so an overlapping git process still has its slot when publication ends.
@@ -126,6 +131,10 @@ The request body limit is 64 KiB.
 The reply has separate 16 KiB limits for headers (including informational responses) and body.
 Only a protobuf 200 reply without trailers and with a valid rejection count confirms delivery.
 The transport discards diagnostics and returns only the count and whether delivery was confirmed.
+The worker warns at most once per minute each for unconfirmed delivery and rejected spans, with only the rejection count as extra data.
+
+The caller runs `Stop` alongside server shutdown and reports its fixed error on timeout.
+`Stop` ends recording and gives the worker two seconds to drain, then cancels any exchange and discards remaining traces without waiting for a blocked log writer.
 
 ## Storage
 

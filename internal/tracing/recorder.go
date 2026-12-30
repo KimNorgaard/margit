@@ -3,6 +3,7 @@
 package tracing
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"slices"
@@ -25,9 +26,27 @@ type Recorder struct {
 	mu      sync.Mutex
 	active  int
 	stopped bool
-	dropped struct {
-		activeLimit, spanLimit, sealed, queueFull uint64
+	dropped DropCounts
+
+	stop    sync.Once
+	stopErr error
+	done    chan struct{}
+	cancel  context.CancelFunc
+}
+
+// DropCounts excludes shutdown and export failures.
+type DropCounts struct {
+	ActiveLimit, SpanLimit, Sealed, QueueFull uint64
+}
+
+// Drops returns a consistent snapshot of the span counters.
+func (r *Recorder) Drops() DropCounts {
+	if r == nil {
+		return DropCounts{}
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.dropped
 }
 
 // A recording contains no caller-provided strings or references to a request.
@@ -64,25 +83,11 @@ type Span struct {
 	index   uint8
 }
 
-// New returns a recorder sampling percent of requests, from 1 to 100.
-func New(percent int) (*Recorder, error) {
+func newRecorder(percent int) (*Recorder, error) {
 	if percent < 1 || percent > 100 {
 		return nil, errors.New("tracing: sample percentage must be between 1 and 100")
 	}
 	return &Recorder{percent: percent, queue: make(chan *recording, queueLimit)}, nil
-}
-
-// Stop stops recording and closes the queue for draining.
-func (r *Recorder) Stop() {
-	if r == nil || r.queue == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.stopped {
-		r.stopped = true
-		close(r.queue)
-	}
 }
 
 func sample(percent int) bool {
@@ -131,7 +136,7 @@ func (r *Recorder) Start(root string) Trace {
 		return Trace{}
 	}
 	if r.active == activeLimit {
-		r.dropped.activeLimit++
+		r.dropped.ActiveLimit++
 		return Trace{}
 	}
 	r.active++
@@ -219,7 +224,7 @@ func (t Trace) start(group int, name string) Span {
 	}
 	d := t.data
 	if d == nil {
-		r.dropped.sealed++
+		r.dropped.Sealed++
 		return Span{}
 	}
 	root := d.root.name
@@ -310,7 +315,7 @@ func (t Trace) End(result string, failed bool) {
 	d.root.end = time.Now()
 	d.result = allowedResult(d.root.name, result)
 	d.failed = failed
-	r.dropped.spanLimit += t.excess
+	r.dropped.SpanLimit += t.excess
 	// An unfinished child has no interval to export. Count it once here,
 	// regardless of when (or whether) its End runs.
 	var complete uint8
@@ -321,11 +326,11 @@ func (t Trace) End(result string, failed bool) {
 		}
 	}
 	clear(d.children[complete:d.n])
-	r.dropped.sealed += uint64(d.n - complete)
+	r.dropped.Sealed += uint64(d.n - complete)
 	d.n = complete
 	select {
 	case r.queue <- d:
 	default:
-		r.dropped.queueFull += uint64(1 + d.n)
+		r.dropped.QueueFull += uint64(1 + d.n)
 	}
 }
