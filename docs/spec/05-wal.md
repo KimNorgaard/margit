@@ -439,6 +439,8 @@ The writer therefore makes the same checks with Git and the index as for a perso
   Such a failure can be temporary, and a refusal would report a merge base or a limit that nobody checked.
 
 The last row allows one commit attempt against the manifest used for the checks.
+The writer MUST stop an automatic registration attempt that isn't ready to commit 60 seconds after it began.
+The commit then has its own 60 seconds (Section 4).
 
 - The writer MUST commit the `RegisterAutomaticVersion` entry, the automatic version and the source move together in a version `5` manifest, with the same marker and any existing ref policy.
   The writer signs the review hash of version `5` even on the first such commit.
@@ -756,7 +758,7 @@ If the preparation takes longer, the writer uploads nothing, even if it finished
 Once any pack uploads finish, the preparation of the index for each retry, the review node uploads, the signed entry upload, the manifest compare-and-swap, and any read-back resolution share one combined deadline of 60 seconds, or the caller's deadline if earlier.
 A push that retries on a newer manifest (Section 6.1) runs every attempt under that same deadline, so a retry never extends it.
 A registration has no pack to upload first, so it prepares its index under that deadline too.
-Each attempt of a registration, an approval, a withdrawal, a merge, a merge cancellation or a check report has its own 60 seconds for this, which start once its checks are done (Sections 3.4.2, 3.5 to 3.7 and 3.9.1).
+Each attempt of a registration, an approval, a withdrawal, a merge, a merge cancellation or a check report has its own 60 seconds for this, which start once its checks are done (Sections 3.4.2, 3.4.5, 3.5 to 3.7 and 3.9.1).
 It uploads a new entry, so the entry is still never older than the commit bound at its read-back.
 An attempt of an approval, a withdrawal, a merge, a merge cancellation or a check report has two separate limits before that.
 Its preparation has 60 seconds, and then the lookup of the receipt and the check of the index, which are the first steps of its commit, have another 60 seconds.

@@ -645,7 +645,6 @@ The code that registers works as follows.
 - It sets no limit on the list, so a route that calls it has to.
 
 `(Registrar).CheckAutomatic` decides what one manifest says about a forge client's request for an automatic version ([Spec 5](spec/05-wal.md#345-deciding-on-an-automatic-version), [ADR 0112](adr/0112-automatic-pull-request-versions.md#storage-routes)).
-No server calls it or passes its decision to the WAL writer yet.
 
 - It returns the registered version for a repeated request, a refusal, or the current tips, which still need the merge base, the limits and the manifest cap checked.
 - `ErrSourceSeqAhead` and `ErrSuperseded` are separate errors, because only the second is final.
@@ -662,7 +661,13 @@ No server calls it or passes its decision to the WAL writer yet.
 - Tips without a merge base and a version over a limit give `ErrRefused`.
   A failure of git, the cache, a slot or an index read gives another error, which can name a commit, so a route must not return its text.
 - It writes nothing and doesn't check the manifest cap.
-  Its caller sets the deadline and repeats the whole check after a lost CAS.
+
+`(Registrar).Automatic` reads one guarded snapshot and gives `eligibleAutomatic` up to 60 seconds including that read.
+A replay returns the stored comparison without a write.
+For a new version, the WAL writer gets the checked tips and merge base, the same snapshot and the same cache of review index reads.
+It checks the manifest cap and has its own 60 seconds for one commit attempt.
+If the compare-and-swap loses, `Automatic` returns `wal.ErrConflict`.
+Only a new call reads a fresh snapshot and repeats the checks.
 
 `getMovedVersions` answers POST `/-/api/v1/repos/{org}/{repo}/review/moved-versions` ([Spec 13](spec/13-storage-api.md#452-moved-versions)).
 
@@ -1388,7 +1393,7 @@ No command calls `ReportCheck` yet.
 
 An automatic version is one that the forge registers by itself after a source branch moved ([ADR 0112](adr/0112-automatic-pull-request-versions.md)).
 The formats of its two review index records, of its WAL entry and of manifest version 5 exist, with their validation and the decoding of index nodes that hold the records (`internal/reviewindex`, `internal/wal`, `internal/manifest`).
-No server calls the WAL writer for an automatic version yet.
+The storage API has no route to call `(Registrar).Automatic` yet.
 
 - One record holds the forge client, the previous version, the `seq` of the source move, both tips and the merge base.
   The other holds the last source move of a pull request that has an automatic version.
