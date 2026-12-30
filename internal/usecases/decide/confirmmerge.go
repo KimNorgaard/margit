@@ -3,7 +3,6 @@ package decide
 import (
 	"context"
 	"slices"
-	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -33,7 +32,8 @@ import (
 // but wal.ErrConflict comes only after the last retry. As for Merge, only a receipt ends
 // the merge for the forge.
 func (m Merger) ConfirmMerge(ctx context.Context, access BrowserAccess, r BrowserMerge) (got wal.ReviewReceipt, err error) {
-	defer func(start time.Time) { m.Decider.record(opMerge, start, got, err) }(time.Now())
+	ctx, obs := m.Decider.start(ctx, opMerge)
+	defer func() { m.Decider.record(obs, got, err) }()
 	if err := m.ready(); err != nil {
 		return wal.ReviewReceipt{}, err
 	}

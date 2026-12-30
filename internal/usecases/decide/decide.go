@@ -116,6 +116,9 @@ type Decider struct {
 	// with the labels operation and result (committed, replayed, denied, conflict,
 	// unknown_outcome or error).
 	Seconds *metrics.Histogram
+
+	// Tracing, if set, samples approvals and merges independently of Seconds.
+	Tracing *tracing.Recorder
 }
 
 // Approve commits r, the approval of a registered version by a caller with Write.
@@ -130,7 +133,8 @@ type Decider struct {
 // neither replaces a receipt. The other outcomes are those of
 // wal.Writer.Approve, but wal.ErrConflict comes only after the last retry.
 func (d Decider) Approve(ctx context.Context, by Caller, repoID string, on Target, r *margitv1.Approve) (got wal.ReviewReceipt, err error) {
-	defer func(start time.Time) { d.record(opApproval, start, got, err) }(time.Now())
+	ctx, obs := d.start(ctx, opApproval)
+	defer func() { d.record(obs, got, err) }()
 	if err := by.check(); err != nil {
 		return wal.ReviewReceipt{}, err
 	}
@@ -162,7 +166,8 @@ func (d Decider) Approve(ctx context.Context, by Caller, repoID string, on Targe
 // It is accepted for a stale version and without an approval. A version that isn't
 // registered gives wal.ErrNotRegistered. The rest is as for Approve.
 func (d Decider) Withdraw(ctx context.Context, by Caller, repoID string, on Target, r *margitv1.Withdraw) (got wal.ReviewReceipt, err error) {
-	defer func(start time.Time) { d.record(opWithdrawal, start, got, err) }(time.Now())
+	ctx, obs := d.start(ctx, opWithdrawal)
+	defer func() { d.record(obs, got, err) }()
 	if err := by.check(); err != nil {
 		return wal.ReviewReceipt{}, err
 	}

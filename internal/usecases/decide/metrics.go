@@ -1,12 +1,14 @@
 package decide
 
 import (
+	"context"
 	"errors"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/admission"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/tracing"
 	"github.com/KimNorgaard/margit/internal/wal"
 )
 
@@ -27,9 +29,28 @@ var refusals = []error{
 	wal.ErrNotRegistered, wal.ErrOperationReused, wal.ErrReviewUnavailable, wal.ErrManifestTooLarge,
 }
 
-// record records a request of operation that began at start and gave got and err.
-func (d Decider) record(operation string, start time.Time, got wal.ReviewReceipt, err error) {
-	d.Seconds.Observe(time.Since(start).Seconds(), operation, resultOf(got, err))
+type observation struct {
+	operation string
+	start     time.Time
+	trace     tracing.Trace
+}
+
+// One interval covers all attempts. Withdrawals and cancellations have
+// metrics only (ADR 0130).
+func (d Decider) start(ctx context.Context, operation string) (context.Context, observation) {
+	o := observation{operation: operation, start: time.Now()}
+	if operation == opApproval || operation == opMerge {
+		o.trace = d.Tracing.Start(operation)
+		ctx = tracing.WithTrace(ctx, o.trace)
+	}
+	return ctx, o
+}
+
+func (d Decider) record(o observation, got wal.ReviewReceipt, err error) {
+	took := time.Since(o.start)
+	result := resultOf(got, err)
+	o.trace.End(result, err != nil)
+	d.Seconds.Observe(took.Seconds(), o.operation, result)
 }
 
 func resultOf(got wal.ReviewReceipt, err error) string {
