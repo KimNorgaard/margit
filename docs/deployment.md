@@ -2031,16 +2031,15 @@ The columns are null on every existing row, and existing versions keep their aut
 Only a forge that [registers](#register-pull-requests-in-storage) writes `org` and `repo`, and its role needs new grants for them.
 Run the block to register again after the migration, before you start the new `serve` pods, also if an earlier build already migrated to version 13.
 Without them, opening and refreshing where review is enabled are 503 after storage has registered the version, and the same request finishes once the grants are there.
-Nothing writes the new table or `automatic_source_seq` yet.
-Until a build uses them, don't grant anything on the table, and don't grant `INSERT` on `automatic_source_seq`.
+Only a forge with [automatic versions](#automatic-pull-request-versions) needs grants on the new table and `INSERT` on `automatic_source_seq`.
 The role of the pull request API keeps `SELECT` on the whole `pull_request_versions` table, because every route that returns a pull request reads `automatic_source_seq`.
 An existing role of `serve` can already insert `automatic_source_seq` through its old grant, so [take that back](#take-back-insert-on-whole-versions).
 Version 14 adds the index `automatic_version_requests_pending_idx`, which holds only the pending rows of `automatic_version_requests`, so that looking for them doesn't have to read the whole history of published and ended ones.
 It also adds the index `pull_requests_open_idx`, which holds only the open rows of `pull_requests` that have a repository name.
-No build looks for pending requests or uses the second index yet.
+The source poll reads both lists in each round.
 The index `pull_request_registrations_opening_idx` holds only the published row that opened each pull request in `pull_request_registrations`, so that finding it doesn't have to read the rows of all refreshes.
 The index `merge_operations_canceled_idx` holds only the cancelled rows of `merge_operations`, so that counting those of one version doesn't have to read every merge of the repository.
-No build counts them yet.
+The forge counts them before sending a request for an automatic version.
 Version 14 changes no row and needs no new grant.
 The migration blocks writes to all four tables while it builds the indexes.
 The entry of a row that no longer belongs in one of the first two indexes can remain until a vacuum.
@@ -2111,12 +2110,12 @@ COMMIT;
 ```
 
 - The `REVOKE` is needed because a grant on columns doesn't narrow a grant on the whole table.
-- You can run it before or after the migration to version 13 and while `serve` runs, because the role never lacks a privilege that a build uses.
-  Run it before any build writes automatic version requests.
-- It changes nothing else, so the grants to [register](#register-pull-requests-in-storage), to [merge](#grants-to-merge) and to [recover merges](#recover-merges) stay.
+- Run this before turning on [automatic versions](#automatic-pull-request-versions), either before or after the migration to version 13.
+  If polling is already on, stop it first and reapply its grants before restarting it, because the block also takes back `INSERT` on `automatic_source_seq`.
+- The grants to [register](#register-pull-requests-in-storage), to [merge](#grants-to-merge) and to [recover merges](#recover-merges) stay.
   Registering needs `INSERT` on `created_at`, which the block includes.
 - To check the result, run the query of the [pull request API](#pull-request-api) with the lines for the other grants that the role has.
-  With the old grant it lists `column pull_request_versions.automatic_source_seq` with `INSERT`.
+  With polling off and the old grant it lists `column pull_request_versions.automatic_source_seq` with `INSERT`.
 
 ## Web UI
 
@@ -2387,6 +2386,7 @@ While the forge rolls out, a sign-in that reaches a pod without the flags fails,
 Start with the forge.
 [Profiles](#profiles) and the [pull request API](#pull-request-api) need sign-in, so a forge pod that keeps their flags doesn't start without it.
 
+1. If the forge polls, [stop automatic versions](#automatic-pull-request-versions) and take back their grants while keeping any shared grants for merging or recovery.
 1. If the forge's database role has any [grants to merge](#grants-to-merge), [take them back](#take-back-the-grants-to-merge) while the forge still has all its flags.
    Don't continue while a merge is pending.
 1. In one rollout of the forge, remove the sign-in flags together with all of these that are set:
@@ -2580,6 +2580,7 @@ With a lower limit it can refuse diffs between branches with long names.
 |---|---|---|
 | `-reviewer-secret-file` | empty | File with the reviewer secret, which turns on the API and the web UI's pull request pages. Needs `-database-dsn-file`, and so [sign-in](#sign-in) |
 | `-forge-credential-file` | none | File with the forge's own credential, which [registers pull requests in storage](#register-pull-requests-in-storage). Needs `-reviewer-secret-file` |
+| `-automatic-versions` | `false` | [Polls for source moves](#automatic-pull-request-versions). Needs `-forge-credential-file`, storage permission and database grants |
 | `-recover-merges` | `false` | [Settles pending merges](#recover-merges) in the background. Needs `-forge-credential-file` and grants of its own |
 | `-api-merges` | `false` | Lets people [merge through the API](#merge-through-the-api). Needs `-recover-merges`, grants of its own, and storage pods that all enforce required checks |
 
@@ -3022,8 +3023,9 @@ COMMIT;
 
 - Run this block again each time after the block above, whose first `REVOKE` also takes back `INSERT` on `created_at`, `org` and `repo`.
   If the role is to keep the [grants to merge](#grants-to-merge), run that block again too.
-- The role stores the repository's name on a pull request when it publishes a registered version, for a later build that looks for new commits without a person.
-  It can't read the name.
+  If it also polls, repeat the [automatic version grants](#automatic-pull-request-versions) after the block above, because the API block removes `SELECT` on `org` and `repo` and `INSERT` on `automatic_source_seq`.
+- The role stores the repository's name on a pull request when it publishes a registered version.
+  Only the poll needs to read the name.
   The name is only for that lookup, and `repository_id` still says which repository the pull request belongs to.
   A pull request that was opened with registration before the upgrade has no name until somebody refreshes it with registration.
   One that was opened without registration never gets a name, also when the forge registers now.
@@ -3035,6 +3037,7 @@ COMMIT;
   Storage still refuses to approve a version that it didn't register.
 
 To check the grants, run the query above with these lines added after the one for `schema_migrations`.
+If the forge polls, also add the lines for [automatic versions](#automatic-pull-request-versions).
 It must return no rows:
 
 ```sql
@@ -3101,7 +3104,8 @@ The first request can no longer publish anything once a retry with its key is 40
 - `storage refused to register the version, so a new request needs a new Idempotency-Key`
 - `the pull request was closed, merged or refreshed before the new version was published`, for a refresh
 
-To turn registration off, first check whether the role has any of the [grants to merge](#grants-to-merge), also if no build ever used them.
+Before turning registration off, [stop automatic versions](#automatic-pull-request-versions) and remove their grants.
+Then check whether the role has any of the [grants to merge](#grants-to-merge), also if no build ever used them.
 If it does, [take them back](#take-back-the-grants-to-merge) while every forge pod still has the flag.
 The forge needs its credential to get the receipt of a pending merge or to cancel it.
 Without the credential the pull request stays `merging`, and nobody can close or refresh it.
@@ -3125,6 +3129,68 @@ COMMIT;
 This block leaves the grants to merge in place.
 Run the query of the [pull request API](#pull-request-api) without any added lines.
 It must return no rows, and it lists the grants to merge if the role still has them.
+
+#### Automatic pull request versions
+
+With `-automatic-versions`, every forge pod checks the sources of open pull requests at startup and waits 30 seconds after each round.
+Several pushes between checks can produce a single version.
+The previous versions keep their comments and approvals.
+A target move alone does not create a version.
+A merge in progress delays publication.
+A registered pull request without a stored repository name needs a manual refresh first.
+
+1. Upgrade every storage pod to `v0.1.0-rc.2` before upgrading to a build that can register automatic versions.
+   Use `Recreate`.
+   After the first automatic version, that repository needs at least `v0.1.0-rc.2`.
+1. Upgrade the forge with [registration](#register-pull-requests-in-storage) enabled.
+   Keep the same forge client ID on every pod, including on restarts, so storage can repeat an answer after a lost reply.
+1. Add `automatic_versions` to that [client](#forge-clients) on every storage pod and restart storage.
+   The forge asks about all eligible repositories.
+   Storage refuses those outside the grant, and the round continues with the others.
+   Even one such repository causes a `poll for automatic versions` warning on every round on every pod.
+   It counts failed pages and requests but describes only the first failure, so an expected refusal can hide another problem.
+1. Give only the role of the polling forge the extra grants below.
+   Check the grants, then add `-automatic-versions` to every forge pod.
+
+```sql
+BEGIN;
+GRANT SELECT (org, repo) ON margit_collaboration.pull_requests TO forge_serve;
+GRANT SELECT, INSERT, UPDATE (state, retry_wait_seconds, next_send_at)
+  ON margit_collaboration.automatic_version_requests TO forge_serve;
+GRANT INSERT (automatic_source_seq) ON margit_collaboration.pull_request_versions TO forge_serve;
+GRANT SELECT (repository_id, pull_request_id, version_id, state)
+  ON margit_collaboration.merge_operations TO forge_serve;
+COMMIT;
+```
+
+Run the [pull request API query](#pull-request-api) with the lines for registration and the following lines after `schema_migrations`.
+Keep any lines for merge or recovery that apply to this role.
+The query must return no rows.
+
+```sql
+    ('pull_requests', 'SELECT', '{org, repo}'),
+    ('automatic_version_requests', 'SELECT', '{*}'),
+    ('automatic_version_requests', 'INSERT', '{*}'),
+    ('automatic_version_requests', 'UPDATE', '{state, retry_wait_seconds, next_send_at}'),
+    ('pull_request_versions', 'INSERT', '{automatic_source_seq}'),
+    ('merge_operations', 'SELECT', '{repository_id, pull_request_id, version_id, state}'),
+```
+
+To stop polling, remove `-automatic-versions` from every forge pod and wait for the old pods to stop.
+Remove the storage grant and restart storage.
+Remove the field entirely before rolling back to `v0.1.0-rc.2`.
+Pending requests stay in the database for the next time the same client polls.
+Keep the last `SELECT` grant on `merge_operations` if the role also merges or recovers merges, by omitting the last `REVOKE`.
+
+```sql
+BEGIN;
+REVOKE SELECT (org, repo) ON margit_collaboration.pull_requests FROM forge_serve;
+REVOKE SELECT, INSERT, UPDATE ON margit_collaboration.automatic_version_requests FROM forge_serve;
+REVOKE INSERT (automatic_source_seq) ON margit_collaboration.pull_request_versions FROM forge_serve;
+REVOKE SELECT (repository_id, pull_request_id, version_id, state)
+  ON margit_collaboration.merge_operations FROM forge_serve;
+COMMIT;
+```
 
 #### Grants to merge
 
@@ -3164,6 +3230,7 @@ COMMIT;
   The forge then shows a wrong state, but storage still decides alone whether the branch moves.
 
 To check the grants, run the query of the [pull request API](#pull-request-api) with the lines for registration and these lines added after the one for `schema_migrations`.
+If the forge polls, also add the lines for [automatic versions](#automatic-pull-request-versions).
 It must return no rows.
 It lists only privileges beyond the blocks, so it doesn't show that one is missing:
 
@@ -3185,9 +3252,10 @@ To add the grants to a role that already registers:
 1. Run only the block above.
    It takes nothing back, so the grants to register stay.
    Don't run the block of the pull request API for this, because it takes back `INSERT` on `created_at`, `org` and `repo`, and `SELECT` on `merge_operation_id`.
-1. Run the query with both sets of lines.
+1. Run the query with both sets of lines and, if polling is on, the [automatic version lines](#automatic-pull-request-versions).
 
-If you run the block of the pull request API later for another reason, run the block to register and then this one again after it.
+If you run the block of the pull request API later for another reason, repeat the registration block and then this one.
+Repeat the [polling grants](#automatic-pull-request-versions) too if enabled.
 
 #### Recover merges
 
@@ -3210,6 +3278,7 @@ COMMIT;
 
 The role can't reserve a merge with it.
 To check the grants, run the query of the pull request API with the lines for registration and the two lines for `SELECT` and `UPDATE` on `merge_operations` from [Grants to merge](#grants-to-merge).
+If the forge polls, also add the lines for [automatic versions](#automatic-pull-request-versions).
 It must return no rows.
 That query lists only privileges beyond the blocks, so also run this one, which lists every privilege that recovery needs and the role lacks.
 It must return no rows either:
@@ -3242,6 +3311,7 @@ For the other rows, run these as the owner of the tables, and then both queries 
 | `pull_requests` | The block of the [pull request API](#pull-request-api), and then the one to [register](#register-pull-requests-in-storage), because the first takes back `INSERT` on `created_at`, `org` and `repo` |
 | `merge_operations` | The block above |
 
+If you ran the pull request API block, repeat the [polling grants](#automatic-pull-request-versions) if polling is on.
 The block of the pull request API also takes back `SELECT` on `merge_operation_id`.
 Recovery doesn't need it, but if the forge merges, run the block of the [grants to merge](#grants-to-merge) last.
 
@@ -3259,6 +3329,7 @@ Turn recovery on in this order, before any forge pod can reserve a merge:
 - The forge checks neither the grants nor the database at startup.
   If a grant is missing or the database is down, the log has a `list pending merges` or `recover merge` line with a fixed text, and the pod keeps serving and tries again.
 - Recovery shares the pod's 10 database connections with its requests and uses at most 9 of them.
+  The source poll can use one more, so with both enabled requests can wait for a free connection.
 - When a pod stops, it cancels its running attempts at once.
   The merges stay pending, and another pod or the next start continues with them.
 
@@ -3341,6 +3412,7 @@ Having the flag therefore doesn't show that a build can finish a merge.
    With any other result, don't start that build.
    A build that knows only an earlier version needs a [backup from before the migration](recovery.md#restore-the-database), which loses everything written since, including the records of merges.
    Before such a restore, take back all the grants to merge as in the last step, so that no merge is pending, and follow [Restore with the pull request API](recovery.md#restore-with-the-pull-request-api).
+1. If the build lacks `-automatic-versions`, [stop polling](#automatic-pull-request-versions) and take back its grants before starting that build.
 1. If the build lacks `-api-merges`, [turn merging off](#merge-through-the-api) first, because it exits on the flag.
 1. If the build lacks `-recover-merges` too, [take back all the grants to merge](#take-back-the-grants-to-merge), which waits until no merge is pending and removes that flag.
 
@@ -3418,11 +3490,15 @@ Until the last step, keep all of these, because the forge needs them to settle a
    END
    $$;
    REVOKE SELECT, INSERT, UPDATE ON margit_collaboration.merge_operations FROM forge_serve;
+   -- Uncomment the next two lines if automatic versions remain enabled.
+   -- GRANT SELECT (repository_id, pull_request_id, version_id, state)
+   --   ON margit_collaboration.merge_operations TO forge_serve;
    REVOKE SELECT (merge_operation_id) ON margit_collaboration.idempotency_keys FROM forge_serve;
    COMMIT;
    ```
 
 1. Run the query of the pull request API with the lines for registration, but without those for merging.
+   Keep the lines for [automatic versions](#automatic-pull-request-versions) if polling stays on.
    It must return no rows.
 
 Merged pull requests stay `merged`.
@@ -4168,7 +4244,7 @@ Without it, even a valid client for that repository gets 403.
 
 Leave this grant off until every storage pod has upgraded first to `v0.1.0-rc.2` and then to a build that supports the grant, and you have upgraded the forge.
 Use `Recreate` for storage.
-The forge does not yet start a poller.
+Turn on [polling](#automatic-pull-request-versions) last.
 The grant alone lets anyone with the forge credential and the relevant IDs check branch movement and register a version after a source push, without a person's token.
 It grants no right to approve a version ([ADR 0112](adr/0112-automatic-pull-request-versions.md#storage-routes)).
 

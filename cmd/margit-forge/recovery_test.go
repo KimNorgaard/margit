@@ -436,7 +436,7 @@ JOIN margit_collaboration.pull_requests p ON p.repository_id = m.repository_id A
 		t.Errorf("after the first forge: %q, want the merge pending", got)
 	}
 
-	exec(documented("merge_operations TO forge_serve"))
+	exec(documented("GRANT SELECT (merge_operation_id)"))
 	wantReserve("grants to merge", "true")
 	for _, block := range []string{
 		"reviewer_listings TO forge_serve", "GRANT INSERT (created_at)",

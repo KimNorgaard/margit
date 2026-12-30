@@ -1202,6 +1202,7 @@ Do it after a failover even if no migration was needed, because the standby has 
 1. If you use [profiles](deployment.md#database-role), run the SQL block there.
 1. If the [pull request API](deployment.md#pull-request-api) was ever on, run its whole SQL block, every `REVOKE` statement included, and then the query below it, which must return no rows.
    If the forge [registers pull requests in storage](deployment.md#register-pull-requests-in-storage), also run the block there before the query, and add the lines there to the query.
+   If it will poll after the restore, run the [automatic version grants](deployment.md#automatic-pull-request-versions) after registration and include their lines in every check of excess grants below.
    If the forge is to have `-recover-merges` after the restore but doesn't merge, also run the block to [recover merges](deployment.md#recover-merges), and add the lines that it names to the query.
    If the forge registers and its role is to have the [grants to merge](deployment.md#grants-to-merge), then do the same with the block and the lines there.
 
@@ -1210,6 +1211,7 @@ Do it after a failover even if no migration was needed, because the standby has 
    A promoted standby can still have the grants from before, and the query then lists them.
    Take back only the grants of what is off, and then run the query again:
 
+    - If polling is off, take back [its grants](deployment.md#automatic-pull-request-versions) first, keeping the shared merge columns if merging or recovery needs them.
     - If merging is off and the forge is to have `-recover-merges`, [keep only the grants to recover merges](deployment.md#keep-only-the-grants-to-recover-merges).
       Don't take back all the grants to merge, because that also takes back the ones that recovery needs.
     - If merging and recovery are off and registration is on, [take back the grants to merge](deployment.md#take-back-the-grants-to-merge) and keep those to register.
@@ -1222,6 +1224,7 @@ Do it after a failover even if no migration was needed, because the standby has 
    If merging is on, the grants to merge already contain those to recover.
    If merging is off, do this instead of taking back what the list above names:
 
+    1. If polling is off, take back [its grants](deployment.md#automatic-pull-request-versions) but keep the shared columns of `merge_operations` for recovery.
     1. Run the block to [register](deployment.md#register-pull-requests-in-storage) and the block to [recover merges](deployment.md#recover-merges), and not the block of the grants to merge.
     1. [Keep only the grants to recover merges](deployment.md#keep-only-the-grants-to-recover-merges), because a promoted standby can still have the others.
     1. Run the query of the pull request API again, with the lines for registration and those that [Recover merges](deployment.md#recover-merges) names.
@@ -1278,7 +1281,7 @@ The forge can't detect a restore or an old CSRF key, so don't skip a step.
 The steps follow the [order of a restore](#order-of-a-restore).
 Choose the manifest version, the backup or the dump before the first one.
 
-1. Remove `-reviewer-secret-file`, `-forge-credential-file`, `-recover-merges`, `-api-merges`, `-browser-pull-requests`, `-storage-public-url` and `-profile-assign-handles`, where set, from every forge pod, and wait until the old pods have stopped.
+1. Remove `-reviewer-secret-file`, `-forge-credential-file`, `-automatic-versions`, `-recover-merges`, `-api-merges`, `-browser-pull-requests`, `-storage-public-url` and `-profile-assign-handles`, where set, from every forge pod, and wait until the old pods have stopped.
    Remove them in one rollout, because the forge refuses to start if it has one of the others, except `-profile-assign-handles`, but not `-reviewer-secret-file`.
    Sign-in and the repository browser keep working, but a sign-in creates no profile.
    With assignment on, a sign-in could give a handle that the restored database or the promoted server lacks to another account, for good ([ADR 0082](adr/0082-forge-profiles.md)).
@@ -1317,6 +1320,8 @@ Choose the manifest version, the backup or the dump before the first one.
    Every build that serves the [reviewer routes](deployment.md#reviewers) checks both values.
 1. Set `-reviewer-secret-file`, `-forge-credential-file` and `-browser-pull-requests` again, if you want the API, [registration](deployment.md#register-pull-requests-in-storage) and the forms on.
    Also set `-recover-merges` again if it was set before, or if the database has a pending merge and the role has the [grants to recover merges](deployment.md#recover-merges).
+   Start `-automatic-versions` again only after reconciling pending requests and versions with storage and checking the [polling prerequisites](deployment.md#automatic-pull-request-versions).
+   A changed storage marker prevents resending an old request successfully.
    Set `-api-merges` again only together with `-recover-merges`, and only if everything that [it needs](deployment.md#merge-through-the-api) still holds.
    Set `-storage-public-url` again if you want the [approval links](deployment.md#approval-links) on, but only together with `-reviewer-secret-file`.
    Set `-profile-assign-handles` again only when [no handle is missing](#restore-missing-handles) and, after a restore of the bucket, the [storage accounts are reconciled](#reconcile-with-storage).

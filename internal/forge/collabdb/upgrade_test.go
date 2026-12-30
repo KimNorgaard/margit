@@ -203,7 +203,7 @@ INSERT INTO margit_collaboration.idempotency_keys
 VALUES ('`+repo+`', '`+account+`', 'approve', decode(repeat('00', 48), 'hex'), '`+pull+`', '`+version+`',
 	'01JQ0000000000000000000000', '`+subject+`', '`+marker+`', 0)
 RETURNING approval_operation_id`)
-	exec(db, documentedSQL(t, role, "merge_operations TO forge_serve"))
+	exec(db, documentedSQL(t, role, "GRANT SELECT (merge_operation_id)"))
 
 	// The documented query, with both sets of lines, lists nothing else.
 	const first = "('schema_migrations', 'SELECT', '{*}'::text[]),\n"

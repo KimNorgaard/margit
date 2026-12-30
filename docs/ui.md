@@ -183,6 +183,11 @@ With the same flag on, the page of a pull request links a writer to its reviewer
   It never repeats the handle, and with another one the form is refused and lost.
 
 [ADR 0090](adr/0090-browser-review-actions.md) is the accepted design for the browser forms.
+With [automatic versions](deployment.md#automatic-pull-request-versions), the forge can add a version after a source push without anyone pressing Refresh.
+Several pushes between polls can give one version.
+Comments and approvals stay with the version they were made on.
+A target move alone does not add a version.
+
 The forms to open and refresh a pull request also need `-forge-credential-file` ([how they work](deployment.md#forms-to-open-and-refresh)).
 
 - The list of pull requests has an Open a pull request control that opens the form in place, without JavaScript.

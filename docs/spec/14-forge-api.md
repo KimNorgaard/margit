@@ -429,8 +429,11 @@ A round keeps nothing for the next one except what is in the database, so anothe
 
 For each committed claim the forge sends the recorded request once, as in [Spec 13, Storage API](13-storage-api.md), section 4.5.3.
 It uses the credential of the client that recorded the request, because only that client gets the original answer after a lost reply.
-How often a forge polls is not specified yet.
-No forge looks for moves, or records, claims, publishes, looks up or ends a request yet either, because nothing starts one.
+
+Polling is off by default.
+With `-automatic-versions` each forge pod starts a round at startup and reads both lists in pages of 100.
+It waits 30 seconds after each round, even if the round failed.
+The interval between two checks of the same version therefore includes the time spent polling.
 
 ## 6. Pull requests
 
@@ -640,7 +643,6 @@ The field is false for that version, and can be true again for a later one that 
 It is true for an automatic version, which a forge registers by itself without a person ([Spec 13, Storage API](13-storage-api.md), section 4.5), because the forge publishes one only with its registration.
 Storage registers one only for a pull request that was opened with registration, so the field is false if the forge has no published registration of the opening, or more than one.
 The response doesn't say that a version is automatic.
-margit doesn't make automatic versions yet.
 
 A true value doesn't promise that an approval can count.
 Storage registers a version even if it can't tell which person introduced one of the commits, for example because a service account pushed it, and then refuses every approval.
