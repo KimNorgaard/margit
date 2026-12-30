@@ -447,13 +447,15 @@ volumes:
 |---|---|---|
 | `-listen` | `:8080` | Git, the Storage API, OIDC login and the web UI's session endpoints |
 | `-admin-listen` | `:8081` | Probes and metrics |
+| `-gitea-status` | off | [Gitea status reads](#gitea-status-reads) under `/api/v1/` |
 | `-public-url` | empty | margit's external URL, `https://host[:port]`, required with `-oidc-issuer` or `-webhooks` and refused otherwise |
 | `-review-forge-url` | empty | The forge's external URL, which turns on the [approval page](#approval-page) |
 
 - Pods serve plain HTTP.
   Terminate TLS at the ingress or gateway.
 - Clients address a repository at `/<org>/<repo>`, with or without `.git`.
-  The Storage API is under `/-/api/v1/`, OIDC login under `/-/auth/`, the web UI's session endpoints under `/-/sessions`, and the [approval page](#approval-page) under `/-/review/`.
+  The Storage API uses `/-/api/v1/` and the optional Gitea routes use `/api/v1/`.
+  OIDC login is under `/-/auth/`, the web UI's session endpoints under `/-/sessions`, and the [approval page](#approval-page) under `/-/review/`.
 - Route only `-listen` through the ingress.
   The admin listener has no authentication, so restrict it to the scraper and the kubelet with a NetworkPolicy.
   The one of `margit-forge` is off by default and needs [a policy of its own](#forge-metrics).
@@ -844,7 +846,8 @@ Set request rate and connection limits per address at the ingress.
 
 ## Authentication
 
-Every request is authenticated with a margit access token, sent as the Basic password or a Bearer token ([Spec 9](spec/09-auth.md)).
+Send a margit access token as the Basic password or a Bearer token ([Spec 9](spec/09-auth.md)).
+Only the [Gitea routes](#gitea-status-reads) also accept `Authorization: token <margit-token>`.
 A request without credentials is anonymous and can read only public repositories.
 It can also list the names of all public repositories and their organizations, and no setting turns that off ([ADR 0118](adr/0118-repository-list.md)).
 
@@ -1972,6 +1975,16 @@ These routes need a `host:admin` token:
 | Read a repository's storage use | `GET /-/api/v1/repos/<org>/<repo>/usage` |
 
 The Storage API is described in [Spec 13](spec/13-storage-api.md) and `pkg/api/storageapi/v1/openapi.json`.
+
+### Gitea status reads
+
+`margit-store serve -gitea-status` enables the Forgejo SDK v3.0.0 version probe and status list ([Spec 13](spec/13-storage-api.md#410-gitea-commit-statuses)).
+Both need a token, even for public repositories.
+The list needs `Read`, which the `status` scope alone doesn't grant.
+These unsigned rows never satisfy a required check.
+
+Keep the flag off until every pod supports writes, and turn it off before rollback ([ADR 0131](adr/0131-gitea-commit-statuses.md)).
+This release answers a Gitea status POST with 404 even with the flag on.
 
 ## Forge database
 

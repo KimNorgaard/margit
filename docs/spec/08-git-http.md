@@ -1,7 +1,7 @@
 # 8. Git over HTTP
 
 - Status: draft
-- Updated: 2026-12-29
+- Updated: 2026-12-30
 
 ## Abstract
 
@@ -32,10 +32,10 @@ Clients address every repository at `/<org>/<repo>`.
 A trailing `.git` suffix on `<repo>` is accepted and stripped before name validation and lookup.
 Smart HTTP splits both fetch and push into two stateless requests, a `GET` that advertises refs and a `POST` that exchanges pack data.
 
-The server exposes four Git endpoints and MUST return HTTP 404 for any other path outside `/-/auth/` and `/-/api/`, for invalid organization or repository names, and for `GET /<org>/<repo>/info/refs` without a supported `service` query parameter.
+The Git router exposes four endpoints and MUST return HTTP 404 for any other path it receives, for invalid organization or repository names, and for `GET /<org>/<repo>/info/refs` without a supported `service` query parameter.
 When OIDC login is configured, four additional endpoints under `/-/auth/` are routed by path prefix before Git routing ([Spec 9, Authentication and authorization](09-auth.md)).
 Without OIDC login configured, requests under `/-/auth/` reach the Git router and receive HTTP 404.
-Requests under `/-/api/` go to the Storage API ([Spec 13, Storage API](13-storage-api.md)).
+Requests under `/-/api/`, at `/api/v1/version` or under `/api/v1/repos/` go to the Storage API before Git routing ([Spec 13, Storage API](13-storage-api.md), section 4.10).
 The dumb HTTP protocol is not supported.
 
 | Method and path | Git command | Request `Content-Type` | Response `Content-Type` | Body limit |

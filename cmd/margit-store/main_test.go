@@ -650,3 +650,33 @@ func TestPrepareCacheDir(t *testing.T) {
 		t.Fatalf("prepareCacheDir(plain) = %s, want an absolute path", plain)
 	}
 }
+
+func TestGiteaStatusFlag(t *testing.T) {
+	base := []string{"-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-trusted-key-ids=" + strings.Join(trustedIDs(t), ",")}
+	for _, on := range []bool{false, true} {
+		args := base
+		if on {
+			args = append(args, "-gitea-status")
+		}
+		c, err := parseFlags(args, io.Discard)
+		if err != nil || c.giteaStatus != on {
+			t.Fatalf("giteaStatus = %v, %v, want %v", c.giteaStatus, err, on)
+		}
+	}
+
+	api := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	h := withAPI(http.NotFoundHandler(), api)
+	for path, want := range map[string]int{
+		"/api/v1/version": 204,
+		"/api/v1/repos/acme/app/commits/abc/statuses": 204,
+		"/api/v1/info/refs":                           404,
+		"/api/v1.git/info/refs":                       404,
+		"/api/v1/version.git/info/refs":               404,
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		if w.Code != want {
+			t.Errorf("%s reached the wrong handler", path)
+		}
+	}
+}
