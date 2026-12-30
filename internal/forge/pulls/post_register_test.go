@@ -2,6 +2,7 @@ package pulls_test
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
@@ -121,8 +122,13 @@ func (x posting) open(v visitor, p pulls.OpenPost) (string, error) {
 }
 
 func (x posting) refresh(v visitor, p pulls.RefreshPost) (string, error) {
+	return x.refreshWithin(x.a.t.Context(), v, p)
+}
+
+func (x posting) refreshWithin(ctx context.Context, v visitor, p pulls.RefreshPost) (string, error) {
 	p.Org, p.Repo, p.Sessions, p.SessionID, p.SessionDigest = "acme", "app", x.sessions, v.id, sessionDigest
-	err := pulls.PostRefresh(x.a.t.Context(), x.db, x.a.client.WithToken(v.token), x.a.forge, p)
+	p.Moved = x.a.askMoved()
+	err := pulls.PostRefresh(ctx, x.db, x.a.client.WithToken(v.token), x.a.forge, p)
 	if err != nil {
 		return "", err
 	}

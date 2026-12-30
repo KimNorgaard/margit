@@ -141,7 +141,7 @@ func registeringForge(t *testing.T, p *registerPod, db *sql.DB, csrfKey [32]byte
 		return nil, "", nil
 	}
 	auth.ReadPull = func(ctx context.Context, c *client.Client, org, repo, id, cursor string) (*webui.PullDetails, string, error) {
-		got, err := pulls.ReadPull(ctx, db, c, pulls.PageRequest{Org: org, Repo: repo, ID: id, Cursor: cursor})
+		got, err := pulls.ReadPull(ctx, db, c, nil, pulls.PageRequest{Org: org, Repo: repo, ID: id, Cursor: cursor})
 		if err != nil {
 			return nil, "", err
 		}
@@ -173,7 +173,10 @@ func registeringForge(t *testing.T, p *registerPod, db *sql.DB, csrfKey [32]byte
 		return pulls.PostOpen(ctx, db, c, credential, pulls.OpenPost(post))
 	}
 	auth.RefreshPull = func(ctx context.Context, c *client.Client, post webui.RefreshPost) error {
-		return pulls.PostRefresh(ctx, db, c, credential, pulls.RefreshPost(post))
+		return pulls.PostRefresh(ctx, db, c, credential, pulls.RefreshPost{
+			Org: post.Org, Repo: post.Repo, PullRequestID: post.PullRequestID, VersionID: post.VersionID, IdempotencyKey: post.IdempotencyKey,
+			Confirm: post.Confirm, Sessions: post.Sessions, SessionID: post.SessionID, SessionDigest: post.SessionDigest,
+		})
 	}
 	for _, f := range change {
 		f(&auth)

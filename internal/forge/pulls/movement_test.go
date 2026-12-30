@@ -190,7 +190,7 @@ func TestHandlerMovementOmitted(t *testing.T) {
 
 // readPull reads the page of a pull request as bob, who can't write.
 func (a *api) readPull(ctx context.Context, db *sql.DB, id string) (pulls.PullView, error) {
-	return pulls.ReadPull(ctx, db, a.client.WithToken("mgt_bob"), pulls.PageRequest{Org: "acme", Repo: "app", ID: id})
+	return pulls.ReadPull(ctx, db, a.client.WithToken("mgt_bob"), a.askMoved(), pulls.PageRequest{Org: "acme", Repo: "app", ID: id})
 }
 
 // Nobody can refresh a pull request that isn't open, so its page makes no comparison to

@@ -25,7 +25,7 @@ func reads(t *testing.T, db *sql.DB, id, version string) map[string]func(*client
 			return len(prs) != 0 || next != "", err
 		},
 		"pull": func(c *client.Client, cursor string) (bool, error) {
-			v, err := pulls.ReadPull(t.Context(), db, c, pulls.PageRequest{Org: "acme", Repo: "app", ID: id, Cursor: cursor})
+			v, err := pulls.ReadPull(t.Context(), db, c, nil, pulls.PageRequest{Org: "acme", Repo: "app", ID: id, Cursor: cursor})
 			return v.PullRequest.ID != "" || len(v.Comments) != 0 || v.Next != "", err
 		},
 		"version": func(c *client.Client, cursor string) (bool, error) {
@@ -110,7 +110,7 @@ func TestReadPull(t *testing.T) {
 	c = c.WithToken("mgt_bob")
 	seen, cursor := map[string]bool{}, ""
 	for _, n := range []int{30, 1} {
-		v, err := pulls.ReadPull(t.Context(), db, c, pulls.PageRequest{Org: "acme", Repo: "app", ID: id, Cursor: cursor})
+		v, err := pulls.ReadPull(t.Context(), db, c, nil, pulls.PageRequest{Org: "acme", Repo: "app", ID: id, Cursor: cursor})
 		if err != nil || v.PullRequest.ID != id || v.PullRequest.Version.ID != version || v.Outdated || len(v.Comments) != n || (v.Next != "") != (n == 30) {
 			t.Fatalf("got %+v, %v, want %d comments on version %s", v, err, n, version)
 		}
@@ -128,13 +128,13 @@ func TestReadPull(t *testing.T) {
 	}
 
 	f.branches["refs/heads/topic"] = strings.Repeat("4", 40)
-	if v, err := pulls.ReadPull(t.Context(), db, c, pulls.PageRequest{Org: "acme", Repo: "app", ID: id}); err != nil || !v.Outdated {
+	if v, err := pulls.ReadPull(t.Context(), db, c, nil, pulls.PageRequest{Org: "acme", Repo: "app", ID: id}); err != nil || !v.Outdated {
 		t.Errorf("after a push: outdated %v, %v, want true", v.Outdated, err)
 	}
 
 	// The pull request belongs to the repository ID.
 	for _, tt := range []struct{ repo, id string }{{"other", id}, {"app", version}, {"app", "x"}} {
-		v, err := pulls.ReadPull(t.Context(), db, c, pulls.PageRequest{Org: "acme", Repo: tt.repo, ID: tt.id})
+		v, err := pulls.ReadPull(t.Context(), db, c, nil, pulls.PageRequest{Org: "acme", Repo: tt.repo, ID: tt.id})
 		wantNothingShown(t, v.PullRequest.ID != "", err, http.StatusNotFound)
 	}
 }
@@ -152,7 +152,7 @@ func TestReadPullRefreshedBetweenPages(t *testing.T) {
 
 	f, c := newStorage(t)
 	c = c.WithToken("mgt_bob")
-	first, err := pulls.ReadPull(t.Context(), db, c, pulls.PageRequest{Org: "acme", Repo: "app", ID: id})
+	first, err := pulls.ReadPull(t.Context(), db, c, nil, pulls.PageRequest{Org: "acme", Repo: "app", ID: id})
 	if err != nil || first.Next == "" {
 		t.Fatalf("first page: got next %q, %v, want a second page", first.Next, err)
 	}
@@ -165,7 +165,7 @@ func TestReadPullRefreshedBetweenPages(t *testing.T) {
 	shown, err := read(c, first.Next)
 	wantNothingShown(t, shown, err, http.StatusConflict)
 
-	v, err := pulls.ReadPull(t.Context(), db, c, pulls.PageRequest{Org: "acme", Repo: "app", ID: id})
+	v, err := pulls.ReadPull(t.Context(), db, c, nil, pulls.PageRequest{Org: "acme", Repo: "app", ID: id})
 	if err != nil || v.PullRequest.Version.ID != current || len(v.Comments) != 1 || v.Comments[0].Body != "New" || v.Next != "" {
 		t.Errorf("without a cursor: got %+v, %v, want one comment on version %s", v, err, current)
 	}
@@ -208,7 +208,7 @@ func TestReadPullChangedDuringRead(t *testing.T) {
 	f.afterRefs = func() {
 		send(a.close("mgt_alice", "close-1", id, current), http.StatusOK)
 	}
-	v, err := pulls.ReadPull(t.Context(), db, c, pulls.PageRequest{Org: "acme", Repo: "app", ID: id})
+	v, err := pulls.ReadPull(t.Context(), db, c, nil, pulls.PageRequest{Org: "acme", Repo: "app", ID: id})
 	if err != nil || v.PullRequest.Version.ID != current || v.PullRequest.State != "closed" || len(v.Comments) != 0 {
 		t.Errorf("after a close: got %+v, %v, want version %s, closed and without comments", v, err, current)
 	}

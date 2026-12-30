@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -82,6 +83,14 @@ func newMatching(t *testing.T, db *sql.DB) (*api, *movedRoute) {
 	a.moved, a.review, a.automatic = m, reviewAt(9, 7), true
 	a.useKey(db, csrfKey)
 	return a, m
+}
+
+// askMoved is what the web UI of a's forge asks with.
+func (a *api) askMoved() pulls.MovedFunc {
+	if !a.automatic {
+		return nil
+	}
+	return pulls.AskMoved(a.client, a.forge)
 }
 
 // matching is newMatching for a pull request that is already open.
@@ -359,22 +368,227 @@ func TestHandlerMatchedLeavesTime(t *testing.T) {
 	}
 }
 
-// The page of a pull request doesn't ask, and neither does HEAD or a new version through
-// the API.
+// HEAD doesn't ask, and neither does a new version through the API, which always adds one.
 func TestMatchedOnlyOnGet(t *testing.T) {
 	db, _ := newDatabase(t)
 	a, m := newMatching(t, db)
 	id, version := a.openAlice("key-1")
 	m.source = true
-	v, err := a.readPull(t.Context(), db, id)
-	if err != nil || v.Outdated || v.Movement == nil || v.Movement.SourceMoved != nil {
-		t.Errorf("page: got %+v, %v, want an unmoved source", v, err)
-	}
 	head := a.request("mgt_bob", pullsPath+"/"+id, "")
 	head.Method = http.MethodHead
 	a.want(head, http.StatusOK)
 	a.want(a.refresh(aliceToken, "key-2", id, version), http.StatusCreated)
 	if n := m.lookups(); n != 0 {
 		t.Errorf("%d lookups, want none", n)
+	}
+}
+
+// The page shows a move that the tips don't, and offers a refresh only where the table
+// then allows one. Without a match it is the page of the tips.
+func TestReadPullMatched(t *testing.T) {
+	db, _ := newDatabase(t)
+	setup, _ := newMatching(t, db)
+	id, _ := setup.openAlice("key-1")
+	for name, tt := range map[string]struct {
+		source, target                bool // what storage reports
+		change                        func(*api, *movedRoute)
+		asked                         int
+		outdated, refreshable, failed bool
+	}{
+		"no move":                        {false, false, nil, 1, false, false, false},
+		"source away and back":           {true, false, nil, 1, true, true, false},
+		"target away and back, diverged": {false, true, nil, 1, true, false, false},
+		"target away and back, ahead":    {false, true, func(a *api, _ *movedRoute) { a.base = a.branches[main] }, 1, true, true, false},
+		"off":                            {true, true, func(a *api, _ *movedRoute) { a.automatic = false }, 0, false, false, false},
+		"sequence differs":               {true, false, func(a *api, _ *movedRoute) { a.review = reviewAt(9, 8) }, 2, false, false, false},
+		"no permission":                  {true, false, func(_ *api, m *movedRoute) { m.answer = refuse(http.StatusForbidden, "") }, 1, false, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, m := matching(t, db, tt.source, tt.target)
+			if tt.change != nil {
+				tt.change(a, m)
+			}
+			v, err := a.readPull(t.Context(), db, id)
+			if err != nil || v.Movement == nil {
+				t.Fatalf("got %+v, %v, want the movement", v, err)
+			}
+			if v.Outdated != tt.outdated || v.Refreshable != tt.refreshable || (v.MatchErr != nil) != tt.failed || m.lookups() != tt.asked {
+				t.Errorf("got %+v and %d lookups, want %+v", v, m.lookups(), tt)
+			}
+			if (v.Movement.SourceMoved != nil) != (tt.source && tt.outdated) || (v.Movement.TargetMoved != nil) != (tt.target && tt.outdated) {
+				t.Errorf("got the movement %+v", *v.Movement)
+			}
+		})
+	}
+	for name, tt := range lostAccess {
+		t.Run(name, func(t *testing.T) {
+			a, _ := matching(t, db, true, false)
+			a.afterCompare = func() { tt.change(a) }
+			v, err := a.readPull(t.Context(), db, id)
+			wantNothingShown(t, v.PullRequest.ID != "" || v.Movement != nil, err, tt.status)
+		})
+	}
+	t.Run("lookup stalls", func(t *testing.T) {
+		a, m := matching(t, db, true, false)
+		m.answer = func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+		ctx, cancel := context.WithTimeout(t.Context(), pulls.PageReserve+time.Second)
+		defer cancel()
+		v, err := a.readPull(ctx, db, id)
+		if end, _ := ctx.Deadline(); err != nil || v.Outdated || v.MatchErr == nil || time.Until(end) < pulls.PageReserve-2*time.Second {
+			t.Errorf("got %+v, %v with %s left, want the tips and the time for the diff", v, err, time.Until(end))
+		}
+	})
+}
+
+// newMatchingPost is newUnmoved with automatic versions, as in newMatching.
+func newMatchingPost(t *testing.T) (posting, *movedRoute, string) {
+	t.Helper()
+	x, id := newUnmoved(t)
+	m := &movedRoute{t: t, sourceSeq: 9, targetSeq: 7}
+	x.a.moved, x.a.review, x.a.automatic = m, reviewAt(9, 7), true
+	return x, m, id
+}
+
+// The form records the same tips again only for a move that storage reports and that the
+// comparison with the commits to register confirms. Otherwise the refusal of the tips stays.
+func TestPostRefreshMatched(t *testing.T) {
+	other := strings.Repeat("4", 40)
+
+	// during runs f while storage answers each lookup.
+	during := func(x posting, m *movedRoute, f func()) {
+		m.after = func() {
+			x.a.mu.Lock()
+			defer x.a.mu.Unlock()
+			f()
+		}
+	}
+	for name, tt := range map[string]struct {
+		source, target bool // what storage reports
+		change         func(posting, *movedRoute)
+		asked, reviews int
+		status         int // 0 if the form adds a version
+		reason         error
+	}{
+		"no move":                                {false, false, nil, 1, 1, 422, pulls.ErrUnchanged},
+		"source away and back":                   {true, false, nil, 1, 1, 0, nil},
+		"both away and back":                     {true, true, nil, 1, 1, 0, nil},
+		"target away and back, diverged":         {false, true, nil, 1, 1, 422, pulls.ErrRebaseNeeded},
+		"target away and back, ahead":            {false, true, func(x posting, _ *movedRoute) { x.a.base = x.a.branches[main] }, 1, 1, 0, nil},
+		"source away and back, target elsewhere": {true, true, func(x posting, _ *movedRoute) { x.a.branches[main] = other }, 1, 1, 0, nil},
+
+		// No lookup can change these.
+		"source elsewhere":                {true, false, func(x posting, _ *movedRoute) { x.a.branches[topic] = other }, 0, 1, 0, nil},
+		"contained":                       {true, true, func(x posting, _ *movedRoute) { x.a.integrate() }, 0, 1, 422, pulls.ErrIntegrated},
+		"source away and back, contained": {true, false, func(x posting, _ *movedRoute) { x.a.base = x.a.branches[topic] }, 0, 1, 422, pulls.ErrUnchanged},
+		"off":                             {true, false, func(x posting, _ *movedRoute) { x.a.automatic = false }, 0, 1, 422, pulls.ErrUnchanged},
+
+		// The second comparison names the commits.
+		"source moves meanwhile": {true, false, func(x posting, m *movedRoute) {
+			m.sourceSeq = 10
+			during(x, m, func() { x.a.branches[topic], x.a.review = other, reviewAt(10, 7) })
+		}, 2, 2, 0, nil},
+		"target moves meanwhile": {true, true, func(x posting, m *movedRoute) {
+			m.targetSeq = 8
+			during(x, m, func() { x.a.branches[main], x.a.base, x.a.review = other, x.a.branches[topic], reviewAt(9, 8) })
+		}, 2, 2, 422, pulls.ErrIntegrated},
+
+		"source sequence differs": {true, false, func(x posting, _ *movedRoute) { x.a.review = reviewAt(8, 7) }, 2, 2, 422, pulls.ErrUnchanged},
+		"target sequence differs": {true, false, func(x posting, _ *movedRoute) { x.a.review = reviewAt(9, 8) }, 2, 2, 422, pulls.ErrUnchanged},
+		"sequence unknown":        {true, false, func(x posting, _ *movedRoute) { x.a.review = reviewAt(nil, 7) }, 1, 1, 422, pulls.ErrUnchanged},
+		"no permission": {true, false, func(_ posting, m *movedRoute) {
+			m.answer = refuse(http.StatusForbidden, "")
+		}, 1, 1, 422, pulls.ErrUnchanged},
+		"lookup fails, target elsewhere": {true, true, func(x posting, m *movedRoute) {
+			x.a.branches[main], m.answer = other, refuse(http.StatusInternalServerError, "")
+		}, 1, 1, 422, pulls.ErrRebaseNeeded},
+
+		// The fake answers before it counts a review.
+		"second comparison fails": {true, false, func(x posting, m *movedRoute) {
+			m.sourceSeq = 10
+			during(x, m, func() { x.a.answers["compare"] = refuse(http.StatusInternalServerError, "") })
+		}, 2, 1, 422, pulls.ErrUnchanged},
+
+		"loses write access": {true, false, func(x posting, m *movedRoute) {
+			during(x, m, func() { x.a.writers[aliceSession.token] = false })
+		}, 1, 1, 403, nil},
+		"closed meanwhile": {true, false, func(x posting, m *movedRoute) {
+			during(x, m, func() { setState(t, x.db, "closed") })
+		}, 1, 1, 409, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x, m, id := newMatchingPost(t)
+			m.source, m.target = tt.source, tt.target
+			if tt.change != nil {
+				tt.change(x, m)
+			}
+			if tt.status == 0 {
+				x.must(t, aliceSession, "key-1")
+				wantVersions(t, x.db, 2)
+				if v := mustGet(t, x.db, id).Version; v.SourceOID != x.a.branches[topic] || v.TargetOID != x.a.branches[main] || v.MergeBaseOID != x.a.base {
+					t.Errorf("registered %+v, want the commits of the last comparison", v)
+				}
+			} else {
+				x.fails(t, aliceSession, tt.status, tt.reason)
+				x.s.want(name, 0, 0)
+				x.wantAttempts(t, x.db, name, "")
+				wantVersions(t, x.db, 1)
+			}
+			if m.lookups() != tt.asked || x.a.calls["review"] != tt.reviews {
+				t.Errorf("%d lookups and storage calls %v, want %d and %d reviews", m.lookups(), x.a.calls, tt.asked, tt.reviews)
+			}
+		})
+	}
+}
+
+// A lookup that stalls leaves the time to register and for the last checks.
+func TestPostRefreshMatchedLeavesTime(t *testing.T) {
+	x, m, id := newMatchingPost(t)
+	m.source = true
+	m.answer = func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	ctx, cancel := context.WithTimeout(t.Context(), pulls.RegisterReserve+time.Second)
+	defer cancel()
+	_, err := x.refreshWithin(ctx, aliceSession, refreshPost(id, x.before, "key-1"))
+	if end, _ := ctx.Deadline(); !errors.Is(err, pulls.ErrUnchanged) || m.lookups() != 1 || time.Until(end) < pulls.RegisterReserve-2*time.Second {
+		t.Errorf("got %v after %d lookups with %s left, want ErrUnchanged", err, m.lookups(), time.Until(end))
+	}
+}
+
+// The page offers a refresh for a moved source, which returns to the recorded commit before
+// the form is sent. The form records the same tips. The earlier version keeps its comments, and a retry after a lost reply finishes the registration without a lookup.
+func TestPostRefreshMatchedLater(t *testing.T) {
+	x, m, id := newMatchingPost(t)
+	x.a.want(x.a.comment(aliceToken, "comment-1", id, x.before, "Why?"), http.StatusCreated)
+	recorded := mustGet(t, x.db, id).Version
+
+	x.a.branches[topic] = strings.Repeat("4", 40)
+	m.source, m.sourceSeq, x.a.review = true, 10, reviewAt(10, 7)
+	v, err := x.a.readPull(t.Context(), x.db, id)
+	if err != nil || !v.Refreshable || v.Movement == nil || v.Movement.SourceMoved == nil {
+		t.Fatalf("got %+v, %v, want a page with a moved source and the form", v, err)
+	}
+
+	x.a.branches[topic] = recorded.SourceOID
+	m.sourceSeq, x.a.review = 11, reviewAt(11, 7)
+	before := m.lookups()
+	x.s.answers = []http.HandlerFunc{x.s.commitLost}
+	x.fails(t, aliceSession, http.StatusServiceUnavailable, nil)
+	asked := m.lookups()
+	if asked != before+1 {
+		t.Errorf("%d lookups for the form, want 1", asked-before)
+	}
+	x.must(t, aliceSignedIn, "key-1")
+	x.must(t, aliceSession, "key-1")
+	if n := m.lookups(); n != asked {
+		t.Errorf("%d lookups for the retries, want none", n-asked)
+	}
+	wantVersions(t, x.db, 2)
+	now := mustGet(t, x.db, id)
+	if !now.Registered || now.Version.ID == x.before || now.Version.SourceOID != recorded.SourceOID ||
+		now.Version.TargetOID != recorded.TargetOID || now.Version.MergeBaseOID != recorded.MergeBaseOID {
+		t.Errorf("got %+v, want a new registered version with the commits of %+v", now, recorded)
+	}
+	comments, _, err := pulls.ListComments(t.Context(), x.db, pulls.VersionRef{RepositoryID: repo, PullRequestID: id, VersionID: x.before}, "", 10)
+	if err != nil || len(comments) != 1 {
+		t.Errorf("got the comments %v, %v, want the one on the earlier version", comments, err)
 	}
 }

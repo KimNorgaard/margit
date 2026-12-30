@@ -86,7 +86,8 @@ func fastForward(source, target, mergeBase string) *string {
 // (docs/adr/0112-automatic-pull-request-versions.md#forge). The page and the
 // submitted form both use it.
 //
-// A source that moved away and back looks unmoved, so a diverged one is refused then.
+// A source that moved away and back looks unmoved unless matchMoves found the move, so a
+// diverged one is refused then.
 func (m Movement) checkRefresh() error {
 	refuse := func(reason error, message string) error {
 		return fmt.Errorf("%w: %w", reason, &refusal{http.StatusUnprocessableEntity, message})

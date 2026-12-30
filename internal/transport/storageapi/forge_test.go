@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1008,6 +1009,11 @@ func TestForgeMatchedMovement(t *testing.T) {
 		fields := `"outdated":` + outdated + `,"source_moved":` + sourceMoved + `,"target_moved":` + targetMoved + `,"fast_forward":"rebase_needed","fast_forward_reason":null`
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), fields) {
 			t.Errorf("%s: got %d %s, want %s", name, rec.Code, rec.Body, fields)
+		}
+		page, err := pulls.ReadPull(t.Context(), f.db, p.client.WithToken(carolToken), pulls.AskMoved(p.client, forgeCredential),
+			pulls.PageRequest{Org: "acme", Repo: "app", ID: pr.ID})
+		if err != nil || strconv.FormatBool(page.Outdated) != outdated || strconv.FormatBool(page.Refreshable) != outdated {
+			t.Errorf("%s: got the page %+v, %v, want outdated and refreshable %s", name, page, err, outdated)
 		}
 	}
 	want("no move", "false", "null", "null")

@@ -50,6 +50,15 @@ func (c pullConfig) startAutomaticVersions(ctx context.Context, store *profileSt
 	}
 }
 
+// askMoved returns what the web UI asks storage's record of branch moves with, or nil
+// without -automatic-versions.
+func (c pullConfig) askMoved(storage *client.Client, forgeCredential string) pulls.MovedFunc {
+	if !c.automaticVersions {
+		return nil
+	}
+	return pulls.AskMoved(storage, forgeCredential)
+}
+
 // pollRounds calls round at once, and again automaticEvery after each round, until ctx
 // ends. The errors of round must be safe to log.
 func pollRounds(ctx context.Context, log *slog.Logger, round func(context.Context) error) {

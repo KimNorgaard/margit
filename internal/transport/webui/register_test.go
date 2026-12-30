@@ -400,10 +400,10 @@ func TestRefreshNotAllowed(t *testing.T) {
 // The page hides why the branches couldn't be compared, so the log says it.
 func TestPullCompareErrorLogged(t *testing.T) {
 	e := newRegisterEnv(t)
-	e.pulls.details.CompareErr = errors.New("comparison sentinel")
+	e.pulls.details.CompareErr, e.pulls.details.MatchErr = errors.New("comparison sentinel"), errors.New("record sentinel")
 	_, body := e.b.get(t, e.pod, secretPull)
 	if strings.Contains(body, "sentinel") || !strings.Contains(e.logs.String(), "without a comparison of the branches") ||
-		!strings.Contains(e.logs.String(), "comparison sentinel") {
+		!strings.Contains(e.logs.String(), "comparison sentinel") || !strings.Contains(e.logs.String(), "record sentinel") {
 		t.Errorf("want the error only in the log:\n%s\n%s", e.logs.String(), body)
 	}
 }

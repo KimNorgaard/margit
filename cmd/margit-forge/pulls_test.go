@@ -606,8 +606,8 @@ func TestPullPageWhileStorageAnswers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			showPulls(auth, db, "")
-			allowForms(auth, db, keyText(4), "forge:"+keyText(5))
+			showPulls(auth, db, "", nil)
+			allowForms(auth, db, keyText(4), "forge:"+keyText(5), nil)
 			ui := webui.New(client.New(srv.URL, nil, nil), auth, nil, "", slog.New(slog.DiscardHandler))
 
 			// serve has no flag for a page's time, so the request brings a shorter one.

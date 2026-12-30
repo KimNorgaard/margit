@@ -107,6 +107,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if store != nil {
 		defer func() { _ = store.db.Close() }()
 	}
+
+	// The nil token source makes every call without a session anonymous.
+	anonymous := client.New(*storage, nil, nil)
 	var auth *webui.Auth
 	var reviewerSecret, forgeCredential string
 	if signIn {
@@ -125,9 +128,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 			store.show(auth)
 		}
 		if reviewerSecret != "" {
-			showPulls(auth, store.db, prc.storagePublicURL)
+			showPulls(auth, store.db, prc.storagePublicURL, prc.askMoved(anonymous, forgeCredential))
 			if prc.forms {
-				allowForms(auth, store.db, reviewerSecret, forgeCredential)
+				allowForms(auth, store.db, reviewerSecret, forgeCredential, prc.askMoved(anonymous, forgeCredential))
 			}
 		}
 	}
@@ -145,9 +148,6 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
-
-	// The nil token source makes every call without a session anonymous.
-	anonymous := client.New(*storage, nil, nil)
 	handler := webui.New(anonymous, auth, formatter(markup.NewRenderer(log, renderCommand)), clone, log)
 	if reviewerSecret != "" {
 		pullAPI := pulls.NewHandler(store.db, anonymous, reviewerSecret, forgeCredential, auth.CSRFKey, prc.apiMerges, prc.automaticVersions, log)

@@ -22,6 +22,7 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   Existing files grant neither operation.
   Only a forge with `-automatic-versions` needs [the extra grants](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#automatic-pull-request-versions) to record source moves and publish new versions.
   With the flag, the API's GET of a pull request can answer `outdated`, `source_moved` or `target_moved` as true although both branches are at the recorded commits, because a branch moved and came back ([ADR 0132](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0132-matched-branch-movement.md)).
+  The page of the pull request shows such a move too, and its form can then record the same commits as a new version.
   Update clients that take `outdated` for a sign that a commit differs.
   Leave the flag off until the storage upgrade, client permissions and database grants are in place.
   Upgrade all storage pods and the forge before adding the list.
