@@ -809,7 +809,7 @@ func (w *Writer) uploadReviewNodes(ctx context.Context, nodes []reviewindex.NewN
 		}
 
 		// Only this goroutine touches pub, so it needs no lock.
-		pub.uploading()
+		pub.uploading(ctx)
 		wg.Go(func() {
 			defer func() { <-slots }()
 			rctx, rcancel := context.WithTimeout(ctx, requestTimeout)

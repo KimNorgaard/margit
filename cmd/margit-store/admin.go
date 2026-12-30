@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/metrics"
+	"github.com/KimNorgaard/margit/internal/tracing"
 )
 
 // adminHandler serves the probes and the metrics. Neither probe calls the
@@ -46,8 +47,15 @@ type storeTimer struct {
 }
 
 func (t storeTimer) Do(r *http.Request) (*http.Response, error) {
+	// Serve always installs the histogram on the repository client. The
+	// account directory uses a separate client without metrics or traces.
+	if t.h == nil {
+		return t.next(r)
+	}
+	span := tracing.FromContext(r.Context()).Step("store.request")
 	start := time.Now()
 	resp, err := t.next(r)
+	span.End()
 	code := "error"
 	if err == nil {
 		code = strconv.Itoa(resp.StatusCode)

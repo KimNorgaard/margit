@@ -60,7 +60,7 @@ func (d *recording) marshalOTLP() ([]byte, bool) {
 		}
 		child.ParentSpanId = d.root.id[:]
 		child.Kind = trace.Span_SPAN_KIND_INTERNAL
-		if child.GetName() == "store.request" || child.GetName() == "storage.call" {
+		if child.GetName() == storeRequest || child.GetName() == "storage.call" {
 			child.Kind = trace.Span_SPAN_KIND_CLIENT
 		}
 		spans[i+1] = child

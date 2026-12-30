@@ -122,11 +122,14 @@ The groups have separate limits to keep cold reads, git processes and review nod
 | Manifest CAS | 6 |
 
 The last two groups each cover all six rounds even if individual store requests exceed their limits.
-A push uses one publication slot across its retries.
 
 Storage steps read a sampled trace from the request context.
 Smart HTTP records queue waits, and the approval and merge use cases record their wait for a read slot.
 The cache records each lock wait and reconcile, and `gitexec` records each process that starts under its command label from [Spec 12](spec/12-operations.md#512-git-processes).
+The repository store client records each HTTP request until response headers or transport failure.
+The account directory uses separate clients that record no spans.
+The WAL records publication from the first upload through the outcome, once per push and once per publishing round of an approval or merge.
+Each `manifest.cas` spans the first conditional write of a round, its resends and read-backs, while the [attempts counter](spec/12-operations.md#513-publications-and-manifest-writes) counts every send.
 The storage server does not yet start traces.
 
 Forge traces share all 127 child slots between storage calls and PostgreSQL transactions.

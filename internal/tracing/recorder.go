@@ -67,7 +67,10 @@ type span struct {
 }
 
 // Trace is a handle to one sampled request. Copies refer to the same request.
-type Trace struct{ *request }
+type Trace struct {
+	*request
+	commitRequests bool
+}
 
 type request struct {
 	owner     *Recorder
@@ -85,6 +88,14 @@ func WithTrace(ctx context.Context, tr Trace) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, traceKey{}, tr)
+}
+
+// WithCommitRequests reserves store request slots for an entry upload, its
+// manifest CAS and any read-backs. Other work keeps the original context.
+func WithCommitRequests(ctx context.Context) context.Context {
+	tr := FromContext(ctx)
+	tr.commitRequests = true
+	return WithTrace(ctx, tr)
 }
 
 // FromContext returns the request trace, or a zero Trace when none was attached.
@@ -162,7 +173,7 @@ func (r *Recorder) Start(root string) Trace {
 	for data.id == [16]byte{} {
 		_, _ = rand.Read(data.id[:])
 	}
-	return Trace{&request{owner: r, data: data}}
+	return Trace{request: &request{owner: r, data: data}}
 }
 
 // Rename allows the two refinements learned after a request has started.
@@ -194,6 +205,8 @@ const (
 	forge
 )
 
+const storeRequest = "store.request"
+
 // Match names to constants even on success. A short label could be a substring
 // of a much larger request buffer containing sensitive data.
 var groups = [...]struct {
@@ -205,7 +218,7 @@ var groups = [...]struct {
 		"git.cat-file", "git.diff", "git.for-each-ref", "git.fsck", "git.index-pack", "git.last-modified",
 		"git.log", "git.ls-tree", "git.merge-base", "git.pack-objects", "git.receive-pack", "git.rev-list", "git.rev-parse", "git.upload-pack", "git.other",
 	}},
-	store:       {48, []string{"store.request"}},
+	store:       {48, []string{storeRequest}},
 	commit:      {24, nil},
 	publication: {6, []string{"wal.publish"}},
 	cas:         {6, []string{"manifest.cas"}},
@@ -215,6 +228,9 @@ var groups = [...]struct {
 // Step starts a direct child with an allowed name. Unknown names record nothing.
 func (t Trace) Step(name string) Span {
 	if t.request != nil {
+		if t.commitRequests && name == storeRequest {
+			return t.CommitRequest()
+		}
 		for group, g := range groups {
 			if i := slices.Index(g.names, name); i >= 0 {
 				return t.start(group, g.names[i])
@@ -230,7 +246,7 @@ func (t Trace) CommitRequest() Span {
 	if t.request == nil {
 		return Span{}
 	}
-	return t.start(commit, "store.request")
+	return t.start(commit, storeRequest)
 }
 
 func (t Trace) start(group int, name string) Span {

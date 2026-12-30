@@ -22,6 +22,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/refname"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/tracing"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -527,7 +528,8 @@ func (w *Writer) publish(ctx context.Context, repoID string, snap manifest.Snaps
 	if pub.retries && pub.entry.IsZero() {
 		pub.entry = w.now()
 	}
-	pub.uploading()
+	pub.uploading(ctx)
+	ctx = tracing.WithCommitRequests(ctx)
 	rctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	entry, err := w.upload(rctx, key, bytes.NewReader(eb))
 	cancel()
@@ -651,6 +653,10 @@ func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapsh
 	if err := ctx.Err(); err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
 	}
+	// Resends and read-backs resolve the same CAS. Start its span only
+	// when the first write passes the delay check.
+	var cas tracing.Span
+	defer func() { cas.End() }()
 	for resends := 0; ; resends++ {
 		now := w.now()
 		if Elapsed(start, now) >= MaxCommitDelay {
@@ -658,6 +664,9 @@ func (w *Writer) commit(ctx context.Context, repoID string, snap manifest.Snapsh
 				return manifest.Snapshot{}, fmt.Errorf("%w: %w", ErrUnknownOutcome, ErrCommitDelay)
 			}
 			return manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, ErrCommitDelay)
+		}
+		if resends == 0 {
+			cas = tracing.FromContext(ctx).Step("manifest.cas")
 		}
 		rctx, cancel := context.WithTimeout(ctx, requestTimeout)
 		v, err := w.s.Put(rctx, key, bytes.NewReader(mb), int64(len(mb)), cond)
