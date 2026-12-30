@@ -158,6 +158,7 @@ func forgeAuth(t *testing.T, idp *forgeIdP) webui.Auth {
 	var nonce, verifier string
 	return webui.Auth{
 		Origin: "https://forge.example.com",
+		Issuer: idp.URL,
 		AuthCodeURL: func(state, n, v string) string {
 			nonce, verifier = n, v
 			return idp.URL + "/auth?" + url.Values{"state": {state}}.Encode()
@@ -166,8 +167,8 @@ func forgeAuth(t *testing.T, idp *forgeIdP) webui.Auth {
 			if code != "c1" || n != nonce || v != verifier {
 				return "", webui.Identity{}, webui.ErrSignInRefused
 			}
-			raw, err := idp.sign("forge", n)
-			return raw, webui.Identity{}, err
+			raw, subject, err := idp.sign("forge", n)
+			return raw, webui.Identity{Subject: subject}, err
 		},
 		LoginKey: [32]byte{1},
 		CSRFKey:  [32]byte{2},
