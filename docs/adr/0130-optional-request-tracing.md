@@ -1,6 +1,6 @@
 # 0130. Optional request tracing
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-30
 - Feature: Tracing, [#1330](https://github.com/KimNorgaard/margit/issues/1330)
 - Supersedes the bans on shared internals and forge imports of storage internals in [0001](0001-project-layout.md#packages) and [0074](0074-web-ui-architecture.md#process-and-credentials) only for imports of `internal/tracing` by `cmd/margit-forge`.
