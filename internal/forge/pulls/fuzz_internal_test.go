@@ -2,12 +2,14 @@ package pulls
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
 	"io"
 	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -182,6 +184,9 @@ func FuzzReadComment(f *testing.F) {
 		strings.Replace(good, "{", `{"parent_id":"01JC0000000000000000000000",`, 1),
 		strings.Replace(good, "{", `{"parent_id":"",`, 1),
 		strings.Replace(good, "{", `{"parent_id":null,`, 1),
+		strings.Replace(good, "{", `{"position":{"path_raw":"/w==","side":"old","line":2147483647},`, 1),
+		strings.Replace(good, "{", `{"position":{"path_raw":"YQ==","side":"new","line":1},"parent_id":null,`, 1),
+		strings.Replace(good, "{", `{"position":null,`, 1),
 		strings.Replace(good, "01JR", "81JR", 1),
 		strings.Replace(good, "Why?", "", 1),
 		strings.Replace(good, "Why?", `\u0000`, 1),
@@ -214,10 +219,13 @@ func FuzzReadComment(f *testing.F) {
 		if req.ParentID != "" {
 			got["parent_id"] = req.ParentID
 		}
-		if !maps.Equal(got, sent) {
+		if p := req.Position; p != (Position{}) {
+			got["position"] = map[string]any{"path_raw": base64.StdEncoding.EncodeToString([]byte(p.Path)), "side": p.Side, "line": float64(p.Line)}
+		}
+		if !reflect.DeepEqual(got, sent) {
 			t.Fatalf("got %q, want %q", got, sent)
 		}
-		if want := (CommentRequest{Version: VersionRef{VersionID: req.Version.VersionID}, ParentID: req.ParentID, IdempotencyKey: "key-1", Body: req.Body}); req != want {
+		if want := (CommentRequest{Version: VersionRef{VersionID: req.Version.VersionID}, ParentID: req.ParentID, Position: req.Position, IdempotencyKey: "key-1", Body: req.Body}); req != want {
 			t.Fatalf("got %+v, want %+v", req, want)
 		}
 		if len(b) > maxBody || !ulid.MatchString(req.Version.VersionID) || req.ParentID != "" && !ulid.MatchString(req.ParentID) {

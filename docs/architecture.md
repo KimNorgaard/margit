@@ -1825,8 +1825,14 @@ To open a pull request, the handler makes these calls to storage with the caller
   A page is a range of the primary key, newest first, and its cursor is the last pull request ID.
   It compares no branches, so it holds only the recorded state and doesn't say whether a version is outdated.
   The query leaves out the descriptions, because 100 of them can be 1.6 MB.
-- Adding a comment makes the first three calls, also for a retry, then one database write, and then the last call.
+- Adding a comment on a whole version or replying makes the first three calls, also for a retry, then one database write, and then the last call.
   It needs no comparison, because the comment names a recorded version.
+- A line comment makes the first three calls and checks the intent and key before reading the version's diff.
+  A retry returns the recorded comment without fetching the diff, even when storage no longer has the commits.
+  For a new key, the comparison and file patch have at most 20 seconds together and leave 5 seconds for the write and access checks.
+  The handler checks write access to the same repository again before storing the comment or refusing the position because of the diff.
+  Before that refusal it also repeats the key lookup in case another attempt committed.
+  The last call checks read access after the last query for both a comment and a refusal about the diff.
 - Closing a pull request also makes the first three calls, for a retry too, then one database write, and then the last call.
   It compares no branches and moves no ref.
 - Editing a description makes the same calls as closing.
@@ -2473,7 +2479,10 @@ Comments belong to one version.
   The API takes and returns the parent as `parent_id`, and the [pull request pages](#web-ui) show it.
 - A line comment keeps its position in that version's diff after a push or refresh.
   Its digest uses `line-comment` and includes the raw path, side and decimal line number between the version ID and the body.
-  The API lists these positions and the pages show them, but neither accepts them on POST yet.
+  The [API](spec/14-forge-api.md#66-comments) accepts a position only on a new thread, and the pages show it.
+  The raw path must match one listed change on the chosen side.
+  The forge reads the patch of that change with both paths for a rename, since a path alone can show the entire file as added or deleted.
+  It checks the file line number against the hunks on that side, including context.
 - Comments of a version are read in pages, oldest first, and the cursor is the last comment ID.
   A comment gets its ID before its commit, so a reader who is paging can miss one that commits meanwhile.
   A reply can come before its parent, because the clocks of two pods can differ.

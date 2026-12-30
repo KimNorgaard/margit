@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -558,8 +559,48 @@ func (h *handler) addComment(r *http.Request, c call) (int, any, error) {
 		return 0, nil, err
 	}
 	req.Version.PullRequestID = r.PathValue("id")
-	comment, err := c.comment(ctx, h.db, req)
+	var comment Comment
+	if req.Position != (Position{}) {
+		comment, err = h.lineComment(ctx, c, req)
+	} else {
+		comment, err = c.comment(ctx, h.db, req)
+	}
 	return http.StatusCreated, newCommentBody(comment), err
+}
+
+// A retry needs no diff, even if the commits are gone. Only the API accepts a
+// position, so this second write check always uses the caller's access token.
+func (h *handler) lineComment(ctx context.Context, c call, req CommentRequest) (Comment, error) {
+	v := req.Version
+	if !ulid.MatchString(v.PullRequestID) {
+		return Comment{}, databaseError(ErrNotFound)
+	}
+	comment, err := replayComment(ctx, h.db, req)
+	if !errors.Is(err, ErrNotFound) {
+		return comment, c.recheck(ctx, v.RepositoryID, databaseError(err))
+	}
+	pr, err := GetVersion(ctx, h.db, v.RepositoryID, v.PullRequestID, v.VersionID)
+	if err != nil {
+		return Comment{}, databaseError(err)
+	}
+	diffErr := c.checkPosition(ctx, pr.Version, req.Position)
+	if ref, ok := errors.AsType[*refusal](diffErr); diffErr != nil && (!ok || ref.status != http.StatusUnprocessableEntity) {
+		return Comment{}, diffErr
+	}
+	if err := h.checkWrite(ctx, c, v.RepositoryID); err != nil {
+		return Comment{}, err
+	}
+	if diffErr == nil {
+		return c.comment(ctx, h.db, req)
+	}
+
+	// Another attempt could have committed while storage answered. Even a
+	// refusal can disclose which lines or files the version changed.
+	comment, err = replayComment(ctx, h.db, req)
+	if errors.Is(err, ErrNotFound) {
+		return Comment{}, c.recheck(ctx, v.RepositoryID, diffErr)
+	}
+	return comment, c.recheck(ctx, v.RepositoryID, databaseError(err))
 }
 
 // comment is AddComment with the checks that don't depend on how the caller
@@ -884,25 +925,60 @@ func newOpen(req OpenRequest) (OpenRequest, error) {
 // The pull request ID is in the path, and the caller checks it.
 func readComment(r *http.Request) (CommentRequest, error) {
 	var in struct {
-		VersionID string  `json:"version_id"`
-		ParentID  *string `json:"parent_id"`
-		Body      string  `json:"body"`
+		VersionID string         `json:"version_id"`
+		ParentID  *string        `json:"parent_id"`
+		Position  jsontext.Value `json:"position"`
+		Body      string         `json:"body"`
 	}
 	key, err := readPost(r, &in)
 	if err != nil {
 		return CommentRequest{}, err
 	}
-	return newComment(key, in.VersionID, in.ParentID, in.Body)
+	p, err := readPosition(in.Position)
+	if err != nil {
+		return CommentRequest{}, err
+	}
+	return newComment(key, in.VersionID, in.ParentID, in.Body, p)
+}
+
+// A malformed or null position must never become a comment on the whole version.
+func readPosition(raw jsontext.Value) (Position, error) {
+	if len(raw) == 0 {
+		return Position{}, nil
+	}
+	var in struct {
+		PathRaw string         `json:"path_raw"`
+		Side    string         `json:"side"`
+		Line    jsontext.Value `json:"line"`
+	}
+	if raw.Kind() != jsontext.KindBeginObject || json.Unmarshal(raw, &in, json.RejectUnknownMembers(true)) != nil {
+		return Position{}, &refusal{http.StatusBadRequest, "invalid position object"}
+	}
+	if len(in.Line) == 0 || in.Line.Kind() == jsontext.KindNull {
+		return Position{}, &refusal{http.StatusUnprocessableEntity, "position.line is required"}
+	}
+	if in.Line.Kind() != jsontext.KindNumber || bytes.ContainsAny(in.Line, ".eE") {
+		return Position{}, &refusal{http.StatusBadRequest, "position.line must be an integer"}
+	}
+	line, err := strconv.ParseInt(string(in.Line), 10, 32)
+	if err != nil || line < 1 {
+		return Position{}, &refusal{http.StatusUnprocessableEntity, "position.line must be between 1 and 2147483647"}
+	}
+	path, err := base64.StdEncoding.DecodeString(in.PathRaw)
+	if err != nil || base64.StdEncoding.EncodeToString(path) != in.PathRaw || !cleanPath(string(path)) {
+		return Position{}, &refusal{http.StatusUnprocessableEntity, "position.path_raw must be a clean path in standard base64"}
+	}
+	return Position{Path: string(path), Side: in.Side, Line: int(line)}, nil
 }
 
 // newComment checks what the client sends to comment on a version, whatever
 // encoding it came in. parentID is nil unless the comment is a reply. The caller
 // has checked the size of the request.
-func newComment(key, versionID string, parentID *string, text string) (CommentRequest, error) {
+func newComment(key, versionID string, parentID *string, text string, position Position) (CommentRequest, error) {
 	if !ulid.MatchString(versionID) {
 		return CommentRequest{}, &refusal{http.StatusUnprocessableEntity, "version_id must be the ID of a version"}
 	}
-	req := CommentRequest{Version: VersionRef{VersionID: versionID}, IdempotencyKey: key, Body: text}
+	req := CommentRequest{Version: VersionRef{VersionID: versionID}, IdempotencyKey: key, Body: text, Position: position}
 	if parentID != nil {
 		// An empty ID would make the reply a comment of its own.
 		if !ulid.MatchString(*parentID) {
