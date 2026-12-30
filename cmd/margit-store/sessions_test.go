@@ -178,7 +178,7 @@ func newForgeIdP(t *testing.T) *forgeIdP {
 	})
 	// The code is the nonce of the login, so the IdP keeps no state.
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		raw, err := idp.sign("web", r.PostFormValue("code"))
+		raw, _, err := idp.sign("web", r.PostFormValue("code"))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -193,7 +193,7 @@ func newForgeIdP(t *testing.T) *forgeIdP {
 
 func (idp *forgeIdP) idToken(t *testing.T, audience, nonce string) string {
 	t.Helper()
-	raw, err := idp.sign(audience, nonce)
+	raw, _, err := idp.sign(audience, nonce)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,15 +201,16 @@ func (idp *forgeIdP) idToken(t *testing.T, audience, nonce string) string {
 }
 
 // sign is idToken for a goroutine that can't end the test.
-func (idp *forgeIdP) sign(audience, nonce string) (string, error) {
+func (idp *forgeIdP) sign(audience, nonce string) (string, string, error) {
 	now, subject := time.Now(), "alice"
 	if idp.subject != nil {
 		subject = idp.subject(audience)
 	}
-	return jwt.Signed(idp.signer).Claims(jwt.Claims{
+	raw, err := jwt.Signed(idp.signer).Claims(jwt.Claims{
 		Issuer: idp.URL, Subject: subject, Audience: jwt.Audience{audience},
 		IssuedAt: jwt.NewNumericDate(now), Expiry: jwt.NewNumericDate(now.Add(5 * time.Minute)),
 	}).Claims(map[string]any{"groups": []string{"dev"}, "nonce": nonce}).Claims(idp.claims).Serialize()
+	return raw, subject, err
 }
 
 // sessionPod serves the session routes over st, as one storage pod does, and

@@ -24,8 +24,17 @@ import (
 )
 
 // reviewerForms adds the pages and forms to list oneself, search and assign to a forge pod.
-func reviewerForms(db *sql.DB) func(*webui.Auth) {
+func reviewerForms(t *testing.T, db *sql.DB) func(*webui.Auth) {
+	t.Helper()
+	handles, err := profiles.NewHandles("", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return func(a *webui.Auth) {
+		a.AssignProfile = func(ctx context.Context, account string, claims map[string]any) error {
+			_, err := handles.Assign(ctx, db, account, claims)
+			return err
+		}
 		a.ListReviewer = func(ctx context.Context, c *client.Client, p webui.ListingPost) error {
 			return reviewers.PostListing(ctx, db, c, reviewers.ListingPost(p))
 		}
@@ -36,6 +45,22 @@ func reviewerForms(db *sql.DB) func(*webui.Auth) {
 			return reviewers.PostAssignment(ctx, db, c, forgeSecret(3), reviewers.AssignmentPost(p))
 		}
 	}
+}
+
+// Check the profile before the second sign-in can retry a missed assignment.
+func (h *reviewHost) reviewerLogins(forge http.Handler, db *sql.DB, person string) (string, string, []*http.Cookie) {
+	h.t.Helper()
+	first := signIn(h.t, forge, forge)
+	account := h.binding(person).GetAccountId()
+	handle, err := profiles.Lookup(h.t.Context(), db, account)
+	if err != nil {
+		h.t.Fatalf("profile after first sign-in: %v", err)
+	}
+	second := signIn(h.t, forge, forge)
+	if first.Value == second.Value {
+		h.t.Fatal("both logins have one session")
+	}
+	return account, handle, []*http.Cookie{first, second}
 }
 
 // openApproval follows the link on the page of pull to storage, which has a sign-in of
@@ -104,22 +129,11 @@ func TestReviewerTwoLogins(t *testing.T) {
 	pr := h.openRegistered(db)
 	pull := "/acme/app/pulls/" + pr.ID
 
-	forge, _ := registeringForge(t, h.registerPod, db, [32]byte{2}, reviewerForms(db))
+	forge, _ := registeringForge(t, h.registerPod, db, [32]byte{2}, reviewerForms(t, db))
 	person := "alice"
 	h.idp.subject = func(string) string { return person }
-	logins := []*http.Cookie{signIn(t, forge, forge), signIn(t, forge, forge)}
-	if logins[0].Value == logins[1].Value {
-		t.Fatal("both logins have one session")
-	}
-	alice, subject := h.binding("alice").GetAccountId(), authn.HumanSubject(h.idp.URL, "alice")
-	handles, err := profiles.NewHandles("", "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handle, err := handles.Assign(t.Context(), db, alice, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	alice, handle, logins := h.reviewerLogins(forge, db, person)
+	subject := authn.HumanSubject(h.idp.URL, person)
 
 	post := func(name, path string, form url.Values, session *http.Cookie) {
 		t.Helper()

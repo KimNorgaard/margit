@@ -18,7 +18,6 @@ import (
 	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/cache"
-	"github.com/KimNorgaard/margit/internal/forge/profiles"
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/requestid"
@@ -149,7 +148,7 @@ func TestReviewWorkflow(t *testing.T) {
 	}
 	h.srv = policyPod(t, h.idp, h.st, o)
 	api, storage := h.srv, client.New(h.srv.URL, nil, h.srv.Client())
-	forge, _ := mergingForge(t, h.registerPod, db, [32]byte{2}, reviewerForms(db))
+	forge, _ := mergingForge(t, h.registerPod, db, [32]byte{2}, reviewerForms(t, db))
 	page := func(target string, session *http.Cookie) string {
 		t.Helper()
 		w := browse(t, forge, target, nil, session)
@@ -236,19 +235,7 @@ func TestReviewWorkflow(t *testing.T) {
 	}
 
 	person = "alice"
-	logins := []*http.Cookie{signIn(t, forge, forge), signIn(t, forge, forge)}
-	if logins[0].Value == logins[1].Value {
-		t.Fatal("both of alice's logins have one session")
-	}
-	alice := h.binding("alice").GetAccountId()
-	handles, err := profiles.NewHandles("", "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handle, err := handles.Assign(t.Context(), db, alice, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	alice, handle, logins := h.reviewerLogins(forge, db, person)
 
 	// dave's search finds alice only once she has listed herself.
 	const listing = "/acme/app/reviewers"
