@@ -149,6 +149,7 @@ func TestReviewWorkflow(t *testing.T) {
 	h.srv = policyPod(t, h.idp, h.st, o)
 	api, storage := h.srv, client.New(h.srv.URL, nil, h.srv.Client())
 	forge, _ := mergingForge(t, h.registerPod, db, [32]byte{2}, reviewerForms(t, db))
+	h.recoverMerges(db)
 	page := func(target string, session *http.Cookie) string {
 		t.Helper()
 		w := browse(t, forge, target, nil, session)
@@ -345,13 +346,16 @@ func TestReviewWorkflow(t *testing.T) {
 		t.Errorf("last entry %v, want dave's merge %s", e, op.Binding.OperationId)
 	}
 
-	// Recovery settles the merge from storage's receipt.
-	if err := pulls.RecoverMerge(t.Context(), db, storage, "forge:"+forgeSecret(7), op); err != nil {
-		t.Fatal(err)
-	}
+	// The forge must discover the pending operation and settle it from storage's receipt.
+	query := recoveryGuideSQL(t)
 	states := make([]string, 2)
-	if err := db.QueryRowContext(t.Context(), recoveryGuideSQL(t), h.repo, op.Binding.OperationId).Scan(&states[0], &states[1]); err != nil {
-		t.Fatal(err)
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
+		if err := db.QueryRowContext(t.Context(), query, h.repo, op.Binding.OperationId).Scan(&states[0], &states[1]); err != nil {
+			t.Fatal(err)
+		}
+		if states[0] != "pending" || time.Now().After(deadline) {
+			break
+		}
 	}
 	if want := []string{"committed", "merged"}; !slices.Equal(states, want) || !strings.Contains(page(pull, dave), `<span class="tag">Merged</span>`) {
 		t.Errorf("the rows are %q, want %q and a page that says Merged", states, want)
