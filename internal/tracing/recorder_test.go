@@ -58,7 +58,7 @@ func TestDisabled(t *testing.T) {
 
 func TestTraceContext(t *testing.T) {
 	ctx := t.Context()
-	if WithTrace(ctx, Trace{}) != ctx || FromContext(ctx) != (Trace{}) {
+	if WithTrace(ctx, Trace{}) != ctx || WithCommitRequests(ctx) != ctx || FromContext(ctx) != (Trace{}) {
 		t.Fatal("an unsampled request changed the context")
 	}
 	r := recorder(t)
@@ -129,19 +129,21 @@ func TestReservedSlots(t *testing.T) {
 	for range 500 {
 		tr.Step("store.request").End()
 	}
+	ctx := WithTrace(t.Context(), tr)
+	late := FromContext(WithCommitRequests(ctx))
 	for range 6 {
 		pub := tr.Step("wal.publish")
-		tr.CommitRequest().End()
+		late.Step("store.request").End()
 		write := tr.Step("manifest.cas")
 		for range 3 {
-			tr.CommitRequest().End()
+			late.Step("store.request").End()
 		}
 		write.End()
 		pub.End()
 	}
 	tr.Step("wal.publish").End()
 	tr.Step("manifest.cas").End()
-	tr.CommitRequest().End()
+	late.Step("store.request").End()
 	tr.End("committed", false)
 	d := next(t, r)
 	if d.n != 127 || r.Drops().SpanLimit != 75+452+3 {

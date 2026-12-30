@@ -26,6 +26,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/tracing"
+	"github.com/KimNorgaard/margit/internal/tracingtest"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/usecases/decide"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -772,9 +774,14 @@ func TestRetries(t *testing.T) {
 		}
 		calls++
 	})
-	if _, err := e.approve(d, bob, e.approval(op1, 0)); !errors.Is(err, wal.ErrConflict) || calls != 6 {
+	rec, next := tracingtest.Collector(t)
+	tr := rec.Start("approval")
+	_, err := d.Approve(tracing.WithTrace(t.Context(), tr), caller(bob), repoID, here, e.approval(op1, 0))
+	tr.End("conflict", true)
+	if !errors.Is(err, wal.ErrConflict) || calls != 6 {
 		t.Errorf("Approve = %v after %d attempts, want ErrConflict after 6", err, calls)
 	}
+	checkRetrySpans(t, next())
 }
 
 // A retry starts only within ten seconds of the start of the first attempt.

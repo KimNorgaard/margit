@@ -21,6 +21,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/tracing"
+	"github.com/KimNorgaard/margit/internal/tracingtest"
 	"github.com/KimNorgaard/margit/internal/wal"
 	"github.com/KimNorgaard/margit/internal/wal/waltest"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -740,11 +742,39 @@ func TestPushResendFailsDefinitely(t *testing.T) {
 	}
 }
 
+// Five conflicts and a resend in the sixth round are one publication and
+// six CAS spans, even though seven CAS requests reach the store.
+func TestTracePush(t *testing.T) {
+	rec, next := tracingtest.Collector(t)
+	s := fake.New(nil)
+	snap := setup(t, s)
+	r := &rival{writerStore: s, s: s, t: t, times: 5, write: rewrite}
+	w := wal.NewWriter(r, guard(t, r), signingtest.Signer(), clock)
+	recheck := func(_, _ *margitv1.Manifest) error {
+		if r.cas == 5 {
+			s.Add(fake.Rule{Op: fake.OpPut, Key: manifest.Key(repo), Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+		}
+		return nil
+	}
+	tr := rec.Start("push")
+	_, err := w.Push(tracing.WithTrace(t.Context(), tr), wal.Actor{}, repo, snap, move(oidA, oidB), fakePack(""), recheck)
+	if err != nil || r.cas != 7 || mainAt(t, s) != oidB {
+		t.Fatalf("push: %v after %d requests, want a commit after seven", err, r.cas)
+	}
+	tr.End("committed", false)
+	b := string(next())
+	if strings.Count(b, "wal.publish") != 1 || strings.Count(b, "manifest.cas") != 6 || rec.Drops() != (tracing.DropCounts{}) {
+		t.Errorf("want one publication and six CAS spans without drops, got drops %+v", rec.Drops())
+	}
+}
+
 // A context that ends before the CAS is sent is a definite failure.
 func TestPushDoneBeforeCAS(t *testing.T) {
 	s := fake.New(nil)
 	snap := setup(t, s)
-	ctx, cancel := context.WithCancel(t.Context())
+	rec, next := tracingtest.Collector(t)
+	tr := rec.Start("push")
+	ctx, cancel := context.WithCancel(tracing.WithTrace(t.Context(), tr))
 	bg := &beforeGet{Store: s}
 	cs := &cancelAfterEntry{beforeGet: bg, cancel: cancel}
 	_, err := wal.NewWriter(cs, guard(t, cs), signingtest.Signer(), clock).Push(ctx, wal.Actor{}, repo, snap, move(oidA, oidB), nil, nil)
@@ -753,6 +783,10 @@ func TestPushDoneBeforeCAS(t *testing.T) {
 	}
 	if got := mainAt(t, s); got != oidA {
 		t.Fatalf("main at %s", got)
+	}
+	tr.End("canceled", true)
+	if b := string(next()); strings.Count(b, "wal.publish") != 1 || strings.Contains(b, "manifest.cas") {
+		t.Error("want only the publication when canceled after the entry upload")
 	}
 }
 

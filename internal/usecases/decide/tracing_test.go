@@ -1,6 +1,7 @@
 package decide_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/tracing"
 	"github.com/KimNorgaard/margit/internal/tracingtest"
+	"github.com/KimNorgaard/margit/internal/wal"
 )
 
 func TestTraceSlot(t *testing.T) {
@@ -60,5 +62,69 @@ func TestTraceSlot(t *testing.T) {
 		if refusal == nil && firstGit < end {
 			t.Errorf("first git start %d, want at or after the wait ended at %d", firstGit, end)
 		}
+	}
+}
+
+// A rival changes only the default branch. The merge can still commit
+// on the last attempt, even with both store request budgets exhausted.
+func TestTraceMergeRetries(t *testing.T) {
+	e := newMergeEnv(t)
+	calls := 0
+	m := merger(e.pod(func() {
+		calls++
+		if calls <= 5 {
+			branch := []string{mainRef, devRef}[calls%2]
+			if _, err := e.w.SetDefaultBranch(t.Context(), wal.Actor{}, repoID, e.snapshot(), []byte(branch)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}))
+	rec, next := tracingtest.Collector(t)
+	tr := rec.Start("merge")
+	for range 128 {
+		tr.Step("store.request").End()
+		tr.CommitRequest().End()
+	}
+	got, err := m.Merge(tracing.WithTrace(t.Context(), tr), mergeBy(alice, e.binding(nil)))
+	tr.End("committed", false)
+	if err != nil || got.Operation.GetOutcome() != committed || calls != 6 || e.side() != e.source {
+		t.Fatalf("Merge = %v, %v after %d attempts, want committed after 6", got, err, calls)
+	}
+	checkRetrySpans(t, next())
+}
+
+// Slots are claimed in start order. Every CAS must fit inside the
+// publication of its own round, but both are direct children of the root.
+func checkRetrySpans(t *testing.T, data []byte) {
+	t.Helper()
+	var msg collector.ExportTraceServiceRequest
+	if err := proto.Unmarshal(data, &msg); err != nil {
+		t.Fatal(err)
+	}
+	spans := msg.GetResourceSpans()[0].GetScopeSpans()[0].GetSpans()
+	var pubs, swaps int
+	var start, end uint64
+	for _, span := range spans[1:] {
+		switch span.GetName() {
+		case "wal.publish":
+			if pubs != swaps || span.GetStartTimeUnixNano() < end {
+				t.Fatalf("overlapping or incomplete publication in round %d", pubs)
+			}
+			start, end = span.GetStartTimeUnixNano(), span.GetEndTimeUnixNano()
+			pubs++
+		case "manifest.cas":
+			swaps++
+			if swaps != pubs || span.GetStartTimeUnixNano() < start || span.GetEndTimeUnixNano() > end {
+				t.Fatalf("CAS %d outside its publication", swaps)
+			}
+		default:
+			continue
+		}
+		if !bytes.Equal(span.GetParentSpanId(), spans[0].GetSpanId()) || len(span.GetAttributes()) != 0 || span.GetStatus() != nil {
+			t.Errorf("unexpected publication child %v", span)
+		}
+	}
+	if pubs != 6 || swaps != 6 {
+		t.Errorf("got %d publications and %d CAS spans, want six of each", pubs, swaps)
 	}
 }

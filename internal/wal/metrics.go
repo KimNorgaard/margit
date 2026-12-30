@@ -8,6 +8,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/tracing"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -96,11 +97,13 @@ type publication struct {
 	// upload is the time before the first upload, and entry the time on the writer's
 	// clock before the first entry upload. Both are zero until then.
 	upload, entry time.Time
+	span          tracing.Span
 }
 
 // uploading records the time of the first upload.
-func (p *publication) uploading() {
+func (p *publication) uploading(ctx context.Context) {
 	if p.upload.IsZero() {
+		p.span = tracing.FromContext(ctx).Step("wal.publish")
 		p.upload = time.Now()
 	}
 }
@@ -109,11 +112,11 @@ func (p *publication) uploading() {
 // first one, and that isn't part of the publication.
 type timedPut struct {
 	objectstore.Putter
-	before func()
+	before func(context.Context)
 }
 
 func (p timedPut) Put(ctx context.Context, key string, body io.ReadSeeker, size int64, cond objectstore.Condition) (objectstore.Version, error) {
-	p.before()
+	p.before(ctx)
 	return p.Putter.Put(ctx, key, body, size, cond)
 }
 
@@ -122,6 +125,7 @@ func (w *Writer) published(p *publication, err error) {
 	if p.upload.IsZero() {
 		return
 	}
+	p.span.End()
 	result := resultError
 	switch {
 	case err == nil:
