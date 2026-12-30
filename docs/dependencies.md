@@ -76,7 +76,7 @@ They fill lookup tables, register types and set default values.
 | `aws/smithy-go` | Error types of the AWS SDK | `margit-store` | Apache-2.0 | 7.2 | Keep |
 | `coreos/go-oidc/v3` | OIDC discovery and ID token checks | `margit-store` | Apache-2.0 | 4.2 | Watch |
 | `go-jose/go-jose/v4` | JWKS parsing and JWT signatures | `margit-store` | Apache-2.0 | 6.6 | Keep |
-| `go.opentelemetry.io/proto/slim/otlp` | Trace request and reply messages | `margit-forge` | Apache-2.0 | 8.7 | Keep |
+| `go.opentelemetry.io/proto/slim/otlp` | Trace request and reply messages | Both | Apache-2.0 | 8.7 | Keep |
 | `golang.org/x/crypto` | SSH public keys and signatures | `margit-store` | BSD-3-Clause | 5.0 | Keep |
 | `golang.org/x/oauth2` | OAuth 2.0 flows and Google credentials | Both | BSD-3-Clause | 3.5 | Keep |
 | `golang.org/x/sys` | Linux system calls for the `git` sandbox | `margit-store` | BSD-3-Clause | 5.5 | Keep |

@@ -77,6 +77,24 @@ type request struct {
 	discarded bool
 }
 
+type traceKey struct{}
+
+// WithTrace attaches a sampled request to ctx. A zero Trace leaves ctx unchanged.
+func WithTrace(ctx context.Context, tr Trace) context.Context {
+	if tr.request == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, traceKey{}, tr)
+}
+
+// FromContext returns the request trace, or a zero Trace when none was attached.
+func FromContext(ctx context.Context) Trace {
+	if tr, ok := ctx.Value(traceKey{}).(Trace); ok {
+		return tr
+	}
+	return Trace{}
+}
+
 // Span is a child whose slot was claimed when its step began.
 type Span struct {
 	request *request

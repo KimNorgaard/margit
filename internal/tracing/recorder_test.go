@@ -1,6 +1,7 @@
 package tracing
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -52,6 +53,22 @@ func TestDisabled(t *testing.T) {
 	}
 	if sample(0) {
 		t.Fatal("sampled at zero percent")
+	}
+}
+
+func TestTraceContext(t *testing.T) {
+	ctx := t.Context()
+	if WithTrace(ctx, Trace{}) != ctx || FromContext(ctx) != (Trace{}) {
+		t.Fatal("an unsampled request changed the context")
+	}
+	r := recorder(t)
+	tr := r.Start(push)
+	child, cancel := context.WithCancel(WithTrace(ctx, tr))
+	cancel()
+	FromContext(child).Step("cache.wait").End()
+	tr.End("canceled", true)
+	if d := next(t, r); d.n != 1 || d.children[0].name != "cache.wait" {
+		t.Fatal("lost the step when the request was canceled")
 	}
 }
 

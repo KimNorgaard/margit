@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/metrics"
+	"github.com/KimNorgaard/margit/internal/tracing"
 )
 
 const maxStderr = 64 << 10
@@ -83,12 +84,18 @@ type Cmd struct {
 	seconds *metrics.Histogram
 	label   string
 	started time.Time
+	trace   tracing.Trace
+	span    tracing.Span
 }
 
 // Start starts git.
 func (c *Cmd) Start() error {
 	c.started = time.Now()
-	return c.Cmd.Start()
+	if err := c.Cmd.Start(); err != nil {
+		return err
+	}
+	c.span = c.trace.Step("git." + c.label)
+	return nil
 }
 
 // commands are the git commands that get a label value of their own.
@@ -147,7 +154,7 @@ func (r *Runner) Command(ctx context.Context, dir string, access Access, env []s
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = waitDelay
-	return &Cmd{Cmd: cmd, seconds: r.Seconds, label: commandLabel(args)}
+	return &Cmd{Cmd: cmd, seconds: r.Seconds, label: commandLabel(args), trace: tracing.FromContext(ctx)}
 }
 
 // Run runs cmd and kills its process group once git exits, so a child such as
@@ -178,6 +185,7 @@ func Wait(cmd *Cmd) error {
 	// is free once the group is empty, but another group can take it only
 	// after the PID space wraps between the reap and this kill.
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	cmd.span.End()
 	cmd.seconds.Observe(ran.Seconds(), cmd.label)
 	return err
 }

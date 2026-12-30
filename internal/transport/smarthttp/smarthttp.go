@@ -31,6 +31,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/tracing"
 	"github.com/KimNorgaard/margit/internal/transport/hook"
 	"github.com/KimNorgaard/margit/internal/usecases/push"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -418,11 +419,25 @@ func (h *handler) advertise(w http.ResponseWriter, r *http.Request, check func(m
 	_, _ = w.Write(out.Bytes())
 }
 
+// queueWait ends the span on the same path that records the wait result.
+func queueWait(ctx context.Context, q *metrics.Queue, name string) func(metrics.WaitResult) {
+	tr := tracing.FromContext(ctx)
+	if tr == (tracing.Trace{}) {
+		return q.Wait()
+	}
+	span := tr.Step(name)
+	waited := q.Wait()
+	return func(result metrics.WaitResult) {
+		waited(result)
+		span.End()
+	}
+}
+
 // read runs fn while it holds a read slot, and returns errBusy if none came
 // free within readWait. The caller holds the repository's shared lock, so
 // waiting for the lock and reconciling take no slot.
 func (h *handler) read(r *http.Request, fn func() error) error {
-	waited := h.ReadQueue.Wait()
+	waited := queueWait(r.Context(), h.ReadQueue, "queue.read_slot")
 	select {
 	case h.ReadSlots <- struct{}{}:
 		waited(metrics.Acquired)
@@ -729,7 +744,7 @@ func (h *handler) acquire(r *http.Request, repoID string) (release func(), ok bo
 	}
 	timer := time.NewTimer(pushWait)
 	defer timer.Stop()
-	waited := h.PushTurns.Wait()
+	waited := queueWait(r.Context(), h.PushTurns, "queue.push_turn")
 	select {
 	case turn <- struct{}{}:
 		waited(metrics.Acquired)
@@ -740,7 +755,7 @@ func (h *handler) acquire(r *http.Request, repoID string) (release func(), ok bo
 		waited(metrics.Canceled)
 		return refuse()
 	}
-	waited = h.PushSlots.Wait()
+	waited = queueWait(r.Context(), h.PushSlots, "queue.push_slot")
 	select {
 	case h.slots <- struct{}{}:
 		waited(metrics.Acquired)

@@ -26,6 +26,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/tracing"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
@@ -480,6 +481,7 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (_ manifest.S
 	defer func(start time.Time, before *manifest.Snapshot) {
 		c.reconciled(ctx, start, r.snap == before, err)
 	}(time.Now(), r.snap)
+	defer tracing.FromContext(ctx).Step("reconcile").End()
 	snap, err := c.guard.Read(ctx, id)
 	if err != nil {
 		return manifest.Snapshot{}, err

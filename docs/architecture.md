@@ -124,6 +124,11 @@ The groups have separate limits to keep cold reads, git processes and review nod
 The last two groups each cover all six rounds even if individual store requests exceed their limits.
 A push uses one publication slot across its retries.
 
+Storage steps read a sampled trace from the request context.
+Smart HTTP records queue waits, and the approval and merge use cases record their wait for a read slot.
+The cache records each lock wait and reconcile, and `gitexec` records each process that starts under its command label from [Spec 12](spec/12-operations.md#512-git-processes).
+The storage server does not yet start traces.
+
 Forge traces share all 127 child slots between storage calls and PostgreSQL transactions.
 `cmd/margit-forge` starts a trace at the public handler, except under `/-/assets/`, and seals it when the handler returns.
 It times both Storage API and session calls through their HTTP transports.

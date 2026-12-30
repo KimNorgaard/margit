@@ -20,6 +20,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/tracing"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/usecases/push"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -353,11 +354,15 @@ func (d Decider) listProposed(ctx context.Context, repoID string, snap manifest.
 // has every commit of snap, and the CAS on snap then fails.
 func (d Decider) withGit(ctx context.Context, repoID string, snap manifest.Snapshot, fn func(ctx context.Context, gitDir string, cached *margitv1.Manifest) error) error {
 	err := d.Cache.Read(ctx, repoID, snap, func(ctx context.Context, gitDir string, cached manifest.Snapshot) error {
-		run := func() error { return fn(ctx, gitDir, cached.Manifest) }
 		if d.Slot == nil {
-			return run()
+			return fn(ctx, gitDir, cached.Manifest)
 		}
-		return d.Slot(ctx, run)
+		wait := tracing.FromContext(ctx).Step("queue.read_slot")
+		defer wait.End() // A refused slot never runs the callback.
+		return d.Slot(ctx, func() error {
+			wait.End()
+			return fn(ctx, gitDir, cached.Manifest)
+		})
 	})
 	if err != nil {
 		// If the deadline kills git, err holds only the signal.
