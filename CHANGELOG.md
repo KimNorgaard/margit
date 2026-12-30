@@ -7,6 +7,13 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 
 ## Unreleased
 
+### Buckets
+
+- Keep your bucket when upgrading from `v0.1.0-rc.2`.
+  You can push to existing repositories without recreating them.
+
+### Upgrading from v0.1.0-rc.2 or a build of main
+
 - If you enabled `-gitea-status` on a read-only build from `main`, remove it before upgrading.
   The same flag now lets service accounts with the repository's `status` scope post [Gitea commit statuses](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#gitea-commit-statuses).
   Enable it only once every storage pod supports writes and turn it off before rollback.
