@@ -447,6 +447,9 @@ volumes:
 |---|---|---|
 | `-listen` | `:8080` | Git, the Storage API, OIDC login and the web UI's session endpoints |
 | `-admin-listen` | `:8081` | Probes and metrics |
+| `-trace-collector` | none | In-cluster HTTPS origin for [request tracing](#request-tracing) |
+| `-trace-ca-file`, `-trace-cert-file`, `-trace-key-file` | none | Dedicated CA bundle, client certificate chain and matching private key, all in PEM files |
+| `-trace-percent` | `1` | Percentage of requests to sample when tracing is on, from 1 to 100 |
 | `-gitea-status` | off | [Gitea commit statuses](#gitea-commit-statuses) under `/api/v1/` |
 | `-public-url` | empty | margit's external URL, `https://host[:port]`, required with `-oidc-issuer` or `-webhooks` and refused otherwise |
 | `-review-forge-url` | empty | The forge's external URL, which turns on the [approval page](#approval-page) |
@@ -509,6 +512,7 @@ flowchart LR
     store[Object store]
     creds[Cloud credential endpoint]
     recv[Webhook receivers]
+    collector[Trace collector]
 
     client -- HTTPS --> ingress
     ingress -- HTTP --> main
@@ -520,6 +524,7 @@ flowchart LR
     serve -- "HTTP or HTTPS" --> creds
     serve -- HTTPS --> idp
     serve -- "HTTP or HTTPS" --> recv
+    serve -- "Mutual TLS" --> collector
 ```
 
 A pod listens on two TCP ports, and neither uses TLS.
@@ -544,15 +549,16 @@ A pod opens these connections:
 | Google token endpoint, such as `oauth2.googleapis.com` | 443 | HTTPS | GCS with a credentials file |
 | OIDC issuer, and the token and JWKS endpoints its discovery document names | 443, or the port in the URL | HTTPS only | With `-oidc-issuer`: discovery at startup, the token endpoint at each browser login, and the JWKS at a login when the cached keys are over 15 minutes old or don't match |
 | Webhook receivers | The port in each `url` | HTTP or HTTPS | With `-webhooks`: after a push, and on retries |
+| [Trace collector](#request-tracing) | 443 or the configured port | HTTPS with mutual TLS | With `-trace-collector` |
 | Cluster DNS | 53 | UDP and TCP | To resolve the names above |
 
 - The S3 endpoint URL comes from `-s3-endpoint`, then from the AWS SDK's own settings, such as `AWS_ENDPOINT_URL_S3` and `AWS_ENDPOINT_URL`.
   `AWS_ENDPOINT_URL` moves STS too.
 - The token and JWKS endpoints can be on other hosts than the issuer.
   Read them from `<issuer>/.well-known/openid-configuration`.
-- margit follows no redirect from the IdP or a webhook receiver.
+- margit follows no redirect from the IdP, a webhook receiver or the trace collector.
 - HTTPS connections verify the server's certificate, by default against the system's root certificates.
-- The connections honor `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, apart from those to the GCP metadata server.
+- The connections honor `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, apart from those to the GCP metadata server and the trace collector.
   With a proxy set, list the AWS link-local addresses and in-cluster receivers in `NO_PROXY`.
 - `git` processes can open no network socket ([Git sandbox](#git-sandbox)).
 - `margit-store token` and `margit-store key revoke` open the object store connections only.
@@ -706,6 +712,7 @@ No label carries a repository, organization, principal or URL, so the series cou
 | `margit_manifest_cas_attempts_total{operation,result}` | counter | `conflict`, by the kind of write that lost |
 | `margit_store_operations_total{operation,workload}` | counter | Which work reads and writes the bucket |
 | `margit_review_request_duration_seconds{operation,result}` | histogram | `denied`, `unknown_outcome` and `error` for approvals and merges |
+| `margit_trace_spans_dropped_total{reason}` | counter | [Trace losses](#request-tracing) from `active_limit`, `span_limit`, `sealed` or `queue_full` |
 
 Only the pod that holds the webhook lease reports `margit_webhook_backlog_entries`, so a dashboard takes the maximum over pods.
 [Spec 12](spec/12-operations.md#5-metrics) defines each metric, its label values and its buckets.
@@ -811,6 +818,64 @@ It is missing for a name that doesn't exist and for routes that look up no repos
 Anonymous requests aren't logged, because git sends its first request without credentials.
 Git and the Storage API each log at most 60 such lines a minute for credentials that don't verify, and 60 for tokens that margit signed, of which 10 for each token.
 The first line of a later minute has `suppressed`, the number of lines left out before it for all tokens or credentials of its kind.
+
+## Request tracing
+
+Tracing is off by default, with no exporter or collector connection.
+Setting any tracing flag requires the collector origin and all three files.
+Add the same tracing flags to `margit-store serve`, `margit-forge serve` or both.
+
+```sh
+margit-forge serve -storage-url=https://git.example.com \
+  -trace-collector=https://collector.monitoring.svc:4318 \
+  -trace-ca-file=/trace/ca.pem \
+  -trace-cert-file=/trace/client.pem \
+  -trace-key-file=/trace/client-key.pem
+```
+
+Give each server a dedicated read-only Secret and require the collector to verify the client certificate.
+Use an HTTPS origin without a trailing slash.
+Each server checks the collector's name against only the supplied CAs and posts OTLP protobuf to `/v1/traces`.
+The exporter ignores proxy and `OTEL_*` environment settings.
+Each server reads the files at startup and refuses incomplete or malformed settings.
+Replace the files and restart the server to rotate credentials.
+Expired certificates stop export at the handshake.
+
+Keep the traces and collector inside the cluster.
+Add this rule to each tracing pod's NetworkPolicy `egress` list, with `Egress` in `policyTypes`.
+Allow DNS and each server's other destinations separately.
+A policy allowing all egress would defeat this restriction.
+
+```yaml
+- to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: collector
+  ports:
+    - protocol: TCP
+      port: 4318
+```
+
+Restrict collector ingress to authorized senders and keep trace access private.
+Each server samples independently at 1% by default.
+Reserve `-trace-percent=100` for isolated trials.
+The servers share no trace ID and put no request data or SQL in traces ([Spec 12](spec/12-operations.md#8-request-tracing)).
+Timing and results can still reveal activity.
+
+Storage traces pushes, fetches, ref listings, advertisements, approvals and merges.
+Successful empty push probes, withdrawals and merge cancellations produce no trace.
+Check `margit.result` alongside span status.
+A refused push and a failed transfer both get `ERROR`, even after HTTP 200.
+A push with `margit.result=committed` and `ERROR` committed before the response failed.
+Use the WAL or a receipt to confirm the outcome.
+
+Both servers start and keep serving if the collector is down.
+Look for `trace delivery unconfirmed` or `collector rejected spans` in the log, each at most once per minute.
+If `margit_trace_spans_dropped_total` rises with `queue_full`, check collector latency and capacity.
+On shutdown each server gives the exporter two seconds to drain alongside HTTP shutdown.
 
 ## Pushes
 
@@ -2211,54 +2276,9 @@ just run margit-forge serve -listen=localhost:8090 -storage-url=https://git.exam
 
 ### Forge request tracing
 
-Tracing is off by default, with no exporter or collector connection.
-Setting any tracing flag requires the collector origin and all three files.
-To time calls to storage and PostgreSQL, add these flags:
-
-```sh
-margit-forge serve -storage-url=https://git.example.com \
-  -trace-collector=https://collector.monitoring.svc:4318 \
-  -trace-ca-file=/trace/ca.pem \
-  -trace-cert-file=/trace/client.pem \
-  -trace-key-file=/trace/client-key.pem
-```
-
-Use a dedicated read-only Secret and require the collector to verify the client certificate.
-Give the HTTPS origin without a trailing slash.
-The forge checks the collector's name against only the supplied CAs and posts OTLP protobuf to `/v1/traces`.
-The exporter ignores proxy and `OTEL_*` environment settings.
-The forge reads the files at startup and refuses incomplete or malformed settings.
-Replace the files and restart the forge to rotate credentials.
-Expired certificates stop export at the handshake.
-
-Keep the traces and collector inside the cluster.
-Add this rule to the forge's NetworkPolicy `egress` list, with `Egress` in `policyTypes`.
-Allow DNS, storage and the other destinations the forge uses separately.
-A policy allowing all egress would defeat this restriction.
-
-```yaml
-- to:
-    - namespaceSelector:
-        matchLabels:
-          kubernetes.io/metadata.name: monitoring
-      podSelector:
-        matchLabels:
-          app.kubernetes.io/name: collector
-  ports:
-    - protocol: TCP
-      port: 4318
-```
-
-Restrict collector ingress to authorized senders and keep trace access private.
-The default sample is 1%.
-Reserve `-trace-percent=100` for isolated trials.
-A trace has the service name, fixed span names and kinds, random IDs, parentage, times and the sampled flag ([Spec 12](spec/12-operations.md#8-forge-request-tracing)).
-It carries no request data or SQL and shares no trace ID with storage.
+Use the [shared tracing flags and collector policy](#request-tracing) with `margit-forge serve`.
+The forge traces public requests except `/-/assets/`, with or without a database or metrics listener.
 A `storage.call` ends at the response headers or a transport error, so it leaves out time spent reading a large body.
-
-The forge starts and keeps serving if the collector is down.
-Look for `trace delivery unconfirmed` or `collector rejected spans` in the log, each at most once per minute.
-If the [drop counter](#forge-metrics) rises with `queue_full`, check collector latency and capacity.
 
 ### Forge metrics
 

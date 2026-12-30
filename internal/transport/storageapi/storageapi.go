@@ -34,6 +34,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/signerkeys"
+	"github.com/KimNorgaard/margit/internal/tracing"
 	"github.com/KimNorgaard/margit/internal/usecases/decide"
 	"github.com/KimNorgaard/margit/internal/usecases/register"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -204,6 +205,9 @@ type Config struct {
 	// approvals and merges as decide.Decider.Seconds.
 	ReadQueue       *metrics.Queue
 	DecisionSeconds *metrics.Histogram
+
+	// Tracing, if set, samples approvals and merges.
+	Tracing *tracing.Recorder
 
 	// RunDir is where verify's git check writes a repository's packs.
 	RunDir string
@@ -412,7 +416,7 @@ func newHandler(c Config) *handler {
 		signers:   make(chan struct{}, maxSignerRequests),
 		lists:     make(chan struct{}, maxLists),
 		registrar: register.Registrar{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git},
-		decider:   decide.Decider{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git, Seconds: c.DecisionSeconds},
+		decider:   decide.Decider{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git, Seconds: c.DecisionSeconds, Tracing: c.Tracing},
 	}
 	h.registrar.Slot, h.decider.Slot = h.read, h.read
 	h.merger = decide.Merger{Decider: h.decider, Admit: c.Admit, Refs: c.Refs}

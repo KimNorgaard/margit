@@ -13,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	collector "go.opentelemetry.io/proto/slim/otlp/collector/trace/v1"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authn/forgeclient"
@@ -22,6 +25,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/tracingtest"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/usecases/register"
@@ -206,9 +210,26 @@ func (m *mergeEnv) fill() {
 // pod after a branch has moved, and so does a late cancellation.
 func TestMergeRoute(t *testing.T) {
 	m := newMergeEnv(t)
+	rec, next := tracingtest.Collector(t)
 	body := m.binding(1)
-	res := doMerge.send(m.merging(nil), body)
+	res := doMerge.send(m.merging(func(c *storageapi.Config) { c.Tracing = rec }), body)
 	merged := m.settled("merge", res, body, "committed")
+	data := next()
+	var msg collector.ExportTraceServiceRequest
+	if err := proto.Unmarshal(data, &msg); err != nil {
+		t.Fatal(err)
+	}
+	root := msg.GetResourceSpans()[0].GetScopeSpans()[0].GetSpans()[0]
+	attrs := root.GetAttributes()
+	if root.GetName() != "merge" || len(attrs) != 1 || attrs[0].GetKey() != "margit.result" ||
+		attrs[0].GetValue().GetStringValue() != "committed" || !strings.Contains(string(data), "manifest.cas") {
+		t.Error("missing the committed merge or its manifest CAS in the trace")
+	}
+	for _, secret := range []string{m.repoID, carolID, mergeCredential, operation(1)} {
+		if strings.Contains(string(data), secret) {
+			t.Error("merge trace contains request data")
+		}
+	}
 	entry := lastEntry(t, m.s, m.repoID)
 	if entry.GetPush().GetMerge().GetOperationId() != operation(1) || entry.GetActor() != carol || entry.GetActorAccountId() != carolID ||
 		entry.GetActorTokenId() != registrants.tokens["carol"].TokenID || entry.GetRequestId() != res.header.Get("X-Request-Id") {
