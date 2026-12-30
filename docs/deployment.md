@@ -3919,6 +3919,7 @@ Delivery is at least once, so a receiver deduplicates by `X-GitHub-Delivery`, th
 Each request carries `X-Hub-Signature-256` and `X-Signature`, which Tekton's GitHub interceptor and Flux's `github` and `generic-hmac` receivers accept.
 The [Flux pilot](flux-pilot.md) shows how to configure a Receiver for a private repository and test recovery through polling.
 The [Tekton pilot](tekton-pilot.md) follows signed pushes through concurrent updates to a shared deployment branch.
+The [GitOps recovery pilot](gitops-recovery-pilot.md) checks Git history and pending delivery after replacing every storage pod.
 Any answer other than 2xx is retried with backoff from 1 second up to 5 minutes, without end.
 Each webhook gets each repository's events in order.
 Each webhook gets events of several repositories at once, so a receiver can get several requests at once, each for a different repository.
