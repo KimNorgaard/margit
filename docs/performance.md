@@ -1047,6 +1047,47 @@ The results have these limits:
 
 The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
 
+#### Introduced commits during the burst
+
+On 2026-12-30, three probed runs of `TestPerfReview` at `b904b2f4` timed `introducedCommits`, the search for introduced commits, under [concurrent pushes](#review-storage).
+One unmodified run is the baseline for the burst only and didn't time the search.
+All four runs used the [Linux setup](#burst-on-linux) with the same burst and store delay.
+The probes were temporary, added with `go test -overlay`, and aren't in the repository.
+They counted the calls and the history walks, and timed the search and its parts.
+For each pack index, they timed reading and hashing together, from after the file was opened until its digest was compared.
+
+| Run | Updates/s | Update p50 ms | Update p95 ms | Accepted `git push` p50 ms | Accepted `git push` p95 ms | Retries inside the pods |
+|---|---|---|---|---|---|---|
+| Unmodified | 4.50 | 4314 | 6674 | 2422 | 4268 | 567 |
+| Probed 1 | 4.50 | 4304 | 6951 | 2424 | 4323 | 554 |
+| Probed 2 | 4.40 | 4377 | 6386 | 2478 | 4216 | 561 |
+| Probed 3 | 4.53 | 4182 | 6948 | 2402 | 4320 | 556 |
+
+The search runs once per push attempt and again in full on each retry that gets that far.
+The totals below are summed wall times of overlapping calls, not CPU time.
+The search can also [overlap the read of the index root](#overlapping-root-read-and-commit-search), so the totals aren't the time that a faster search would save.
+The hashed bytes are the input to the hash, not measured disk traffic.
+
+| Probed run | First calls | Retry calls | Call p50 ms | Call p95 ms | All calls, s | Pack check, s | `rev-list`, s | `cat-file`, s | Hashed, all calls, GB | Hashed, retry calls, GB |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 292 | 552 | 20.5 | 27.0 | 17.6 | 8.2 | 5.1 | 4.1 | 7.89 | 5.16 |
+| 2 | 286 | 559 | 21.5 | 29.1 | 18.5 | 8.7 | 5.4 | 4.3 | 7.90 | 5.22 |
+| 3 | 294 | 554 | 20.0 | 27.4 | 17.5 | 8.2 | 5.1 | 4.0 | 7.93 | 5.18 |
+
+- The search took 59 to 65 ms per push attempt on average, retries included, so it is a small part of a push.
+- Retry calls did about two thirds of the hashing, because each one checks every pack again.
+  Reading and hashing the indexes took 83 to 84% of the pack check.
+- No call repeated its history walk, so the slow case of the [backdated histories](#introduced-commit-cost) didn't occur.
+- The third run also timed the steps before the search in all 556 retries.
+  The recheck of the push took 0.07 s in total and never failed.
+  `AddPacks`, which downloads the packs that the newer manifest adds, took 12.2 s, with a p50 of 21.7 ms and a p95 of 23.6 ms.
+- Two `AddPacks` calls in that run returned `cache.ErrAddPacks`, which accounts for its 2 retries without a search.
+  The error has several causes, and the run didn't record which one applied.
+- The runs don't show what causes the rest of the latency, and they are too few to measure the overhead of the probes.
+
+The [performance gate](review-workflow.md#production-rollout) (R2) stays open.
+The p95 of an update is above the limit of 6 seconds in all four runs.
+
 ### Review GC cost
 
 One full run of `TestPerfReviewGC` on 2026-12-29 passed all its checks ([what it measures](#review-storage)).
