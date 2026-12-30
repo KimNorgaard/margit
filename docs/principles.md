@@ -57,8 +57,11 @@ flowchart LR
   Storage defines the admission and authorization interfaces, the policy packages implement them, and `main` wires them together.
   Storage never imports a policy package.
 - The forge reads Git state through the Storage API and never reads the bucket.
-- Parts share contracts (the admission contract, the WAL entry format, API schemas), never internal packages.
-  The only exception is `internal/metrics`, which imports only the standard library and which only `cmd/margit-forge` may import on the forge's side ([ADR 0129](adr/0129-forge-metrics-listener.md)).
+- Parts share contracts (the admission contract, the WAL entry format, API schemas).
+  They share no internal packages except `internal/metrics` and `internal/tracing`.
+  Only `cmd/margit-forge` may import either on the forge's side.
+  `internal/metrics` uses only the standard library ([ADR 0129](adr/0129-forge-metrics-listener.md)).
+  `internal/tracing` may also import the four OTLP message packages and the protobuf encoder and decoder ([ADR 0130](adr/0130-optional-request-tracing.md)).
 - Storage and the forge each build, test and deploy on their own.
 
 ## Keep core operations independent of PostgreSQL

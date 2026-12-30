@@ -76,6 +76,7 @@ They fill lookup tables, register types and set default values.
 | `aws/smithy-go` | Error types of the AWS SDK | `margit-store` | Apache-2.0 | 7.2 | Keep |
 | `coreos/go-oidc/v3` | OIDC discovery and ID token checks | `margit-store` | Apache-2.0 | 4.2 | Watch |
 | `go-jose/go-jose/v4` | JWKS parsing and JWT signatures | `margit-store` | Apache-2.0 | 6.6 | Keep |
+| `go.opentelemetry.io/proto/slim/otlp` | Trace request and reply messages | Tracing tests only so far | Apache-2.0 | 8.7 | Keep |
 | `golang.org/x/crypto` | SSH public keys and signatures | `margit-store` | BSD-3-Clause | 5.0 | Keep |
 | `golang.org/x/oauth2` | OAuth 2.0 flows and Google credentials | Both | BSD-3-Clause | 3.5 | Keep |
 | `golang.org/x/sys` | Linux system calls for the `git` sandbox | `margit-store` | BSD-3-Clause | 5.5 | Keep |
@@ -157,6 +158,20 @@ They fill lookup tables, register types and set default values.
 - **Maintenance:** the Go team.
 - **Security:** two advisories in the Go vulnerability database, GO-2022-0493 and GO-2026-5024, both fixed.
   The second affects only Windows.
+
+### OpenTelemetry protocol messages
+
+Vetted 2026-12-30.
+
+- The generated types replace a hand-written OTLP trace encoder and reply parser ([ADR 0130](adr/0130-optional-request-tracing.md)).
+- Adding the collector messages to either server on Linux amd64 at `eee5e6ab` adds four packages in one module.
+  All four use `unsafe` and `init` for generated descriptors.
+  They have no cgo, process execution or startup network access.
+  Both servers already use the protobuf runtime.
+- The [release](https://github.com/open-telemetry/opentelemetry-proto-go/releases/tag/v1.12.0) shipped on 2026-12-09.
+  Two maintainers merged the twelve most recent pull requests.
+- [GitHub](https://github.com/open-telemetry/opentelemetry-proto-go/security/advisories) and the [Go vulnerability database](https://pkg.go.dev/vuln/list?q=go.opentelemetry.io%2Fproto%2Fslim%2Fotlp) listed no advisories for the module.
+  OpenSSF Scorecard reported 8.7 on 2026-12-25.
 
 ### protobuf
 
