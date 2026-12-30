@@ -1,4 +1,4 @@
-// Package storageapi serves the Storage API and the optional Gitea status reads.
+// Package storageapi serves the Storage API and the optional Gitea status routes.
 // One table declares the action and resource for every route. The wrapper
 // authenticates and authorizes before any handler runs. See
 // docs/adr/0033-storage-api-foundation.md.
@@ -137,7 +137,7 @@ type store interface {
 
 // Config holds what the handler needs.
 type Config struct {
-	// GiteaStatus enables the two read routes of ADR 0131.
+	// GiteaStatus enables the status routes of ADR 0131.
 	GiteaStatus bool
 	Store       store
 	// Guard reads the manifests that lookups and settings changes serve or
@@ -295,6 +295,7 @@ func (c *call) actor(r *http.Request) wal.Actor {
 // routes is the only place a handler is registered.
 var routes = []route{
 	{giteaVersionPattern, authz.ReadSelf, host, (*handler).giteaVersion, signedIn},
+	{giteaCreatePattern, authz.ReportStatus, repository, (*handler).createStatus, signedIn},
 	{giteaListPattern, authz.Read, repository, (*handler).listStatuses, signedIn},
 	{"GET /-/api/v1/caller", authz.ReadSelf, host, (*handler).getCaller, signedIn},
 	{"POST /-/api/v1/accounts/suspend", authz.HostAdmin, host, (*handler).suspendAccount, signedIn},

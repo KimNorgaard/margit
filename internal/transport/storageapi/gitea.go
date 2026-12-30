@@ -9,16 +9,18 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/status"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 const (
 	giteaVersionPattern = "GET /api/v1/version"
+	giteaCreatePattern  = "POST /api/v1/repos/{org}/{repo}/statuses/{sha}"
 	giteaListPattern    = "GET /api/v1/repos/{org}/{repo}/commits/{sha}/statuses"
 )
 
 func giteaRoute(pattern string) bool {
-	return pattern == giteaVersionPattern || pattern == giteaListPattern
+	return pattern == giteaVersionPattern || pattern == giteaListPattern || pattern == giteaCreatePattern
 }
 
 // Backend errors can hold submitted values. ADR 0131 limits these logs to
@@ -98,12 +100,16 @@ func (h *handler) listStatuses(w http.ResponseWriter, r *http.Request, c *call) 
 	rows := got.Statuses.GetRows()
 	out := make([]storageapiv1.GiteaCommitStatus, len(rows))
 	for i, row := range rows {
-		out[i] = storageapiv1.GiteaCommitStatus{
-			Status: storageapiv1.GiteaState(row.GetState()), Context: row.GetContext(),
-			Description: row.GetDescription(), TargetUrl: row.GetTargetUrl(),
-		}
+		out[i] = giteaStatus(row)
 	}
 	h.write(w, r, http.StatusOK, out)
+}
+
+func giteaStatus(row *margitv1.CommitStatus) storageapiv1.GiteaCommitStatus {
+	return storageapiv1.GiteaCommitStatus{
+		Status: storageapiv1.GiteaState(row.GetState()), Context: row.GetContext(),
+		Description: row.GetDescription(), TargetUrl: row.GetTargetUrl(),
+	}
 }
 
 func (h *handler) recheckStatus(w http.ResponseWriter, r *http.Request, c *call) bool {

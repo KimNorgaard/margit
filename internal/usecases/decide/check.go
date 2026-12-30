@@ -59,7 +59,7 @@ func (d Decider) ReportCheck(ctx context.Context, by Caller, repoID string, on T
 		if err != nil || recorded {
 			return nil, err
 		}
-		return nil, d.checkCommit(ctx, repoID, snap, r.Commit)
+		return nil, d.CheckCommit(ctx, repoID, snap, r.Commit)
 	}, func(snap manifest.Snapshot, _ []string) (wal.ReviewReceipt, error) {
 		var err error
 		got, err = d.WAL.ReportCheck(ctx, by.Actor, repoID, snap, on.Marker, r, reads)
@@ -68,8 +68,9 @@ func (d Decider) ReportCheck(ctx context.Context, by Caller, repoID string, on T
 	return got, err
 }
 
-// checkCommit returns ErrNoCommit unless the repository has the commit oid.
-func (d Decider) checkCommit(ctx context.Context, repoID string, snap manifest.Snapshot, oid string) error {
+// CheckCommit returns ErrNoCommit for an absent object or a non-commit.
+// The caller has validated the full ID and bounds the lookup with ctx.
+func (d Decider) CheckCommit(ctx context.Context, repoID string, snap manifest.Snapshot, oid string) error {
 	var has bool
 	err := d.withGit(ctx, repoID, snap, func(ctx context.Context, gitDir string, cached *margitv1.Manifest) error {
 		var err error

@@ -441,3 +441,19 @@ func TestChecksRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckCommit(t *testing.T) {
+	e := newEnv(t)
+	d := e.pod(nil)
+	snap := e.snapshot()
+	if err := d.CheckCommit(t.Context(), repoID, snap, e.source); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CheckCommit(t.Context(), repoID, snap, strings.Repeat("a", 40)); !errors.Is(err, decide.ErrNoCommit) {
+		t.Fatalf("absent commit: %v", err)
+	}
+	d.Slot = func(context.Context, func() error) error { return context.DeadlineExceeded }
+	if err := d.CheckCommit(t.Context(), repoID, snap, e.source); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("slot failure: %v", err)
+	}
+}

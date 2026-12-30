@@ -91,7 +91,7 @@ func TestGiteaRoutes(t *testing.T) {
 	}
 	e, tok := giteaEnv(t, "acme/app:read")
 	id := e.repo("acme", "app", false)
-	if res := e.do("POST", giteaPost, tok, "{}"); res.status != 404 {
+	if res := off.do("POST", giteaPost, tok, "{}"); res.status != 404 {
 		t.Errorf("status POST: %d", res.status)
 	}
 	if res := e.do("GET", giteaList, tok, ""); res.status != 200 || string(res.body) != "[]" {
@@ -203,13 +203,13 @@ type statusStore struct {
 	objectstore.Getter
 	objectstore.Putter
 	objectstore.Lister
-	read bool
+	reads int
 }
 
 func (s *statusStore) Get(ctx context.Context, key string, v objectstore.Version) (*objectstore.Object, error) {
 	o, err := s.Getter.Get(ctx, key, v)
 	if strings.HasPrefix(key, "compat/statuses/") {
-		s.read = true
+		s.reads++
 	}
 	return o, err
 }
@@ -218,12 +218,12 @@ func TestGiteaRecheck(t *testing.T) {
 	for _, change := range []string{"token", "subject", "account", "scope", "groups", "denied", "revoked", "empty"} {
 		t.Run(change, func(t *testing.T) {
 			e := newEnvWith(t, builtin.New(), func(c *storageapi.Config) {
-				s := &statusStore{c.Store, c.Store, c.Store, false}
+				s := &statusStore{c.Store, c.Store, c.Store, 0}
 				c.Store = s
 				c.GiteaStatus = true
 				c.Authn = authnAccount(func(*http.Request) (authn.Principal, string, error) {
 					p := principals["reader"]
-					if s.read {
+					if s.reads > 0 {
 						switch change {
 						case "token":
 							p.TokenID = "different"

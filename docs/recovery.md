@@ -108,7 +108,7 @@ aws s3 cp signer-keys "s3://margit-backup/$at/auth/signer-keys"
   GC deletes replaced objects after 7, and an older manifest may still name them.
 - `objects/` is shared by all backups and only grows.
   Don't use `--delete`, because older backups need objects that GC has deleted from `margit`.
-- `objects/` includes the unsigned [Gitea statuses](deployment.md#gitea-status-reads) under `compat/statuses/`.
+- `objects/` includes the unsigned [Gitea statuses](deployment.md#gitea-commit-statuses) under `compat/statuses/`.
   They can rewind on restore or be newer than the dated manifests, even for commits missing from the restored repository.
   Keep `-gitea-status` off if the restored repository's readers should not see those rows.
 - Leave out `sessions/` on backup and restore.

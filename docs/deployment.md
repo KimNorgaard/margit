@@ -381,7 +381,7 @@ The cache is disposable: a pod deletes every cached repository at startup, becau
 | `-cache-dir` | `/var/lib/margit/repos` | Cache directory, the same path on every pod |
 | `-cache-max-bytes` | `0` | Budget for cached repositories, above which the least recently used are evicted, `0` for no eviction |
 | `-max-pushes` | `4` | Pushes that may run at once on this pod |
-| `-max-reads` | `16` | git processes that fetches and Storage API browse requests may run at once on this pod |
+| `-max-reads` | `16` | git processes that [fetches and Storage API requests](#fetches) may run at once on this pod |
 
 ### Volume type
 
@@ -447,7 +447,7 @@ volumes:
 |---|---|---|
 | `-listen` | `:8080` | Git, the Storage API, OIDC login and the web UI's session endpoints |
 | `-admin-listen` | `:8081` | Probes and metrics |
-| `-gitea-status` | off | [Gitea status reads](#gitea-status-reads) under `/api/v1/` |
+| `-gitea-status` | off | [Gitea commit statuses](#gitea-commit-statuses) under `/api/v1/` |
 | `-public-url` | empty | margit's external URL, `https://host[:port]`, required with `-oidc-issuer` or `-webhooks` and refused otherwise |
 | `-review-forge-url` | empty | The forge's external URL, which turns on the [approval page](#approval-page) |
 
@@ -826,7 +826,7 @@ More pods don't raise one repository's push rate ([performance.md](performance.m
 
 ## Fetches
 
-A pod runs at most `-max-reads` git processes for fetches, Storage API browse requests, registrations, approvals and merges at once ([ADR 0050](adr/0050-read-and-request-limits.md)).
+A pod runs at most `-max-reads` git processes for fetches, Storage API browse requests, registrations, approvals, merges, check reports and Gitea status reports at once ([ADR 0050](adr/0050-read-and-request-limits.md)).
 A request takes a slot only while git runs, so requests waiting for a repository's lock or download hold none.
 A request waits up to 30 seconds for a slot and then gets `429 Too Many Requests` with `Retry-After: 10`.
 git retries a refused `GET` when `http.maxRetries` is set, and fails a refused fetch `POST`, so pipelines that fetch should retry too.
@@ -847,7 +847,7 @@ Set request rate and connection limits per address at the ingress.
 ## Authentication
 
 Send a margit access token as the Basic password or a Bearer token ([Spec 9](spec/09-auth.md)).
-Only the [Gitea routes](#gitea-status-reads) also accept `Authorization: token <margit-token>`.
+Only the [Gitea routes](#gitea-commit-statuses) also accept `Authorization: token <margit-token>`.
 A request without credentials is anonymous and can read only public repositories.
 It can also list the names of all public repositories and their organizations, and no setting turns that off ([ADR 0118](adr/0118-repository-list.md)).
 
@@ -933,8 +933,7 @@ The scope map gives each group's members those scopes:
 The scope map accepts `<org>/<repo>:<action>` or `<org>/*:<action>` with `read`, `write` or `admin`, and `host:admin` for the host.
 `admin` implies `write`, and `write` implies `read`.
 `check` is for service accounts that [report status checks](spec/13-storage-api.md#49-check-results).
-The separate service account scope `<org>/<repo>:status` requires a named repository and is reserved for Gitea commit statuses.
-No route requires it yet.
+The separate service account scope `<org>/<repo>:status` requires a named repository and grants only [Gitea status reporting](#gitea-commit-statuses).
 Neither reporting scope implies any other and `margit-store` refuses to start if the map grants either one.
 Only an `<org>/*:admin` scope grants admin on the organization, which creating a repository needs.
 `host:admin` grants organization creation, token issue and revoke, account suspension, the audit log, verify and usage, and no repository access of its own.
@@ -1976,15 +1975,24 @@ These routes need a `host:admin` token:
 
 The Storage API is described in [Spec 13](spec/13-storage-api.md) and `pkg/api/storageapi/v1/openapi.json`.
 
-### Gitea status reads
+### Gitea commit statuses
 
-`margit-store serve -gitea-status` enables the Forgejo SDK v3.0.0 version probe and status list ([Spec 13](spec/13-storage-api.md#410-gitea-commit-statuses)).
-Both need a token, even for public repositories.
-The list needs `Read`, which the `status` scope alone doesn't grant.
+`margit-store serve -gitea-status` enables the Forgejo SDK v3.0.0 version probe, `CreateStatus` and `ListStatuses` ([Spec 13](spec/13-storage-api.md#410-gitea-commit-statuses)).
+All three need a token, even for public repositories.
+Give the reporting service account `acme/app:status` for `acme/app`.
+Add `acme/app:read` only if it also needs to list statuses on that private repository.
+A reporter can learn whether the repository has a commit by posting its ID.
+Keep credentials out of descriptions, contexts and URLs.
+
 These unsigned rows never satisfy a required check.
+A rejected report can leave an earlier `pending` or `success` visible.
+A delayed success can appear above a newer failure, and repeating a POST after a lost reply can add a duplicate.
+All reporters and contexts share 30 rows per commit, so even a duplicate can evict another reporter's only row.
+Use [native checks](spec/13-storage-api.md#49-check-results) for merge rules.
 
-Keep the flag off until every pod supports writes, and turn it off before rollback ([ADR 0131](adr/0131-gitea-commit-statuses.md)).
-This release answers a Gitea status POST with 404 even with the flag on.
+Before `v0.1.0`, use `Recreate` for upgrades, including [release candidates](adr/0070-release-candidates-for-v0.1.0.md).
+If you enabled `-gitea-status` on an earlier build of `main` that served only the two GETs, remove the flag before upgrading.
+Keep the flag off until every storage pod supports writes and turn it off before rollback ([ADR 0131](adr/0131-gitea-commit-statuses.md)).
 
 ## Forge database
 
