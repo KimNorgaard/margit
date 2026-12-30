@@ -781,17 +781,19 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
   [#51], [#721], ADRs [0076] and [0084].
     - Needs B2, B3, B6, B9, C2, C3, C5, P3 and S9.
     - Built so far: `TestReviewWorkflow` in `cmd/margit-store` takes one pull request through the whole workflow, on PostgreSQL and the real handlers.
-        - A rule on `main` requires one approval and a check, and a direct `git push` to `main` is refused.
-        - The opener opens the pull request with the form, and can approve it neither on storage's page nor through the Storage API.
+        - A third account commits a file on top of `dev` and pushes it with `git`.
+        - A rule on `main` requires one approval and a check, and the opener's direct `git push` to `main` is refused.
+        - The opener opens the pull request with the form, at the pushed commit, and can approve it neither on storage's page nor through the Storage API.
         - The opener's search finds the reviewer only after the reviewer has listed themselves.
         - The reviewer assigns themselves and approves in two logins, which leaves one assignment and one counted reviewer.
         - Without the check, storage's page shows the reason and no form to merge.
           After the reporter's success for the source commit, the same page has the form, the merge commits, and the forge settles it from storage's receipt.
+        - After that, a new `git clone` of `main` from the same Git server has the pushed commit and its file.
     - The test doesn't meet the criterion below, because `serve` and `margit-forge` can't turn on browser merges yet (B6).
       Its limits are:
         - The fixture wires the handlers, with Git and the merge page on servers of their own, and keeps objects in memory.
         - It sends the requests of a browser but runs none, so nothing enforces the policy headers.
-        - The fixture writes the first commits to the log and gives the reviewer a handle directly, without a push or the forge's sign-in.
+        - The fixture writes the first commits of `main` and `dev` to the log and gives the reviewer a handle directly, without a push or the forge's sign-in.
         - It calls the functions that count approvals for a merge directly.
           The merge itself shows only that at least one counts.
         - It sends no merge form while the check is missing, because the page has none.
