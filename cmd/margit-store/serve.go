@@ -341,9 +341,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	reads := make(chan struct{}, c.maxReads)
 	h := smarthttp.New(m.gitHTTP(smarthttp.Config{
 		Guard: guard, Names: setup.repos.names, Refs: policy.RefChecker{},
-		Cache:     repos,
-		WAL:       walWriter,
-		Hooks:     hooks,
+		Cache: repos, WAL: walWriter, Hooks: hooks,
 		Git:       git,
 		SpoolDir:  run,
 		Authn:     authenticator,
@@ -354,7 +352,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		MaxPushes: c.maxPushes, ReadSlots: reads,
 	}))
 	ready.Store(true)
-	api, sessions, review := setup.apiHandlers(provider, st, revs, storageapi.Config{Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, ForgeClients: c.forgeClients, Admit: policy.New(setup.repos.authz), Refs: policy.RefChecker{}, AccountAdmin: setup.admin, ActorAccounts: setup.actors, SignerKeys: setup.signerKeys, PublicURL: c.oidc.publicURL, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, ReadQueue: m.reads, DecisionSeconds: m.decisions, RunDir: run})
+	apiConfig := storageapi.Config{Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, Admit: policy.New(setup.repos.authz), Refs: policy.RefChecker{}, AccountAdmin: setup.admin, ActorAccounts: setup.actors, SignerKeys: setup.signerKeys, PublicURL: c.oidc.publicURL, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, ReadQueue: m.reads, DecisionSeconds: m.decisions, RunDir: run}
+	setForgeClients(&apiConfig, c.forgeClients)
+	api, sessions, review := setup.apiHandlers(provider, st, revs, apiConfig)
 	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withReview(withSessions(withAuth(h, auth), sessions), review), api)), writeIdle))
 }
 

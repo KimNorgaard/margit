@@ -24,7 +24,7 @@ import (
 const movedPath = "/-/api/v1/repos/acme/app/review/moved-versions"
 
 // moving is a pod that lets mergeClient use the routes for automatic versions of
-// acme/app. No configuration can do that yet.
+// acme/app.
 func (m *mergeEnv) moving(change func(*storageapi.Config)) *env {
 	m.t.Helper()
 	return m.merging(func(c *storageapi.Config) {

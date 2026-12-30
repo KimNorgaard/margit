@@ -158,7 +158,8 @@ func newRegisterPod(t *testing.T, change ...func(*podOptions)) *registerPod {
 	p.push(wal.Actor{})
 	waltest.EnableReview(t, p.st, signingtest.Signer(), p.repo, sessionMarker)
 
-	clients, err := loadForgeClients(writeFile(t, "clients", strings.Replace(clientsJSON(strings.Repeat("\x07", 32)), markerRepo, p.repo, 1)))
+	file := withAutomatic(clientsJSON(strings.Repeat("\x07", 32)), `["`+markerRepo+`"]`)
+	clients, err := loadForgeClients(writeFile(t, "clients", strings.ReplaceAll(file, markerRepo, p.repo)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +180,8 @@ func newRegisterPod(t *testing.T, change ...func(*podOptions)) *registerPod {
 			c.Guard = wal.NewGuard(nodeStore{p.st, &p.nodeRead}, signingtest.Verifier(t, fake.New(nil)))
 			c.WAL = wal.NewWriter(s, c.Guard, signingtest.Signer(), time.Now).WithReviewMarkers(map[string]string{p.repo: sessionMarker})
 			c.Cache, c.Git = cache.New(t.TempDir(), p.st, c.Guard, cache.Options{}), markingGit(t, p.gitRan)
-			c.Authz, c.ForgeClients = p.alice, clients
+			c.Authz = p.alice
+			setForgeClients(c, clients)
 		}},
 	}
 	for _, f := range change {

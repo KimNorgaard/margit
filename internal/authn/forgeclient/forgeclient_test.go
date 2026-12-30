@@ -39,6 +39,11 @@ func entry(id, digests, repos string) string {
 	return fmt.Sprintf(`{"id": %q, "secret_sha384": [%s], "repositories": [%s]}`, id, digests, repos)
 }
 
+// automatic returns the client e with list, which is JSON, as its automatic_versions.
+func automatic(e, list string) string {
+	return strings.TrimSuffix(e, "}") + `, "automatic_versions": ` + list + "}"
+}
+
 func file(entries ...string) string {
 	return `{"clients": [` + strings.Join(entries, ", ") + `]}`
 }
@@ -163,6 +168,48 @@ func TestCovers(t *testing.T) {
 	}
 }
 
+func TestAutomaticVersions(t *testing.T) {
+	both := quote(repoA) + "," + quote(repoB)
+	c := parse(t, file(
+		automatic(entry("part", quote(digest(1))+","+quote(digest(2)), both), "["+quote(repoA)+"]"),
+		automatic(entry("all", quote(digest(3)), both), "["+quote(repoB)+","+quote(repoA)+"]"),
+		automatic(entry("empty", quote(digest(4)), both), "[]"),
+		entry("older", quote(digest(5)), both),
+	))
+	for _, tc := range []struct {
+		id, repo string
+		want     bool
+	}{
+		{"part", repoA, true},
+		{"part", repoB, false},
+		{"all", repoA, true},
+		{"all", repoB, true},
+		{"empty", repoA, false},
+		{"older", repoA, false},
+		{"unknown", repoA, false},
+		{"", repoA, false},
+		{"part", "", false},
+	} {
+		if got := c.AutomaticVersions(tc.id, tc.repo); got != tc.want {
+			t.Errorf("%q, %q: %t, want %t", tc.id, tc.repo, got, tc.want)
+		}
+	}
+
+	// The permission belongs to the client, so it holds for both secrets of a rotation,
+	// and a client without it keeps its access to the repository.
+	for cred, want := range map[string]bool{"part:" + encoded(1): true, "part:" + encoded(2): true, "older:" + encoded(5): false} {
+		id, err := c.Authenticate(header(cred), repoA)
+		if err != nil || c.AutomaticVersions(id, repoA) != want {
+			t.Errorf("client %q: %v, want access with permission %t", id, err, want)
+		}
+	}
+
+	var none *forgeclient.Clients
+	if none.AutomaticVersions("part", repoA) {
+		t.Error("no clients have the permission")
+	}
+}
+
 // The credential gives no access to Git or to anything else that takes an
 // access token.
 func TestNotAnAccessToken(t *testing.T) {
@@ -202,7 +249,6 @@ func TestParseRefused(t *testing.T) {
 		"trailing data":         {file(good) + "{}", form},
 		"unknown member":        {`{"clients": [` + good + `], "x": 1}`, form},
 		"unknown client member": {file(strings.Replace(good, `"id"`, `"secret": "x", "id"`, 1)), form},
-		"automatic versions":    {file(strings.Replace(good, `"id"`, `"automatic_versions": [], "id"`, 1)), form},
 		"member in other case":  {strings.Replace(file(good), "clients", "Clients", 1), form},
 		"duplicate member":      {file(strings.Replace(good, `"id"`, `"id": "x", "\u0069d"`, 1)), form},
 		"invalid UTF-8":         {file(entry("one", d, "\"\xff\"")), form},
@@ -225,6 +271,18 @@ func TestParseRefused(t *testing.T) {
 		"repository name":       {file(entry("one", d, `"acme/app"`)), "repository 1 that isn't a repository ID"},
 		"wildcard":              {file(entry("one", d, `"*"`)), "repository 1 that isn't a repository ID"},
 		"repeated repository":   {file(entry("one", d, r+","+r)), "repository 2 that it lists earlier"},
+
+		"null automatic versions":     {file(automatic(good, "null")), form},
+		"automatic versions string":   {file(automatic(good, r)), form},
+		"automatic versions boolean":  {file(automatic(good, "true")), form},
+		"automatic versions object":   {file(automatic(good, "{}")), form},
+		"automatic version number":    {file(automatic(good, "[1]")), form},
+		"automatic versions twice":    {file(automatic(automatic(good, "[]"), "[]")), form},
+		"null automatic version":      {file(automatic(good, "[null]")), "client 1 has an automatic version grant 1 that isn't one of its repositories"},
+		"automatic version name":      {file(automatic(good, `["acme/app"]`)), "automatic version grant 1 that isn't"},
+		"automatic version wildcard":  {file(automatic(good, `["*"]`)), "automatic version grant 1 that isn't"},
+		"automatic version elsewhere": {file(entry("two", quote(digest(2)), quote(repoB)), automatic(good, "["+r+","+quote(repoB)+"]")), "client 2 has an automatic version grant 2 that isn't"},
+		"repeated automatic version":  {file(automatic(good, "["+r+","+r+"]")), "automatic version grant 2 that it lists earlier"},
 	} {
 		c, err := forgeclient.Parse([]byte(tc.in))
 		if c != nil || !errors.Is(err, forgeclient.ErrConfig) || !strings.Contains(err.Error(), tc.want) {
@@ -238,7 +296,7 @@ func TestParseRefused(t *testing.T) {
 }
 
 // fixedError matches every message of Parse. Only the positions vary.
-var fixedError = regexp.MustCompile(`^invalid forge clients: (not a JSON object of the expected form|no clients|the ID of client \d+ isn't 1 to 64 characters of a-z, 0-9 and -|client \d+ (has the ID of an earlier client|doesn't have one or two secret digests|has a secret digest \d+ that (isn't 96 lowercase hex digits|appears earlier in the file)|has no repositories|has a repository \d+ that (isn't a repository ID|it lists earlier)))$`)
+var fixedError = regexp.MustCompile(`^invalid forge clients: (not a JSON object of the expected form|no clients|the ID of client \d+ isn't 1 to 64 characters of a-z, 0-9 and -|client \d+ (has the ID of an earlier client|doesn't have one or two secret digests|has a secret digest \d+ that (isn't 96 lowercase hex digits|appears earlier in the file)|has no repositories|has a repository \d+ that (isn't a repository ID|it lists earlier)|has an automatic version grant \d+ that (isn't one of its repositories|it lists earlier)))$`)
 
 func FuzzParse(f *testing.F) {
 	good := entry("one", quote(digest(1)), quote(repoA))
@@ -246,6 +304,8 @@ func FuzzParse(f *testing.F) {
 		"", "null", "{}", file(), file(good), file(good, good), file(good) + "{}",
 		file(entry("one", quote(digest(1))+","+quote(digest(2)), quote(repoA)+","+quote(repoB))),
 		file(entry("a:b", "null", "null")), `{"synthetic-secret": 1}`,
+		file(automatic(good, "["+quote(repoA)+"]")), file(automatic(good, "[]")), file(automatic(good, "null")),
+		file(automatic(good, "["+quote(repoB)+"]")), file(automatic(good, "["+quote(repoA)+","+quote(repoA)+"]")),
 	} {
 		f.Add([]byte(s))
 	}

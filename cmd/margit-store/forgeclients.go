@@ -7,6 +7,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/authn/forgeclient"
 	"github.com/KimNorgaard/margit/internal/authn/oidc"
+	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 )
 
 // maxForgeClients bounds the forge client file. It is the most a Kubernetes
@@ -30,6 +31,12 @@ func loadForgeClients(path string) (*forgeclient.Clients, error) {
 		return nil, fmt.Errorf("-forge-clients-file: %w", err)
 	}
 	return c, nil
+}
+
+// Authentication and automatic version grants must use the same client file.
+func setForgeClients(c *storageapi.Config, clients *forgeclient.Clients) {
+	c.ForgeClients = clients
+	c.AutomaticVersions = clients.AutomaticVersions
 }
 
 // checkForgeClients refuses clients that share a secret with another purpose,

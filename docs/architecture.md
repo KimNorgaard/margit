@@ -704,7 +704,8 @@ Storage supplies the commits and takes the client ID from the credential.
 - `admitForge` checks the forge credential as for a merge ticket.
   It then asks `storageapi.Config.AutomaticVersions` whether that client may use the routes for automatic versions of this repository ID, and only then reads the manifest and the body.
 - Without that function it refuses every client, with the 403 of a missing repository.
-  `serve` doesn't set it, and `internal/authn/forgeclient` still refuses the member `automatic_versions` in the client file, so only tests can use these two routes.
+  `serve` supplies `forgeclient.Clients.AutomaticVersions`, which checks the client's `automatic_versions` list for both routes.
+  The list defaults to empty and can only name IDs in the same client's `repositories`.
 - One request takes 1 to 100 versions.
   The reads of the index have 30 seconds together.
   In the [measured rounds](performance.md#round-results) over 1,000 open pull requests, the most expensive request read 26 index nodes with 100 versions per request and 101 with 1,000.

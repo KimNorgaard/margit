@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -47,6 +48,9 @@ type digest = [sha512.Size384]byte
 type client struct {
 	digests []digest
 	repos   map[string]bool
+
+	// automatic is the subset of repos with the permission for automatic versions.
+	automatic map[string]bool
 }
 
 // Clients are the forge clients that a pod accepts. A nil Clients accepts none.
@@ -59,13 +63,28 @@ type fileConfig struct {
 }
 
 type fileClient struct {
-	ID           string   `json:"id"`
-	SecretSHA384 []string `json:"secret_sha384"`
-	Repositories []string `json:"repositories"`
+	ID                string       `json:"id"`
+	SecretSHA384      []string     `json:"secret_sha384"`
+	Repositories      []string     `json:"repositories"`
+	AutomaticVersions optionalList `json:"automatic_versions"`
+}
+
+// optionalList is a list that may be missing or empty, but not null.
+type optionalList []string
+
+var errNull = errors.New("null instead of a list")
+
+// UnmarshalJSONFrom implements json.UnmarshalerFrom.
+func (l *optionalList) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if dec.PeekKind() == jsontext.KindNull {
+		return errNull
+	}
+	return json.UnmarshalDecode(dec, (*[]string)(l))
 }
 
 // Parse reads the client file. It refuses unknown and duplicate members and
-// trailing data, and a null reads as an empty value, which validation refuses.
+// trailing data. A null reads as an empty value, which validation refuses, except
+// for the optional automatic_versions, where the decoder refuses it.
 //
 // The operator can name the wrong file, such as one with credentials. Errors
 // therefore never hold content. They give the positions of invalid values,
@@ -97,10 +116,10 @@ func Parse(b []byte) (*Clients, error) {
 	return c, nil
 }
 
-// parseClient checks the digests and repositories of f. seen holds the digests
-// of the whole file.
+// parseClient checks the digests, repositories and permissions of f. seen holds the
+// digests of the whole file.
 func parseClient(f fileClient, seen map[digest]bool) (client, error) {
-	c := client{repos: make(map[string]bool, len(f.Repositories))}
+	c := client{repos: make(map[string]bool, len(f.Repositories)), automatic: make(map[string]bool, len(f.AutomaticVersions))}
 	if len(f.SecretSHA384) == 0 || len(f.SecretSHA384) > maxDigests {
 		return c, errors.New("doesn't have one or two secret digests")
 	}
@@ -129,6 +148,15 @@ func parseClient(f fileClient, seen map[digest]bool) (client, error) {
 			return c, fmt.Errorf("has a repository %d that it lists earlier", i+1)
 		}
 		c.repos[id] = true
+	}
+	for i, id := range f.AutomaticVersions {
+		if !c.repos[id] {
+			return c, fmt.Errorf("has an automatic version grant %d that isn't one of its repositories", i+1)
+		}
+		if c.automatic[id] {
+			return c, fmt.Errorf("has an automatic version grant %d that it lists earlier", i+1)
+		}
+		c.automatic[id] = true
 	}
 	return c, nil
 }
@@ -180,6 +208,13 @@ func (c *Clients) Authenticate(h http.Header, repoID string) (string, error) {
 // storage has authenticated before, such as the one in a merge ticket.
 func (c *Clients) Covers(id, repoID string) bool {
 	return c != nil && c.byID[id].repos[repoID]
+}
+
+// AutomaticVersions reports whether the client with ID id has the permission for
+// automatic versions of the repository with ID repoID. Like Covers, it verifies no
+// credential.
+func (c *Clients) AutomaticVersions(id, repoID string) bool {
+	return c != nil && c.byID[id].automatic[repoID]
 }
 
 // accepts compares against every digest in constant time.

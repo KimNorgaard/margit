@@ -47,16 +47,17 @@ func (p *registerPod) pollStorage(credential string) (*client.Client, *pollTrans
 	return storage, pt
 }
 
-// permittedPod is newRegisterPod with the permission for automatic versions while permitted
-// is true. No configuration can give it yet.
+// permittedPod is newRegisterPod, whose client file gives the permission for automatic
+// versions. The pod uses that permission only while permitted is true.
 func permittedPod(t *testing.T) (p *registerPod, permitted *atomic.Bool) {
 	t.Helper()
 	permitted = &atomic.Bool{}
 	permitted.Store(true)
 	p = newRegisterPod(t, func(o *podOptions) {
 		o.change = append(o.change, func(c *storageapi.Config) {
+			granted := c.AutomaticVersions
 			c.AutomaticVersions = func(clientID, repoID string) bool {
-				return permitted.Load() && clientID == "forge" && repoID == p.repo
+				return permitted.Load() && granted(clientID, repoID)
 			}
 		})
 	})

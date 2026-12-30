@@ -3359,7 +3359,7 @@ Check every repository in the bucket, because one is enough to rule the rollback
 
 Releases N and M are both `v0.1.0-rc.2`, which is also the first release that reads manifest version 5.
 The release after it is the first that can set a policy, so every storage pod must run `v0.1.0-rc.2` or later before an admin sets one.
-No release can enable review or register an automatic version yet.
+Release `v0.1.0-rc.2` can't enable review or register an automatic version.
 
 If the table allows the rollback, do these before you roll storage back:
 
@@ -4163,8 +4163,14 @@ The routes that cancel a merge, read merge receipts, issue merge tickets, report
 They answer 401 to a request without a valid one or with an `Authorization` header, and 403 if the client may not act on the repository ([ADR 0101](adr/0101-forge-cancellation-actor.md), [ADR 0108](adr/0108-merge-receipt-credentials.md), [ADR 0110](adr/0110-merge-ticket-credential.md)).
 A proxy that adds an `Authorization` header therefore breaks them.
 If it can read the repository's manifest, the route for merge tickets then answers 501, because no release can turn on browser merges yet ([ADR 0092](adr/0092-browser-merge.md#rollout)).
-The routes for moved and automatic versions answer 403 to every client, because no release can give one the permission for automatic versions yet ([ADR 0112](adr/0112-automatic-pull-request-versions.md#storage-routes)).
-A pod refuses to start if the file has the member `automatic_versions`.
+The routes for moved and automatic versions also require an explicit grant for the client and repository.
+Without it, even a valid client for that repository gets 403.
+
+Leave this grant off until every storage pod has upgraded first to `v0.1.0-rc.2` and then to a build that supports the grant, and you have upgraded the forge.
+Use `Recreate` for storage.
+The forge does not yet start a poller.
+The grant alone lets anyone with the forge credential and the relevant IDs check branch movement and register a version after a source push, without a person's token.
+It grants no right to approve a version ([ADR 0112](adr/0112-automatic-pull-request-versions.md#storage-routes)).
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -4187,6 +4193,10 @@ A pod refuses to start if the file has the member `automatic_versions`.
 - `secret_sha384` holds the digest of the client's secret, and a second one while it rotates.
 - `repositories` holds [repository IDs](recovery.md#find-the-repository-id), not names.
   Patterns aren't accepted, and the pod doesn't check that the repositories exist.
+- `automatic_versions` is optional.
+  List each repository ID at most once and only if it also appears in this client's `repositories`.
+  Omit the field or give it `[]` to grant nothing.
+  The pod refuses `null`.
 - The file holds no secret, but whoever can change it can add a client.
 
 The secret is 32 random bytes in unpadded URL-safe base64.

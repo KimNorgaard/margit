@@ -18,6 +18,11 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   The front page now lists the repositories, so each request for it makes storage read up to 500 of them.
 - Update log queries and alerts that match the message `image failed` of `margit-forge`.
   It is now `file failed`, and also covers raw files ([ADR 0116](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0116-raw-files.md)).
+- The optional `automatic_versions` list in [the forge client file](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#forge-clients) grants permission to check branch movement and register automatic versions for the listed repositories.
+  Existing files grant neither operation.
+  Upgrade all storage pods and the forge before adding the list.
+  Remove every such list before rolling back to `v0.1.0-rc.2`, which refuses even an empty one.
+  After the first automatic registration, the repository needs at least `v0.1.0-rc.2` to read manifest version 5.
 - Run `v0.1.0-rc.2` or later on every storage pod, with no older pod left, before you enable review, set a ref policy or use required checks.
   `v0.1.0-rc.2` is the first release that enforces all three, but it can't turn them on.
   Builds after it add `margit-store review enable`, the route that sets a ref policy, also with `required_checks`, and the route that reports check results.

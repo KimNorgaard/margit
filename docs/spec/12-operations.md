@@ -600,6 +600,9 @@ Its only member is `clients`, a list of objects with these members.
 | `id` | The client ID, 1 to 64 characters of `a-z`, `0-9` and `-` |
 | `secret_sha384` | One or two SHA-384 digests of the client's secrets, each 96 lowercase hexadecimal characters |
 | `repositories` | The IDs of the repositories that the client may act on, at least one |
+| `automatic_versions` | Optional list of IDs from this client's `repositories` for which it may check branch movement and register automatic versions (Spec 13, sections 4.5.2 and 4.5.3) |
+
+An absent `automatic_versions` or an empty list grants neither permission on any repository.
 
 A digest is taken over the 32 bytes of the secret, before they are encoded.
 The secret is random, so nobody can find it by guessing from its digest, and the file needs no protection from readers.
@@ -614,8 +617,9 @@ A pod reads the file once, at startup, so each change takes effect when the pod 
 - If the operator configures a client file, a pod MUST refuse to start when the path is empty, or when the file is missing, unreadable or larger than 1 MiB.
 - A pod MUST refuse to start if the client file is not exactly one JSON object of the form above, has an unknown or repeated member, or names no client.
 - A pod MUST refuse to start if a client ID, a digest or a repository ID in the client file is malformed, or if a client has no digest, more than two digests or no repository.
-- A pod MUST refuse to start if a client ID or a digest appears twice in the client file, or a repository ID twice in one client.
+- A pod MUST refuse to start if a client ID or a digest appears twice in the client file, or a repository ID twice in the same list of one client.
   Two clients with one secret could act as each other.
+- A pod MUST refuse to start if a client's `automatic_versions` is null or lists an ID outside that client's `repositories`.
 - A pod MUST refuse to start if a digest in the client file is that of a session secret, a reviewer secret or the OIDC client secret that the pod holds.
   Each secret then opens only the routes it was made for.
 - A pod MUST NOT put a member name or a value from the client file in an error or a log line.

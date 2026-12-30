@@ -1986,7 +1986,7 @@
       "post": {
         "operationId": "registerAutomaticVersion",
         "summary": "Register a version of a pull request after its source branch moved, without a person. Needs only the forge's client credential.",
-        "description": "The request must have no Authorization header, and the client needs a permission of its own for automatic versions, which no release can give yet. Storage takes the branches from the pull request and the commits from its current manifest. The same request by the same client returns the first answer, also after a branch has moved.",
+        "description": "The request must have no Authorization header, and the client needs a permission of its own for automatic versions, granted through automatic_versions in the forge client file. Storage takes the branches from the pull request and the commits from its current manifest. The same request by the same client returns the first answer, also after a branch has moved.",
         "parameters": [
           {
             "$ref": "#/components/parameters/org"
@@ -3165,7 +3165,7 @@
       "post": {
         "operationId": "getMovedVersions",
         "summary": "Find out whether the branches of registered versions have moved. Needs only the forge's client credential.",
-        "description": "The request must have no Authorization header, and the client needs a permission of its own for automatic versions, which no release can give yet. All answers come from one manifest. A version that can't be answered for refuses the whole request. The request changes nothing.",
+        "description": "The request must have no Authorization header, and the client needs a permission of its own for automatic versions, granted through automatic_versions in the forge client file. All answers come from one manifest. A version that can't be answered for refuses the whole request. The request changes nothing.",
         "parameters": [
           {
             "$ref": "#/components/parameters/org"

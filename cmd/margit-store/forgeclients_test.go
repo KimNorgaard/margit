@@ -32,20 +32,36 @@ func clientsJSON(s string) string {
 	return fmt.Sprintf(`{"clients": [{"id": "forge", "secret_sha384": ["%x"], "repositories": [%q]}]}`, sha512.Sum384([]byte(s)), markerRepo)
 }
 
+// withAutomatic returns the client file with list, which is JSON, as the
+// automatic_versions of its one client.
+func withAutomatic(file, list string) string {
+	return strings.Replace(file, `"id"`, `"automatic_versions": `+list+`, "id"`, 1)
+}
+
 func TestForgeClientsFlag(t *testing.T) {
 	args := oidcArgs(t, "http://127.0.0.1:1")
 	c, err := parseFlags(args, io.Discard)
 	if err != nil || c.forgeClients != nil {
 		t.Errorf("without the flag: %v, %v, want no clients", c.forgeClients, err)
 	}
-	args = append(args, "-forge-clients-file="+writeFile(t, "clients", clientsJSON(strings.Repeat("\x07", 32))))
+	file := strings.Replace(clientsJSON(strings.Repeat("\x07", 32)), markerRepo, markerRepo+`", "`+markerRepo2, 1)
+	file = withAutomatic(file, `["`+markerRepo+`"]`)
+	args = append(args, "-forge-clients-file="+writeFile(t, "clients", file))
 	if c, err = parseFlags(args, io.Discard); err != nil {
 		t.Fatal(err)
 	}
+	var api storageapi.Config
+	setForgeClients(&api, c.forgeClients)
 	h := http.Header{}
 	h.Set(forgeclient.Header, "forge:"+forgeSecret(7))
-	if id, err := c.forgeClients.Authenticate(h, markerRepo); err != nil || id != "forge" {
-		t.Errorf("the client in the file: %q, %v", id, err)
+	for _, repo := range []string{markerRepo, markerRepo2} {
+		id, err := api.ForgeClients.Authenticate(h, repo)
+		if err != nil || id != "forge" {
+			t.Fatalf("the client in the file: %q, %v", id, err)
+		}
+		if got, want := api.AutomaticVersions(id, repo), repo == markerRepo; got != want {
+			t.Errorf("automatic versions for %s: got %t, want %t", repo, got, want)
+		}
 	}
 }
 
@@ -57,13 +73,12 @@ func TestServeBadForgeClients(t *testing.T) {
 	const secret = "synthetic-secret-value"
 	good := clientsJSON("x")
 	for name, tc := range map[string]struct{ path, want string }{
-		"missing":   {filepath.Join(t.TempDir(), "missing"), "read -forge-clients-file"},
-		"directory": {t.TempDir(), "cannot read -forge-clients-file"},
-		"too large": {writeFile(t, "clients", good+strings.Repeat(" ", maxForgeClients)), "over 1048576 bytes"},
-		// No release can give a client the routes for automatic versions yet.
-		"automatic versions": {writeFile(t, "clients", strings.Replace(good, `"id"`, `"automatic_versions": ["01JF0000000000000000000001"], "id"`, 1)), forgeclient.ErrConfig.Error()},
-
-		"malformed": {writeFile(t, "clients", `{"`+secret+`": "`+secret+`"}`), forgeclient.ErrConfig.Error()},
+		"missing":                   {filepath.Join(t.TempDir(), "missing"), "read -forge-clients-file"},
+		"directory":                 {t.TempDir(), "cannot read -forge-clients-file"},
+		"too large":                 {writeFile(t, "clients", good+strings.Repeat(" ", maxForgeClients)), "over 1048576 bytes"},
+		"malformed":                 {writeFile(t, "clients", `{"`+secret+`": "`+secret+`"}`), forgeclient.ErrConfig.Error()},
+		"null automatic versions":   {writeFile(t, "clients", withAutomatic(good, "null")), forgeclient.ErrConfig.Error()},
+		"unknown automatic version": {writeFile(t, "clients", withAutomatic(good, `["`+secret+`"]`)), "client 1 has an automatic version grant 1 that isn't one of its repositories"},
 	} {
 		err := run(t.Context(), append([]string{"serve", "-admin-listen=127.0.0.1:0", "-forge-clients-file=" + tc.path}, oidcArgs(t, srv.URL)...), io.Discard, io.Discard)
 		if err == nil || errors.Is(err, errUsage) || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), secret) {
