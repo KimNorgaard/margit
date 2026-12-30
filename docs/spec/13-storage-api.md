@@ -595,6 +595,13 @@ The same 429, 500 and 503 responses apply.
 Only `superseded` ends the pending request on a refusal.
 After a lost reply the forge repeats the same request, because reading a registration by its IDs needs a person's token.
 
+- A client MUST send only the forge credential over HTTPS, without a person's token or cookies, and MUST NOT follow a redirect or retry the POST on its own.
+  The forge claims each send separately ([Spec 14, Forge API](14-forge-api.md), section 5.3).
+- A client MUST refuse a success unless it names the pull request in the path, repeats all five request fields and gives valid object IDs for both tips and the merge base.
+  A comparison for a different request could otherwise become the current version.
+- After sending the request a client MUST treat every failure as an unknown outcome unless it gets a 409 with a complete error body and a code listed for 409 above.
+  Only `superseded` is final, because a later attempt can succeed after any other refusal.
+
 ### 4.6. Approvals and withdrawals
 
 An approval is worth something only if storage knows who gave it and what that person saw ([ADR 0086](../adr/0086-approval-attestations.md)).

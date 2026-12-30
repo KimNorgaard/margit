@@ -158,6 +158,7 @@ func TestContinueRefused(t *testing.T) {
 		text  string
 	}{
 		"superseded":          {conflict("superseded"), "ended", ""},
+		"wrong credential":    {fmt.Errorf("%w: %s", pulls.ErrOtherClient, secret), "pending", pulls.ErrOtherClient.Error()},
 		"manifest too large":  {conflict("manifest_too_large"), "pending", "status 409"},
 		"sequence ahead":      {conflict("source_seq_ahead"), "pending", "status 409"},
 		"no code":             {conflict(""), "pending", "status 409"},
@@ -172,6 +173,9 @@ func TestContinueRefused(t *testing.T) {
 			pr, req := movedAt11(t, db, s)
 			s.during = func(context.Context, pulls.AutomaticRequest) error { return tt.err }
 			err := s.poll().Continue(t.Context(), db, pendingNow(t, db, req))
+			if errors.Is(tt.err, pulls.ErrOtherClient) && !errors.Is(err, pulls.ErrOtherClient) {
+				t.Errorf("got %v, want ErrOtherClient", err)
+			}
 			if (err == nil) != (tt.text == "") || err != nil && (!strings.Contains(err.Error(), tt.text) || strings.Contains(err.Error(), secret)) {
 				t.Errorf("got %v, want an error with %q and without storage's text", err, tt.text)
 			}

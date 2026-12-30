@@ -427,7 +427,9 @@ A round keeps nothing for the next one except what is in the database, so anothe
 
 - A forge that polls MUST go on with the other requests after one fails, and with its pending requests after it can't read which versions to ask about, because one damaged repository or one failed read could otherwise keep every other request waiting.
 
-How often a forge polls and how it sends a request for a version are not specified yet.
+For each committed claim the forge sends the recorded request once, as in [Spec 13, Storage API](13-storage-api.md), section 4.5.3.
+It uses the credential of the client that recorded the request, because only that client gets the original answer after a lost reply.
+How often a forge polls is not specified yet.
 No forge looks for moves, or records, claims, publishes, looks up or ends a request yet either, because nothing starts one.
 
 ## 6. Pull requests
