@@ -34,7 +34,8 @@ func NewRoot(repoID string) *Node {
 // root takes a key before its first one.
 //
 // Pack also refuses automatic versions and source moves in every node, even in one
-// below the root of a version 5 manifest. Only Update keeps those.
+// below the root of a version 5 manifest. Only Update keeps those, and only
+// AddAutomaticVersion adds them.
 func (n *Node) Pack() ([]PackedNode, error) {
 	return n.packKinds(kindCheckResult)
 }

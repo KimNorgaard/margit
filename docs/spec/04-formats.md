@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2026-12-29
+- Updated: 2026-12-30
 
 ## Abstract
 
@@ -1214,7 +1214,18 @@ If a copy lost an automatic version, its ID would look unused again.
 - A writer that changes the index of a version `5` manifest MUST keep every automatic version and source move record that it holds, with the same `key`, `seq` and `value`.
   This also holds when a leaf, a branch or the root is split.
 - A writer MUST refuse a change that adds or replaces an automatic version or source move record, whatever the version of the manifest.
-  The commit that writes these records is not specified yet.
+
+These rules govern the index that a writer commits.
+Preparing an automatic registration builds a separate tree for a version `5` manifest.
+The old manifest still governs every read of the old tree, including every child on the paths to the new records.
+Otherwise a registration could make a misplaced record in an older tree look valid.
+
+- The new tree MUST add the automatic version and set the source move of the same pull request together, with the same `seq` and `source_seq`.
+- Preparation MUST refuse to replace an automatic version or to repeat or lower an existing source move's `source_seq`.
+- Preparation MUST keep every other record with its original `key`, `seq` and `value`, even when a node splits.
+
+Preparation uploads nothing.
+The commit that writes these records is not specified yet.
 
 A valid record shows only that its fields are well formed.
 It doesn't show that the previous version is registered, that the branch moved at `source_seq` or that the commits exist.

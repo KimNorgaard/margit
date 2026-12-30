@@ -17,7 +17,7 @@ import (
 )
 
 // ErrRegistered means a record would replace the registration of a pull request
-// or a version, which never changes.
+// or a version, which never changes, or that a source move would not advance.
 var ErrRegistered = errors.New("reviewindex: already registered")
 
 // maxRequests is how many nodes Update, RecordedCommits, CountIntroducers or
@@ -40,7 +40,7 @@ type NewNode struct {
 //
 // The new nodes belong in a manifest of t's version. In version 5, they keep the
 // automatic versions and source moves of the nodes they replace. Update refuses
-// such a record in records in every version, because nothing writes one yet.
+// such a record in records in every version. Only AddAutomaticVersion adds them.
 //
 // Update reads each node on the paths to the records once, up to maxRequests at
 // a time, so g must allow concurrent calls. ctx bounds the requests.
@@ -78,13 +78,7 @@ func Update(ctx context.Context, g objectstore.Getter, t Tree, records []Record)
 	if err != nil {
 		return nil, nil, err
 	}
-	u := &updater{g: g, throughSeq: throughSeq, workers: make(chan struct{}, maxRequests-1)}
-	parts, nodes, err := u.apply(ctx, n, records)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return n.addRoot(parts, nodes)
+	return n.update(ctx, g, throughSeq, n.lastKind, records)
 }
 
 // Create prepares the first index of repoID, which holds records. It returns what
@@ -123,9 +117,24 @@ type updater struct {
 	g          objectstore.Getter
 	throughSeq uint64
 
+	// The highest record kind that the new nodes can have. apply sets it in a node
+	// only after reading the children, which it checks against the old one.
+	lastKind byte
+
 	// Holds one value for each running worker. Each worker and the caller of
-	// Update sends one request at a time, so there is room for maxRequests-1.
+	// update sends one request at a time, so there is room for maxRequests-1.
 	workers chan struct{}
+}
+
+// update puts records, which are sorted, in the tree under n, its root. New nodes can
+// have kinds up to lastKind. It returns what Update returns.
+func (n *Node) update(ctx context.Context, g objectstore.Getter, throughSeq uint64, lastKind byte, records []Record) (*margitv1.ObjectRef, []NewNode, error) {
+	u := &updater{g: g, throughSeq: throughSeq, lastKind: lastKind, workers: make(chan struct{}, maxRequests-1)}
+	parts, nodes, err := u.apply(ctx, n, records)
+	if err != nil {
+		return nil, nil, err
+	}
+	return n.addRoot(parts, nodes)
 }
 
 // apply puts records, which are sorted and in the range of n, in the leaves
@@ -137,28 +146,7 @@ type updater struct {
 // can't deadlock.
 func (u *updater) apply(ctx context.Context, n *Node, records []Record) ([]*margitv1.ReviewChild, []NewNode, error) {
 	if n.Level == 0 {
-		// Only the sequence comes from the old record, so that Pack still checks
-		// the new one. records belongs to Update, not to its caller.
-		for i, r := range records {
-			j, found := slices.BinarySearchFunc(n.Records, r, compareRecords)
-			if !found {
-				continue
-			}
-			switch r.Key[0] {
-			case kindPullRequest, kindVersion:
-				return nil, nil, ErrRegistered
-			case kindIntroducer:
-				if r.Seq != 0 {
-					records[i].Seq = n.Records[j].Seq
-				}
-			}
-		}
-
-		// CompactFunc keeps the first of two equal keys, which is the new record.
-		n.Records = slices.Concat(records, n.Records)
-		slices.SortStableFunc(n.Records, compareRecords)
-		n.Records = slices.CompactFunc(n.Records, func(a, b Record) bool { return bytes.Equal(a.Key, b.Key) })
-		return n.packNew()
+		return u.applyLeaf(n, records)
 	}
 
 	children := make([][]*margitv1.ReviewChild, len(n.Children))
@@ -213,6 +201,7 @@ func (u *updater) apply(ctx context.Context, n *Node, records []Record) ([]*marg
 	}
 
 	n.Children = slices.Concat(children...)
+	n.lastKind = u.lastKind
 	parts, added, err := n.packNew()
 	if err != nil {
 		return nil, nil, err
@@ -220,9 +209,40 @@ func (u *updater) apply(ctx context.Context, n *Node, records []Record) ([]*marg
 	return parts, append(slices.Concat(nodes...), added...), nil
 }
 
+// applyLeaf is apply for n, a leaf.
+func (u *updater) applyLeaf(n *Node, records []Record) ([]*margitv1.ReviewChild, []NewNode, error) {
+	// Only the sequence comes from the old record, so that Pack still checks
+	// the new one. records belongs to this package, not to a caller of it.
+	for i, r := range records {
+		j, found := slices.BinarySearchFunc(n.Records, r, compareRecords)
+		if !found {
+			continue
+		}
+		switch r.Key[0] {
+		case kindPullRequest, kindVersion, kindAutomaticVersion:
+			return nil, nil, ErrRegistered
+		case kindSourceMove:
+			if err := checkAdvance(n.Records[j], r); err != nil {
+				return nil, nil, err
+			}
+		case kindIntroducer:
+			if r.Seq != 0 {
+				records[i].Seq = n.Records[j].Seq
+			}
+		}
+	}
+
+	// CompactFunc keeps the first of two equal keys, which is the new record.
+	n.Records = slices.Concat(records, n.Records)
+	slices.SortStableFunc(n.Records, compareRecords)
+	n.Records = slices.CompactFunc(n.Records, func(a, b Record) bool { return bytes.Equal(a.Key, b.Key) })
+	n.lastKind = u.lastKind
+	return n.packNew()
+}
+
 // packNew packs n and gives each part a fresh object key. The children name the
-// parts in the same order. It allows every kind that n could have when it was
-// decoded, because Update has already refused the new records that Pack would.
+// parts in the same order. It allows every kind up to n.lastKind, because its
+// callers have already refused the new records that Pack would.
 func (n *Node) packNew() ([]*margitv1.ReviewChild, []NewNode, error) {
 	parts, err := n.packKinds(n.lastKind)
 	if err != nil {

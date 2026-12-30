@@ -1,11 +1,14 @@
 package reviewindex
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -17,8 +20,8 @@ import (
 // commits exist.
 //
 // Only a node that DecodeRootFor returns for a version 5 manifest, or one below
-// it, can hold the record. Pack refuses it, and so does Update as a new record,
-// because nothing writes it yet. See docs/adr/0112-automatic-pull-request-versions.md.
+// it, can hold the record. Pack refuses it, and so does Update as a new record. Only
+// AddAutomaticVersion adds it. See docs/adr/0112-automatic-pull-request-versions.md.
 func AutomaticVersionRecord(pullRequestID, versionID string, seq uint64, v *margitv1.ReviewAutomaticVersion) (Record, error) {
 	key, err := ulidKey(kindAutomaticVersion, pullRequestID, versionID)
 	if err != nil {
@@ -76,6 +79,63 @@ func DecodeSourceMove(r Record) (*margitv1.ReviewSourceMove, error) {
 		return nil, fmt.Errorf("%w: source move: %w", ErrRecord, err)
 	}
 	return m, nil
+}
+
+// AddAutomaticVersion prepares the commit after t's through_seq, which registers v as
+// a version of a pull request and records its source move as the last one with an
+// automatic version. It returns what Update returns, reads nodes as Update does and
+// uploads nothing.
+//
+// The new root belongs in a version 5 manifest only, whatever t's version is. The nodes
+// of t are still checked as those of t's version, so a version 3 or 4 tree with an
+// automatic version or a source move on the paths to the new records is refused.
+//
+// The caller has checked, in the manifest that the commit replaces, that the pull
+// request and the previous version are registered, that no person registered versionID,
+// that the source branch last moved at v's source_seq, after the previous version, and
+// that v's commits are the tips and their merge base. AddAutomaticVersion checks none of
+// that, nor that a pull request with automatic versions has a source move.
+//
+// Any error means no nodes. ErrKey is for an invalid ID, and ErrRecord for an invalid v
+// or a source move in t that can't be decoded. ErrRegistered is for a version that t
+// already holds as an automatic one, or a source_seq that isn't later than that of the
+// source move in t. The other errors are those of Update.
+func AddAutomaticVersion(ctx context.Context, g objectstore.Getter, t Tree, pullRequestID, versionID string, v *margitv1.ReviewAutomaticVersion) (*margitv1.ObjectRef, []NewNode, error) { //nolint:revive // argument-limit: the arguments of Lookup with the two IDs and the value for the key.
+	throughSeq := t.Review.GetThroughSeq()
+	if throughSeq == math.MaxUint64 {
+		return nil, nil, fmt.Errorf("%w: no sequence left for another commit", ErrNode)
+	}
+	version, err := AutomaticVersionRecord(pullRequestID, versionID, throughSeq+1, v)
+	if err != nil {
+		return nil, nil, err
+	}
+	move, err := SourceMoveRecord(pullRequestID, throughSeq+1, &margitv1.ReviewSourceMove{SourceSeq: v.GetSourceSeq()})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	n, err := readTree(ctx, g, t)
+	if err != nil {
+		return nil, nil, err
+	}
+	return n.update(ctx, g, throughSeq, kindSourceMove, []Record{version, move})
+}
+
+// checkAdvance returns ErrRegistered unless next, a source move record, is for a later
+// move than old, and ErrRecord if either can't be decoded.
+func checkAdvance(old, next Record) error {
+	from, err := DecodeSourceMove(old)
+	if err != nil {
+		return err
+	}
+	to, err := DecodeSourceMove(next)
+	if err != nil {
+		return err
+	}
+	if to.GetSourceSeq() <= from.GetSourceSeq() {
+		return fmt.Errorf("%w: source move isn't later than the last one", ErrRegistered)
+	}
+	return nil
 }
 
 // newUnindexedRecord encodes m, which the caller has checked. It is newRecord
