@@ -43,31 +43,37 @@ const reviewEmail = "person@example.com"
 
 var hiddenInput = regexp.MustCompile(`<input type="hidden" name="([^"]*)" value="([^"]*)">`)
 
-// reviewHost is a host with an account directory in automatic mode. carol has pushed and
-// opened a pull request through the forge. alice, who signs in to storage with a sub that
-// the test chooses, has no account yet.
+// reviewHost has an account directory in automatic mode and a repository with review enabled.
 type reviewHost struct {
 	*registerPod
 	b       accountBootstrap
 	clients string
 }
 
-func newReviewHost(t *testing.T, alice string) *reviewHost {
+func emptyReviewHost(t *testing.T) *reviewHost {
 	t.Helper()
 	idp := newForgeIdP(t)
-	idp.subject = func(audience string) string {
-		if audience == "forge" {
-			return "carol"
-		}
-		return alice
-	}
 	idp.claims = map[string]any{"email": reviewEmail, "email_verified": true}
 	b, live, _ := newServedDirectory(t, idp)
 	h := &reviewHost{registerPod: &registerPod{t: t, idp: idp, st: live}, b: b}
 	h.repo = createApp(t, live)
 	h.clients = writeFile(t, "clients", strings.Replace(clientsJSON(strings.Repeat("\x07", 32)), markerRepo, h.repo, 1))
 	waltest.EnableReview(t, live, signingtest.Signer(), h.repo, sessionMarker)
-	h.srv = h.pod(b, live)
+	return h
+}
+
+// carol has pushed and registered a pull request. alice has no account yet.
+func newReviewHost(t *testing.T, alice string) *reviewHost {
+	t.Helper()
+	h := emptyReviewHost(t)
+	idp := h.idp
+	idp.subject = func(audience string) string {
+		if audience == "forge" {
+			return "carol"
+		}
+		return alice
+	}
+	h.srv = h.pod(h.b, h.st)
 
 	// Her first sign-in binds carol, and the push needs her account.
 	session := newWriteSession(t, h.srv, idp, true)
