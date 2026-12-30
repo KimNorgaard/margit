@@ -1452,6 +1452,58 @@ The test store reset connections for about 2 minutes in hour 18 while other cont
 Other test runs shared the machine in hours 12 to 14 and 19 to 23, when the push p95 reached about 30 seconds.
 It ran before the fix for [#537](https://github.com/KimNorgaard/margit/issues/537), and the pod with the lease grew to 382 MiB.
 
+### Request tracing
+
+On 2026-12-30 a temporary end-to-end test measured [request tracing](deployment.md#request-tracing) on Colima with four CPUs ([#1330](https://github.com/KimNorgaard/margit/issues/1330)).
+One container ran the stock Linux arm64 storage binary from [PR #1405](https://github.com/KimNorgaard/margit/pull/1405) at `0b8cb022` (Go 1.27.5, `GOMAXPROCS=2`), Git 2.56.1, a test identity provider and a test archive.
+Two others ran VersityGW 1.12.0 and an OTLP collector requiring mutual TLS.
+Storage contacted VersityGW directly with no injected delay.
+An internal Docker bridge with no gateway or default route isolated the trial from the internet.
+
+At 100% sampling the collector checked the allowed fields and counted 39 spans for `push.advertise`, 23 for `push`, 23 for `approval` and 26 for `merge`.
+Each of the three writes reported `committed` with one `wal.publish` and one `manifest.cas`.
+The merge receipt, WAL and final refs agreed.
+
+All storage timings came from Docker.
+The baseline excluded storage tracing code.
+It started at `76cb0b2c` and reversed the Go changes from #1403, #1402, #1399 and #1391 in that order to keep the cache change in #1400.
+Off used `0b8cb022` without tracing flags, and 1% used the same binary with a collector at the default sampling rate.
+Each of 240 rounds ran all three configurations, 40 rounds per ordering.
+Each run used the same seed repository, a fresh bucket, process and cache, and no concurrent maintenance.
+Push time includes the Git command and advertisement, and merge time covers the API round trip through the response body.
+Both exclude registration and approval.
+
+| Storage configuration | Push median, ms | Push p95, ms | Merge median, ms | Merge p95, ms |
+|---|---:|---:|---:|---:|
+| Baseline | 67.86 | 82.36 | 27.22 | 33.43 |
+| Off | 66.16 | 76.98 | 26.54 | 33.01 |
+| 1% | 66.62 | 77.27 | 26.46 | 30.59 |
+
+All 720 runs ended at the same commit and sequence 25.
+We paired times within each round and used ranks 105 and 136 of the 240 sorted differences for each median’s two-sided 95% confidence interval.
+From baseline to off the median change was −1.621 ms per push [−2.424, −0.605] and −0.510 ms per merge [−0.770, −0.300].
+From off to 1% it was +0.558 ms per push [−0.145, +1.205] and −0.119 ms per merge [−0.290, +0.091].
+Both intervals for the change from off to 1% include zero.
+The larger differences between baseline and off are unexplained and give no evidence that tracing speeds up requests.
+
+At 1% the collector received 10 traces from 960 eligible requests, covering four pushes, one advertisement, three merges and two approvals.
+There were no reported drops or export warnings.
+The trial measured neither the added latency of an individual sampled request nor contention.
+
+A separate export check on kind 0.33.0 (Kubernetes v1.37.0) used the same storage binary, verified by SHA-256.
+Before starting the three trial pods we preloaded the images, disabled image pulls and removed the only node’s IPv4 default route.
+The node had no IPv6 default route and CoreDNS had no upstream forwarding.
+The pods ran storage with the test driver, VersityGW and the mutual TLS collector.
+At 100% sampling the four trace summaries matched the Docker run, the merge receipt agreed with the final refs and storage reported zero drops.
+This check did not test NetworkPolicy enforcement.
+
+A separate [forge benchmark](https://github.com/KimNorgaard/margit/pull/1387) on 2026-12-30 rendered the anonymous `/acme` page over loopback on an Apple M3 Pro with one synthetic storage reply per request and no PostgreSQL.
+Six fresh processes per configuration served 10,000 requests each (Go 1.27.5, `GOMAXPROCS=2`).
+Both the off and 1% runs used `86b9746e`.
+Median time per request was 91.38 µs before tracing (`e8835656`), 90.19 µs with tracing off and 90.83 µs at 1%.
+The ranges overlapped.
+At 1% the process allocated about 2 KiB more per request including the local collector, which received 615 traces without reported drops.
+
 ## Limits for operators
 
 These hold on the setup above and are lower bounds for a real store.
