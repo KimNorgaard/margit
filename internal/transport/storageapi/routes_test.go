@@ -35,14 +35,14 @@ func TestRoutesWrapped(t *testing.T) {
 	if _, err := s.Put(t.Context(), "names/acme/app", strings.NewReader("claim"), 5, objectstore.CreateOnly()); err != nil {
 		t.Fatal(err)
 	}
-	h := New(Config{Store: s, Guard: wal.NewGuard(s, nil), Names: names.NewCache(s), Authn: authn.Anonymous, Authz: deny, Log: slog.New(slog.DiscardHandler), ReadSlots: make(chan struct{}, 1)})
+	h := New(Config{GiteaStatus: true, Store: s, Guard: wal.NewGuard(s, nil), Names: names.NewCache(s), Authn: authn.Anonymous, Authz: deny, Log: slog.New(slog.DiscardHandler), ReadSlots: make(chan struct{}, 1)})
 	if len(routes) == 0 {
 		t.Fatal("no routes")
 	}
 	for _, rt := range routes {
 		method, path, ok := strings.Cut(rt.pattern, " ")
-		if !ok || !strings.HasPrefix(path, "/-/api/v1/") {
-			t.Errorf("%q: pattern needs a method and a path under /-/api/v1/", rt.pattern)
+		if !ok || !strings.HasPrefix(path, "/-/api/v1/") && !giteaRoute(rt.pattern) {
+			t.Errorf("%q: pattern needs a method and a known API path", rt.pattern)
 			continue
 		}
 		// Without a principal there is no action to check.
@@ -50,7 +50,7 @@ func TestRoutesWrapped(t *testing.T) {
 			t.Errorf("%q: missing handler, action, kind or caller", rt.pattern)
 			continue
 		}
-		path = strings.NewReplacer("{org}", "acme", "{repo}", "app", "{ref...}", "heads/main", "{path...}", "docs", "{oid}", strings.Repeat("a", 40), "{commit}", strings.Repeat("a", 40), "{seq}", "1", "{id}", "01JF0000000000000000000000", "{pull_request_id}", "01JF0000000000000000000000", "{version_id}", "01JF0000000000000000000000", "{fingerprint}", strings.Repeat("a", 43), "{operation_id}", "01JF0000000000000000000000").Replace(path)
+		path = strings.NewReplacer("{org}", "acme", "{repo}", "app", "{ref...}", "heads/main", "{path...}", "docs", "{oid}", strings.Repeat("a", 40), "{commit}", strings.Repeat("a", 40), "{sha}", strings.Repeat("a", 40), "{seq}", "1", "{id}", "01JF0000000000000000000000", "{pull_request_id}", "01JF0000000000000000000000", "{version_id}", "01JF0000000000000000000000", "{fingerprint}", strings.Repeat("a", 43), "{operation_id}", "01JF0000000000000000000000").Replace(path)
 		checked = nil
 		w := httptest.NewRecorder()
 		body := "{}"
@@ -92,7 +92,7 @@ func (s stubAuthn) Authenticate(*http.Request) (authn.Principal, string, error) 
 // recorder has no read deadline, so closeUnread logs a line for each request.
 func TestPathsNotLogged(t *testing.T) {
 	const marker = "7f3a"
-	fill := strings.NewReplacer("{org}", "org-"+marker, "{repo}", "repo-"+marker, "{ref...}", "heads/"+marker, "{path...}", marker+"%0Aforged", "{oid}", marker, "{commit}", marker, "{seq}", marker, "{id}", marker, "{pull_request_id}", marker, "{version_id}", marker, "{fingerprint}", marker, "{operation_id}", marker)
+	fill := strings.NewReplacer("{org}", "org-"+marker, "{repo}", "repo-"+marker, "{ref...}", "heads/"+marker, "{path...}", marker+"%0Aforged", "{oid}", marker, "{commit}", marker, "{sha}", marker, "{seq}", marker, "{id}", marker, "{pull_request_id}", marker, "{version_id}", marker, "{fingerprint}", marker, "{operation_id}", marker)
 	alice := authn.Principal{Subject: "alice", TokenID: "T1"}
 	revoked := &authn.RefusedError{Subject: "alice", TokenID: "T1", Reason: "is revoked"}
 	for name, a := range map[string]stubAuthn{
@@ -103,7 +103,7 @@ func TestPathsNotLogged(t *testing.T) {
 		send := func(method, path string) string {
 			var log strings.Builder
 			s := fake.New(nil)
-			h := New(Config{Store: s, Guard: wal.NewGuard(s, nil), Names: names.NewCache(s), Authn: a, Authz: authz.DenyAll, Log: slog.New(slog.NewTextHandler(&log, nil)), ReadSlots: make(chan struct{}, 1)})
+			h := New(Config{GiteaStatus: true, Store: s, Guard: wal.NewGuard(s, nil), Names: names.NewCache(s), Authn: a, Authz: authz.DenyAll, Log: slog.New(slog.NewTextHandler(&log, nil)), ReadSlots: make(chan struct{}, 1)})
 			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader("{}")))
 			return log.String()
 		}
@@ -157,22 +157,18 @@ func TestErrorLineBreaksEscaped(t *testing.T) {
 // TestReadSelfRoute fails for any other route that declares ReadSelf, because
 // the built-in authorizer grants it to every signed-in caller.
 func TestReadSelfRoute(t *testing.T) {
-	found := false
+	var got []string
 	for _, rt := range routes {
 		if rt.act != authz.ReadSelf {
 			continue
 		}
-		if rt.pattern != "GET /-/api/v1/caller" {
-			t.Errorf("%q declares ReadSelf", rt.pattern)
-			continue
-		}
-		found = true
+		got = append(got, rt.pattern)
 		if rt.kind != host || rt.caller != signedIn {
 			t.Errorf("%q: kind %d and caller %d, want the host and a signed-in caller", rt.pattern, rt.kind, rt.caller)
 		}
 	}
-	if !found {
-		t.Error("the caller route doesn't declare ReadSelf")
+	if want := []string{"GET /api/v1/version", "GET /-/api/v1/caller"}; !slices.Equal(got, want) {
+		t.Errorf("ReadSelf routes %q, want %q", got, want)
 	}
 }
 

@@ -1310,7 +1310,8 @@ It requires a named repository and cannot come from an OIDC group or browser ses
 No route asks for it yet.
 The separate scope `host:admin` covers host actions, such as creating an organization or issuing a token.
 Every signed-in caller may read its own identity, whatever its scopes, through the action `ReadSelf`.
-Only the caller route uses it alone, and the access check of an approval in the browser asks for it together with `Read` and `Write`.
+Only the caller route and the Gitea version probe use it alone.
+The access check of an approval in the browser asks for it together with `Read` and `Write`.
 
 - Admission has one step today, which checks write access again on the visibility of the snapshot the push commits on.
   The steps planned after it are in [planned-design.md](planned-design.md#policy).
@@ -1387,7 +1388,13 @@ The codec preserves unknown fields on the list and each retained row.
 `Publish` prepends one row with a conditional write and requires the caller to confirm access and identity before each PUT.
 If the reply is ambiguous, [read-back](spec/04-formats.md#5121-publishing-a-report) can find that row even after other writers have prepended theirs.
 The writer retries on a new version only when it can rule out eviction of its row.
-The HTTP routes are still planned.
+
+`margit-store serve -gitea-status` opens the [version and list routes](spec/13-storage-api.md#410-gitea-commit-statuses) in `internal/transport/storageapi`.
+Both require a signed-in caller.
+Only these routes accept `token` as an alias for `Bearer`.
+`listStatuses` checks `Read` again after the object read and omits the stored reporter subject, token ID and request ID.
+It never consults Git, so a status can outlive its commit.
+The POST route is still planned.
 
 ### Check result format
 

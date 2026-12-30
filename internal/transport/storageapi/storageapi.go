@@ -1,6 +1,6 @@
-// Package storageapi serves the Storage API under /-/api/v1/. Every route is
-// an entry in one table that declares its action and resource kind, and one
-// wrapper authenticates and authorizes before any handler runs. See
+// Package storageapi serves the Storage API and the optional Gitea status reads.
+// One table declares the action and resource for every route. The wrapper
+// authenticates and authorizes before any handler runs. See
 // docs/adr/0033-storage-api-foundation.md.
 package storageapi
 
@@ -65,7 +65,7 @@ func (h *handler) closeUnread(w http.ResponseWriter, r *http.Request, body *eofB
 		return
 	}
 	if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil {
-		h.Log.ErrorContext(r.Context(), "set read deadline", "route", cmp.Or(r.Pattern, unmatched), "error", err)
+		h.Log.ErrorContext(r.Context(), "set read deadline", "route", cmp.Or(r.Pattern, unmatched), "error", logCause(r, err, "read deadline failed"))
 	}
 }
 
@@ -137,7 +137,9 @@ type store interface {
 
 // Config holds what the handler needs.
 type Config struct {
-	Store store
+	// GiteaStatus enables the two read routes of ADR 0131.
+	GiteaStatus bool
+	Store       store
 	// Guard reads the manifests that lookups and settings changes serve or
 	// build on.
 	Guard *wal.Guard
@@ -292,6 +294,8 @@ func (c *call) actor(r *http.Request) wal.Actor {
 
 // routes is the only place a handler is registered.
 var routes = []route{
+	{giteaVersionPattern, authz.ReadSelf, host, (*handler).giteaVersion, signedIn},
+	{giteaListPattern, authz.Read, repository, (*handler).listStatuses, signedIn},
 	{"GET /-/api/v1/caller", authz.ReadSelf, host, (*handler).getCaller, signedIn},
 	{"POST /-/api/v1/accounts/suspend", authz.HostAdmin, host, (*handler).suspendAccount, signedIn},
 	{"POST /-/api/v1/accounts/reactivate", authz.HostAdmin, host, (*handler).reactivateAccount, signedIn},
@@ -383,11 +387,14 @@ type handler struct {
 	lists chan struct{}
 }
 
-// New returns the Storage API handler, for paths under /-/api/. It panics if
-// c.ReadSlots has no capacity, because no git command could run.
+// New returns the Storage API handler. It panics if c.ReadSlots has no
+// capacity, because no git command could run.
 func New(c Config) http.Handler {
 	h := newHandler(c)
 	for _, rt := range routes {
+		if giteaRoute(rt.pattern) && !c.GiteaStatus {
+			continue
+		}
 		h.mux.Handle(rt.pattern, h.wrap(rt))
 	}
 	return h
@@ -459,6 +466,12 @@ func (h *handler) wrap(rt route) http.Handler {
 			h.error(w, r, http.StatusNotFound, "not found")
 			return
 		}
+		if giteaRoute(rt.pattern) {
+			r = h.giteaRequest(w, r)
+			if r == nil {
+				return
+			}
+		}
 		if h.admit(w, r, c) {
 			rt.serve(h, w, r, c)
 		}
@@ -474,11 +487,16 @@ func (h *handler) admit(w http.ResponseWriter, r *http.Request, c *call) bool {
 	}
 	p, accountID, err := h.Authn.Authenticate(r)
 	if errors.Is(err, authn.ErrUnauthenticated) {
+		if giteaRoute(c.route.pattern) {
+			if _, verified := errors.AsType[*authn.RefusedError](err); !verified {
+				err = authn.ErrUnauthenticated
+			}
+		}
 		h.refusals.Unauthenticated(r.Context(), r.Pattern, err)
 		h.unauthorized(w, r)
 		return false
 	} else if err != nil {
-		h.fail(w, r, err)
+		h.fail(w, r, logCause(r, err, "authentication failed"))
 		return false
 	}
 	c.principal, c.accountID = p, accountID
@@ -526,7 +544,7 @@ func (h *handler) check(w http.ResponseWriter, r *http.Request, rt route, c *cal
 		h.error(w, r, http.StatusNotFound, "repository not found")
 		return false
 	case lookupErr != nil:
-		h.fail(w, r, lookupErr)
+		h.fail(w, r, logCause(r, lookupErr, "repository lookup failed"))
 		return false
 	}
 	return true
@@ -560,7 +578,7 @@ func (h *handler) authorize(w http.ResponseWriter, r *http.Request, c *call, res
 	}
 	switch {
 	case err != nil:
-		h.fail(w, r, err)
+		h.fail(w, r, logCause(r, err, "authorization failed"))
 	case allowed:
 		return true
 	case c.principal.Anonymous():
@@ -613,14 +631,14 @@ func (h *handler) readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool
 		h.error(w, r, http.StatusRequestTimeout, "body stalled")
 		return nil, false
 	case errors.Is(err, http.ErrNotSupported):
-		h.fail(w, r, err)
+		h.fail(w, r, logCause(r, err, "read deadline failed"))
 		return nil, false
 	case err != nil:
 		h.error(w, r, http.StatusBadRequest, "can't read body")
 		return nil, false
 	}
 	if err := rc.SetReadDeadline(time.Time{}); err != nil {
-		h.fail(w, r, err)
+		h.fail(w, r, logCause(r, err, "read deadline failed"))
 		return nil, false
 	}
 	return b, true
@@ -630,7 +648,7 @@ func (h *handler) readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool
 func (h *handler) write(w http.ResponseWriter, r *http.Request, status int, v any) {
 	b, err := json.Marshal(v)
 	if err != nil {
-		h.fail(w, r, err)
+		h.fail(w, r, logCause(r, err, "response encoding failed"))
 		return
 	}
 	h.send(w, r, status, "application/json", b)
@@ -655,7 +673,7 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request, status int, conte
 	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(status)
 	if _, err := w.Write(b); /* #nosec G705 -- JSON or text/plain, with nosniff and CSP sandbox. gosec reports it on some runs only. */ err != nil {
-		h.Log.DebugContext(r.Context(), "write response", "error", err)
+		h.Log.DebugContext(r.Context(), "write response", "error", logCause(r, err, "response write failed"))
 	}
 }
 

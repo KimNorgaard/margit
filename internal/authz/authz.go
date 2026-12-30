@@ -22,10 +22,10 @@ const (
 	Admin
 	// HostAdmin acts on the host as a whole, on the zero Resource.
 	HostAdmin
-	// ReadSelf reads the caller's own identity, on the zero Resource. Only the
-	// caller route of the Storage API and the access check of an approval in the
-	// browser may ask for it. See docs/adr/0081-caller-identity.md and
-	// docs/adr/0091-browser-approval.md.
+	// ReadSelf applies to the zero Resource. Only the caller route and the
+	// Gitea version probe may use it alone. Browser approvals and merges
+	// also require Read and Write on the repository. See ADRs 0081, 0091,
+	// 0092 and 0131.
 	ReadSelf
 	// WriteSelf changes what belongs to the caller's own account, on the zero
 	// Resource. See docs/adr/0104-ssh-commit-signatures.md.
