@@ -289,9 +289,9 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The manifest, checkpoints, endorsements, the signing key set, the token revocations, organizations, name claims, leases, cursors and the admission contract carry schema versions.
   The manifest also carries a SHA-384 of its own bytes, and every reader refuses one that doesn't match ([ADR 0060](adr/0060-corrupt-metadata.md)).
   Encoding and decoding refuse a manifest of schema version 1 or 2 that has review state, which needs version 3, 4 or 5 ([ADR 0087](adr/0087-review-storage.md)).
-  They also refuse a version 3 manifest whose review state is missing or invalid, and a rewrite of a version 3 manifest stays version 3.
+  They also refuse a version 3 manifest whose review state is missing or invalid, and a rewrite stays at version 3 unless the writer sets a ref policy or registers an automatic version.
   They refuse a ref policy in schema versions 1 to 3, because it needs version 4 or 5 ([ADR 0093](adr/0093-ref-policy.md)).
-  They also refuse a version 4 manifest whose ref policy is missing or invalid, and a rewrite of a version 4 manifest stays version 4 and keeps the policy.
+  They also refuse a version 4 manifest whose ref policy is missing or invalid, and a rewrite keeps the policy and stays at version 4 unless the writer registers an automatic version.
   A version 5 manifest needs valid review state and can have a ref policy, and a rewrite stays version 5 and keeps both ([ADR 0114](adr/0114-version-five-review-hash.md)).
   A pod that reads a manifest or name claim schema version it doesn't know refuses to serve that repository.
   Organization and repository IDs are ULIDs, and decoders refuse any other value, because the IDs become part of object keys ([ADR 0013](adr/0013-orgs-and-repositories.md)).
@@ -645,7 +645,7 @@ The code that registers works as follows.
 - It sets no limit on the list, so a route that calls it has to.
 
 `(Registrar).CheckAutomatic` decides what one manifest says about a forge client's request for an automatic version ([Spec 5](spec/05-wal.md#345-deciding-on-an-automatic-version), [ADR 0112](adr/0112-automatic-pull-request-versions.md#storage-routes)).
-No route calls it yet, and nothing commits what it allows.
+No server calls it or passes its decision to the WAL writer yet.
 
 - It returns the registered version for a repeated request, a refusal, or the current tips, which still need the merge base, the limits and the manifest cap checked.
 - `ErrSourceSeqAhead` and `ErrSuperseded` are separate errors, because only the second is final.
@@ -1388,7 +1388,7 @@ No command calls `ReportCheck` yet.
 
 An automatic version is one that the forge registers by itself after a source branch moved ([ADR 0112](adr/0112-automatic-pull-request-versions.md)).
 The formats of its two review index records, of its WAL entry and of manifest version 5 exist, with their validation and the decoding of index nodes that hold the records (`internal/reviewindex`, `internal/wal`, `internal/manifest`).
-Nothing registers such a version or raises a manifest to version 5.
+No server calls the WAL writer for an automatic version yet.
 
 - One record holds the forge client, the previous version, the `seq` of the source move, both tips and the merge base.
   The other holds the last source move of a pull request that has an automatic version.
@@ -1428,15 +1428,20 @@ Nothing registers such a version or raises a manifest to version 5.
   It reads each old node under the old manifest's rules, even when the new records split the root.
   It adds an immutable automatic version and advances the source move of the same pull request in one update.
   The caller must first check the registration against that snapshot, including whether a person already used the version ID.
-  No commit calls it yet.
+- `(*Writer).RegisterAutomaticVersion` in `internal/wal` makes one attempt against the snapshot that the caller checked.
+  The caller must pass the authenticated forge client and the request ID.
+  The writer uses `AddAutomaticVersion`, raises the manifest to version 5 and signs the entry with the version 5 review hash.
+  It keeps any ref policy and changes no ref.
+  If the manifest would grow past 2 MiB, the attempt ends before the first upload.
+  After a conflict the caller must check the request again against the new snapshot.
 - `wal.ReviewHash` gives a version 5 manifest a hash with a prefix of its own ([ADR 0114](adr/0114-version-five-review-hash.md)).
   A version 5 manifest that a bucket writer stores as version 3 or 4 then doesn't match its head entry, and the guard refuses it.
   `CheckReviewHash` accepts a manifest without review state only in versions 1, 2 and 4.
-- Pods read a version 5 manifest, commit to it and compact it, so that a later release can write one while pods of this one still run.
-  Every commit clones the manifest it replaces, so it keeps the version and signs the hash of that version, also when it retries on a manifest that was raised in the meantime.
+- Pods on `v0.1.0-rc.2` can read, update and compact an existing version 5 manifest during a rolling upgrade.
+  Once a manifest reaches version 5, every commit keeps it and signs the hash of that version, also when it retries after the upgrade.
 - A `RegisterAutomaticVersion` entry holds both IDs and the value of the first record.
   Its actor is the forge client, and it names no token or account.
-- `wal.Decode` accepts a valid entry, and `wal.Encode` signs none, because the first release that reads the entry must not write it.
+- `wal.Encode` and `wal.Decode` check that the actor matches the forge client in the version.
   `wal.Decode` refuses one with another wire type or a second body, because decoding would hide it.
 - Such an entry in the log of a manifest below version 5 is damage.
   `wal.CheckAutomaticVersion` finds it, and every reader that finds entries through a manifest calls it.

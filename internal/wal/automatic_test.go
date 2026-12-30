@@ -10,14 +10,12 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-const (
-	unsupported       = "automatic versions aren't supported"
-	previousVersionID = "01ARYZ6S41TSV4RRFFQ69G5FC1"
-)
+const previousVersionID = "01ARYZ6S41TSV4RRFFQ69G5FC1"
 
 func registerAutomatic() *margitv1.Entry {
 	return &margitv1.Entry{
@@ -45,17 +43,16 @@ func TestRegisterAutomaticBytes(t *testing.T) {
 	}
 }
 
-// Decode accepts a valid entry and Encode signs none. Encode checks the values before
-// it refuses the body, so both errors show which rule an entry breaks. The rules for
-// the version itself are tested in internal/reviewindex.
+// Encode signs a valid entry and Decode accepts it, and both refuse any other for the
+// same rule. The rules for the version itself are tested in internal/reviewindex.
 func TestRegisterAutomatic(t *testing.T) {
 	type body = margitv1.RegisterAutomaticVersion
 	for name, tc := range map[string]struct {
 		edit func(e *margitv1.Entry, r *body)
 		want string
 	}{
-		"valid":                {func(*margitv1.Entry, *body) {}, unsupported},
-		"later body field":     {func(_ *margitv1.Entry, r *body) { r.ProtoReflect().SetUnknown(field(99)) }, unsupported},
+		"valid":                {func(*margitv1.Entry, *body) {}, ""},
+		"later body field":     {func(_ *margitv1.Entry, r *body) { r.ProtoReflect().SetUnknown(field(99)) }, ""},
 		"no pull request":      {func(_ *margitv1.Entry, r *body) { r.PullRequestId = "" }, "invalid key"},
 		"bad pull request":     {func(_ *margitv1.Entry, r *body) { r.PullRequestId = strings.ToLower(pullRequestID) }, "invalid key"},
 		"no version ID":        {func(_ *margitv1.Entry, r *body) { r.VersionId = "" }, "invalid key"},
@@ -77,16 +74,23 @@ func TestRegisterAutomatic(t *testing.T) {
 	} {
 		e := registerAutomatic()
 		tc.edit(e, e.GetRegisterAutomaticVersion())
+		if tc.want == "" {
+			b, err := wal.Encode(e, signingtest.Signer())
+			if err != nil {
+				t.Errorf("%s: Encode: %v", name, err)
+				continue
+			}
+			if _, got, err := wal.Decode(b); err != nil || !proto.Equal(got, e) {
+				t.Errorf("%s: Decode = %v, %v, want %v", name, got, err, e)
+			}
+			continue
+		}
 		b, encErr := wal.Encode(e, noSigner{t})
 		if b != nil || encErr == nil || !strings.Contains(encErr.Error(), tc.want) {
 			t.Errorf("%s: Encode = %x, %v, want %q", name, b, encErr, tc.want)
 		}
 		_, got, decErr := wal.Decode(signedBytes(t, marshal(t, e)))
-		if tc.want == unsupported {
-			if decErr != nil || !proto.Equal(got, e) {
-				t.Errorf("%s: Decode = %v, %v, want %v", name, got, decErr, e)
-			}
-		} else if got != nil || !errors.Is(decErr, wal.ErrCorrupt) || !strings.Contains(decErr.Error(), tc.want) {
+		if got != nil || !errors.Is(decErr, wal.ErrCorrupt) || !strings.Contains(decErr.Error(), tc.want) {
 			t.Errorf("%s: Decode = %v, %v, want ErrCorrupt and %q", name, got, decErr, tc.want)
 		}
 

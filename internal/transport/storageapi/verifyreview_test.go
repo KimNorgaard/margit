@@ -360,7 +360,7 @@ func TestVerifyReviewNode(t *testing.T) {
 }
 
 // TestVerifyReviewManifestVersion checks an index that has the source move of a
-// pull request. Only version 5 allows it, and no writer stores one yet. If the head entry signs a hash with the other prefix, or the
+// pull request. Only version 5 allows it. If the head entry signs a hash with the other prefix, or the
 // manifest's version has no hash, verify reports that entry and reads no node.
 func TestVerifyReviewManifestVersion(t *testing.T) {
 	v := newReviewVerify(t, 8, false)

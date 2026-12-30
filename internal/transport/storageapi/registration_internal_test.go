@@ -20,8 +20,7 @@ import (
 )
 
 // The answer for an automatic version has no author and doesn't name the client, and
-// that for a person's version has no new field. No writer registers an automatic
-// version yet, so the test calls the handler with a manifest that has one.
+// that for a person's version has no new field.
 func TestGetRegistrationAutomatic(t *testing.T) {
 	const (
 		repoID, marker     = "01JF0000000000000000000000", "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"

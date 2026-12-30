@@ -423,13 +423,11 @@ func TestGuardRefusesAutomaticVersion(t *testing.T) {
 			automatic.GetRegisterAutomaticVersion().Version.SourceSeq = 2
 			e.Actor, e.ActorTokenId, e.ActorAccountId, e.RequestId, e.Body = automatic.GetActor(), "", "", requestID, automatic.GetBody()
 
-			// Encode signs no automatic version.
-			eb := marshal(t, e)
-			sigs, err := signingtest.Signer().Sign(wal.Message(eb))
+			eb, err := wal.Encode(e, signingtest.Signer())
 			if err != nil {
 				t.Fatal(err)
 			}
-			m.Entries[len(m.GetEntries())-1] = putEntry(t, s, e.GetSeq(), marshal(t, &margitv1.SignedEntry{Entry: eb, Signatures: sigs}))
+			m.Entries[len(m.GetEntries())-1] = putEntry(t, s, e.GetSeq(), eb)
 		})
 
 		g, refusals := newGuard(t, s)

@@ -843,7 +843,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
     - Version 5, for [#1122] and ADRs [0112] and [0114]: release N reads, commits to and compacts a manifest that already has it.
       It never raises a manifest to version 5 and never registers an automatic version.
         - Existing manifests: `TestVersion5RoundTrip` in `internal/manifest`, `TestCommitsKeepVersion5` and `TestPushRetryAcrossVersion5` in `internal/wal`, and the version 5 cases of `TestCompactKeepsReview`, `TestVerifyStoredReview` and `TestMaintainerReviewNodes`.
-        - No registration: `TestRegisterAutomatic` in `internal/wal` expects that no such entry is signed, and `TestServeBadForgeClients` in `cmd/margit-store` that `serve` refuses a client file with `automatic_versions`.
+        - No registration in release N: [`TestRegisterAutomatic`](https://github.com/KimNorgaard/margit/blob/a122debf/internal/wal/automatic_test.go) checks the signing refusal in that release, and `TestServeBadForgeClients` in `cmd/margit-store` checks that `serve` refuses a client file with `automatic_versions`.
         - Version 5 stored as version 3 or 4: `TestGuardRefusesVersion5StoredLower` in `internal/wal` covers the current code.
           `TestPreviousReviewReader` passed all six cases against commit `5e569068`, which knows only versions up to 4.
           It runs [by hand](releasing.md#previous-release), and that commit isn't a release.

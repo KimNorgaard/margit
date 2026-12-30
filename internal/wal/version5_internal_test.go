@@ -23,7 +23,7 @@ import (
 )
 
 // raise returns the next manifest after m in version 5, with a ref policy if policy
-// is set. No writer can raise a manifest, so the caller stores it.
+// is set. It has no automatic version, and the caller stores it.
 func raise(t *testing.T, m *margitv1.Manifest, policy bool) *margitv1.Manifest {
 	t.Helper()
 	next, err := nextManifest(m)
@@ -137,33 +137,6 @@ func TestCommitsKeepVersion5(t *testing.T) {
 	}
 }
 
-// registerAutomatic stores the commit after snap that registers the first automatic
-// version of the pull request in records, the leaf of snap, for the move of its source
-// to newOID at sourceSeq. It raises the manifest to version 5, as release N+1 does. No
-// writer can sign the entry, so the test signs it.
-func registerAutomatic(t *testing.T, s *fake.Store, snap manifest.Snapshot, sourceSeq uint64, records []reviewindex.Record) manifest.Snapshot {
-	t.Helper()
-	next := raise(t, snap.Manifest, false)
-	v := &margitv1.ReviewAutomaticVersion{
-		ForgeClientId: forgeClient, PreviousVersionId: firstVersionID, SourceSeq: sourceSeq, SourceOid: newOID, TargetOid: oldOID, MergeBase: oldOID,
-	}
-	version, err := reviewindex.AutomaticVersionRecord(pullRequestID, laterVersionID, next.GetSeq(), v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	move, err := reviewindex.SourceMoveRecord(pullRequestID, next.GetSeq(), &margitv1.ReviewSourceMove{SourceSeq: sourceSeq})
-	if err != nil {
-		t.Fatal(err)
-	}
-	next.Review.Root = putLeaf(t, s, next.GetSchemaVersion(), slices.Concat(records, []reviewindex.Record{version, move})...).GetReview().GetRoot()
-	return storeHead(t, s, next, &margitv1.Entry{
-		Actor: forgePrefix + forgeClient, RequestId: laterID,
-		Body: &margitv1.Entry_RegisterAutomaticVersion{RegisterAutomaticVersion: &margitv1.RegisterAutomaticVersion{
-			PullRequestId: pullRequestID, VersionId: laterVersionID, Version: v,
-		}},
-	})
-}
-
 // A push that starts on version 3 or 4 loses its CAS to the first automatic version,
 // which raises the manifest. Its retry accepts that head entry, keeps version 5 and the
 // automatic version, and signs the hash of version 5.
@@ -192,7 +165,10 @@ func TestPushRetryAcrossVersion5(t *testing.T) {
 					m.RefPolicy = raise(t, m, true).GetRefPolicy()
 				}
 				snap := storeReview(t, s, m)
-				raised := registerAutomatic(t, s, snap, sourceSeq, records)
+				raised, err := registerAutomatic(t.Context(), newPod(t, s), snap, automaticVersion(laterVersionID, firstVersionID, sourceSeq))
+				if err != nil {
+					t.Fatal(err)
+				}
 				checkStoredVersion(t, s, raised, manifest.AutomaticSchemaVersion)
 
 				w := newPod(t, s)

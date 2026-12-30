@@ -72,7 +72,8 @@ const (
 // write if it makes the manifest larger, because every pod reads the whole manifest on
 // each request. See
 // docs/adr/0050-read-and-request-limits.md, docs/adr/0102-registration-manifest-cap.md,
-// docs/adr/0106-approval-manifest-cap.md, docs/adr/0107-merge-manifest-cap.md and
+// docs/adr/0106-approval-manifest-cap.md, docs/adr/0107-merge-manifest-cap.md,
+// docs/adr/0112-automatic-pull-request-versions.md and
 // docs/adr/0119-check-and-policy-manifest-cap.md.
 const MaxManifestSize = 2 << 20
 
@@ -457,9 +458,9 @@ func (w *Writer) commitEntryAt(ctx context.Context, a Actor, repoID string, snap
 // attempt is commitEntry under the caller's deadline. On ErrConflict it also
 // returns the newer snapshot it read back. pub is the publication of a caller that
 // makes several attempts, or nil.
-// capped applies MaxManifestSize after the uploads, for pushes, registrations and
-// approvals. A merge, a merge cancellation, a ref policy change and a check report are
-// always measured, before them.
+// capped applies MaxManifestSize after the uploads, for pushes, a person's registrations
+// and approvals. A merge, a merge cancellation, a ref policy change, a check report and
+// an automatic version are always measured, before them.
 //
 // nodes are the nodes that next's review state needs and that prepareAttempt
 // built. key is the entry's, from newEntryKey, and no other attempt may use it.
@@ -494,10 +495,11 @@ func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manif
 	}
 
 	// Recovery repeats a refused cancellation without a limit, so a refusal must leave
-	// no objects behind. A merge, a ref policy change and a check report have the same
-	// order. See docs/adr/0107-merge-manifest-cap.md and
+	// no objects behind. A merge, a ref policy change, a check report and an automatic
+	// version have the same order. See docs/adr/0107-merge-manifest-cap.md,
+	// docs/adr/0112-automatic-pull-request-versions.md and
 	// docs/adr/0119-check-and-policy-manifest-cap.md.
-	if mergeBinding(e) != nil || e.GetSetRefPolicy() != nil || e.GetReportCheck() != nil {
+	if mergeBinding(e) != nil || e.GetSetRefPolicy() != nil || e.GetReportCheck() != nil || e.GetRegisterAutomaticVersion() != nil {
 		if err := checkEntrySize(snap.Manifest, next, key, eb); err != nil {
 			return manifest.Snapshot{}, manifest.Snapshot{}, err
 		}

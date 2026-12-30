@@ -36,8 +36,8 @@ const RefPolicySchemaVersion = 4
 
 // AutomaticSchemaVersion is the schema version of a manifest whose review index can
 // hold automatic versions. It has review state, and a ref policy or none. A writer
-// keeps it and never starts it, because the first release that reads it must not
-// introduce it. See docs/adr/0114-version-five-review-hash.md.
+// sets it on the first automatic registration and keeps it thereafter.
+// See docs/adr/0114-version-five-review-hash.md.
 const AutomaticSchemaVersion = 5
 
 // checksumTag starts the last field of a manifest, which is sha384 (field 10,

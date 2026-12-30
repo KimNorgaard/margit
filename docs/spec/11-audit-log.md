@@ -1,7 +1,7 @@
 # 11. Audit log
 
 - Status: draft
-- Updated: 2026-12-28
+- Updated: 2026-12-30
 
 ## Abstract
 
@@ -44,7 +44,7 @@ Every record names its actor with the same three fields, in WAL entries ([Spec 4
 | A principal's subject, such as `serviceaccount:ci` or `oidc-<issuer-key>:<sub>` ([Spec 9, Authentication and authorization](09-auth.md)) | An action an authenticated principal requested. |
 | `operator` | An action taken by an operator command, which the object store credentials authorize rather than a principal. |
 | `pod:<hostname>` | An action a pod takes on its own, such as publishing its signing keys at startup. |
-| `forge:<client-id>` | The cancellation of a merge or the registration of an automatic version, which a forge requests with its own credential and without a principal ([Spec 4, Data formats](04-formats.md), sections 4.11 and 4.13). No writer signs the registration yet. No other WAL entry and no audit event has this form. |
+| `forge:<client-id>` | The cancellation of a merge or the registration of an automatic version, which a forge requests with its own credential and without a principal ([Spec 4, Data formats](04-formats.md), sections 4.11 and 4.13). No other WAL entry and no audit event has this form. |
 
 The prefix `forge:` is reserved for the actor of these two entries in the write-ahead log ([ADR 0101](../adr/0101-forge-cancellation-actor.md), [ADR 0112](../adr/0112-automatic-pull-request-versions.md#formats)).
 Both belong to a repository, so neither writes an audit event.

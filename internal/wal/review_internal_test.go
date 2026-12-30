@@ -546,20 +546,8 @@ func storeHead(t *testing.T, s *fake.Store, m *margitv1.Manifest, e *margitv1.En
 	}
 	e.Seq, e.RepoId, e.StateSha384, e.ReviewSha384, e.RefPolicySha384 = m.GetSeq(), reviewRepo, state, review, policy
 
-	// Encode signs no automatic version, so this signs any entry that Decode accepts.
-	b, err := proto.Marshal(e)
+	eb, err := Encode(e, signingtest.Signer())
 	if err != nil {
-		t.Fatal(err)
-	}
-	sigs, err := signingtest.Signer().Sign(Message(b))
-	if err != nil {
-		t.Fatal(err)
-	}
-	eb, err := proto.Marshal(&margitv1.SignedEntry{Entry: b, Signatures: sigs})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := Decode(eb); err != nil {
 		t.Fatal(err)
 	}
 	w := NewWriter(s, NewGuard(s, nil), nil, time.Now)
@@ -1210,6 +1198,9 @@ func TestAttemptReviewRefused(t *testing.T) {
 		}, want: errReviewBatch},
 		"ref policy with commits": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
 			e.Body = &margitv1.Entry_SetRefPolicy{SetRefPolicy: &margitv1.SetRefPolicy{}}
+		}, want: errReviewBatch},
+		"automatic version with commits": {edit: func(_ *margitv1.Manifest, e *margitv1.Entry, _ *reviewBatch) {
+			e.Body = &margitv1.Entry_RegisterAutomaticVersion{RegisterAutomaticVersion: automaticVersion(laterVersionID, firstVersionID, 2)}
 		}, want: errReviewBatch},
 
 		"no marker":       {marker: new(""), want: errReviewBatch},

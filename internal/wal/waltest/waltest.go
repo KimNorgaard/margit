@@ -78,7 +78,7 @@ func SetRefPolicy(tb testing.TB, s Store, signer wal.Signer, repoID string, p *m
 // RaiseVersion commits an entry that changes nothing on the stored manifest of repoID
 // and raises it to schema version 5, as the first automatic version does
 // (docs/adr/0112-automatic-pull-request-versions.md). The review index must be
-// complete. wal.Encode signs no automatic version, so the index gets none. It never
+// complete. This fixture adds no automatic version to the index. It never
 // retries.
 func RaiseVersion(tb testing.TB, s Store, signer wal.Signer, repoID string) manifest.Snapshot {
 	tb.Helper()
