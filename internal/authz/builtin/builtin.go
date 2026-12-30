@@ -18,6 +18,7 @@ import (
 
 const (
 	hostAdmin    = "host:admin"
+	checkAction  = "check"
 	statusAction = "status"
 )
 
@@ -113,7 +114,7 @@ func grants(s string, act authz.Action, res authz.Resource) bool {
 		return act == authz.Read || act == authz.Write
 	case "read":
 		return act == authz.Read
-	case "check":
+	case checkAction:
 		return act == authz.Check
 	case statusAction:
 		return act == authz.ReportStatus && repo != "*"
@@ -131,7 +132,7 @@ func CheckScope(s string) error {
 	}
 	target, action, _ := strings.Cut(s, ":")
 	org, repo, _ := strings.Cut(target, "/")
-	if action != "read" && action != "write" && action != "admin" && action != "check" && action != statusAction {
+	if action != "read" && action != "write" && action != "admin" && action != checkAction && action != statusAction {
 		return fmt.Errorf("scope %q: the action isn't read, write, admin, check or status", s)
 	}
 	if err := names.CheckOrg(org); err != nil {
@@ -153,7 +154,7 @@ func CheckGroupScope(s string) error {
 		return err
 	}
 	_, action, _ := strings.Cut(s, ":")
-	if action == "check" || action == statusAction {
+	if action == checkAction || action == statusAction {
 		return fmt.Errorf("scope %q: a group can't grant %s", s, action)
 	}
 	return nil
