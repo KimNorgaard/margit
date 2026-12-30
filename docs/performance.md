@@ -984,6 +984,30 @@ The table shows the slowest of each operation.
 The [performance gate](review-workflow.md#production-rollout) (R2) for [#39](https://github.com/KimNorgaard/margit/issues/39) and [#51](https://github.com/KimNorgaard/margit/issues/51) stays open.
 The p95 of an update is above the limit of 6 seconds in both runs.
 
+#### Burst on Alpine with Git 2.56.1
+
+On 2026-12-30 two runs of `TestPerfReview` at `1e5bf413` repeated the [Linux burst](#burst-on-linux) on Alpine 3.25.1 as UID 65532.
+Both clients and servers used Git 2.56.1, the version pinned in the Dockerfile.
+The image and user also changed, so the runs don't isolate the effect of the Git version.
+
+Each run used a fresh VersityGW with 20 ms of added delay per store request.
+Ten pushes, approvals and merges of 1,000 commits each brought the index to 110,002 introducer records and 1,010 pull requests.
+The slowest merge took 2,319 ms across both runs, within the 60-second limit.
+
+Then 20 writers pushed to separate branches across three pods for one minute.
+The rate counts updates completed by the deadline.
+The counts and latencies include updates that finished after it.
+
+| Run | Updates | Updates/s | Fetch p95 ms | Accepted push p95 ms | Update p95 ms | Store requests/update | Highest sampled Go heap per pod MiB |
+|---|---|---|---|---|---|---|---|
+| 1 | 289 | 4.48 | 3796 | 4387 | 6889 | 53.6 | 10.1 |
+| 2 | 290 | 4.50 | 3782 | 4450 | 7079 | 53.3 | 10.5 |
+
+Both runs had two push conflicts, no HTTP 429 responses and no abandoned updates.
+The six-second criterion applies to a whole update, including fetch, local preparation and retries.
+Both runs missed it.
+[#1254](https://github.com/KimNorgaard/margit/issues/1254) records separate measurements of cache and queue waits during slow updates.
+
 #### Retries on shared and separate branches
 
 On 2026-12-30 [#1254](https://github.com/KimNorgaard/margit/issues/1254) repeated the [Linux burst](#burst-on-linux) at `14b4a819` with one writer, 20 on separate branches and 20 on `bot-0`.

@@ -862,6 +862,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
     - Done when [performance.md](performance.md) holds these `just perf` results.
         - Pushes from 20 writers, and a push, an approval and a merge of 1,000 commits, with 100,000 introducers, 1,000 pull requests and 20 ms of store latency.
           Pushes must meet the push criterion, and the merge must finish within 60 seconds.
+          [Two runs with Git 2.56.1 on Alpine](performance.md#burst-on-alpine-with-git-2561) met the merge limit, but the update p95 was 6,889 and 7,079 ms, above the six-second limit.
         - Pushes of 5,000 refs without commits, and of 1,000 commits into full leaves.
           [TestPerfReviewRefs](performance.md#creating-5000-branches) measured the first in 2,519 ms.
           [TestPerfReviewFullLeaves](performance.md#splitting-1000-full-leaves) measured the second in 19,118 ms.
