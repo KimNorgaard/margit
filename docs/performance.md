@@ -984,6 +984,43 @@ The table shows the slowest of each operation.
 The [performance gate](review-workflow.md#production-rollout) (R2) for [#39](https://github.com/KimNorgaard/margit/issues/39) and [#51](https://github.com/KimNorgaard/margit/issues/51) stays open.
 The p95 of an update is above the limit of 6 seconds in both runs.
 
+#### Retries on shared and separate branches
+
+On 2026-12-30 [#1254](https://github.com/KimNorgaard/margit/issues/1254) repeated the [Linux burst](#burst-on-linux) at `14b4a819` with one writer, 20 on separate branches and 20 on `bot-0`.
+Each bot edited its own file.
+A temporary test change selected the writers and branches and collected the pod counters before and after each run.
+The single writer used one of the three pods.
+
+| Writers | Updates/s by 60 s | Completed including drain | Gave up after 10 attempts | Successful update p95 ms | Accepted push p95 ms | Store requests per completed update |
+|---|---|---|---|---|---|---|
+| 1 | 1.78 | 108 | 0 | 594 | 356 | 27.3 |
+| 20 separate | 4.48 | 289 | 0 | 6846 | 4363 | 53.6 |
+| 20 shared | 2.18 | 148 | 35 | 17153 | 326 | 84.7 |
+
+An accepted push on the shared branch took 326 ms at p95, but this excludes failed attempts, fetching and backoff.
+Even the 17,153 ms p95 for a whole update excludes the 35 updates that never landed.
+Store requests include failed attempts and maintenance.
+
+A second shared-branch run used the change in [#1388](https://github.com/KimNorgaard/margit/pull/1388) and a temporary build that distinguished stale refs before publication from those found after a lost manifest write.
+Of 105 updates, 81 succeeded and 24 exhausted all ten attempts.
+The client classified all 401 failed pushes.
+
+| Reason | Failed attempts | Of these, in the 24 abandoned updates |
+|---|---|---|
+| Git reported `fetch first` | 211 | 131 |
+| Storage found a stale ref before publication | 98 | 57 |
+| Storage lost the manifest write and found a stale ref on retry | 92 | 52 |
+
+The two storage rows account for all 190 conflicts the pods reported.
+A bot can start from an old tip even if it never waits for a write on the server.
+The first run didn't record individual errors, so these counts describe the second run only.
+
+On separate branches, [#1388](https://github.com/KimNorgaard/margit/pull/1388) ran twice between two baseline runs at `e8835656`.
+All updates completed in all four runs.
+The p95 of an update was 6,756 and 6,998 ms without the change and 6,199 and 6,519 ms with it.
+Store requests per update ranged from 53.8 to 54.3 across the four runs.
+Neither run with the change met the six-second target.
+
 #### Splitting 1,000 full leaves
 
 On 2026-12-28, one run of `TestPerfReviewFullLeaves` took 19,118 ms for the push of 1,000 commits.
@@ -1270,6 +1307,30 @@ All 19 refusals were a 409 `check_conflict` with the message "other writes kept 
 
 These are three short bursts on one machine.
 They show that reports sent at the same time for one repository can refuse each other, not how many reports a server or a real object store can take.
+
+#### CI reports during a push burst
+
+On 2026-12-30 [#1249](https://github.com/KimNorgaard/margit/issues/1249) combined `TestPerfReview` and `reportConcurrently` in a temporary test build at `919e6ecc`.
+Each run used a fresh store and the [Linux burst](#burst-on-linux) with ten bots on each of pods 0 and 1, all on separate branches.
+After five seconds one reporter started 20 checks on the bots' common starting commit.
+It sent `pending` then `success` for each check in turn.
+It skipped `success` if storage refused `pending`.
+The reporter used either pod 0, which also served Git, or pod 2, which served no bot.
+The manifest write counters confirmed the placement.
+
+| Reporter pod in run order | Reports accepted by 60 s | Accepted including drain | Refused | Skipped | Checks successful out of 20 | Checks left pending | Report manifest conflicts / attempts | Git updates/s | Update p95 ms |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | 0 | 30 | 5 | 5 | 15 | 0 | 30 / 60 | 3.42 | 8283 |
+| 2 | 18 | 18 | 12 | 10 | 8 | 2 | 115 / 133 | 3.05 | 10066 |
+| 2 | 22 | 22 | 12 | 6 | 8 | 6 | 118 / 140 | 3.32 | 8386 |
+| 0 | 0 | 30 | 5 | 5 | 15 | 0 | 32 / 62 | 3.87 | 7422 |
+
+Every Git update eventually succeeded.
+Every refused report received HTTP 409 `check_conflict` after competing writes.
+No report had an unknown outcome and the final read agreed with the acknowledgements.
+The separate pod recorded reports sooner, but still competed with pushes for the same manifest.
+Measure completed checks as well as push latency when evaluating [write scheduling](https://github.com/KimNorgaard/margit/issues/1396).
+These runs cover one batch on one commit and no pod failures.
 
 ### Branch movement lookup cost
 
