@@ -123,6 +123,10 @@ The groups have separate limits to keep cold reads, git processes and review nod
 
 The last two groups each cover all six rounds even if individual store requests exceed their limits.
 
+With a recorder, `internal/transport/smarthttp` starts `push` and `fetch` traces after authorization and uses the [intervals and results of Spec 12](spec/12-operations.md#59-push-and-fetch-time).
+It renames `fetch` to `ls_refs` for a protocol v2 ref listing and discards successful empty push probes.
+Ref advertisements have separate roots, `push.advertise` and `fetch.advertise`.
+
 Storage steps read a sampled trace from the request context.
 Smart HTTP records queue waits, and the approval and merge use cases record their wait for a read slot.
 The cache records each lock wait and reconcile, and `gitexec` records each process that starts under its command label from [Spec 12](spec/12-operations.md#512-git-processes).
@@ -130,7 +134,7 @@ The repository store client records each HTTP request until response headers or 
 The account directory uses separate clients that record no spans.
 The WAL records publication from the first upload through the outcome, once per push and once per publishing round of an approval or merge.
 Each `manifest.cas` spans the first conditional write of a round, its resends and read-backs, while the [attempts counter](spec/12-operations.md#513-publications-and-manifest-writes) counts every send.
-The storage server does not yet start traces.
+`cmd/margit-store` does not yet supply a recorder.
 
 Forge traces share all 127 child slots between storage calls and PostgreSQL transactions.
 `cmd/margit-forge` starts a trace at the public handler, except under `/-/assets/`, and seals it when the handler returns.

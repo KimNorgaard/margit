@@ -44,6 +44,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/tracing"
+	"github.com/KimNorgaard/margit/internal/tracingtest"
 	"github.com/KimNorgaard/margit/internal/transport/hook"
 	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
@@ -115,6 +117,7 @@ type access struct {
 	pushes    *metrics.Counter
 	retries   *metrics.Counter
 	recorded  recorded
+	tracing   *tracing.Recorder
 
 	// store, if set, is the handler's Store in place of the env's.
 	store objectstore.Getter
@@ -222,7 +225,7 @@ func (e *env) serve(a access) string {
 		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Refs: policy.RefChecker{}, Log: log,
 		Committed: a.committed, MaxPushes: max(a.maxPushes, 1), Pushes: a.pushes, Retries: a.retries,
 		ReadSlots:   cmp.Or(a.reads, make(chan struct{}, 16)),
-		PushSeconds: a.recorded.push, FetchSeconds: a.recorded.fetch,
+		PushSeconds: a.recorded.push, FetchSeconds: a.recorded.fetch, Tracing: a.tracing,
 		PushTurns: a.recorded.turns, PushSlots: a.recorded.slots, ReadQueue: a.recorded.reads,
 	})
 	if a.wrap != nil {
@@ -1007,12 +1010,15 @@ func TestNewerManifestRefused(t *testing.T) {
 }
 
 func TestGitFailsMidResponse(t *testing.T) {
-	for _, tc := range []struct{ service, contentType, body string }{
-		{"git-upload-pack", requestType, lsRefs},
-		{"git-receive-pack", pushType, "0000"},
+	for _, tc := range []struct{ service, contentType, body, root string }{
+		{"git-upload-pack", requestType, lsRefs, "ls_refs"},
+		{"git-receive-pack", pushType, "0000", "push"},
 	} {
 		t.Run(tc.service, func(t *testing.T) {
-			e := newEnv(t, fakeGitAccess(t))
+			a := fakeGitAccess(t)
+			rec, next := tracingtest.Collector(t)
+			a.tracing = rec
+			e := newEnv(t, a)
 			e.commit()
 			fakeGit(t, "printf 0008NAK\\n\nexit 1\n")
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, e.url+"/acme/widgets/"+tc.service, strings.NewReader(tc.body))
@@ -1025,9 +1031,11 @@ func TestGitFailsMidResponse(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = resp.Body.Close() }()
-			if b, err := io.ReadAll(resp.Body); err == nil {
-				t.Fatalf("response %q ended cleanly", b)
+			if b, err := io.ReadAll(resp.Body); err == nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("response %d %q: %v, want a broken stream after HTTP 200", resp.StatusCode, b, err)
 			}
+			// A failed push probe is a request even though a successful one is not.
+			e.checkTrace(next(), tc.root, "error", true, nil)
 		})
 	}
 }

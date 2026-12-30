@@ -127,6 +127,9 @@ type Config struct {
 	// PushTurns, PushSlots and ReadQueue record the waits for a repository's push
 	// turn, a push slot and a read slot.
 	PushTurns, PushSlots, ReadQueue *metrics.Queue
+
+	// Tracing, if set, samples authorized Git requests and advertisements.
+	Tracing *tracing.Recorder
 }
 
 // Results of PushSeconds and FetchSeconds. They are label values.
@@ -390,11 +393,27 @@ func route(r *http.Request) (org, repo, service string, advertise, ok bool) {
 	return org, repo, service, advertise, true
 }
 
+func (h *handler) startTrace(r *http.Request, root string) (*http.Request, tracing.Trace) {
+	tr := h.Tracing.Start(root)
+	if tr != (tracing.Trace{}) {
+		r = r.WithContext(tracing.WithTrace(r.Context(), tr))
+	}
+	return r, tr
+}
+
 // advertise buffers the advertisement and sends it only once git has
 // succeeded. Under v0 a service header with nothing after it is a valid empty
 // repository, and git fetch --prune would delete every remote-tracking ref.
 // receive-pack speaks only v0 and v1.
 func (h *handler) advertise(w http.ResponseWriter, r *http.Request, check func(manifest.Snapshot) error, service, repoID string, snap manifest.Snapshot) { //nolint:revive // argument-limit: the request plus the check, the service and the repository's ID and snapshot
+	root := "fetch.advertise"
+	if service == receivePack {
+		root = "push.advertise"
+	}
+	r, tr := h.startTrace(r, root)
+	failed := true
+	defer func() { tr.End("", failed) }()
+
 	// The advertisement is buffered, so a slow client doesn't hold the lock.
 	out := gitexec.NewBuffer(maxAdvertisement)
 	err := h.Cache.Read(r.Context(), repoID, snap, func(_ context.Context, gitDir string, snap manifest.Snapshot) error {
@@ -413,10 +432,12 @@ func (h *handler) advertise(w http.ResponseWriter, r *http.Request, check func(m
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-git-"+service+"-advertisement")
+	var headerErr error
 	if !bytes.HasPrefix(out.Bytes(), []byte(v2Advertisement)) {
-		_, _ = io.WriteString(w, pktLine("# service=git-"+service+"\n")+"0000")
+		_, headerErr = io.WriteString(w, pktLine("# service=git-"+service+"\n")+"0000")
 	}
-	_, _ = w.Write(out.Bytes())
+	_, err = w.Write(out.Bytes())
+	failed = headerErr != nil || err != nil
 }
 
 // queueWait ends the span on the same path that records the wait result.
@@ -477,8 +498,10 @@ func pktLine(s string) string {
 
 func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, check func(manifest.Snapshot) error, repoID string) {
 	request, result := "fetch", resultError
+	r, tr := h.startTrace(r, request)
 	defer func(start time.Time) {
 		h.FetchSeconds.Observe(time.Since(start).Seconds(), request, result)
+		tr.End(result, result != resultOK)
 	}(time.Now())
 	rc := http.NewResponseController(w)
 	src := &idleReader{r: http.MaxBytesReader(w, r.Body, maxBody), rc: rc}
@@ -494,6 +517,7 @@ func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, check func(
 	}
 	if len(body) > 4 && bytes.HasPrefix(body[4:], []byte(lsRefs)) {
 		request = "ls_refs"
+		tr.Rename(request)
 	}
 	if err := rc.SetReadDeadline(time.Time{}); err != nil {
 		h.fail(w, r, err)
@@ -547,33 +571,36 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 		http.Error(w, http.StatusText(http.StatusUnsupportedMediaType), http.StatusUnsupportedMediaType)
 		return
 	}
-	result := resultError
+	r, tr := h.startTrace(r, "push")
+	result, delivered := resultError, false
 	defer func(start time.Time) {
 		if result != resultProbe {
 			h.PushSeconds.Observe(time.Since(start).Seconds(), result)
 		}
+		// The push can commit before the response stream fails.
+		tr.End(result, !delivered || result != resultCommitted && result != resultProbe)
 	}(time.Now())
-	h.runPush(w, r, p, accountID, org, repo, repoID, &result)
+	delivered = h.runPush(w, r, p, accountID, org, repo, repoID, &result)
 }
 
 // runPush spools the body before it takes the exclusive lock, so a slow client doesn't
-// block fetches of the repository. It sets result, which starts as resultError, before
-// it answers, because finish can panic to cut the connection.
-func (h *handler) runPush(w http.ResponseWriter, r *http.Request, p authn.Principal, accountID, org, repo, repoID string, result *string) { //nolint:revive // argument-limit: those of receivePack plus the result
+// block fetches of the repository. It reports whether the transfer succeeded.
+// It sets result before answering because finish can panic to cut the connection.
+func (h *handler) runPush(w http.ResponseWriter, r *http.Request, p authn.Principal, accountID, org, repo, repoID string, result *string) bool { //nolint:revive // argument-limit: those of receivePack plus the result
 	release, ok := h.acquire(r, repoID)
 	if !ok {
 		*result = resultBusy
 		w.Header().Set("Connection", "close")
 		w.Header().Set("Retry-After", "10")
 		http.Error(w, "too many pushes on this server, try again later", http.StatusTooManyRequests)
-		return
+		return false
 	}
 	defer release()
 
 	spool, err := os.CreateTemp(h.SpoolDir, "push-")
 	if err != nil {
 		h.fail(w, r, err)
-		return
+		return false
 	}
 	defer func() { _ = spool.Close(); _ = os.Remove(spool.Name()) }()
 	rc := http.NewResponseController(w)
@@ -583,24 +610,24 @@ func (h *handler) runPush(w http.ResponseWriter, r *http.Request, p authn.Princi
 		// does. A writer without a read deadline is a server fault too.
 		if _, ok := errors.AsType[*fs.PathError](err); ok || errors.Is(err, http.ErrNotSupported) {
 			h.fail(w, r, err)
-			return
+			return false
 		}
 		status := bodyStatus(err)
 		*result = src.result()
 		w.Header().Set("Connection", "close")
 		http.Error(w, http.StatusText(status), status)
-		return
+		return false
 	}
 
 	// The deadline covers only the body. net/http clears it too when it starts
 	// watching an HTTP/1.1 connection for a disconnect.
 	if err := rc.SetReadDeadline(time.Time{}); err != nil {
 		h.fail(w, r, err)
-		return
+		return false
 	}
 	if _, err := spool.Seek(0, io.SeekStart); err != nil {
 		h.fail(w, r, err)
-		return
+		return false
 	}
 	atomic := atomicPush(spool)
 
@@ -611,7 +638,7 @@ func (h *handler) runPush(w http.ResponseWriter, r *http.Request, p authn.Princi
 	commands := string(head[:]) != "0000"
 	if _, err := spool.Seek(0, io.SeekStart); err != nil {
 		h.fail(w, r, err)
-		return
+		return false
 	}
 
 	w.Header().Set("Content-Type", "application/x-git-receive-pack-result")
@@ -649,7 +676,7 @@ func (h *handler) runPush(w http.ResponseWriter, r *http.Request, p authn.Princi
 		return err
 	})
 	*result = pushResult(r.Context(), ctx, committed, commands, err)
-	h.finish(w, r, out, repoID, err)
+	return h.finish(w, r, out, repoID, err)
 }
 
 // pushResult returns the result of a push that git ran with err. committed is what
@@ -832,16 +859,17 @@ func (h *handler) commit(r *http.Request, req push.Request) (resp hook.Response,
 	}
 }
 
-// finish answers 500 for an error before the response started. After that,
-// only a broken connection tells the client the response is incomplete.
-func (h *handler) finish(w http.ResponseWriter, r *http.Request, out *flushWriter, repoID string, err error) {
+// finish reports whether the transfer succeeded. An error before the response
+// starts gets a 500. After that, only a broken connection tells the client
+// the response is incomplete.
+func (h *handler) finish(w http.ResponseWriter, r *http.Request, out *flushWriter, repoID string, err error) bool {
 	if err == nil {
-		return
+		return true
 	}
 	if !out.started {
 		h.Log.ErrorContext(r.Context(), "smart http request failed", "route", r.Pattern, "repo", repoID, "error", err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
+		return false
 	}
 	h.Log.ErrorContext(r.Context(), "git failed", "route", r.Pattern, "repo", repoID, "error", err)
 	panic(http.ErrAbortHandler)
