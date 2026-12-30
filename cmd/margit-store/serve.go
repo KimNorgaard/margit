@@ -42,6 +42,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
 	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/tracing"
 	"github.com/KimNorgaard/margit/internal/transport/hook"
 	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
@@ -69,6 +70,7 @@ type config struct {
 	storeConfig
 	listen       string
 	adminListen  string
+	tracing      tracing.Config
 	keyDir       string
 	tokenKeyDir  string
 	trusted      []string
@@ -110,6 +112,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.listen, "listen", ":8080", "HTTP listen `address`")
 	fs.StringVar(&c.adminListen, "admin-listen", ":8081", "HTTP listen `address` for the probes and metrics")
 	addStoreFlags(fs, &c.storeConfig)
+	addTraceFlags(fs, &c.tracing)
 	fs.StringVar(&c.keyDir, "signing-key-dir", "", "`directory` with the signing private keys (required)")
 	fs.StringVar(&c.tokenKeyDir, "token-key-dir", "", "`directory` with the access token keys (required)")
 	fs.StringVar(&c.cacheDir, "cache-dir", "/var/lib/margit/repos", "`directory` for the repository cache, the same on every pod")
@@ -140,7 +143,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	if fs.NArg() > 0 {
 		return fail("unexpected argument %q", fs.Arg(0))
 	}
-	if msg := cmp.Or(checkStoreFlags(fs, c.storeConfig), c.git.check()); msg != "" {
+	if msg := cmp.Or(checkStoreFlags(fs, c.storeConfig), c.git.check(), checkTraceFlags(fs, c.tracing)); msg != "" {
 		return fail("%s", msg)
 	}
 	for _, f := range []struct{ name, v string }{
@@ -291,6 +294,15 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 	defer stopAdmin()
+	return servePod(ctx, c, reg, &ready, log)
+}
+
+func servePod(ctx context.Context, c config, reg *metrics.Registry, ready *atomic.Bool, log *slog.Logger) error {
+	traces, stopTracing, err := startTracing(ctx, c.tracing, reg, log)
+	if err != nil {
+		return err
+	}
+	defer stopTracing()
 
 	signer, tokenKeys, setup, cacheDir, err := loadLocal(c)
 	if err != nil {
@@ -345,6 +357,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		Guard: guard, Names: setup.repos.names, Refs: policy.RefChecker{},
 		Cache: repos, WAL: walWriter, Hooks: hooks,
 		Git:       git,
+		Tracing:   traces,
 		SpoolDir:  run,
 		Authn:     authenticator,
 		Authz:     setup.repos.authz,
@@ -354,7 +367,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		MaxPushes: c.maxPushes, ReadSlots: reads,
 	}))
 	ready.Store(true)
-	apiConfig := storageapi.Config{GiteaStatus: c.giteaStatus, Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, Admit: policy.New(setup.repos.authz), Refs: policy.RefChecker{}, AccountAdmin: setup.admin, ActorAccounts: setup.actors, SignerKeys: setup.signerKeys, PublicURL: c.oidc.publicURL, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, ReadQueue: m.reads, DecisionSeconds: m.decisions, RunDir: run}
+	apiConfig := storageapi.Config{GiteaStatus: c.giteaStatus, Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, Admit: policy.New(setup.repos.authz), Refs: policy.RefChecker{}, AccountAdmin: setup.admin, ActorAccounts: setup.actors, SignerKeys: setup.signerKeys, PublicURL: c.oidc.publicURL, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, ReadQueue: m.reads, DecisionSeconds: m.decisions, Tracing: traces, RunDir: run}
 	setForgeClients(&apiConfig, c.forgeClients)
 	api, sessions, review := setup.apiHandlers(provider, st, revs, apiConfig)
 	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withReview(withSessions(withAuth(h, auth), sessions), review), api)), writeIdle))

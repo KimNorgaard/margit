@@ -28,6 +28,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/tracingtest"
 	"github.com/KimNorgaard/margit/internal/transport/reviewpage"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/usecases/decide"
@@ -127,7 +128,7 @@ func (p *registerPod) serveMerges(f *authSetup, cfg storageapi.Config, clientID 
 	mux.Handle("/-/auth/", oidc.NewHandler(hc))
 	mux.Handle("/-/review/", reviewpage.NewHandler(reviewpage.Config{
 		Access:    *f.approvals,
-		Decider:   decide.Decider{Guard: cfg.Guard, WAL: cfg.WAL, Cache: cfg.Cache, Git: cfg.Git},
+		Decider:   decide.Decider{Guard: cfg.Guard, WAL: cfg.WAL, Cache: cfg.Cache, Git: cfg.Git, Tracing: cfg.Tracing},
 		ReadSlots: cfg.ReadSlots, Origin: f.publicURL, ForgeURL: f.reviewForgeURL, Log: cfg.Log,
 		Merge: &reviewpage.MergeConfig{
 			Open: func(s string) (*margitv1.MergeTicket, error) { return token.OpenMergeTicket(f.keys, s, time.Now()) },
@@ -513,7 +514,8 @@ func TestReviewMergeFlow(t *testing.T) {
 // docs/adr/0092-browser-merge.md.
 func TestReviewMergeByReviewer(t *testing.T) {
 	h := newReviewHost(t, "alice")
-	f, cfg := h.mergeSetup(h.b)
+	rec, next := tracingtest.Collector(t)
+	f, cfg := h.mergeSetup(h.b, func(c *storageapi.Config) { c.Tracing = rec })
 	b := h.aliceMerge("forge")
 
 	admin, _ := accountToken(t, adminAccount, time.Now(), "acme/app:admin")
@@ -582,5 +584,13 @@ func TestReviewMergeByReviewer(t *testing.T) {
 	}
 	if rules := after.GetRefPolicy().GetRules(); len(rules) != 1 || string(rules[0].GetRef()) != "refs/heads/main" || rules[0].GetRequiredApprovals() != 1 {
 		t.Errorf("rules %v after the merge, want 1 required approval on main", rules)
+	}
+	for _, root := range []string{"approval", "merge"} {
+		trace := string(next())
+		for _, want := range []string{"margit-store", root, "committed", "wal.publish", "manifest.cas"} {
+			if !strings.Contains(trace, want) {
+				t.Errorf("%s trace missing %s", root, want)
+			}
+		}
 	}
 }

@@ -401,7 +401,22 @@ func TestGitDropsTraces(t *testing.T) {
 // A service-account token clones and pushes a private repository, and gets
 // 401 once revoked.
 func TestServeToken(t *testing.T) {
-	addr, bucket, store, _, _ := startServe(t)
+	// Even a collector refusing every export must leave Git and readiness working.
+	traces := make(chan string, 16)
+	args := storeTraceArgs(t, func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		select {
+		case traces <- string(b):
+		default:
+			t.Error("unexpected extra export")
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	admin := freeAddr(t)
+	addr, bucket, store, _, _ := startServe(t, append(args, "-admin-listen="+admin)...)
 	signer, err := signing.LoadSigner(keyDir)
 	if err != nil {
 		t.Fatal(err)
@@ -427,6 +442,8 @@ func TestServeToken(t *testing.T) {
 		}
 	}
 	checkPusher(t, store, signer, repoID, wal.Actor{Subject: "serviceaccount:ci", TokenID: strings.TrimSpace(id.String())})
+	checkGitExports(t, traces)
+	adminGet(t, admin, "/readyz")
 
 	revoke := tokenArgs(bucket, "revoke", "-id="+strings.TrimSpace(id.String()))
 	if err := run(t.Context(), revoke, io.Discard, io.Discard); err != nil {
@@ -447,6 +464,27 @@ func TestServeToken(t *testing.T) {
 	}
 	if rid := resp.Header.Get(requestid.Header); !ulid.Valid(rid) {
 		t.Errorf("%s = %q, want a ULID", requestid.Header, rid)
+	}
+}
+
+func checkGitExports(t *testing.T, traces <-chan string) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for _, root := range []string{"push", "fetch"} {
+		for {
+			select {
+			case b := <-traces:
+				if !strings.Contains(b, "margit.result") || !strings.Contains(b, root) {
+					continue // advertisement or ls_refs
+				}
+				if !strings.Contains(b, "margit-store") || !strings.Contains(b, "store.request") {
+					t.Errorf("%s trace missing service or store requests", root)
+				}
+			case <-deadline:
+				t.Fatalf("no %s trace", root)
+			}
+			break
+		}
 	}
 }
 

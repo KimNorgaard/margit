@@ -9,7 +9,8 @@ This document specifies what a margit storage pod tells the system that runs it.
 Each pod serves two probes for Kubernetes and a Prometheus metrics endpoint on a listener of their own.
 The probes never ask the object store anything, because every pod shares the store and a shared failure must not empty a Service.
 The metrics carry no repository names and no secrets, so a monitoring system can hold them without learning anything about the data.
-A forge has an optional metrics listener and can send request traces to a collector in the cluster.
+A forge has an optional metrics listener.
+Both servers can send request traces to a collector in the cluster.
 This document also specifies the files that give a pod its review markers and its forge clients.
 
 ## 1. Introduction
@@ -139,6 +140,7 @@ Those of a forge pod are in Section 5.17.
 | `margit_manifest_cas_attempts_total` | counter | `operation`, `result` |
 | `margit_store_operations_total` | counter | `operation`, `workload` |
 | `margit_review_request_duration_seconds` | histogram | `operation`, `result` |
+| [`margit_trace_spans_dropped_total`](#81-limits-and-loss) | counter | `reason` |
 
 Every histogram from `margit_push_duration_seconds` on has the buckets 0.005, 0.025, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60 and 300 seconds.
 A histogram has no series for a label value until its first observation.
@@ -630,26 +632,51 @@ A pod reads the file once, at startup, so each change takes effect when the pod 
 - An operator MUST NOT give a client ID to another forge, even after the first one is gone.
   Old entries would then seem to come from the new forge.
 
-## 8. Forge request tracing
+<a name="8-forge-request-tracing"></a>
+
+## 8. Request tracing
 
 A trace shows which calls took time in one request ([ADR 0130](../adr/0130-optional-request-tracing.md)).
-It can be incomplete or lost, so a trace can't establish whether a merge committed.
+It can be incomplete or lost, so a trace can't establish whether a push or merge committed.
 The forge can trace without a metrics listener or a database.
 
-Without tracing flags the forge MUST NOT start an exporter or contact a collector.
+Without tracing flags a server MUST NOT start an exporter or contact a collector.
 With any tracing flag it requires an HTTPS origin in `-trace-collector` and three PEM files, `-trace-ca-file`, `-trace-cert-file` and `-trace-key-file`.
 The origin is `https://host[:port]` without a trailing slash.
 The optional `-trace-percent` is an integer from 1 to 100 and defaults to 1.
-The forge MUST reject incomplete or malformed settings at startup.
+A server MUST reject incomplete or malformed settings at startup.
 It reads the files once.
 The peers check certificate lifetimes at the TLS handshake.
 
-The forge samples public requests at random at the configured percentage, except paths under `/-/assets/`.
-It chooses fresh random trace and span IDs.
-The forge MUST ignore incoming trace context and baggage and MUST NOT forward either to storage.
+Each server samples independently at random at the configured percentage and chooses fresh random trace and span IDs.
+A server MUST ignore incoming trace context and baggage and MUST NOT forward either.
 A caller can otherwise force sampling or put data into a trace.
+Every child names the root as its parent, even when intervals overlap.
 
-| Span | Kind | Interval |
+Storage starts Git traces after authentication, name lookup, the first manifest read and authorization.
+A push refused for its content type or encoding starts no trace.
+
+| Storage span | Kind | Interval |
+| --- | --- | --- |
+| `push`, `fetch`, `ls_refs` | server | The transfer in [Section 5.9](#59-push-and-fetch-time), including queue waits. |
+| `push.advertise`, `fetch.advertise` | server | The separate `info/refs` request after authorization, including any reconcile. |
+| `approval`, `merge` | server | After the server reads and authenticates the request until it knows the result, including retries ([Section 5.15](#515-approvals-and-merges)). Withdrawals and cancellations start no trace. |
+| `queue.<queue>`, `cache.wait`, `reconcile` | internal | One queue wait, cache lock wait or reconcile (Sections 5.10 and 5.11). |
+| `git.<command>` | internal | One git process (Section 5.12). |
+| `store.request` | client | One object store request through response headers or transport failure. Account directory requests are excluded. |
+| `wal.publish` | internal | One publication across push retries or one per publishing round of an approval or merge (Section 5.13). |
+| `manifest.cas` | internal | The first conditional write of a round through all resends and read-backs. |
+
+Storage uses the `queue` and `command` values of Sections 5.10 and 5.12.
+The root carries `margit.result` from Section 5.9 or 5.15, except on advertisements.
+For a refused push or a failed Git transfer, storage MUST set the root's status to `ERROR` even after HTTP 200 and preserve the push result, if any.
+A push can have `margit.result=committed` and `ERROR` if its reply failed.
+An advertisement gets `ERROR` on refusal, failure to get a read slot, a cache or git failure, or failure of either response write.
+An approval or merge gets `ERROR` unless it committed or replayed a receipt.
+
+The forge samples public requests except paths under `/-/assets/`.
+
+| Forge span | Kind | Interval |
 | --- | --- | --- |
 | `forge.request` | server | From the start of public request handling until it ends. |
 | `forge.merge` | server | The same root, renamed for a merge request counted by [Section 5.17.1](#5171-merge-requests-and-merges), even with metrics off. |
@@ -657,21 +684,25 @@ A caller can otherwise force sampling or put data into a trace.
 | `postgres.transaction` | internal | One transaction in the request, including the wait for a connection as in [Section 5.17.3](#5173-database). |
 
 A browser merge reservation stays `forge.request`.
-Every child names the root as its parent, even when calls overlap.
 Background recovery and polling have no request trace.
-The only attribute is the resource's `service.name` with value `margit-forge`.
-The forge MUST limit span fields to the names and kinds above, trace, span and parent IDs, start and end times and the sampled flag.
-There are no events, links, status text, paths, credentials, SQL statements or errors.
+
+The resource's only attribute is `service.name`, either `margit-store` or `margit-forge`.
+A server MUST limit span fields to the names, kinds, results and status above, trace, span and parent IDs, start and end times and the sampled flag.
+There are no events, links, status text, paths, credentials, SQL statements or error messages.
 
 ### 8.1. Limits and loss
 
-Each forge pod holds up to 64 active traces, 64 queued traces and one export in progress.
+Each process holds up to 64 active traces, 64 queued traces and one export in progress.
 A trace holds a root and up to 127 children.
+Storage claims each slot when the span starts.
+Storage MUST reserve slots for six `wal.publish` and six `manifest.cas` spans even when other spans reach their limits.
 Ending the root seals the trace without waiting for unfinished children.
-The forge MUST drop a trace that finds the queue full without waiting for space.
+A server MUST drop a trace that finds the queue full without waiting for space.
 
 The metrics listener MUST report lost spans in `margit_trace_spans_dropped_total`, with all four series at zero when tracing is off.
 The counter excludes unsampled requests, shutdown and export failures.
+Storage MUST discard successful empty push probes without exporting them or counting their spans.
+A refusal at the active limit counts because it precedes identification of the probe.
 
 | `reason` | Count |
 | --- | --- |
@@ -683,7 +714,7 @@ The counter excludes unsampled requests, shutdown and export failures.
 ### 8.2. Export
 
 The operator MUST keep the collector and traces inside the cluster.
-The forge MUST verify the collector's hostname against the supplied CAs and send no trace unless the collector requests the client certificate.
+A server MUST verify the collector's hostname against the supplied CAs and send no trace unless the collector requests the client certificate.
 It ignores proxy and OpenTelemetry environment settings.
 Each trace gets one HTTP/1.1 POST to `/v1/traces` on a fresh connection, without compression, redirects or retries.
 The two-second limit includes the connection and TLS handshake.
@@ -696,9 +727,9 @@ Zero means success even with a warning.
 A negative count, a count above the number sent, any other reply or a transport failure leaves delivery unconfirmed.
 
 Collector failures affect neither request results nor readiness.
-The forge MUST NOT log the collector's diagnostic text.
+A server MUST NOT log the collector's diagnostic text.
 It reports unconfirmed delivery and rejected spans separately, at most once per minute each.
-On shutdown the forge MUST stop recording and allow at most two seconds for export alongside server shutdown.
+On shutdown a server MUST stop recording and allow at most two seconds for export alongside server shutdown.
 On timeout it discards any remaining traces and tries to log a warning.
 A blocked log writer can prevent the warning from appearing.
 

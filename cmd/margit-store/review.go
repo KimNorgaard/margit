@@ -155,7 +155,7 @@ func (f authSetup) reviewHandler(p *oidc.Provider, c storageapi.Config) http.Han
 			return token.OpenConfirmation(f.keys, s, time.Now())
 		},
 		Access:    *f.approvals,
-		Decider:   decide.Decider{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git, Seconds: c.DecisionSeconds},
+		Decider:   decide.Decider{Guard: c.Guard, WAL: c.WAL, Cache: c.Cache, Git: c.Git, Seconds: c.DecisionSeconds, Tracing: c.Tracing},
 		ReadSlots: c.ReadSlots,
 		ReadQueue: c.ReadQueue,
 		Origin:    self.String(),
