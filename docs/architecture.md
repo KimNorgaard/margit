@@ -1952,8 +1952,9 @@ Refreshing adds a version, with these rules:
 - The commits can be the same as before.
   Without the registration described below, the new version isn't registered in storage.
 
-`pulls.reserveApproval` reserves an operation ID for an approval ([Spec 13, section 4.6](spec/13-storage-api.md#46-approvals-and-withdrawals)).
-No Forge API route calls it yet.
+The [Forge API approval route](spec/14-forge-api.md#625-approving-a-version) uses the caller's bearer token on every attempt.
+It makes the first three calls above and checks the repository ID before `pulls.reserveApproval` reserves an operation ID.
+Storage checks the review marker before the receipt, so this route needs no intent value.
 
 - The forge chooses a fresh ULID.
   One statement inserts the key only if the reviewer's full refs, both tip OIDs and the merge base match the immutable version in that repository and pull request.
@@ -1965,6 +1966,13 @@ No Forge API route calls it yet.
   The reviewer must supply the comparison on every attempt ([ADR 0086](adr/0086-approval-attestations.md#approval)).
   The forge never sends an approval from the row or stores its outcome.
   Only storage's receipt says that it recorded the approval.
+- The forge sends the request once to [storage](spec/13-storage-api.md#46-approvals-and-withdrawals), even if the pull request has closed or another version is current.
+  Checking either in the forge could hide an earlier success.
+  Storage decides whether the version can still be approved.
+- The forge checks read access to the same repository again before returning the IDs and sequence number, a comparison mismatch or a refusal from storage.
+  If that check fails, the forge withholds the answer even when storage has committed the approval.
+  A refusal from storage settles only this send, and a lost reply can leave the outcome unknown even after a retry.
+  A receipt after withdrawal leaves the approval withdrawn.
 
 `pulls.ReserveMerge` reserves a merge ([ADR 0092](adr/0092-browser-merge.md#reservation)), with these rules:
 

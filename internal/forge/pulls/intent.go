@@ -12,10 +12,10 @@ import (
 // intentHeader carries the WriteIntent of a request that writes.
 const intentHeader = "Margit-Write-Intent"
 
-// WriteIntent returns the value that every write of the account to the
-// repository through the API must carry. It stays the same until the operator
-// replaces the forge's CSRF key, which a restore requires, so a request from
-// before the restore is refused afterwards
+// WriteIntent returns the value for the writes of Spec 14 section 5.1.
+// Storage checks the marker for approvals instead. The value stays the same
+// until the operator replaces the forge's CSRF key, which a restore requires,
+// so a request from before the restore is refused afterwards
 // (docs/adr/0099-forge-writes-after-restore.md).
 //
 // The caller authenticates the person and checks write access first. Both IDs

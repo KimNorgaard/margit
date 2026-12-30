@@ -621,9 +621,10 @@ Retargeting a pull request to a protected branch could preserve the review's `of
 - Test a force push that removes a file from the original change and a retarget that keeps the head unchanged.
   Any future exception for rebases needs to account for changes on both sides of the comparison.
 
-**Not covered.**
-`docs/planned-design.md:144` calls for fresh approval after a rebase.
-Storage has no approval attestations yet (`docs/features.md:49`, #39).
+**Partly covered.**
+Storage checks the recorded comparison and refuses stale versions ([ADR 0086](adr/0086-approval-attestations.md#approval)).
+The [Forge API](spec/14-forge-api.md#625-approving-a-version) requires the reviewer's own comparison on every attempt.
+`TestHandlerApprovalAccess` in `internal/forge/pulls` checks a mismatched commit.
 
 ### Who can approve
 
@@ -635,9 +636,10 @@ Removing a team review request made the account's approval count as a human revi
 - Test that an author cannot satisfy an independent review requirement through a second token, a team membership or a repeated submission.
   Count distinct eligible reviewers again at admission.
 
-**Not covered.**
-Browser sessions issue read tokens (`docs/adr/0075-browser-sessions.md:47-50`).
-The ADR needs to say how storage authenticates a reviewer's write and distinguishes it from a forge service action.
+**Partly covered.**
+Only a human account can approve, with its own bearer token through the API or on [storage's page](adr/0091-browser-approval.md) in a browser.
+Storage counts [distinct eligible accounts](adr/0086-approval-attestations.md#what-counts-at-merge).
+`TestHandlerApprovalAccess` and `TestHandlerApprovalRetry` in `internal/forge/pulls` cover a service caller and a second login.
 
 ### Private review data
 

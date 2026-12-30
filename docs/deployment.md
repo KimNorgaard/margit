@@ -1495,7 +1495,7 @@ When you revoke a person's tokens or suspend their account because of a leak, al
 
 `POST /-/api/v1/repos/<org>/<repo>/active-accounts` tells the forge which of the account IDs it sends are active ([ADR 0084](adr/0084-reviewer-search-and-assignment.md)).
 It is closed by default, and the [pull request API](#pull-request-api) of `margit-forge` needs it to check write access.
-Without the secret on storage, every attempt to open, refresh or close a pull request or to comment through that API is 503, and so is every [reviewer route](#reviewers).
+Without the secret on storage, every attempt to open, refresh or close a pull request, comment or approve a version through that API is 503, and so is every [reviewer route](#reviewers).
 Set the same secret in `-reviewer-secret-file` of `margit-forge serve`, which turns that API on.
 
 The same secret opens `POST /-/sessions/active-accounts`, which takes a browser session in place of the access token ([ADR 0095](adr/0095-browser-reviewer-assignment.md)).
@@ -2052,7 +2052,7 @@ The existing table grants cover the new columns.
 Version 16 adds the approval operation ID, subject, review marker and latest withdrawal sequence to `idempotency_keys`.
 They are null on existing keys.
 The migration locks the table against reads and writes while it checks the constraints and builds the unique index.
-The forge can reserve an operation ID for a retry, but no HTTP route submits an approval through the forge yet.
+An existing role of the pull request API needs the grant below even if an earlier build already migrated the database to version 16.
 
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after the migration, before you start the new `serve` pods.
@@ -2069,7 +2069,8 @@ GRANT SELECT (approval_operation_id) ON margit_collaboration.idempotency_keys TO
 - Earlier instructions granted `SELECT` and `INSERT` on the whole `pull_requests` table, and such a grant also covers columns added later.
   Until you revoke it, the role can insert a pull request that is already closed and name anyone as its closer.
   The migration doesn't change grants.
-- Without the grant on `idempotency_keys`, every attempt to open, refresh or close a pull request or to comment is 503, retries included, but listing and reading still work.
+- Without the grant on `idempotency_keys`, every attempt to open, refresh or close a pull request, comment or approve a version is 503, retries included, but listing and reading still work.
+  Without `SELECT` on `approval_operation_id`, reserving or retrying an approval is 503 before the forge submits it to storage.
   Without the one on `pull_request_comments`, adding and listing comments is 503.
   Without `UPDATE` on `state` and the closer columns, only closing is 503.
   Without `UPDATE` on `current_version_id`, only refreshing is 503.
@@ -2554,12 +2555,12 @@ A new person could then take somebody else's handle.
 
 ### Pull request API
 
-API clients can open, list, read, refresh, close and, with a flag of its own, [merge](#merge-through-the-api) pull requests, edit their descriptions, read their diffs, add and list comments on a version, and [find and assign reviewers](#reviewers) ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
+API clients can open, list, read, refresh, close and, with a flag of its own, [merge](#merge-through-the-api) pull requests, edit their descriptions, read their diffs, approve a version, add and list comments, and [find and assign reviewers](#reviewers) ([Spec 14](spec/14-forge-api.md), [ADR 0076](adr/0076-pull-request-versions.md)).
 The API is off by default, and turning it on also turns on the web UI's [pull request pages](#pull-request-pages).
 
 A pull request is eligible for independent review only if the forge [registered it in storage](#register-pull-requests-in-storage) when it was opened, which is off by default.
 One that was opened without registration never becomes eligible.
-The forge has no route to approve one.
+The [approval route](#approve-through-the-forge) is on whenever the pull request API is on.
 It merges only with [`-api-merges`](#merge-through-the-api), which is off by default, and storage decides about every merge.
 Any person with an account and write access can close a pull request, and nothing opens it again.
 Only the person who opened it can edit its description.
@@ -2584,9 +2585,9 @@ With a lower limit it can refuse diffs between branches with long names.
 
 The API needs all of these:
 
-- [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open, refresh, describe, close or merge a pull request, comment or use the reviewer routes.
+- [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open, refresh, describe, close or merge a pull request, approve a version, comment or use the reviewer routes.
 - The same reviewer secret on every storage pod, in the flag of the same name on `margit-store serve`.
-  While storage has no secret or another one, every attempt to open, refresh, describe, close or merge a pull request or to comment is 503, and so is every reviewer route.
+  While storage has no secret or another one, every attempt to open, refresh, describe, close or merge a pull request, approve a version or comment is 503, and so is every reviewer route.
 - The [forge database](#forge-database) at schema version 16.
 - These grants besides those for [profiles](#database-role), for a new role and for one from an earlier version.
   Run the block as the owner of the tables, which is the role that ran the migrations:
@@ -2739,7 +2740,7 @@ curl --fail-with-body -H @auth-header \
   https://forge.example.com/-/forge/v1/repos/acme/app/write-intent | jq -r .intent > write-intent
 ```
 
-One value serves every change of one account in one repository, until the forge's CSRF key is replaced.
+One value serves all these changes of one account in one repository until the forge's CSRF key is replaced.
 Assigning and removing a reviewer need it too, but listing oneself needs [another value](#reviewers).
 In the examples below, the file `auth-header` holds the caller's access token as `Authorization: Bearer <token>`.
 
@@ -2815,7 +2816,7 @@ curl --fail-with-body -H @auth-header -H 'Content-Type: application/json' \
 
 A 409 with `the description has changed` means that somebody edited it since, for example in the browser.
 
-- After a 429, a 503 or a lost reply, send the same request with the same key and intent value again.
+- For changes that take an intent value, send the same request with the same key and intent value again after a 429, a 503 or a lost reply.
   A 429 and a 503 can come after the change was stored, and both have a `Retry-After` header with the seconds to wait first.
   The retry returns the first result if the first attempt succeeded, but the description, its revision and the time of its last edit as they are now.
   After an edit, the retry also returns the state as it is now.
@@ -2831,17 +2832,38 @@ A 409 with `the description has changed` means that somebody edited it since, fo
   After a restore, turn the API on only when every forge pod runs a build that checks it.
 - The forge sees each caller's token with all of its scopes.
   Terminate TLS in front of the forge, protect the hop behind the ingress, and keep `Authorization` headers out of its logs.
-- Opening or refreshing a pull request makes up to six Storage API calls, or up to nine if it is [registered](#register-pull-requests-in-storage), and closing one, commenting or editing a description makes four.
+- Opening or refreshing a pull request makes up to six Storage API calls, or up to nine if it is [registered](#register-pull-requests-in-storage), and closing one, commenting on a whole version or editing a description makes four.
+  A new line comment makes up to seven, including the comparison and file patch.
   Getting an intent value makes three.
   Reading a pull request makes four, or five if its version is outdated and both branches exist, or if the first 100 branches of the repository don't show whether it is outdated.
   Reading a diff and each kind of list of pull requests or comments make three.
   Opening and refreshing a pull request, reading a diff and that fifth call each compare commits, which takes one of storage's read slots.
   A pod runs 16 of these requests at once, and 16 more of the reviewer routes, and answers 503 to more.
-- The log has a `forge api` line with the failed step for every 503 from storage or the database, without the caller's identity.
+- The log has a `forge api` line with the failed step for a storage or database error, without the caller's identity.
+  The warning `submit approval: outcome unknown` means that the forge got no usable answer to its approval POST.
+  It names neither the request nor the caller.
   `storage refused the reviewer secret` means that the two sides have different secrets.
   The warning `forge api: fast_forward unknown` means that reading a pull request succeeded, but storage gave no valid comparison of its branches in time, or too little time was left to ask for one.
 - Remove the flag from every forge pod before you restore the database, the bucket or one manifest, and follow [Restore with the pull request API](recovery.md#restore-with-the-pull-request-api).
   Follow those steps also if the API was on earlier and is off now.
+
+#### Approve through the forge
+
+`POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/approvals` takes a human reviewer's bearer token with write access.
+It needs neither a forge credential nor an intent value.
+The browser still uses [storage's approval page](#approval-page).
+
+- Save the forge origin, path, account, login subject, a fresh idempotency key and the [request body](spec/14-forge-api.md#625-approving-a-version) before sending.
+  Use the diff headers of the reviewed version, storage's review marker and the latest withdrawal sequence.
+  Use 0 only if there was no withdrawal.
+- A 200 gives the sequence number at which storage recorded the approval.
+  It can have been withdrawn since.
+  Only the four exact [storage refusals](spec/14-forge-api.md#625-approving-a-version) with status 409 say that storage refused this send.
+  A failed final access check can hide a committed approval.
+  After that failure or a lost reply, keep the outcome unknown until a retry with the same key, request and login gets a matching success.
+- A success takes five Storage API calls.
+  The forge gives the whole request 90 seconds, so approvals that consistently take longer can time out on every attempt.
+  `margit approve` sends its approvals directly to storage.
 
 #### Read pull requests with the CLI
 

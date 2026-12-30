@@ -1321,7 +1321,11 @@ Choose the manifest version, the backup or the dump before the first one.
    Set `-storage-public-url` again if you want the [approval links](deployment.md#approval-links) on, but only together with `-reviewer-secret-file`.
    Set `-profile-assign-handles` again only when [no handle is missing](#restore-missing-handles) and, after a restore of the bucket, the [storage accounts are reconciled](#reconcile-with-storage).
 
-A delayed API request then gets 409 with `intent value is stale`, or with `consent value is stale` if it lists or withdraws a reviewer, and a delayed form gets 403.
+For a [Forge API approval](spec/14-forge-api.md#625-approving-a-version), storage checks the marker before looking up the receipt.
+The restored marker blocks a delayed approval and can leave an earlier outcome unknown.
+Never replace the marker on a retry.
+
+A delayed API request that needs an intent or consent value gets 409 with `intent value is stale` or `consent value is stale`, and a delayed form gets 403.
 Neither changes anything, whether or not the database holds its idempotency key.
 Clients get a new value and follow the retry rules of Spec 14 for the [intent value](spec/14-forge-api.md#51-the-intent-value) or the [consent value](spec/14-forge-api.md#611-listing-oneself-as-a-reviewer).
 For a [checked intent](spec/14-forge-api.md#51-the-intent-value), verify both original hosts and both saved IDs before reconfirming a change.

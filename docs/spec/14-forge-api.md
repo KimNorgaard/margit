@@ -5,7 +5,7 @@
 
 ## Abstract
 
-This document specifies the Forge API, the HTTP interface through which clients open, list, read, refresh, describe, close and merge pull requests, list their versions, read their diffs, comment on them, list and find reviewers, and assign, read and remove the reviewers of a pull request, on a margit forge.
+This document specifies the Forge API, the HTTP interface through which clients open, list, read, refresh, describe, close and merge pull requests, list their versions, read their diffs, comment on them, approve a version, list and find reviewers, and assign, read and remove the reviewers of a pull request, on a margit forge.
 It defines who may call it, how the forge asks storage about that person, what a retry returns, and what a response may reveal.
 A pull request counts for independent review only if the forge registered it in storage, which the operator turns on.
 
@@ -75,23 +75,24 @@ A client that loses the reply to a POST doesn't know whether the pull request, t
 So every POST carries an `Idempotency-Key` header, 1 to 255 visible ASCII characters that the client chooses, and the client sends the same request with the same key again.
 
 The key belongs to the caller's account and the repository, whichever route it was used on.
-Another person can use the same key, and a second login of the same account can finish a retry.
+Another person can use the same key, and a second login of the same account can finish a retry except for an approval (section 6.25).
 
 - A server MUST refuse a POST that doesn't have exactly one `Idempotency-Key` header with 400.
 - A server MUST make every check of section 4 again before it answers a retry, because knowing a key proves nothing about the caller.
 - A server MUST look the key up before it compares the branches, so that a retry succeeds after a branch was deleted or moved.
 - A server MUST look the key up again, after another check of write access, before it answers that the branches can't be compared, because another attempt can have opened the pull request or added the version since the first lookup.
-- A server MUST answer a retry with the status and body of the first success, even if the pull request has been refreshed or closed since, except for the description fields of section 6.3 and the `state` in the answer to an edit.
+- Except for approvals (section 6.25), a server MUST answer a retry with the status and body of the first success, even if the pull request has been refreshed or closed since, except for the description fields of section 6.3 and the `state` in the answer to an edit.
   Those are as they are now, because earlier descriptions aren't kept and a key doesn't record the state.
 - A server MUST refuse with 409 a request that uses a key again with other values, for another pull request or on another route.
-  For a comment, a close, a refresh and an edit this comes before the 404 of sections 6.6 to 6.8 and 6.18, so a client that reuses a key learns that even if the version it names doesn't exist.
+  For a comment, a close, a refresh, an edit and an approval this comes before the 404 of sections 6.6 to 6.8, 6.18 and 6.25, so a client that reuses a key learns that even if the version it names doesn't exist.
   For an assignment and a removal it comes before the 404, the 422 and the 409 for a closed pull request of section 6.14, except for a handle that nobody can have.
   A path whose pull request ID isn't a ULID is an unknown path, and the server answers it with 404 without looking the key up.
 - A server MUST NOT acknowledge a pull request, a version, a comment, a close or a description before PostgreSQL has committed it durably together with its key.
 
-After a 503 or a lost reply the change may have been made, and the client sends the request again with the same key and the same intent value (section 5.1).
+After a 503 or a lost reply the change may have been made, and the client sends the request again with the same key and, where required, the same intent value (section 5.1).
 The same goes for a 401, 403, 404 or 429 from an access check, because the last check of section 4 comes after the commit.
-That check withholds the response and undoes nothing, so a retry gets it once the caller has access again.
+That check withholds the response and undoes nothing.
+An approval needs a receipt from storage even on a retry, and storage can refuse it after a restore (section 6.25).
 An earlier attempt can still be running then, and the second lookup doesn't see it until it commits.
 A 422 about the branches is therefore final only when no other attempt with the key is running.
 The client can't rule out another delivery from the 422 alone, so it keeps the request pending (section 5.1.1).
@@ -444,6 +445,7 @@ No forge looks for moves, or records, claims, publishes, looks up or ends a requ
 | `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions` | An account and write access | 201 and a pull request |
 | `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions` | Read access | 200 and a page of versions |
 | `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/comments` | An account and write access | 201 and a comment |
+| `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/approvals` | An account and write access | 200 and the IDs and sequence number of the approval (section 6.25) |
 | `POST /-/forge/v1/repos/{org}/{repo}/pulls/{id}/description` | The account that opened it, and write access | 200 and a pull request |
 | `GET /-/forge/v1/repos/{org}/{repo}/pulls/{id}/versions/{version}/comments` | Read access | 200 and a page of comments |
 
@@ -1790,6 +1792,74 @@ Every other answer is a page with a link to the pull request, unless the path is
 | 409 | Storage refused the ticket, for example after a restore or because the deadline passed on the way |
 | 429, 503 | Storage or the database can't answer, or the forge is busy |
 
+### 6.25. Approving a version
+
+The forge passes the reviewer's approval to storage with the caller's bearer token.
+Only storage can record it ([Spec 13, Storage API](13-storage-api.md#46-approvals-and-withdrawals), section 4.6).
+Every attempt needs the write checks of section 4 and an `Idempotency-Key`.
+The forge ignores `Margit-Write-Intent` on this route.
+Storage checks the review marker before looking for a receipt, so after a restore it refuses even a retry of an approval that committed.
+
+The body has these required fields.
+
+| Field | Value |
+| --- | --- |
+| `repository_id`, `version_id` | ULIDs of the repository and the version that the reviewer saw |
+| `marker` | The `review.marker` from storage's comparison with `review=true`, consisting of `initial-` and a ULID |
+| `source_ref_raw`, `target_ref_raw` | The two distinct full branch names from the diff headers (section 6.5), in canonical standard base64 with padding, at most 1000 bytes each after decoding |
+| `source_oid`, `target_oid`, `merge_base` | The three commit IDs from those headers, each 40 lowercase hex digits and not all zero |
+| `latest_withdrawal_seq` | The sequence number of the last withdrawal of this reviewer's approval of this version, or 0 to state there is none |
+
+A missing or `null` field is 422.
+The withdrawal sequence takes an unsigned 64-bit integer, written as a JSON number without a fraction or exponent.
+Every other field takes a string.
+A wrong type or number format is 400, as is a negative withdrawal sequence or one above 18446744073709551615.
+A withdrawal sequence of 1 is 422.
+For the other fields, a string that breaks its rule in the table is 422.
+The forge chooses the operation ID, so a body with `operation_id` is 400.
+
+Before looking up the key, the forge checks the repository ID against storage.
+A key conflict takes precedence over a missing version or a comparison mismatch.
+
+- Before sending, a client MUST save the forge origin, path, key, body, account ID and acting subject and use the same values for every retry, because a different account would start a new operation under the same key.
+  A renewed token of that login works.
+- A server MUST pass on the reviewer's own comparison unchanged and refuse a difference from the recorded version, because filling in a value would let it approve a change the reviewer never saw.
+  The forge checks neither that the pull request is open nor that the version is current.
+  Storage decides whether the version is stale, and a later close or refresh need not prevent a retry.
+- A server MUST commit a fresh operation ID and the request values with the key before sending a new approval, and reuse that ID only for the same request and login, because a second ID could record a second approval.
+  The key and the immutable version together hold those values.
+  A reserved key says nothing about whether storage recorded the approval.
+- A server MUST NOT submit an approval from the stored record alone, because only the reviewer's bearer token can authorize another send.
+- A server MUST answer 200 only on a matching receipt from storage, because a lost reply can hide either outcome.
+  The receipt has to name the same repository, marker, operation, pull request, version and reviewer account.
+  The response body holds only `repository_id`, `pull_request_id`, `version_id` and the receipt's `seq`, which is at least 2 and greater than `latest_withdrawal_seq`.
+  It confirms when storage recorded the approval, even if it no longer counts.
+  A retry can return it after withdrawal and never reinstates that approval.
+- A server MUST make the final read check of section 4 before returning a receipt, a comparison mismatch or a refusal from storage, because each reveals repository state.
+
+The forge answers 409 for these conflicts.
+
+| `message` | Meaning |
+| --- | --- |
+| `repository ID mismatch` | The repository in the path has another ID |
+| `the Idempotency-Key was used for another request` | The key names another request or another login of this account |
+| `approval does not match the recorded comparison` | A branch or commit differs from the version |
+| `decision_refused: storage refused this send, the outcome of an earlier send is unknown` | Storage refused the marker, repository or approval |
+| `operation_reused: storage refused this send, the outcome of an earlier send is unknown` | Storage has another request under the operation ID |
+| `decision_conflict: storage refused this send, the outcome of an earlier send is unknown` | Other writes won every attempt |
+| `manifest_too_large: storage refused this send, the outcome of an earlier send is unknown` | The manifest had no room for the approval |
+
+Only a 409 with one of the last four exact messages confirms that storage refused this send ([ADR 0106](../adr/0106-approval-manifest-cap.md)).
+After either of the last two, the same request can succeed later under the same key.
+If the approval POST to storage yields neither a matching receipt nor one of those four refusals, the forge answers 503 with `the approval outcome is unknown, retry with the same request and key`.
+This includes a 401, 403 or 429 from that POST.
+If the final read check fails, the forge returns the access error instead of the receipt or conflict.
+The outcome can therefore be unknown to the client even without the 503 message.
+margit gives the forge request 90 seconds, so an approval that always needs longer can time out on every attempt.
+
+- A client MUST report an unknown outcome after a lost reply or an unresolved send until it receives a matching success, because an earlier attempt can still commit after a later refusal.
+  After a withdrawal, approving again takes a new key and the latest withdrawal sequence.
+
 ## 7. Failures
 
 | Status | Meaning |
@@ -1798,11 +1868,11 @@ Every other answer is a page with a link to the pull request, unless the path is
 | 401 | No Bearer token, or storage refused it. The response has `WWW-Authenticate: Bearer realm="margit"` |
 | 403 | Storage denied the caller, or the caller of a POST or of a route in section 5.1, 6.11, 6.12, 6.13 or 6.14 is not a person with an account, or didn't open the pull request whose description to edit |
 | 404 | Unknown path, repository, pull request, version or parent comment, or nobody with the handle to remove is assigned |
-| 409 | An expected ID in section 5.1 differs from the one storage returned, the key was used for another request, or the pull request to close or refresh is closed or merged, or has a pending merge or another current version, or the registration of section 5.2 was refused or belongs to another login, or the pull request whose reviewers to change is closed or merged or has a pending merge, or a merge of section 6.23 was cancelled or not reserved, or the description to edit has another revision, or the intent value or the consent value is stale |
+| 409 | An expected ID in section 5.1 differs from the one storage returned, the key was used for another request, or the pull request to close or refresh is closed or merged, or has a pending merge or another current version, or the registration of section 5.2 was refused or belongs to another login, or the pull request whose reviewers to change is closed or merged or has a pending merge, or a merge of section 6.23 was cancelled or not reserved, or the description to edit has another revision, the intent value or the consent value is stale, or an approval conflicts (section 6.25) |
 | 413, 415 | The body is too large or has the wrong content type |
-| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12, 6.13, 6.18 or 6.23, the person can't be assigned, the version to merge isn't registered, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, a patch is too large, or the diff has no such line |
+| 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12, 6.13, 6.18, 6.23 or 6.25, the person can't be assigned, the version to merge isn't registered, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, a patch is too large, or the diff has no such line |
 | 429 | Storage is busy |
-| 503 | Storage or the database can't answer, the forge is busy, or the merge that the request asked for is pending |
+| 503 | Storage or the database can't answer, the forge is busy, the requested merge is pending, or the outcome of an approval is unknown |
 
 A 429 and a 503 have `Retry-After: 10`.
 A caller route or an active accounts route that answers 404 is a storage pod of an older version, and a refused reviewer secret is a wrong setting.
@@ -1830,7 +1900,6 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 
 - Opening a closed pull request again is not specified yet.
 - Changing or removing a comment and naming its author are not specified yet.
-- Approving through this API is not specified yet.
 
 ## References
 
@@ -1851,6 +1920,7 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - [ADR 0099](../adr/0099-forge-writes-after-restore.md).
 - [ADR 0102](../adr/0102-registration-manifest-cap.md).
 - [ADR 0105](../adr/0105-pull-request-description.md).
+- [ADR 0106](../adr/0106-approval-manifest-cap.md).
 - [ADR 0107](../adr/0107-merge-manifest-cap.md).
 - [ADR 0112](../adr/0112-automatic-pull-request-versions.md).
 - [ADR 0113](../adr/0113-browser-merge-handoff.md).
