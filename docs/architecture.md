@@ -97,8 +97,9 @@ Server components and the CLI are written in Go.
 
 ## Request trace recorder
 
-`internal/tracing` implements the in-memory recorder in [ADR 0130](adr/0130-optional-request-tracing.md).
-Neither server uses it yet.
+`internal/tracing` records requests in memory, encodes one sealed trace per OTLP message and reads the collector's rejection count ([ADR 0130](adr/0130-optional-request-tracing.md)).
+It has no network transport and neither server uses it yet.
+The depguard rule `tracing` allows only the standard library, the four OTLP message packages and `google.golang.org/protobuf/proto`.
 A recorder admits up to 64 active requests and queues up to 64 sealed traces without waiting for space.
 Ending a root detaches the recording from all handles and drops unfinished children.
 
@@ -2901,7 +2902,7 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 - With `-storage-public-url` set, the page of an open pull request links its current version to storage's approval page, if that version is registered and not outdated ([ADR 0091](adr/0091-browser-approval.md), [Spec 14](spec/14-forge-api.md#622-the-approval-link)).
   The flag sets only the target of the link.
   `parseOrigin` in `cmd/margit-forge/origin.go` reads it and `-public-url` as a browser does, and the forge refuses to start if they have the same host.
-  Storage applies the same rules to `-review-forge-url` with its own code in `internal/origin`, because the two share no internal package but `internal/metrics` ([ADR 0001](adr/0001-project-layout.md), [ADR 0129](adr/0129-forge-metrics-listener.md)).
+  Storage applies the same rules to `-review-forge-url` with its own code in `internal/origin`, which the forge [cannot import](principles.md#loose-coupling).
   The forge's own requests still go to `-storage-url`, and it gains no right to approve.
 - With `-browser-pull-requests` on, the page of a pull request has a comment form, and each comment has a form to reply to it ([ADR 0090](adr/0090-browser-review-actions.md), [Spec 14](spec/14-forge-api.md#69-the-comment-form)).
   An open pull request also has a [close form](spec/14-forge-api.md#610-the-close-form).
@@ -3012,8 +3013,8 @@ It keeps no state of its own besides the optional [profiles](#forge-profiles) an
 With `-admin-listen`, `serve` opens a second listener that serves only `/metrics` ([ADR 0129](adr/0129-forge-metrics-listener.md), [Spec 12](spec/12-operations.md#517-forge-metrics)).
 `cmd/margit-forge/metrics.go` holds the listener and creates every metric.
 
-- `internal/metrics` is the only package that the store and the forge share, and only `cmd/margit-forge` imports it on the forge's side.
-  The depguard rules `forge`, `forge-metrics` and `webui` enforce this for the forge, and `metrics` allows the package only the standard library.
+- Only `cmd/margit-forge` on the forge's side may import `internal/metrics` and `internal/tracing`.
+  The depguard rules `forge`, `forge-shared` and `webui` enforce this, and `metrics` limits `internal/metrics` to the standard library.
 - `internal/forge` therefore reports to functions in the context, which `collabdb.WithObserver` and `pulls.WithMergeObserver` put there.
   `serve` gives that context to the public listener and to merge recovery.
   Code that runs without them records nothing.
