@@ -1,6 +1,6 @@
 # 0022. Access tokens and revocation
 
-- Status: accepted
+- Status: accepted, the rejection of the `token` scheme in "Verifying", only for the three Gitea compatibility routes, superseded by [0131](0131-gitea-commit-statuses.md)
 - Date: 2026-12-12
 - Feature: OIDC login and access tokens (phase 1), [#15](https://github.com/KimNorgaard/margit/issues/15)
 

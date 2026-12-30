@@ -1,6 +1,6 @@
 # 0131. Gitea commit statuses for display
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-30
 - Feature: [Commit status compat API #41](https://github.com/KimNorgaard/margit/issues/41)
 - Supersedes only these rules
