@@ -45,7 +45,8 @@ const (
 var (
 	// ErrReceiptRequest reports a binding, a repository ID, a credential, a token or a
 	// server URL that the merge and receipt methods refuse before they send anything,
-	// and every value that GetMovedVersions refuses, except a name.
+	// and every value that GetMovedVersions and RegisterAutomaticVersion refuse, except a
+	// name.
 	ErrReceiptRequest = errors.New("client: invalid merge receipt request")
 
 	// ErrReceiptMismatch reports that storage holds a receipt for the operation ID

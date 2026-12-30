@@ -701,6 +701,11 @@ Only `pulls.AskMoved` calls it, and no build uses that yet.
   So is a sequence below 2, because sequence 1 creates the repository, and so are two different answers for a version that the request repeats.
 - Its errors hold no text from the answer and no value of the request.
 
+`RegisterAutomaticVersion` in `pkg/client/automaticversion.go` sends the request once with the same credential and transport checks as `GetMovedVersions`.
+It accepts a 200 only for the requested repository, marker, pull request, version, previous version and source move, with a commit ID for each tip and the merge base.
+After a send, only a 409 with a complete error body and a code of that route proves that this attempt registered nothing.
+Every other failure gives `client.ErrOutcomeUnknown`, because a proxy can lose or replace an answer after the commit.
+
 `pkg/client` has a method of `Client` for each of the three routes that take a token, and `RegisterPullRequest` and `RegisterVersion` of `Sessions` for the two that take a browser session.
 `internal/forge/pulls` calls them when it has the forge's own credential, which `margit-forge` reads from `-forge-credential-file` ([Forge pull requests](#forge-pull-requests)).
 It calls the two of `Sessions` only from `PostOpen` and `PostRefresh`, which the [web UI](#web-ui)'s forms to open and refresh use.
@@ -2182,7 +2187,7 @@ Storage checks the review marker before the receipt, so this route needs no inte
   The poll holds no person's credentials.
   `pulls.AskMoved` makes that function from a storage client and the forge credential, and sends one `GetMovedVersions` for each question.
   It fills the report from storage's answer and not from the question, and returns the client's errors unchanged.
-  The client ID in the credential has to be that of the poll, which nothing checks yet.
+  The caller must give `AskMoved` the credential of the poll's client, because a question carries no client ID to check it against.
 - It uses a report only if the report has the marker of the question and exactly its versions, each with its repository ID, in the same order, and both `seq` values of every version are at least 2.
   It checks the whole report before the first reservation, so one wrong version discards the report for its group.
 - It reserves a request for each version whose source moved, with the `seq` of the last move, also if the branch is back at the same commit.
@@ -2208,6 +2213,8 @@ Storage checks the review marker before the receipt, so this route needs no inte
   A report whose last move is earlier than the one in the request is refused, because `seq` only grows.
 - If the source hasn't moved since storage registered the current version, the report ends the request.
 - If it has moved, `Continue` claims a send of this request, and sends what the claim returned only after its commit succeeded.
+  `pulls.RegisterAutomatic` checks that the credential names the client of the claim before it calls `RegisterAutomaticVersion`.
+  It returns the three commits from storage, or the client's error unchanged.
   If the report names a later move, it still claims the request that it was given and not the one for that move.
   Storage then refuses the request as `superseded`, or repeats its first answer if an earlier send registered it.
 - Only a 409 with the code `superseded` and a known outcome ends the request.
@@ -2242,7 +2249,7 @@ Storage checks the review marker before the receipt, so this route needs no inte
   All progress is in the database, so the next round starts from the beginning in any pod and repeats no publication.
 - It does one step at a time and doesn't wait between rounds, so the caller has to wait, also after an error.
 
-No code that a build runs calls any of these functions, and no function that sends storage a request for an automatic version exists yet.
+No release starts the poll yet.
 
 `pulls.PendingMerges` lists the pending operations that recovery has to finish, with these rules:
 

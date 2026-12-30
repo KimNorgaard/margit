@@ -77,6 +77,9 @@ func (p SourcePoll) advance(ctx context.Context, db *sql.DB, r PendingAutomaticR
 		return automaticError(err)
 	}
 	got, err := p.register(ctx, req)
+	if errors.Is(err, ErrOtherClient) {
+		return ErrOtherClient
+	}
 	if superseded(err) {
 		return automaticError(r.end(ctx, db, AutomaticEvidence{Refusal: refusalSuperseded}))
 	}

@@ -19,7 +19,7 @@ import (
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
-// pollTransport records the paths of the questions about moved versions, and fails the
+// pollTransport records the paths of the poll requests, and fails the
 // test if one has another credential than the forge's own.
 type pollTransport struct {
 	t          *testing.T
@@ -36,15 +36,15 @@ func (pt *pollTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return pt.next.RoundTrip(r)
 }
 
-// pollStorage returns the Moved of a poll that asks the pod p. The client has a person's
-// token, which no question may read.
-func (p *registerPod) pollStorage(credential string) (func(context.Context, pulls.MovedScope, []pulls.VersionRef) (pulls.MovedReport, error), *pollTransport) {
+// pollStorage returns a client for the poll routes on pod p. The client has a person's
+// token, which neither route may read.
+func (p *registerPod) pollStorage(credential string) (*client.Client, *pollTransport) {
 	pt := &pollTransport{t: p.t, next: p.srv.Client().Transport, credential: credential}
 	storage := client.New(p.srv.URL, func(context.Context) (string, error) {
 		p.t.Error("a question read the person's token")
 		return "person", nil
 	}, &http.Client{Transport: pt})
-	return pulls.AskMoved(storage, credential), pt
+	return storage, pt
 }
 
 // permittedPod is newRegisterPod with the permission for automatic versions while permitted
@@ -81,7 +81,8 @@ func TestAskMovedStorage(t *testing.T) {
 	}
 	first, second := ref(regs[0]), ref(regs[1])
 	scope := pulls.MovedScope{RepositoryID: p.repo, Org: "acme", Repo: "app", Marker: sessionMarker}
-	moved, _ := p.pollStorage(forge)
+	storage, _ := p.pollStorage(forge)
+	moved := pulls.AskMoved(storage, forge)
 
 	before := p.read().Version
 	report := func(name string, sourceMoved bool, sourceSeq uint64) {
@@ -106,7 +107,8 @@ func TestAskMovedStorage(t *testing.T) {
 
 	refused := func(name, credential string, scope pulls.MovedScope, v pulls.VersionRef, status int, code string) {
 		t.Helper()
-		ask, pt := p.pollStorage(credential)
+		c, pt := p.pollStorage(credential)
+		ask := pulls.AskMoved(c, credential)
 		got, err := ask(t.Context(), scope, []pulls.VersionRef{first, v})
 		if e, ok := errors.AsType[*client.Error](err); !ok || e.StatusCode != status || e.Code != code || !reflect.DeepEqual(got, pulls.MovedReport{}) {
 			t.Errorf("%s: got %+v, %v, want only status %d with code %q", name, got, err, status, code)
@@ -132,8 +134,7 @@ func TestAskMovedStorage(t *testing.T) {
 
 // A round finds a move through storage's own route and publishes its version. Without the
 // permission it records nothing, and a pull request whose repository name leads nowhere
-// doesn't keep the other one from its version. Register is a stand-in, because storage has
-// no route for it yet.
+// doesn't keep the other one from its version.
 func TestSourcePollRoundStorage(t *testing.T) {
 	const list = "/acme/app/pulls"
 	db := newForgeDatabase(t)
@@ -161,11 +162,13 @@ func TestSourcePollRoundStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	moved, pt := p.pollStorage("forge:" + forgeSecret(7))
+	credential := "forge:" + forgeSecret(7)
+	storage, pt := p.pollStorage(credential)
+	register := pulls.RegisterAutomatic(storage, credential)
 	var sent []pulls.AutomaticRequest
-	poll := pulls.SourcePoll{ForgeClientID: "forge", Moved: moved, Register: func(_ context.Context, req pulls.AutomaticRequest) (pulls.AutomaticAnswer, error) {
+	poll := pulls.SourcePoll{ForgeClientID: "forge", Moved: pulls.AskMoved(storage, credential), Register: func(ctx context.Context, req pulls.AutomaticRequest) (pulls.AutomaticAnswer, error) {
 		sent = append(sent, req)
-		return pulls.AutomaticAnswer{SourceOID: p.next, TargetOID: p.main, MergeBaseOID: p.main}, nil
+		return register(ctx, req)
 	}}
 	const app, ghost = "/-/api/v1/repos/acme/app/review/moved-versions", "/-/api/v1/repos/acme/ghost/review/moved-versions"
 
@@ -198,21 +201,28 @@ func TestSourcePollRoundStorage(t *testing.T) {
 	permitted.Store(true)
 
 	// The round asks again before the send and before the publication.
-	round("move", 1, 1, app, app, app, ghost)
+	seq := p.read().Manifest.GetSeq()
+	round("move", 1, 1, app, app, app, "/-/api/v1/repos/acme/app/review/pull-requests/"+pr.ID+"/automatic-versions", ghost)
 	if len(sent) != 1 {
 		t.FailNow()
 	}
 	want := pulls.AutomaticRequest{
 		RepositoryID: p.repo, PullRequestID: pr.ID, VersionID: sent[0].VersionID, PreviousVersionID: pr.Version.ID,
-		SourceSeq: p.read().Manifest.GetSeq(), Org: "acme", Repo: "app", Marker: sessionMarker, ForgeClientID: "forge",
+		SourceSeq: seq, Org: "acme", Repo: "app", Marker: sessionMarker, ForgeClientID: "forge",
 	}
 	if sent[0] != want {
 		t.Errorf("sent %+v, want %+v", sent[0], want)
 	}
-	if got, err := pulls.Get(t.Context(), db, p.repo, pr.ID); err != nil || got.Version.ID != want.VersionID || got.Version.SourceOID != p.next || got.Version.Author != (pulls.Actor{}) {
+	if got, err := pulls.Get(t.Context(), db, p.repo, pr.ID); err != nil || got.Version.ID != want.VersionID || got.Version.SourceOID != p.next || got.Version.TargetOID != p.main || got.Version.MergeBaseOID != p.main || got.Version.Author != (pulls.Actor{}) {
 		t.Errorf("got %+v, %v, want the version %s at %s without an author", got, err, want.VersionID, p.next)
 	}
 	if got, err := pulls.Get(t.Context(), db, p.repo, lost.ID); err != nil || got.Version.ID != lost.Version.ID {
 		t.Errorf("got %+v, %v, want the version %s", got, err, lost.Version.ID)
+	}
+
+	// Storage must recognize the published version on the next poll.
+	round("already registered", 1, 1, app, ghost)
+	if got := p.read().Manifest.GetSeq(); got != seq+1 {
+		t.Errorf("manifest sequence %d, want one registration after %d", got, seq)
 	}
 }

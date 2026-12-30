@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/KimNorgaard/margit/internal/forge/collabdb"
+	"github.com/KimNorgaard/margit/pkg/client"
 )
 
 // ErrStillPending means that nothing shows that the automatic version request has to
@@ -18,7 +19,7 @@ const (
 
 	// refusalSuperseded is the only code of a refusal that storage can't take back,
 	// because the sequence of a branch only grows.
-	refusalSuperseded = "superseded"
+	refusalSuperseded = client.CodeSuperseded
 )
 
 // AutomaticEvidence is what storage said that can end an AutomaticRequest. The zero
