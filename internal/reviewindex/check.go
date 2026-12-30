@@ -132,7 +132,7 @@ func checkCheckResult(seq uint64, c *margitv1.ReviewCheckResult) error {
 		return errors.New("replaced result isn't from an earlier report")
 	case len(c.GetDescription()) > maxDescriptionSize:
 		return fmt.Errorf("description over the limit of %d bytes", maxDescriptionSize)
-	case !validTargetURL(c.GetTargetUrl()):
+	case !ValidTargetURL(c.GetTargetUrl()):
 		return errors.New("invalid target URL")
 	case !ValidReporter(c.GetReporterSubject()):
 		return errors.New("invalid reporter")
@@ -158,7 +158,9 @@ func ValidReporter(subject string) bool {
 	return ok && len(name) <= maxReporterName && names.CheckOrg(name) == nil
 }
 
-func validTargetURL(s string) bool {
+// ValidTargetURL reports whether s is empty or a link allowed by Spec 4,
+// section 3.5.12. It cannot detect every credential in a link.
+func ValidTargetURL(s string) bool {
 	if s == "" {
 		return true
 	}

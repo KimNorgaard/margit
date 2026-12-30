@@ -246,6 +246,9 @@ func TestCheckResultCredentialParams(t *testing.T) {
 	} {
 		c := checkResult()
 		c.TargetUrl = "https://ci.example/run/42" + suffix
+		if reviewindex.ValidTargetURL(c.GetTargetUrl()) != ok {
+			t.Errorf("ValidTargetURL with %s: want %t", suffix, ok)
+		}
 		_, built := reviewindex.CheckResultRecord(oid, 7, c)
 		_, decoded := reviewindex.DecodeCheckResult(checkResultRecord(t, marshal(t, c)))
 		for _, err := range []error{built, decoded} {

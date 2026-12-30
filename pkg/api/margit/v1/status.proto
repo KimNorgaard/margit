@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package margit.v1;
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// CommitStatuses holds reports for display at compat/statuses/<repo-id>/<commit>.
+// These reports never count towards a required check. See docs/adr/0131-gitea-commit-statuses.md.
+message CommitStatuses {
+  // 1 in this release. A uint64 keeps an oversized version from reading as 1.
+  uint64 schema_version = 1;
+  // 16 random bytes, new on each write.
+  bytes writer_token = 2;
+  string repo_id = 3;
+  string commit = 4;
+  // One to 30 rows, newest write first across all reporters and contexts.
+  repeated CommitStatus rows = 5;
+}
+
+// CommitStatus identifies one request, including its retries by storage.
+message CommitStatus {
+  string request_id = 1;
+  string reporter_subject = 2;
+  string token_id = 3;
+  string context = 4;
+  // pending, success, error, failure or warning.
+  string state = 5;
+  string description = 6;
+  string target_url = 7;
+}

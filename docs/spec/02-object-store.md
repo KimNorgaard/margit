@@ -1,7 +1,7 @@
 # 2. The object store contract
 
 - Status: draft
-- Updated: 2026-12-23
+- Updated: 2026-12-30
 
 ## Abstract
 
@@ -33,17 +33,17 @@ Making every write conditional catches accidental key reuse on write-once object
 
 | Operation | S3 HTTP mapping | Primary uses in margit |
 | --- | --- | --- |
-| GET | `GET /<key>` | Reading manifests, name claims, organizations, signing keys, revocations, leases, cursors, WAL entries, packs, and indexes |
+| GET | `GET /<key>` | Reading manifests, name claims, organizations, signing keys, revocations, leases, cursors, Gitea commit statuses, WAL entries, packs, and indexes |
 | Conditional GET | `GET /<key>` with `If-None-Match` | Re-reading `auth/signing-keys` and revalidating `auth/revocations` |
-| PUT create-only | `PUT /<key>` with `If-None-Match: *` | Writing packs, indexes, WAL entries, name claims, organizations, and the first revision of manifests, leases, and cursors |
-| PUT compare-and-swap | `PUT /<key>` with `If-Match` | Advancing `repos/<id>/manifest`, updating `auth/signing-keys`, `auth/accounts` and `auth/revocations`, and rewriting `events/lease` and `events/cursors/<repo-id>` |
+| PUT create-only | `PUT /<key>` with `If-None-Match: *` | Writing immutable objects and the first revision of each contended object |
+| PUT compare-and-swap | `PUT /<key>` with `If-Match` | Updating contended objects as listed in [Spec 3, Bucket layout](03-bucket-layout.md#2-key-namespace) |
 | LIST | `GET /?list-type=2` (`ListObjectsV2`) | Enumerating repositories through `names/`, scanning prefixes during GC, and paging through `audit/` |
 | DELETE | `DELETE /<key>` | Removing unreferenced objects and old probe objects during GC |
 
 ### 2.1. GET
 
 GET reads the object stored at a key and returns its bytes, its exact byte size, and its store-assigned version.
-margit uses unconditional GET to load `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/accounts`, `auth/revocations`, `events/lease`, `events/cursors/<repo-id>`, signed WAL entries, packs, and pack indexes.
+margit uses unconditional GET to load `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/accounts`, `auth/revocations`, `events/lease`, `events/cursors/<repo-id>`, `compat/statuses/<repo-id>/<sha>`, signed WAL entries, packs, and pack indexes.
 
 A store MUST return the exact bytes of the latest committed PUT together with that revision's version.
 If no object exists at the key, the store MUST return not found.
@@ -68,7 +68,7 @@ The caller would take that answer to mean that its copy is current, and it has n
 ### 2.3. PUT create-only
 
 PUT create-only writes an object only when no object exists at the target key, sent on S3 with `If-None-Match: *`.
-margit uses create-only writes for every write-once object (packs, pack indexes, and signed WAL entries), for `names/<org>/<repo>` and `orgs/<org>/org`, for the first revision of `repos/<id>/manifest`, `auth/signing-keys`, `auth/accounts`, `auth/revocations`, `events/lease`, and `events/cursors/<repo-id>`, and during the startup probe.
+margit uses create-only writes for every write-once object, for the first revision of each contended object ([Spec 3, Bucket layout](03-bucket-layout.md#2-key-namespace)) and during the startup probe.
 Write-once objects already carry fresh ULIDs in their keys, and we still upload them create-only because the precondition costs no extra round trip and turns accidental key reuse into an immediate failure.
 
 If no object exists at the key, the store MUST store the body and return the new version.
@@ -77,6 +77,7 @@ If an object already exists at the key, the store MUST leave the existing object
 ### 2.4. PUT compare-and-swap
 
 PUT compare-and-swap replaces an object only when its current version equals the version supplied by the writer, sent on S3 in the `If-Match` header.
+[Spec 3, Bucket layout](03-bucket-layout.md#42-contended-objects) requires compare-and-swap for every update to a contended object.
 margit uses compare-and-swap to commit every state transition on `repos/<id>/manifest` ([Spec 5, The write-ahead log and commit protocol](05-wal.md)), to register public keys in `auth/signing-keys` ([Spec 7, Signatures](07-signatures.md)), to replace `auth/accounts` ([Spec 3](03-bucket-layout.md#44-account-directory)), to update `auth/revocations` ([Spec 9, Authentication and authorization](09-auth.md)), and during the startup probe.
 
 If an object exists at the key and its version matches the supplied version, the store MUST replace the object atomically and return the new version.

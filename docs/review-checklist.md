@@ -181,7 +181,7 @@ Garbage collection:
 - Is the retention window longer than the slowest writer's `MaxCommitDelay` plus clock differences? ([Garbage needs a grace period from its last possible use](prior-art.md#garbage-needs-a-grace-period-from-its-last-possible-use))
 - Is the age of a replaced pack counted from its replacement?
 - Is a key that the code doesn't recognize left alone? ([Cleanup deletes only what it recognizes](prior-art.md#cleanup-deletes-only-what-it-recognizes))
-- Can GC delete under `names/`, `orgs/`, `auth/`, `audit/`, `events/` or `maintenance/`, or delete the manifest of a named repository?
+- Can GC delete under `names/`, `orgs/`, `auth/`, `audit/`, `events/`, `maintenance/` or `compat/`, or delete the manifest of a named repository?
 - In what order are an unnamed repository's objects deleted, and is a run that stops partway safe?
 
 Maintenance:

@@ -1,7 +1,7 @@
 # 3. Bucket layout
 
 - Status: draft
-- Updated: 2026-12-28
+- Updated: 2026-12-30
 
 ## Abstract
 
@@ -56,6 +56,7 @@ All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, 
 | `auth/endorsements/<key-id>/<scope>` | `SignedEndorsement` protobuf | Create-only | Immutable (fixed key, see section 4.1) | [Spec 7, Signatures](07-signatures.md) |
 | `events/lease` | `Lease` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Spec 4, Data formats](04-formats.md) |
 | `maintenance/lease` | `Lease` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Spec 5, The write-ahead log and commit protocol](05-wal.md) |
+| `compat/statuses/<repo-id>/<sha>` | `CommitStatuses` protobuf | Create-only, then `If-Match` | Mutable, contended (never deleted) | [Spec 4, Data formats](04-formats.md) |
 | `events/cursors/<repo-id>` | `Cursor` protobuf | Create-only, then `If-Match` | Mutable, contended (values only rise, never deleted) | [Spec 4, Data formats](04-formats.md) |
 | `sessions/<id>/record` | `SignedToken` with a `BrowserSession` | Create-only | Immutable | [Spec 4, Data formats](04-formats.md) |
 | `sessions/<id>/ended` | Empty | Create-only | Immutable | [Spec 9, Authentication and authorization](09-auth.md) |
@@ -70,12 +71,12 @@ Implementations MUST NOT use the reserved keys in the table above for unrelated 
 
 ## 3. Identifiers
 
-Object keys are built from four kinds of identifiers, ULIDs, zero-padded sequence numbers, human-chosen names, and random startup probe identifiers.
+Object keys are built from five kinds of identifiers, ULIDs, zero-padded sequence numbers, human-chosen names, random startup probe identifiers and Git commit IDs.
 Every identifier that enters a key has a strict syntax because keys double as storage paths and some identifiers also become local cache filenames.
 
 ### 3.1. ULIDs
 
-Repository IDs (`<id>` under `repos/`), browser session IDs (`<id>` under `sessions/`), organization IDs (`Organization.id`), and upload IDs (`<ulid>` in WAL entries and pack pairs) are ULIDs.
+Repository IDs (`<id>` under `repos/` and `<repo-id>` in other keys), browser session IDs (`<id>` under `sessions/`), organization IDs (`Organization.id`), and upload IDs (`<ulid>` in WAL entries and pack pairs) are ULIDs.
 A ULID encodes 48 bits of millisecond timestamp followed by 80 bits of cryptographic randomness in Crockford base32.
 Nothing in margit relies on ULIDs generated within the same millisecond sorting in creation order.
 
@@ -116,6 +117,11 @@ At startup, a pod writes its conditional-write probe to four keys `probe/<hex>`,
 It also sends one write to a fifth such key, which the store must refuse.
 Each pod start MUST generate fresh `<hex>` values so concurrent pod starts never write to the same probe key ([Spec 2, The object store contract](02-object-store.md)).
 
+### 3.5. Git commit IDs
+
+The `<sha>` in a Gitea commit status key is the full commit ID, 40 lowercase hexadecimal digits, never all zeros.
+An abbreviation could name two commits after a push.
+
 ## 4. Immutable and contended objects
 
 Every object in a margit bucket is either immutable or contended, with the startup probe objects as the single exception.
@@ -153,7 +159,7 @@ On conflict or uncertainty writing the marker, the writer checks that key by GET
 ### 4.2. Contended objects
 
 Contended objects are keys that multiple pods may attempt to create or update at the same time.
-In this specification series, the contended objects are `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/accounts`, `auth/signer-keys`, `auth/revocations`, `events/lease`, `maintenance/lease`, and `events/cursors/<repo-id>`.
+In this specification series, the contended objects are `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/accounts`, `auth/signer-keys`, `auth/revocations`, `events/lease`, `maintenance/lease`, `events/cursors/<repo-id>`, and `compat/statuses/<repo-id>/<sha>`.
 
 Writers MUST obey four rules for every contended object:
 
@@ -165,10 +171,10 @@ Writers MUST obey four rules for every contended object:
    Deleting `auth/revocations` makes every revoked token valid again, because the next pod start recreates it empty.
    A lease is released by a conditional write that marks it free, so no store needs a conditional delete.
    The one exception is the manifest of an unnamed repository, which garbage collection deletes with the rest of the repository (Section 7).
-1. Write a fresh 16-byte random `writer_token` on every write to `Manifest`, `NameClaim`, `Organization`, `KeySet`, `AccountDirectory`, `SignerKeys`, `Revocations`, `Lease`, and `Cursor` ([Spec 4, Data formats](04-formats.md)).
+1. Write a fresh 16-byte random `writer_token` on every write to `Manifest`, `NameClaim`, `Organization`, `KeySet`, `AccountDirectory`, `SignerKeys`, `Revocations`, `Lease`, `Cursor`, and `CommitStatuses` ([Spec 4, Data formats](04-formats.md)).
    On S3, identical object bytes produce identical ETags, so without a fresh `writer_token` a later write that restores earlier content could repeat an old ETag and allow a delayed `If-Match` write to succeed.
 
-In schema version 1, `orgs/<org>/org` and `names/<org>/<repo>` are written once with a create-only write and never updated, while `repos/<id>/manifest`, `auth/signing-keys`, `auth/accounts`, `auth/signer-keys`, `auth/revocations`, `events/lease`, `maintenance/lease`, and `events/cursors/<repo-id>` are updated with `If-Match`.
+In schema version 1, `orgs/<org>/org` and `names/<org>/<repo>` are written once with a create-only write and never updated, while `repos/<id>/manifest`, `auth/signing-keys`, `auth/accounts`, `auth/signer-keys`, `auth/revocations`, `events/lease`, `maintenance/lease`, `events/cursors/<repo-id>`, and `compat/statuses/<repo-id>/<sha>` are updated with `If-Match`.
 `orgs/<org>/org` and `names/<org>/<repo>` still carry a `writer_token` so future features such as repository rename and transfer can rewrite them with compare-and-swap without losing version uniqueness.
 `auth/signing-keys` grows monotonically, because pods only append missing public keys at startup and never remove keys ([Spec 7, Signatures](07-signatures.md)).
 `auth/revocations` grows too, except that a subject's `before` time can move forward and every write drops token IDs and subject entries whose ULID time or `before` time is more than 367 days before the writer's clock ([Spec 9, Authentication and authorization](09-auth.md)).
@@ -741,6 +747,7 @@ The restore raises the copy's generation by one, signs it with the current keys,
 
 A reader finds every byte of a repository by following a chain of direct `GET` requests from the repository's name to its manifest and then to the exact keys the manifest lists.
 No repository read ever scans the bucket.
+Gitea commit statuses live outside the manifest and take one direct `GET` by repository ID and commit.
 
 ```mermaid
 flowchart LR
@@ -882,7 +889,7 @@ Garbage collection MUST follow these rules:
 1. A checkpoint on the chain that is missing from the listing counts as younger than the window, so the packs it replaced stay.
 1. It MUST NOT delete a key that does not match a form in this specification.
    It judges a `.pack` and its `.idx` each on its own, so one whose other half is gone is still found, and a failed delete is retried on the next run.
-1. It MUST NOT delete under `audit/`, `names/`, `orgs/`, `auth/`, `events/` or `maintenance/`.
+1. It MUST NOT delete under `audit/`, `names/`, `orgs/`, `auth/`, `events/`, `maintenance/` or `compat/`.
 1. It MUST NOT read the manifest of an unnamed repository, which a crashed creation may never have written.
 1. It MUST NOT delete an object of a browser session until 8 hours after the time in `<id>` and the expiry its record names have both passed.
    Without a record no pod accepts the session, so the time in `<id>` alone decides for a marker whose record is gone.
