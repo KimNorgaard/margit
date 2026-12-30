@@ -9,6 +9,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/KimNorgaard/margit/internal/metrics"
+	"github.com/KimNorgaard/margit/internal/tracing"
 )
 
 // The values of the mode label.
@@ -42,6 +43,7 @@ func newRWLock() *rwLock {
 }
 
 func (l *rwLock) Lock(ctx context.Context) error {
+	defer tracing.FromContext(ctx).Step("cache.wait").End()
 	start := time.Now()
 	err := l.acquire(ctx)
 	l.waited(start, exclusive, err)
@@ -82,6 +84,7 @@ func (l *rwLock) acquire(ctx context.Context) error {
 }
 
 func (l *rwLock) RLock(ctx context.Context) error {
+	defer tracing.FromContext(ctx).Step("cache.wait").End()
 	start := time.Now()
 	err := l.sem.Acquire(ctx, 1)
 	l.waited(start, shared, err)
