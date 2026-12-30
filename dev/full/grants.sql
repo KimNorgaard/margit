@@ -24,7 +24,7 @@ GRANT SELECT (repository_id, pull_request_id, version_id, expected_version_id, s
 GRANT
   SELECT (repository_id, account_id, idempotency_key, request_digest, pull_request_id, version_id, comment_id,
     listing_expires_at, listing_subject, assignment_operation, assignment_account_id,
-    registration_pull_request_id, registration_version_id),
+    registration_pull_request_id, registration_version_id, approval_operation_id),
   INSERT
   ON margit_collaboration.idempotency_keys TO forge_serve;
 GRANT

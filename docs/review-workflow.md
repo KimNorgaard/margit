@@ -80,10 +80,10 @@ The release after it is the first that may turn on review, set a policy or accep
   [#715], [#717], [#718], ADRs [0077], [0081], [0083] and [0088].
     - Evidence: PRs 768, 803, 804, 827 and 828.
       `TestAuthenticateAccount`, `TestCaller`, `TestServeAccountsCredentials`, `TestServeAccountsSuspension` and `TestPushRetry`.
-- [x] **F2. Forge database.** Explicit migrations up to schema version 15 hold profiles, pull requests with descriptions, versions, comments with optional positions, reviewer listings and assignments, registrations, merge operations, automatic version requests, and idempotency keys.
+- [x] **F2. Forge database.** Explicit migrations up to schema version 16 hold profiles, pull requests with descriptions, versions, comments with optional positions, reviewer listings and assignments, registrations, merge operations, automatic version requests, and idempotency keys with approval operation IDs.
   [#719], [#720], [#721], ADRs [0078], [0082] and [0084].
     - Evidence: PRs 767, 806, 819, 830, 864, 906, 908 and 921.
-      `TestBootstrap`, `TestConcurrentMigrators`, `TestPullRequestConstraints`, `TestReplyConstraints`, `TestUpgradeKeepsReplies`, `TestCommentPositionConstraints`, `TestListingConstraints`, `TestAssignmentConstraints`, `TestListingKeyConstraints`, `TestAssignmentKeyConstraints`, `TestUpgradeKeepsMerges`, `TestUpgradeKeepsAutomaticRequests`, `TestAutomaticRequestConstraints` and `TestAutomaticVersions` in `internal/forge/collabdb`.
+      `TestBootstrap`, `TestConcurrentMigrators`, `TestPullRequestConstraints`, `TestReplyConstraints`, `TestUpgradeKeepsReplies`, `TestCommentPositionConstraints`, `TestUpgradeKeepsPositions`, `TestApprovalKeyConstraints`, `TestListingConstraints`, `TestAssignmentConstraints`, `TestListingKeyConstraints`, `TestAssignmentKeyConstraints`, `TestUpgradeKeepsMerges`, `TestUpgradeKeepsAutomaticRequests`, `TestAutomaticRequestConstraints` and `TestAutomaticVersions` in `internal/forge/collabdb`.
 - [x] **F3. Forge API without registration.** Open, list, read, diff, refresh, close, comment on a version or [a line](spec/14-forge-api.md#66-comments) and reply, with idempotent retries.
   [#50], [#51], ADR [0076].
     - Evidence: PRs 809, 818, 821, 831, 832, 859 and 870.

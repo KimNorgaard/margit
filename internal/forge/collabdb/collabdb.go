@@ -641,6 +641,31 @@ ALTER TABLE margit_collaboration.pull_request_comments
 		)
 	);
 `},
+
+	// Storage owns the approval. Until a caller can recover a lost reply,
+	// its key must name the same operation, login and inputs (ADRs 0076 and
+	// 0086). The version already holds the refs, tips and merge base.
+	{name: "add approval operations to idempotency keys", sql: `
+ALTER TABLE margit_collaboration.idempotency_keys
+	ADD COLUMN approval_operation_id text COLLATE "C"
+		CHECK (approval_operation_id ~ '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	ADD COLUMN approval_subject bytea
+		CHECK (octet_length(approval_subject) BETWEEN 39 AND 293
+			AND encode(substring(approval_subject FROM 1 FOR 38), 'escape') ~ '^oidc-[0-9a-f]{32}:$'),
+	ADD COLUMN approval_marker text COLLATE "C"
+		CHECK (approval_marker ~ '^initial-[0-7][0-9A-HJKMNP-TV-Z]{25}$'),
+	ADD COLUMN approval_withdrawal_seq numeric
+		CHECK ((approval_withdrawal_seq = 0 OR approval_withdrawal_seq BETWEEN 2 AND 18446744073709551615)
+			AND scale(approval_withdrawal_seq) = 0),
+	ADD CONSTRAINT idempotency_keys_approval_operation_key
+		UNIQUE (repository_id, account_id, approval_operation_id),
+	ADD CONSTRAINT idempotency_keys_approval_check CHECK (
+		num_nonnulls(approval_operation_id, approval_subject, approval_marker, approval_withdrawal_seq) = 0 OR (
+			num_nulls(approval_operation_id, approval_subject, approval_marker, approval_withdrawal_seq,
+				pull_request_id, version_id) = 0 AND comment_id IS NULL
+		)
+	);
+`},
 }
 
 // Bootstrap creates the current schema in a database that has none, in one

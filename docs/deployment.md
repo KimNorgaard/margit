@@ -2049,12 +2049,22 @@ Version 15 adds `position_path`, `position_side` and `position_line` to `pull_re
 They are null on all existing comments and replies.
 The migration locks the table against reads and writes while it checks the new constraint.
 The existing table grants cover the new columns.
+Version 16 adds the approval operation ID, subject, review marker and latest withdrawal sequence to `idempotency_keys`.
+They are null on existing keys.
+The migration locks the table against reads and writes while it checks the constraints and builds the unique index.
+The forge can reserve an operation ID for a retry, but no HTTP route submits an approval through the forge yet.
+
 Without the API, the role of `serve` needs no grants on these tables.
 With it, run the whole [SQL block of the pull request API](#pull-request-api) after the migration, before you start the new `serve` pods.
 Also run it if the schema already has version 9 or later but an earlier build served the API, because older blocks have no grants on the reviewer tables.
 Run it again if the schema already has version 11 too, because older blocks have no grants for registrations, or lack the one on `expected_version_id`.
 Skip that last case for a role that already has the [grants to register](#register-pull-requests-in-storage), because the block would take some of them back.
-For such a role, run only the [block for versions](#take-back-insert-on-whole-versions) and the block to register.
+For such a role, run the [block for versions](#take-back-insert-on-whole-versions), the block to register and this grant for version 16.
+It is the only new grant for a role that already has the grants for version 15.
+
+```sql
+GRANT SELECT (approval_operation_id) ON margit_collaboration.idempotency_keys TO forge_serve;
+```
 
 - Earlier instructions granted `SELECT` and `INSERT` on the whole `pull_requests` table, and such a grant also covers columns added later.
   Until you revoke it, the role can insert a pull request that is already closed and name anyone as its closer.
@@ -2577,7 +2587,7 @@ The API needs all of these:
 - [Accounts](#enable-accounts) on every storage pod, because only a person with an account can open, refresh, describe, close or merge a pull request, comment or use the reviewer routes.
 - The same reviewer secret on every storage pod, in the flag of the same name on `margit-store serve`.
   While storage has no secret or another one, every attempt to open, refresh, describe, close or merge a pull request or to comment is 503, and so is every reviewer route.
-- The [forge database](#forge-database) at schema version 15.
+- The [forge database](#forge-database) at schema version 16.
 - These grants besides those for [profiles](#database-role), for a new role and for one from an earlier version.
   Run the block as the owner of the tables, which is the role that ran the migrations:
 
@@ -2604,7 +2614,7 @@ The API needs all of these:
   GRANT
     SELECT (repository_id, account_id, idempotency_key, request_digest, pull_request_id, version_id, comment_id,
       listing_expires_at, listing_subject, assignment_operation, assignment_account_id,
-      registration_pull_request_id, registration_version_id),
+      registration_pull_request_id, registration_version_id, approval_operation_id),
     INSERT
     ON margit_collaboration.idempotency_keys TO forge_serve;
   GRANT
@@ -2638,6 +2648,7 @@ The API needs all of these:
   The role can't read the rest of a registration, and can't insert, change or delete one.
   A forge that [registers](#register-pull-requests-in-storage) needs more grants.
   A key never changes after its insert, and the role has no `UPDATE` on `idempotency_keys`, so it can't make a retry return another pull request or version.
+  For an approval retry the role can read the operation ID, but it can't read `approval_subject`, `approval_marker` or `approval_withdrawal_seq`.
   On the reviewer tables, the role can't change whom a listing or an assignment names.
   It can't read the assigner in `reviewer_assignments`, or the subject that assigned or removed a reviewer in `idempotency_keys`.
   It can still find out which account did either, because `idempotency_keys` names that account, the reviewer and the pull request, and a retry has to read them.
@@ -2678,7 +2689,7 @@ The API needs all of these:
     ('idempotency_keys', 'SELECT',
       '{repository_id, account_id, idempotency_key, request_digest, pull_request_id, version_id, comment_id,
         listing_expires_at, listing_subject, assignment_operation, assignment_account_id,
-        registration_pull_request_id, registration_version_id}'),
+        registration_pull_request_id, registration_version_id, approval_operation_id}'),
     ('idempotency_keys', 'INSERT', '{*}'),
     ('reviewer_listings', 'SELECT', '{repository_id, account_id, acting_subject, expires_at}'),
     ('reviewer_listings', 'INSERT', '{repository_id, account_id, acting_subject, expires_at}'),
@@ -3020,7 +3031,7 @@ Turn registration on in this order:
 1. Upgrade every storage pod to a build that has the registration routes and returns the review marker in a comparison.
    With an older pod, opening a pull request is 503 once the forge has the flag.
 1. Add the forge to [`-forge-clients-file`](#forge-clients) on storage, with the ID of every repository where review will be enabled, and roll out storage.
-1. [Migrate the forge database](#forge-database) to version 15, and then run the [block of grants of the API](#pull-request-api).
+1. [Migrate the forge database](#forge-database) to version 16, and then run the [block of grants of the API](#pull-request-api).
    Do both before you start the new forge pods, because they read `pull_request_registrations` even without the flag.
    Without the grants, every route that returns a pull request or a diff is 503.
 1. Upgrade every forge pod to a build that has the flag, because an older one exits on it.
@@ -3147,7 +3158,7 @@ It lists only privileges beyond the blocks, so it doesn't show that one is missi
 
 To add the grants to a role that already registers:
 
-1. [Migrate the forge database](#forge-database) to version 15, which has the table and the column.
+1. [Migrate the forge database](#forge-database) to version 16, which has the table and the column.
 1. If the role still has the old grant on versions, [take it back](#take-back-insert-on-whole-versions).
 1. Run only the block above.
    It takes nothing back, so the grants to register stay.
@@ -3216,7 +3227,7 @@ Without `UPDATE` on `state` of `merge_operations`, recovery still reads the pend
 
 Turn recovery on in this order, before any forge pod can reserve a merge:
 
-1. [Migrate the forge database](#forge-database) to version 15.
+1. [Migrate the forge database](#forge-database) to version 16.
 1. If the role still has the old grant on versions, [take it back](#take-back-insert-on-whole-versions).
 1. Run the block above as the owner of the tables, and then both queries.
 1. Upgrade every forge pod to a build that has the flag, because an older one exits on it.
@@ -3293,9 +3304,9 @@ To turn it off:
 
 #### Roll back a forge that merges
 
-A forge build works only with its own schema version, which is 15 for this build.
+A forge build works only with its own schema version, which is 16 for this build.
 The first builds with `-recover-merges` know only version 12.
-On a database at version 15 such a build starts, but every round of recovery fails, so pending merges stay `merging`, and the pull request API is 503.
+On a database at version 16 such a build starts, but every round of recovery fails, so pending merges stay `merging`, and the pull request API is 503.
 Having the flag therefore doesn't show that a build can finish a merge.
 
 1. Run the check of the build that you want to go back to, against the production database:

@@ -204,7 +204,8 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
 
 [ADR 0078](adr/0078-forge-persistence.md) separates collaboration records from indexes that the forge can rebuild.
 
-- Besides the [profiles](architecture.md#forge-profiles) and the [pull requests with their versions and comments](architecture.md#forge-pull-requests) it has today, the forge stores operation records in PostgreSQL.
+- PostgreSQL holds the [profiles](architecture.md#forge-profiles), [pull requests with their versions and comments](architecture.md#forge-pull-requests) and [operation records](architecture.md#forge-database-migrations).
+  The forge can reserve an approval operation ID, but the Forge API route to submit the approval is still planned.
   Only a version that the forge [registered in storage](spec/14-forge-api.md#52-registering-in-storage) can qualify for independent review.
   A pull request that was opened without registration never does.
   Back up these records separately from the bucket.
