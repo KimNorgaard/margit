@@ -11,6 +11,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/tracingtest"
 	"github.com/KimNorgaard/margit/internal/usecases/decide"
 	"github.com/KimNorgaard/margit/internal/wal"
 )
@@ -34,9 +35,10 @@ func decided(t *testing.T, h *metrics.Histogram, operation string, want map[stri
 func TestApprovalSeconds(t *testing.T) {
 	e := newEnv(t)
 	h := decisionSeconds()
+	rec, next := tracingtest.Collector(t)
 	pod := func(before func()) decide.Decider {
 		d := e.pod(before)
-		d.Seconds = h
+		d.Seconds, d.Tracing = h, rec
 		return d
 	}
 
@@ -61,7 +63,9 @@ func TestApprovalSeconds(t *testing.T) {
 		t.Fatal("an approval of other commits succeeded")
 	}
 	by := caller(bob)
-	by.Authorize = func(context.Context, authz.Action) (wal.Actor, error) { return wal.Actor{}, errors.New("boom") }
+	by.Authorize = func(context.Context, authz.Action) (wal.Actor, error) {
+		return wal.Actor{}, errors.New("private authorization failure")
+	}
 	if _, err := pod(nil).Approve(t.Context(), by, repoID, here, e.approval(op2, 0)); err == nil {
 		t.Fatal("an approval whose authorization failed succeeded")
 	}
@@ -70,14 +74,16 @@ func TestApprovalSeconds(t *testing.T) {
 	e.must(e.withdraw(pod(nil), bob, withdrawal(op3, bob)))
 	e.must(e.withdraw(pod(nil), bob, withdrawal(op3, bob)))
 	decided(t, h, "withdrawal", map[string]uint64{"committed": 1, "replayed": 1})
+	checkDecisionTraces(t, rec, next, "approval", "committed", "replayed", "denied", "error")
 }
 
 // A merge with a lost reply is unknown, and its retry finds the receipt.
 func TestMergeSeconds(t *testing.T) {
 	e := newMergeEnv(t)
 	h := decisionSeconds()
+	rec, next := tracingtest.Collector(t)
 	d := e.pod(nil)
-	d.Seconds = h
+	d.Seconds, d.Tracing = h, rec
 	e.protect(1)
 	if _, err := e.merge(merger(d)); err == nil {
 		t.Fatal("a merge without its approval succeeded")
@@ -93,13 +99,14 @@ func TestMergeSeconds(t *testing.T) {
 		t.Fatalf("Merge = %v, want ErrUnknownOutcome", err)
 	}
 	again := e.pod(nil)
-	again.Seconds = h
+	again.Seconds, again.Tracing = h, rec
 	e.must(e.merge(merger(again)))
 	decided(t, h, "merge", map[string]uint64{"denied": 1, "unknown_outcome": 1, "replayed": 1})
 
 	// The cancellation finds the merge.
 	e.must(e.cancel(again))
 	decided(t, h, "merge_cancellation", map[string]uint64{"replayed": 1})
+	checkDecisionTraces(t, rec, next, "merge", "denied", "unknown_outcome", "replayed")
 }
 
 func TestCancelMergeSeconds(t *testing.T) {
@@ -115,6 +122,8 @@ func TestConfirmMergeSeconds(t *testing.T) {
 	b := newMergeBrowser(t)
 	m := b.confirmer(nil, nil)
 	m.Decider.Seconds = decisionSeconds()
+	rec, next := tracingtest.Collector(t)
+	m.Decider.Tracing = rec
 	r := b.confirmation(b.bobsBinding(nil))
 	b.must(b.confirm(m, r))
 	b.must(b.confirm(m, r))
@@ -123,17 +132,19 @@ func TestConfirmMergeSeconds(t *testing.T) {
 		t.Fatalf("ConfirmMerge without access = %v, want ErrNoAccess", err)
 	}
 	decided(t, m.Decider.Seconds, "merge", map[string]uint64{"committed": 1, "replayed": 1, "denied": 1})
+	checkDecisionTraces(t, rec, next, "merge", "committed", "replayed", "denied")
 }
 
 // Every CAS loses, so the request ends as a conflict.
 func TestApprovalSecondsConflict(t *testing.T) {
 	e := newEnv(t)
 	h, n := decisionSeconds(), 0
+	rec, next := tracingtest.Collector(t)
 	d := e.pod(func() {
 		n++
 		e.move(carol, nil, "refs/heads/other"+string(rune('a'+n)), "", e.base)
 	})
-	d.Seconds = h
+	d.Seconds, d.Tracing = h, rec
 	if _, err := e.approve(d, bob, e.approval(op1, 0)); !errors.Is(err, wal.ErrConflict) {
 		t.Fatalf("Approve = %v, want ErrConflict", err)
 	}
@@ -141,4 +152,5 @@ func TestApprovalSecondsConflict(t *testing.T) {
 		t.Errorf("%d CASes, want retries", n)
 	}
 	decided(t, h, "approval", map[string]uint64{"conflict": 1})
+	checkDecisionTraces(t, rec, next, "approval", "conflict")
 }
