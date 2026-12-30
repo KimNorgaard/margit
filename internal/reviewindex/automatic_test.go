@@ -402,7 +402,7 @@ func TestDecodeChildAutomatic(t *testing.T) {
 	check("DecodeRoot", decodeRoot(t, branch(1, refKey1)), 0, leaf(refRecord(refKey1), record(keys[0], 7, "x")), false)
 }
 
-// Nothing writes the new kinds yet, not even to an index that can have them.
+// Pack never writes the new kinds, not even to an index that can have them.
 func TestPackRefusesAutomaticRecords(t *testing.T) {
 	ver := automaticVersionRecord(nil).Key
 	for name, n := range map[string]*margitv1.ReviewNode{

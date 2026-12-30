@@ -1424,6 +1424,11 @@ Nothing registers such a version or raises a manifest to version 5.
   In version 5 it keeps both records in the nodes it builds, also when a node splits or the tree gets a new root.
   In versions 3 and 4 it refuses a node that has one, and in every version it refuses to add or replace one.
   The exported `Pack` refuses both records in every node.
+- `AddAutomaticVersion` prepares a new root and nodes for version 5 without uploading them.
+  It reads each old node under the old manifest's rules, even when the new records split the root.
+  It adds an immutable automatic version and advances the source move of the same pull request in one update.
+  The caller must first check the registration against that snapshot, including whether a person already used the version ID.
+  No commit calls it yet.
 - `wal.ReviewHash` gives a version 5 manifest a hash with a prefix of its own ([ADR 0114](adr/0114-version-five-review-hash.md)).
   A version 5 manifest that a bucket writer stores as version 3 or 4 then doesn't match its head entry, and the guard refuses it.
   `CheckReviewHash` accepts a manifest without review state only in versions 1, 2 and 4.

@@ -74,8 +74,8 @@ func DecodeRoot(b []byte, repoID string) (*Node, error) {
 // have automatic versions and source moves, and DecodeChild accepts them below
 // this root. It gives ErrNode for a version that can't have an index.
 //
-// Pack refuses these records in every node, because nothing writes them yet. Update
-// keeps those that the index already has.
+// Pack refuses these records in every node. Update keeps those that the index already
+// has, and AddAutomaticVersion adds them.
 func DecodeRootFor(b []byte, repoID string, manifestVersion uint32) (*Node, error) {
 	lastKind, err := lastKindFor(manifestVersion)
 	if err != nil {
