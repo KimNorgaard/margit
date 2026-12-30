@@ -246,8 +246,16 @@ func (t Trace) start(group int, name string) Span {
 	return Span{t.request, index}
 }
 
+// Transaction records the duration that the forge learns only after a
+// PostgreSQL transaction ends, including the wait for a connection.
+func (t Trace) Transaction(took time.Duration) {
+	t.Step("postgres.transaction").finish(&took)
+}
+
 // End finishes the step once. The request may already have sealed its trace.
-func (s Span) End() {
+func (s Span) End() { s.finish(nil) }
+
+func (s Span) finish(took *time.Duration) {
 	t := s.request
 	if t == nil {
 		return
@@ -260,6 +268,9 @@ func (s Span) End() {
 	child := &t.data.children[s.index]
 	if child.end.IsZero() {
 		child.end = time.Now()
+		if took != nil {
+			child.start = child.end.Add(-*took)
+		}
 	}
 }
 

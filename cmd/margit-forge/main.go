@@ -6,8 +6,8 @@
 // docs/adr/0082-forge-profiles.md, docs/adr/0084-reviewer-search-and-assignment.md,
 // docs/adr/0090-browser-review-actions.md, docs/adr/0091-browser-approval.md,
 // docs/adr/0092-browser-merge.md, docs/adr/0095-browser-reviewer-assignment.md,
-// docs/adr/0112-automatic-pull-request-versions.md and
-// docs/adr/0129-forge-metrics-listener.md.
+// docs/adr/0112-automatic-pull-request-versions.md,
+// docs/adr/0129-forge-metrics-listener.md and docs/adr/0130-optional-request-tracing.md.
 package main
 
 import (
@@ -79,27 +79,27 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	listen := fs.String("listen", ":8090", "HTTP listen `address`")
 	adminListen := fs.String("admin-listen", "", "HTTP listen `address` for Prometheus metrics, without authentication, so keep it off the ingress; the default is none")
-	storage := fs.String("storage-url", "", "`URL` of the Storage API, https://host[:port] (required)")
-	cloneURL := fs.String("clone-url", "", "the store's -public-url, a `URL` https://host[:port] that git clones from, which the page of a repository's root directory shows; the default is -storage-public-url")
+	urls := addStorageFlags(fs)
 	var ac authConfig
 	addAuthFlags(fs, &ac)
 	var pc profileConfig
 	addProfileFlags(fs, &pc)
 	var prc pullConfig
 	addPullFlags(fs, &prc)
+	tc := addTraceFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return errUsage
 	}
-	signIn, msg := checkFlags(fs, &ac, pc, &prc, *storage)
-	clone, err := cloneOrigin(*cloneURL, prc.storagePublicURL)
+	signIn, clone, err := checkFlags(fs, &ac, pc, &prc, urls)
 	if err != nil {
-		msg = "-clone-url " + err.Error()
+		return err
 	}
-	if msg != "" {
-		_, _ = fmt.Fprintln(stderr, msg)
-		fs.Usage()
-		return errUsage
+	log := slog.New(slog.NewJSONHandler(stderr, nil))
+	traces, err := startTracing(ctx, fs, *tc, log)
+	if err != nil {
+		return err
 	}
+	defer traces.stop()
 	store, err := openProfiles(pc)
 	if err != nil {
 		return err
@@ -109,7 +109,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 
 	// The nil token source makes every call without a session anonymous.
-	anonymous := client.New(*storage, nil, nil)
+	anonymous := client.New(urls.storage, nil, traces.storage)
 	var auth *webui.Auth
 	var reviewerSecret, forgeCredential string
 	if signIn {
@@ -121,7 +121,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 			return err
 		}
 		ac.handleClaim = pc.claim
-		if auth, err = newAuth(ctx, ac, secrets, *storage); err != nil {
+		if auth, err = newAuth(ctx, ac, secrets, urls.storage, traces.storage); err != nil {
 			return err
 		}
 		if store != nil {
@@ -134,15 +134,14 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 			}
 		}
 	}
-	log := slog.New(slog.NewJSONHandler(stderr, nil))
 
 	// This stops after the public listener and recovery, so a scrape can still read their
 	// last results.
-	ctx, stopMetrics, err := startMetrics(ctx, *adminListen, store, log)
+	m, err := startMetrics(ctx, *adminListen, store, traces.recorder, log)
 	if err != nil {
 		return err
 	}
-	defer stopMetrics()
+	defer m.stop()
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", *listen)
 	if err != nil {
 		return err
@@ -156,9 +155,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 
 	// These stop before the deferred close of the database, also when serving fails.
+	ctx = m.background(ctx)
 	defer prc.startRecovery(ctx, store, anonymous, forgeCredential, log)()
 	defer prc.startAutomaticVersions(ctx, store, anonymous, forgeCredential, log)()
-	return serveHTTP(ctx, ln, handler)
+	return serveHTTP(ctx, ln, m.traceRequests(traces.recorder, handler))
 }
 
 // renderCommand is the subcommand that serve starts itself with to format text.
@@ -198,9 +198,17 @@ func checkURL(name, v string) string {
 	return ""
 }
 
-// checkFlags reports whether the flags turn sign-in on, and what is wrong with them,
-// or "".
-func checkFlags(fs *flag.FlagSet, ac *authConfig, pc profileConfig, prc *pullConfig, storage string) (bool, string) {
+type storageURLs struct{ storage, clone string }
+
+func addStorageFlags(fs *flag.FlagSet) *storageURLs {
+	var urls storageURLs
+	fs.StringVar(&urls.storage, "storage-url", "", "`URL` of the Storage API, https://host[:port] (required)")
+	fs.StringVar(&urls.clone, "clone-url", "", "the store's -public-url, a `URL` https://host[:port] that git clones from, which the page of a repository's root directory shows; the default is -storage-public-url")
+	return &urls
+}
+
+// checkFlags checks the flags and returns whether sign-in is enabled and the clone origin.
+func checkFlags(fs *flag.FlagSet, ac *authConfig, pc profileConfig, prc *pullConfig, urls *storageURLs) (bool, string, error) {
 	signIn, msg := ac.check()
 	if m := prc.check(fs, pc.dsnFile, ac.publicURL); m != "" {
 		msg = m
@@ -208,13 +216,22 @@ func checkFlags(fs *flag.FlagSet, ac *authConfig, pc profileConfig, prc *pullCon
 	if pc.dsnFile != "" && !signIn {
 		msg = "-database-dsn-file needs sign-in, because only a sign-in assigns profiles"
 	}
-	if m := checkURL("storage-url", storage); m != "" {
+	if m := checkURL("storage-url", urls.storage); m != "" {
 		msg = m
 	}
 	if fs.NArg() > 0 {
 		msg = fmt.Sprintf("unexpected argument %q", fs.Arg(0))
 	}
-	return signIn, msg
+	clone, err := cloneOrigin(urls.clone, prc.storagePublicURL)
+	if err != nil {
+		msg = "-clone-url " + err.Error()
+	}
+	if msg != "" {
+		_, _ = fmt.Fprintln(fs.Output(), msg)
+		fs.Usage()
+		return false, "", errUsage
+	}
+	return signIn, clone, nil
 }
 
 // cloneOrigin returns the origin of flag, or storagePublicURL if flag is empty.

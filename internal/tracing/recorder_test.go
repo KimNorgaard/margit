@@ -3,6 +3,8 @@ package tracing
 import (
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func recorder(t *testing.T) *Recorder {
@@ -266,4 +268,23 @@ func TestConcurrentStop(t *testing.T) {
 	if r.active != 0 || r.Drops() != (DropCounts{}) {
 		t.Fatalf("active %d, drops %+v", r.active, r.Drops())
 	}
+}
+
+func TestTransaction(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := recorder(t)
+		tr := r.Start(forgeRequest)
+		start := time.Now()
+		time.Sleep(time.Second)
+		tr.Transaction(time.Second)
+		tr.Transaction(0)
+		tr.End("", false)
+		d := next(t, r)
+		if s := d.children[0]; d.n != 2 || s.name != "postgres.transaction" || !s.start.Equal(start) || !s.end.Equal(d.root.end) {
+			t.Fatal("transaction duration or timing changed")
+		}
+		if s := d.children[1]; !s.start.Equal(s.end) {
+			t.Fatal("zero transaction duration changed")
+		}
+	})
 }

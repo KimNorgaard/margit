@@ -9,7 +9,7 @@ This document specifies what a margit storage pod tells the system that runs it.
 Each pod serves two probes for Kubernetes and a Prometheus metrics endpoint on a listener of their own.
 The probes never ask the object store anything, because every pod shares the store and a shared failure must not empty a Service.
 The metrics carry no repository names and no secrets, so a monitoring system can hold them without learning anything about the data.
-A forge has metrics of its own, on a listener that is closed unless the operator opens it.
+A forge has an optional metrics listener and can send request traces to a collector in the cluster.
 This document also specifies the files that give a pod its review markers and its forge clients.
 
 ## 1. Introduction
@@ -437,6 +437,7 @@ A person who uses the forge waits for both, so the forge measures what storage c
 | `margit_forge_db_connections_idle` | gauge | none |
 | `margit_forge_db_connection_waits_total` | counter | none |
 | `margit_forge_db_connection_wait_seconds_total` | counter | none |
+| [`margit_trace_spans_dropped_total`](#81-limits-and-loss) | counter | `reason` |
 
 A forge without a database has none of the metrics whose names start with `margit_forge_db_`.
 As in a storage pod, a histogram has no series for a label value until its first observation.
@@ -628,6 +629,78 @@ A pod reads the file once, at startup, so each change takes effect when the pod 
 - A pod MUST check the client file before it sends any request to the object store.
 - An operator MUST NOT give a client ID to another forge, even after the first one is gone.
   Old entries would then seem to come from the new forge.
+
+## 8. Forge request tracing
+
+A trace shows which calls took time in one request ([ADR 0130](../adr/0130-optional-request-tracing.md)).
+It can be incomplete or lost, so a trace can't establish whether a merge committed.
+The forge can trace without a metrics listener or a database.
+
+Without tracing flags the forge MUST NOT start an exporter or contact a collector.
+With any tracing flag it requires an HTTPS origin in `-trace-collector` and three PEM files, `-trace-ca-file`, `-trace-cert-file` and `-trace-key-file`.
+The origin is `https://host[:port]` without a trailing slash.
+The optional `-trace-percent` is an integer from 1 to 100 and defaults to 1.
+The forge MUST reject incomplete or malformed settings at startup.
+It reads the files once.
+The peers check certificate lifetimes at the TLS handshake.
+
+The forge samples public requests at random at the configured percentage, except paths under `/-/assets/`.
+It chooses fresh random trace and span IDs.
+The forge MUST ignore incoming trace context and baggage and MUST NOT forward either to storage.
+A caller can otherwise force sampling or put data into a trace.
+
+| Span | Kind | Interval |
+| --- | --- | --- |
+| `forge.request` | server | From the start of public request handling until it ends. |
+| `forge.merge` | server | The same root, renamed for a merge request counted by [Section 5.17.1](#5171-merge-requests-and-merges), even with metrics off. |
+| `storage.call` | client | One Storage API or session request through response headers or transport failure. |
+| `postgres.transaction` | internal | One transaction in the request, including the wait for a connection as in [Section 5.17.3](#5173-database). |
+
+A browser merge reservation stays `forge.request`.
+Every child names the root as its parent, even when calls overlap.
+Background recovery and polling have no request trace.
+The only attribute is the resource's `service.name` with value `margit-forge`.
+The forge MUST limit span fields to the names and kinds above, trace, span and parent IDs, start and end times and the sampled flag.
+There are no events, links, status text, paths, credentials, SQL statements or errors.
+
+### 8.1. Limits and loss
+
+Each forge pod holds up to 64 active traces, 64 queued traces and one export in progress.
+A trace holds a root and up to 127 children.
+Ending the root seals the trace without waiting for unfinished children.
+The forge MUST drop a trace that finds the queue full without waiting for space.
+
+The metrics listener MUST report lost spans in `margit_trace_spans_dropped_total`, with all four series at zero when tracing is off.
+The counter excludes unsampled requests, shutdown and export failures.
+
+| `reason` | Count |
+| --- | --- |
+| `active_limit` | One per sampled root refused at the active limit. |
+| `span_limit` | One per child over the limit. |
+| `sealed` | One per child unfinished at the seal or started afterwards. |
+| `queue_full` | The root and each finished child of a dropped trace. |
+
+### 8.2. Export
+
+The operator MUST keep the collector and traces inside the cluster.
+The forge MUST verify the collector's hostname against the supplied CAs and send no trace unless the collector requests the client certificate.
+It ignores proxy and OpenTelemetry environment settings.
+Each trace gets one HTTP/1.1 POST to `/v1/traces` on a fresh connection, without compression, redirects or retries.
+The two-second limit includes the connection and TLS handshake.
+
+The request and reply use [OTLP](https://opentelemetry.io/docs/specs/otlp/#otlphttp-request) protobuf (`application/x-protobuf`), `ExportTraceServiceRequest` and `ExportTraceServiceResponse`.
+The request body limit is 64 KiB.
+Reply headers, including informational responses, and the decoded reply body have separate limits of 16 KiB.
+A valid 200 reply without trailers confirms delivery of all spans except the count in `partial_success.rejected_spans`.
+Zero means success even with a warning.
+A negative count, a count above the number sent, any other reply or a transport failure leaves delivery unconfirmed.
+
+Collector failures affect neither request results nor readiness.
+The forge MUST NOT log the collector's diagnostic text.
+It reports unconfirmed delivery and rejected spans separately, at most once per minute each.
+On shutdown the forge MUST stop recording and allow at most two seconds for export alongside server shutdown.
+On timeout it discards any remaining traces and tries to log a warning.
+A blocked log writer can prevent the warning from appearing.
 
 ## References
 

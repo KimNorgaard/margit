@@ -2132,6 +2132,9 @@ Releases don't include it, so build it with `just build`.
 |---|---|---|
 | `-listen` | `:8090` | Listen address, plain HTTP |
 | `-admin-listen` | none | Listen address for [metrics](#forge-metrics), plain HTTP without authentication |
+| `-trace-collector` | none | In-cluster HTTPS origin for [request tracing](#forge-request-tracing) |
+| `-trace-ca-file`, `-trace-cert-file`, `-trace-key-file` | none | Dedicated CA bundle, client certificate chain and matching private key, all in PEM files |
+| `-trace-percent` | `1` | Percentage of requests to sample when tracing is on, from 1 to 100 |
 | `-storage-url` | none, required | URL of `margit-store`, `https://host[:port]` |
 | `-clone-url` | `-storage-public-url` | Storage's `-public-url`, as `https://host[:port]`, from which users clone. The page of a repository's root directory shows it, and has no Clone control without either flag. `-storage-public-url` also turns on [approval links](#approval-links) and needs the pull request API |
 
@@ -2185,6 +2188,57 @@ To try it locally without sign-in, point the forge at the HTTPS origin of your s
 just run margit-forge serve -listen=localhost:8090 -storage-url=https://git.example.com
 ```
 
+### Forge request tracing
+
+Tracing is off by default, with no exporter or collector connection.
+Setting any tracing flag requires the collector origin and all three files.
+To time calls to storage and PostgreSQL, add these flags:
+
+```sh
+margit-forge serve -storage-url=https://git.example.com \
+  -trace-collector=https://collector.monitoring.svc:4318 \
+  -trace-ca-file=/trace/ca.pem \
+  -trace-cert-file=/trace/client.pem \
+  -trace-key-file=/trace/client-key.pem
+```
+
+Use a dedicated read-only Secret and require the collector to verify the client certificate.
+Give the HTTPS origin without a trailing slash.
+The forge checks the collector's name against only the supplied CAs and posts OTLP protobuf to `/v1/traces`.
+The exporter ignores proxy and `OTEL_*` environment settings.
+The forge reads the files at startup and refuses incomplete or malformed settings.
+Replace the files and restart the forge to rotate credentials.
+Expired certificates stop export at the handshake.
+
+Keep the traces and collector inside the cluster.
+Add this rule to the forge's NetworkPolicy `egress` list, with `Egress` in `policyTypes`.
+Allow DNS, storage and the other destinations the forge uses separately.
+A policy allowing all egress would defeat this restriction.
+
+```yaml
+- to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: collector
+  ports:
+    - protocol: TCP
+      port: 4318
+```
+
+Restrict collector ingress to authorized senders and keep trace access private.
+The default sample is 1%.
+Reserve `-trace-percent=100` for isolated trials.
+A trace has the service name, fixed span names and kinds, random IDs, parentage, times and the sampled flag ([Spec 12](spec/12-operations.md#8-forge-request-tracing)).
+It carries no request data or SQL and shares no trace ID with storage.
+A `storage.call` ends at the response headers or a transport error, so it leaves out time spent reading a large body.
+
+The forge starts and keeps serving if the collector is down.
+Look for `trace delivery unconfirmed` or `collector rejected spans` in the log, each at most once per minute.
+If the [drop counter](#forge-metrics) rises with `queue_full`, check collector latency and capacity.
+
 ### Forge metrics
 
 With `-admin-listen`, for example `-admin-listen=:8091`, each forge pod serves Prometheus metrics at `/metrics` on that address, and nothing else.
@@ -2233,6 +2287,7 @@ spec:
 | `margit_forge_db_connections_open`, `margit_forge_db_connections_idle` | gauge | Context for the one above |
 | `margit_forge_db_connection_waits_total` | counter | Any steady increase |
 | `margit_forge_db_connection_wait_seconds_total` | counter | Its rate divided by that of the waits is the average wait |
+| `margit_trace_spans_dropped_total{reason}` | counter | `active_limit` for concurrent requests, `span_limit` for excess steps, `sealed` for late steps or `queue_full` for a backlog |
 
 Without `-database-dsn-file`, the metrics that start with `margit_forge_db_` are absent.
 [Spec 12](spec/12-operations.md#517-forge-metrics) defines each metric, its label values and its buckets.
@@ -2416,6 +2471,7 @@ Remove the storage flags that the older build doesn't know in the same rollout t
   The answer that sends a person to storage to confirm a merge has the merge ticket there ([ADR 0113](adr/0113-browser-merge-handoff.md#the-ticket)).
   No release serves that route yet.
 - The forge connects to `-storage-url`, the issuer, and the token and JWKS endpoints that the issuer's discovery document names, all over HTTPS.
+  With [request tracing](#forge-request-tracing), it also connects directly to the collector over mutual TLS.
 - Only the forge calls `/-/sessions`.
   If it reaches storage through an internal HTTPS origin, block that path at the public ingress.
 

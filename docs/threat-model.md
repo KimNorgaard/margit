@@ -14,6 +14,7 @@ In scope, as in the [audit plan](storage-audit.md#scope):
 - Everything behind Smart HTTP and the Storage API: object store backends, WAL and manifest, local cache, signing, names and organizations, the `git` subprocess, compaction, retention and GC.
 - Authentication, authorization and the audit log.
 - Webhooks.
+- Optional [forge request tracing](deployment.md#forge-request-tracing).
 - The CLI's handling of credentials and pending approvals on the user's machine.
 - Browser sign-in, sessions and private repository pages in `margit-forge` ([ADR 0075](adr/0075-browser-sessions.md)), and the profile a sign-in assigns and the profile page shows ([ADR 0082](adr/0082-forge-profiles.md)).
 - Opening, listing, reading, refreshing, describing, closing and merging pull requests, their diffs, and comments on them, through the forge's API ([ADR 0076](adr/0076-pull-request-versions.md)).
@@ -98,6 +99,7 @@ flowchart LR
     browser -- B9 --> forge
     api -- B12 --> forge
     forge --> forgedb
+    forge -- B13 --> collector[In-cluster trace collector]
     forge -- B10 --> http
     forge -- B5 --> idp
     http -- B2 --> sub
@@ -140,6 +142,8 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | Forge secrets (login key, form token key, OIDC client secret, client secret for the session routes) | Secrets, forge pod memory. Storage pods hold the last one too | Confidentiality |
 | Reviewer secret | Secrets, forge and storage pod memory | Confidentiality |
 | Forge client credential | File named by `-forge-credential-file` of `margit-forge`, forge pod memory | Confidentiality |
+| Trace client key and collector CA bundle | Secret, forge pod memory | Confidentiality of the key and integrity of the trust roots |
+| Request timings and call counts | Forge pod memory, trace collector | Confidentiality |
 | Forge clients, with secret digests and repository IDs | File named by `-forge-clients-file`, storage pod memory | Integrity |
 | Pull requests and comments, with the account ID and subject of the opener or author | Forge PostgreSQL | Confidentiality, integrity |
 | Host audit events | Bucket (`audit/`) | Integrity, completeness |
@@ -161,6 +165,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | Identity provider | Assert identities and groups | Identities and group membership, as far as the scope map reaches |
 | Forge (`margit-forge`) | See its visitors' cookies and ID tokens and its API callers' access tokens, and read as a visitor whose session it serves | Its visitors' read access, and everything its API callers' tokens allow |
 | Webhook receiver | Receive push events | Nothing |
+| Trace collector | Receive the timings of sampled requests | Keeping those timings private |
 | A compromised `git` process | Whatever its UID can do in the pod | Nothing |
 
 ## Trust boundaries
@@ -179,6 +184,7 @@ The forge also serves plain HTTP behind an ingress, and calls storage only over 
 | B10 | Forge to pod | The session routes under `/-/sessions`, one of which also takes the forge's reviewer secret, Storage API reads with a session's token, the active accounts route with a caller's token and the forge's reviewer secret, the approval POST with the caller's bearer token alone, and the registration routes with a caller's token, or a browser session and the session secret, and the forge client credential |
 | B11 | Pod to separately administered account recovery bucket | Reads of records and retention settings, create-only writes of signed account history using separate credentials |
 | B12 | API client, such as `margit pr`, to forge | Opening, listing, reading, refreshing, describing, closing and, with `-api-merges`, merging pull requests, reading their diffs, approving versions, adding and listing comments, and listing, finding, assigning and removing reviewers, with an access token |
+| B13 | Forge to collector | OTLP over HTTPS with a dedicated client certificate |
 
 ## The audit plan's questions
 
@@ -486,6 +492,17 @@ Controls without a path are in `internal/forge/pulls/handler.go`, and tests with
 | T12.12 | T, I | A client gets an intent for a different account or repository, or discloses the IDs to another host | `intent.go` `(*handler).getCheckedIntent` checks write access before checking either expected ID and gives the same 409 for either mismatch. `pkg/client` `Forge.CheckedWriteIntent` refuses redirects and unchecked answers | `TestHandlerCheckedIntent`, `TestCheckedIntentClient`, `client` `TestCheckedWriteIntentErrors`, `TestCheckedWriteIntentResponse` | Controlled for callers of the checked GET. The selected forge receives both IDs. A restored copy can have the same IDs, so the caller still has to verify both origins ([ADR 0127](adr/0127-cli-write-destinations.md)) |
 | T12.13 | T, I, R | The forge approves another comparison, another login retries an approval or a refusal hides an earlier commit | `approve.go` `(*handler).approvePull` uses the reviewer's bearer token and comparison. `approval.go` `reserveApproval` binds the key to one login, request and operation ID. `call.approvalConflict` repeats the read check before a comparison or storage refusal. `(*handler).approvalError` leaves earlier sends unresolved | `TestHandlerApprovalAccess`, `TestHandlerApprovalRetry`, `TestHandlerApprovalRecheck`, `TestHandlerApprovalRefused`, `TestHandlerApprovalRace` | Controlled. Only storage can confirm the approval. A lost reply can leave the outcome unknown after a restore |
 
+### B13: Forge to collector
+
+Controls and tests are in `internal/tracing` unless stated otherwise.
+The operator restricts both the collector and access to its data because even timings can reveal activity.
+
+| ID | STRIDE | Threat | Control | Test | Status |
+|---|---|---|---|---|---|
+| T13.1 | S, I | A false collector, redirect or proxy receives traces | `collector.go` `newCollector` and `send` verify the name with dedicated CAs, require a client certificate request and use a direct connection without redirects | `TestCollectorSettings`, `TestCollectorTLS`, `TestCollectorSend` | Controlled |
+| T13.2 | T, I | A caller controls sampling or adds secrets to a trace, or a collector writes diagnostic text to logs | `cmd/margit-forge/tracing.go` `traceRequests` starts a local root. `recorder.go` `Start` samples locally, `otlp.go` `marshalOTLP` uses fixed fields and `worker.go` `export` reports only fixed warnings and a count | `cmd/margit-forge` `TestForgeTracing`, `TestOTLPFields`, `TestWorkerDrain` | Controlled |
+| T13.3 | D | A caller fills the queue or a slow collector ties up requests or shutdown | `recorder.go` `Start` and `End` bound recordings and drop excess work. `collector.go` `send` and `readReply` bound time and size. `worker.go` `Stop` waits up to two seconds | `TestProbeAndLimits`, `TestCollectorReply`, `TestCollectorDeadline`, `TestWorkerSaturation`, `TestWorkerBlockedLog` | Controlled |
+
 ## Accepted risks
 
 | Risk | Reason |
@@ -556,6 +573,7 @@ margit relies on the deployer for:
 - An identity provider that accepts each authorization code only once.
 - Request rate and connection limits per client address at the ingress.
 - A NetworkPolicy on the admin listener, and on the forge's metrics listener if it is on.
+- With tracing, restrict collector traffic by NetworkPolicy, require mutual TLS with dedicated credentials and keep traces in the cluster.
 - The signing key, token key, OIDC client secret, webhook secret and store credential Secrets readable only by the pods.
 - The forge's Secrets readable only by the forge pods, except the client secret for the session routes and the reviewer secret, which the storage pods also read.
 - `Authorization` headers kept out of the logs of the forge's ingress.

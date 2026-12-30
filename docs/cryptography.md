@@ -86,7 +86,7 @@ The connections are listed in [Deployment](deployment.md#networking).
 
 The collector transport in `internal/tracing` verifies the hostname against only the supplied CA certificates and requires the collector to request a client certificate ([ADR 0130](adr/0130-optional-request-tracing.md)).
 It loads the PEM files locally and leaves expiry checks to the handshake.
-Neither server uses this transport yet.
+The forge uses it only for [request traces](deployment.md#forge-request-tracing).
 
 ## Keys
 
