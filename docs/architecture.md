@@ -1278,6 +1278,9 @@ A scope grants `read`, `write`, `admin` or `check` on one repository or on all r
 `check` lets a service account report status checks and grants nothing else, and no other scope includes it ([ADR 0098](adr/0098-required-status-checks.md#reporter-and-report)).
 The authorizer refuses the action to every other caller, the scope map of the identity provider's groups can't grant it, and a browser session can't have it.
 Only the route that [reports a check](#check-reports) asks for it.
+The separate scope `<org>/<repo>:status` grants a service account only `ReportStatus` for display-only Gitea commit statuses ([ADR 0131](adr/0131-gitea-commit-statuses.md)).
+It requires a named repository and cannot come from an OIDC group or browser session.
+No route asks for it yet.
 The separate scope `host:admin` covers host actions, such as creating an organization or issuing a token.
 Every signed-in caller may read its own identity, whatever its scopes, through the action `ReadSelf`.
 Only the caller route uses it alone, and the access check of an approval in the browser asks for it together with `Read` and `Write`.

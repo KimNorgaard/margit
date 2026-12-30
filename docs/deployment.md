@@ -927,10 +927,12 @@ The scope map gives each group's members those scopes:
 }
 ```
 
-A scope is `<org>/<repo>:<action>` or `<org>/*:<action>`, where the action is `read`, `write`, `admin` or `check`, or `host:admin` for the host.
+The scope map accepts `<org>/<repo>:<action>` or `<org>/*:<action>` with `read`, `write` or `admin`, and `host:admin` for the host.
 `admin` implies `write`, and `write` implies `read`.
 `check` is for service accounts that [report status checks](spec/13-storage-api.md#49-check-results).
-No other scope implies it, it implies nothing, and `margit-store` doesn't start if the scope map grants it.
+The separate service account scope `<org>/<repo>:status` requires a named repository and is reserved for Gitea commit statuses.
+No route requires it yet.
+Neither reporting scope implies any other and `margit-store` refuses to start if the map grants either one.
 Only an `<org>/*:admin` scope grants admin on the organization, which creating a repository needs.
 `host:admin` grants organization creation, token issue and revoke, account suspension, the audit log, verify and usage, and no repository access of its own.
 A holder can still issue itself any repository scope, so treat it as full access.
