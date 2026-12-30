@@ -780,6 +780,23 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
 - [ ] **B7. End-to-end run.** Show the result that the [Reviewed changes milestone](../README.md#status) describes.
   [#51], [#721], ADRs [0076] and [0084].
     - Needs B2, B3, B6, B9, C2, C3, C5, P3 and S9.
+    - Built so far: `TestReviewWorkflow` in `cmd/margit-store` takes one pull request through the whole workflow, on PostgreSQL and the real handlers.
+        - A rule on `main` requires one approval and a check, and a direct `git push` to `main` is refused.
+        - The opener opens the pull request with the form, and can approve it neither on storage's page nor through the Storage API.
+        - The opener's search finds the reviewer only after the reviewer has listed themselves.
+        - The reviewer assigns themselves and approves in two logins, which leaves one assignment and one counted reviewer.
+        - Without the check, storage's page shows the reason and no form to merge.
+          After the reporter's success for the source commit, the same page has the form, the merge commits, and the forge settles it from storage's receipt.
+    - The test doesn't meet the criterion below, because `serve` and `margit-forge` can't turn on browser merges yet (B6).
+      Its limits are:
+        - The fixture wires the handlers, with Git and the merge page on servers of their own, and keeps objects in memory.
+        - It sends the requests of a browser but runs none, so nothing enforces the policy headers.
+        - The fixture writes the first commits to the log and gives the reviewer a handle directly, without a push or the forge's sign-in.
+        - It calls the functions that count approvals for a merge directly.
+          The merge itself shows only that at least one counts.
+        - It sends no merge form while the check is missing, because the page has none.
+          `TestBrowserMergeRequiredCheck` sends one and gets 409.
+        - It runs one attempt of recovery and not the loop of a forge pod.
     - Done when an end-to-end test protects a branch, opens a pull request as one account, finds and assigns a listed reviewer in the browser, approves as that reviewer, reports the required check and merges it in the browser.
       The same test must see a direct push, a self-approval and a merge without the check refused.
       It also assigns and approves through two logins of one account, and expects one assignment and one counted reviewer.
