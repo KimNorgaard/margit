@@ -159,6 +159,7 @@ Each pod bounds how many pushes and how many fetches run at once, and cuts off c
 | `auth/` | Public signing keys, endorsements and token revocations |
 | `audit/` | Host-level audit events |
 | `events/`, `maintenance/` | Webhook cursors and the two leases |
+| `compat/statuses/` | Gitea commit statuses for display |
 | `probe/` | Objects of the startup probe |
 
 [Spec 3](spec/03-bucket-layout.md#2-key-namespace) lists every key with its write condition.
@@ -305,7 +306,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   An audit event depends on no object but its signing keys, so listing `audit/` can't expose a partial write.
 - Uploads finish in order: pack data, its index, any review index nodes, the WAL entry, then the manifest CAS.
 - A failed CAS never deletes anything.
-- Every mutation of a contended object (manifest, signing key set, token revocations, leases, cursors, organizations, name claims) is a conditional write.
+- Every mutation of a contended object (manifest, signing key set, token revocations, leases, cursors, organizations, name claims, Gitea commit statuses) is a conditional write.
   Contended objects are never deleted, apart from the manifest of an unnamed repository, which GC deletes with the rest of the repository after the retention window.
   No writer reaches a repository except through a name claim, and creation sends its claim within `wal.MaxCommitDelay`.
   A lease is released by a conditional write that marks it free.
@@ -318,7 +319,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The probe rewrites each of its own `probe/<id>` objects once, the only exception to the rule that keys are never overwritten.
   Each pod start uses new random ids, and GC deletes old probe objects, although writers of one probe contend for some of them.
 - WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
-  The manifest, checkpoints, endorsements, the signing key set, the token revocations, organizations, name claims, leases, cursors and the admission contract carry schema versions.
+  The manifest, checkpoints, endorsements, the signing key set, the token revocations, organizations, name claims, leases, cursors, Gitea commit statuses and the admission contract carry schema versions.
   The manifest also carries a SHA-384 of its own bytes, and every reader refuses one that doesn't match ([ADR 0060](adr/0060-corrupt-metadata.md)).
   Encoding and decoding refuse a manifest of schema version 1 or 2 that has review state, which needs version 3, 4 or 5 ([ADR 0087](adr/0087-review-storage.md)).
   They also refuse a version 3 manifest whose review state is missing or invalid, and a rewrite stays at version 3 unless the writer sets a ref policy or registers an automatic version.
@@ -1352,6 +1353,18 @@ A branch whose rule requires approvals or checks moves only through a merge, whi
 - A restored manifest can make the revision of a delayed `PUT` current again, so an admin renews the revision after a [restore](recovery.md#renew-the-ref-policy).
 
 [Spec 4](spec/04-formats.md#36-ref-policy) defines the format, [Spec 9](spec/09-auth.md#91-ref-policy-on-a-push) the checks, and [Spec 13](spec/13-storage-api.md#63-ref-policy) the routes.
+
+### Gitea commit status format
+
+A Gitea status has no run ID or previous sequence, so a delayed success can arrive after a failure.
+Storage keeps these reports out of the manifest, WAL and review index, and admission never reads them ([ADR 0131](adr/0131-gitea-commit-statuses.md)).
+
+`internal/status` reads `compat/statuses/<repo-id>/<sha>` with one GET.
+The [record](spec/04-formats.md#512-gitea-commit-statuses) holds up to 30 rows in reverse write order across all contexts and reporters.
+Each row keeps the request ID, service account subject and token ID.
+The reader distinguishes absence from corruption and refuses the whole record if a row is invalid or the object exceeds 64 KiB.
+The codec preserves unknown fields on the list and each retained row.
+Publication and the HTTP routes are still planned.
 
 ### Check result format
 

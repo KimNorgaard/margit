@@ -263,6 +263,7 @@ func TestRun(t *testing.T) {
 	oldProbe := "probe/" + strings.Repeat("ab", 16)
 	e.put(oldProbe, []byte("x"))
 	e.put("probe/xyz", []byte("x"))
+	e.put("compat/statuses/"+named+"/"+strings.Repeat("a", 40), []byte("x"))
 	for _, k := range []string{"audit/" + e.id(), "orgs/acme/org", "auth/signing-keys", "auth/revocations", "events/lease", "events/cursors/" + named, "maintenance/lease", "repos/not-a-ulid/manifest"} {
 		e.put(k, []byte("x"))
 	}

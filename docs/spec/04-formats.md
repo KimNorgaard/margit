@@ -27,6 +27,7 @@ The table below maps every bucket object defined in [Spec 3, Bucket layout](03-b
 | `repos/<id>/wal/<seq>-<ulid>` | `margit.v1.SignedEntry` | Create-only |
 | `repos/<id>/packs/<ulid>.pack` | Git packfile (raw bytes) | Create-only |
 | `repos/<id>/packs/<ulid>.idx` | Git pack index (raw bytes) | Create-only |
+| `compat/statuses/<repo-id>/<sha>` | `margit.v1.CommitStatuses` | Create-only, then CAS |
 | `names/<org>/<repo>` | `margit.v1.NameClaim` | Create-only |
 | `orgs/<org>/org` | `margit.v1.Organization` | Create-only |
 | `auth/accounts` | `margit.v1.SignedAccountDirectory` | Create-only, then CAS |
@@ -48,6 +49,7 @@ Contended objects share `schema_version` and `writer_token`, and every pointer t
 ### 2.1. Schema version
 
 `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` each carry `uint32 schema_version` as field `1`.
+`CommitStatuses` carries `uint64 schema_version` as field `1` so that a version above 32 bits cannot narrow to `1`.
 The non-bucket wire messages `AccessToken`, `LoginState`, `ReviewConfirmation`, `MergeTicket`, `MergeConfirmation`, and `AdmissionRequest` also carry `uint32 schema_version` as field `1` ([Spec 9, Authentication and authorization](09-auth.md)).
 In this specification, `schema_version` is `2`, `3`, `4` or `5` for `Manifest` (Sections 3.4 to 3.7), `1`, `2` or `3` for `LoginState`, and `1` for every other message.
 Version `2` of `LoginState` is for a sign-in that ends in an approval ([Spec 9, Authentication and authorization](09-auth.md), section 7.4).
@@ -65,7 +67,7 @@ Write-once WAL entries do not carry `schema_version`, because they are typed thr
 
 ### 2.2. Writer token
 
-`Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` each carry `bytes writer_token` as field `2`.
+`Manifest`, `NameClaim`, `Organization`, `KeySet`, `Revocations`, and `CommitStatuses` each carry `bytes writer_token` as field `2`.
 A writer MUST fill `writer_token` with 16 fresh random bytes on every write.
 
 Object-store versions are opaque strings, and on S3 and S3-compatible stores the version is the ETag ([Spec 2, The object store contract](02-object-store.md)).
@@ -2391,6 +2393,28 @@ A removed key stays in the list, so nobody else can register it, and only its ow
 - A reader MUST refuse a `SignerKeys` in which a fingerprint isn't 32 bytes or appears twice, or in which a key has no algorithm, or an `account_id` or `event_id` that isn't a ULID.
   With two owners for one key, the answer to who signed a commit would depend on the order of the list.
 
+### 5.12. Gitea commit statuses
+
+`CommitStatuses` at `compat/statuses/<repo-id>/<sha>` holds reports for display in reverse write order.
+The order says nothing about when the jobs ran.
+These reports are unsigned and never satisfy a required check.
+All contexts and reporters share one list, so no reader needs to scan a prefix to find the newest reports.
+
+- A reader MUST distinguish a missing object from an empty or damaged one and refuse the whole list on any error.
+- The encoded object MUST fit in 64 KiB, including unknown fields, and carry a 16-byte `writer_token`.
+- `repo_id` and `commit` MUST match the repository ULID and full commit ID in the key.
+- `rows` MUST contain 1 to 30 reports with distinct `request_id` values.
+- Each report MUST carry the request ULID in `request_id`, the service account subject in `reporter_subject` and a ULID in `token_id`, all as in Section 3.5.1.
+- `state` MUST be `pending`, `success`, `error`, `failure` or `warning`.
+- The required `context` and optional `description` and `target_url` MUST follow Section 3.5.12, including its limits and credential rules.
+- Readers and writers MUST refuse an unknown field that uses a known field number.
+
+An empty optional string and an absent one mean the same thing.
+Section 6.1 preserves unknown fields on the list and on every retained row.
+An unknown field with a known number could overwrite a checked value when the object is encoded again.
+
+Publication is not specified yet.
+
 ## 6. Evolution rules
 
 During a rolling upgrade, pods running two releases read and write the same bucket at the same time.
@@ -2407,7 +2431,7 @@ Every change to a `margit.v1` message MUST obey these rules:
    Preserving unknown fields stops an older pod performing a compare-and-swap on `Manifest` or `KeySet` from erasing fields written by a newer release.
 1. New features MUST add new message types or new `Entry.body` `oneof` cases instead of redefining existing ones.
    Readers MUST skip an `Entry` whose `body` case they do not recognize rather than failing to read the log.
-1. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, `KeySet`, `SignerKeys`, `Revocations`, `Lease`, `Cursor`, or `Endorsement` whose `schema_version` is `0` or any value they do not support.
+1. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, `KeySet`, `SignerKeys`, `Revocations`, `Lease`, `Cursor`, `CommitStatuses`, or `Endorsement` whose `schema_version` is `0` or any value they do not support.
    Any format change that an older reader cannot handle safely by preserving unknown fields MUST raise `schema_version`, so older pods fail closed.
 
 ### 6.2. Release compatibility policy
@@ -2464,6 +2488,7 @@ This document relies on the BCP 14 requirement keywords and references the compa
 - [ADR 0098, Required status checks](../adr/0098-required-status-checks.md).
 - [ADR 0112, Automatic pull request versions](../adr/0112-automatic-pull-request-versions.md).
 - [ADR 0114, Review hash of manifest version 5](../adr/0114-version-five-review-hash.md).
+- [ADR 0131, Gitea commit statuses for display](../adr/0131-gitea-commit-statuses.md).
 
 ## Appendix A. Protobuf definitions
 
@@ -3686,5 +3711,40 @@ message SignerKey {
   // Set while the key is removed and somebody other than its owner removed it.
   // It then doesn't count toward the owner's limit.
   bool removed_by_admin = 8;
+}
+```
+
+### A.16. status.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// CommitStatuses holds reports for display at compat/statuses/<repo-id>/<commit>.
+// These reports never count towards a required check. See docs/adr/0131-gitea-commit-statuses.md.
+message CommitStatuses {
+  // 1 in this release. A uint64 keeps an oversized version from reading as 1.
+  uint64 schema_version = 1;
+  // 16 random bytes, new on each write.
+  bytes writer_token = 2;
+  string repo_id = 3;
+  string commit = 4;
+  // One to 30 rows, newest write first across all reporters and contexts.
+  repeated CommitStatus rows = 5;
+}
+
+// CommitStatus identifies one request, including its retries by storage.
+message CommitStatus {
+  string request_id = 1;
+  string reporter_subject = 2;
+  string token_id = 3;
+  string context = 4;
+  // pending, success, error, failure or warning.
+  string state = 5;
+  string description = 6;
+  string target_url = 7;
 }
 ```

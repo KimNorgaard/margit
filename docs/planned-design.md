@@ -190,7 +190,7 @@ One API is planned.
 
 | API | Served by | Covers |
 |---|---|---|
-| Status compat | Storage | Forgejo SDK v3.0.0 version probe, `CreateStatus` and `ListStatuses` for display only ([ADR 0131](adr/0131-gitea-commit-statuses.md)). Storage already implements the [scope](architecture.md#policy) |
+| Status compat | Storage | Forgejo SDK v3.0.0 version probe, `CreateStatus` and `ListStatuses` for display only ([ADR 0131](adr/0131-gitea-commit-statuses.md)). Storage already implements the [scope](architecture.md#policy) and [record format](architecture.md#gitea-commit-status-format) |
 
 - Browse and compare need git objects, so they stay in storage.
   The Forge API proxies them.
