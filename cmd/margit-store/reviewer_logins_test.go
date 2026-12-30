@@ -56,8 +56,9 @@ func (h *reviewHost) openApproval(forge http.Handler, pull string, session *http
 }
 
 // countReviewers returns how many approvals of pr's version count for a merge by its
-// opener, by the account states of cfg's pod.
-func (h *reviewHost) countReviewers(cfg storageapi.Config, pr pulls.PullRequest) int {
+// opener, by the account states of cfg's pod. earlier are the commits that the version
+// proposes besides its source commit.
+func (h *reviewHost) countReviewers(cfg storageapi.Config, pr pulls.PullRequest, earlier ...string) int {
 	h.t.Helper()
 	b := &margitv1.MergeBinding{
 		OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA3", Marker: sessionMarker, ForgeClientId: "forge",
@@ -67,7 +68,7 @@ func (h *reviewHost) countReviewers(cfg storageapi.Config, pr pulls.PullRequest)
 	}
 	b.RequestDigest = reviewdigest.Merge(b)
 	m := h.read().Manifest
-	review, err := reviewindex.EvaluateMerge(h.t.Context(), h.st, reviewindex.Tree{RepoID: h.repo, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}, b, []string{h.dev})
+	review, err := reviewindex.EvaluateMerge(h.t.Context(), h.st, reviewindex.Tree{RepoID: h.repo, ManifestVersion: m.GetSchemaVersion(), Review: m.GetReview()}, b, append(earlier, h.dev))
 	if err != nil {
 		h.t.Fatal(err)
 	}

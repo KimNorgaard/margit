@@ -62,46 +62,72 @@ func (h *reviewHost) serveGit(cfg storageapi.Config) string {
 	return srv.URL + "/acme/app.git"
 }
 
-// checkDirectPush pushes dev to main with the real git client, which the ref policy has to
-// refuse, and then to a branch without a rule, which shows that tok can push.
-func (h *reviewHost) checkDirectPush(remote, tok string) {
-	t := h.t
+// gitClone is a clone of one branch, in which the real git client runs with the token of one
+// person.
+type gitClone struct {
+	t   *testing.T
+	dir string
+	env []string
+}
+
+// cloneBranch clones branch from remote with tok.
+func cloneBranch(t *testing.T, remote, tok, branch string) *gitClone {
 	t.Helper()
-	work := t.TempDir()
 
 	// The token is only in git's environment, so no URL, argument or failure message has it.
 	// Inherited variables of git could trace it or name another repository.
 	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
 	env = append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com",
 		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Bearer "+tok)
-	git := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(t.Context(), "git", args...)
-		cmd.Dir, cmd.Env = work, env
-		out, err := cmd.CombinedOutput()
-		return string(out), err
-	}
+	c := &gitClone{t: t, dir: t.TempDir(), env: env}
+	c.must("clone", "-q", "--single-branch", "--branch", branch, remote, ".")
+	return c
+}
 
-	if out, err := git("clone", "-q", remote, "."); err != nil {
-		t.Fatalf("clone: %v\n%s", err, out)
+func (c *gitClone) run(args ...string) (string, error) {
+	cmd := exec.CommandContext(c.t.Context(), "git", args...)
+	cmd.Dir, cmd.Env = c.dir, c.env
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// must returns the output of a command that has to succeed.
+func (c *gitClone) must(args ...string) string {
+	c.t.Helper()
+	out, err := c.run(args...)
+	if err != nil {
+		c.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return out
+}
+
+// checkDirectPush pushes dev to main, which the ref policy has to refuse, and then the same
+// commit to a branch without a rule, which shows that tok can push.
+func (h *reviewHost) checkDirectPush(remote, tok string) {
+	t := h.t
+	t.Helper()
+	c := cloneBranch(t, remote, tok, "dev")
+	if got := strings.TrimSpace(c.must("rev-parse", "HEAD")); got != h.dev {
+		t.Fatalf("cloned dev at %s, want %s", got, h.dev)
 	}
 	before := h.read().Version
-	out, err := git("push", "origin", "origin/dev:refs/heads/main")
+	out, err := c.run("push", "origin", "dev:refs/heads/main")
 	if err == nil || !strings.Contains(out, "the ref policy refuses the push") || !strings.Contains(out, "moves only through a merge") {
 		t.Fatalf("direct push to main: %v, want a refusal by the ref policy\n%s", err, out)
 	}
 	if h.read().Version != before || h.target() != h.main {
 		t.Fatalf("the refused push changed the manifest, with main at %s", h.target())
 	}
-	if out, err := git("push", "-q", "origin", "origin/dev:refs/heads/unprotected"); err != nil {
-		t.Fatalf("push to a branch without a rule: %v\n%s", err, out)
-	}
+	c.must("push", "-q", "origin", "dev:refs/heads/unprotected")
 }
 
-// One pull request goes from a protected branch to a settled merge. carol has pushed dev.
-// main requires one approval and a check, so it refuses dave's direct push. dave opens the
-// pull request with the form and can't approve it. He finds alice, who has listed herself.
-// She assigns herself and approves in two logins, and counts once. Storage refuses dave's
-// merge until CI reports a success, then commits it, and the forge settles it.
+// One pull request goes from a protected branch to a settled merge. carol pushes a
+// commit to dev with git. main requires one approval and a check, so it refuses dave's direct
+// push. dave opens the pull request with the form and can't approve it. The search finds
+// alice once she has listed herself. She assigns herself and approves in two logins, and
+// counts once. Storage refuses dave's merge until CI reports a success, then commits it, and
+// the forge settles it. A new clone of main then has carol's commit.
 //
 // The test sends requests to the handlers and runs no browser. serve and margit-forge can't
 // turn on browser merges yet, so the fixture wires them. See docs/review-workflow.md, B7.
@@ -156,11 +182,37 @@ func TestReviewWorkflow(t *testing.T) {
 	dave := signIn(t, forge, forge)
 	opener := pulls.Actor{AccountID: h.binding("dave").GetAccountId(), Subject: authn.HumanSubject(h.idp.URL, "dave")}
 	writer, _ := accountToken(t, opener.Subject, time.Now(), "acme/app:write")
-	h.checkDirectPush(h.serveGit(cfg), writer)
+	remote := h.serveGit(cfg)
+
+	// carol pushes, so that dave is refused as the opener and not as an introducer.
+	const file, content = "search.txt", "search\n"
+	pusher, _ := accountToken(t, authn.HumanSubject(h.idp.URL, "carol"), time.Now(), "acme/app:write")
+	work := cloneBranch(t, remote, pusher, "dev")
+	if err := os.WriteFile(filepath.Join(work.dir, file), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	work.must("add", file)
+	work.must("commit", "-q", "-m", "Add search")
+	work.must("push", "-q", "origin", "dev")
+	seeded := h.dev
+	h.dev = strings.TrimSpace(work.must("rev-parse", "HEAD"))
+	refs := h.read().Manifest.GetEntries()
+	_, pushed, err := wal.Read(t.Context(), h.st, signingtest.Verifier(t, fake.New(nil)), h.repo, refs[len(refs)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	carol := h.binding("carol").GetAccountId()
+	if pushed.GetPush() == nil || pushed.GetActorAccountId() != carol || carol == opener.AccountID {
+		t.Fatalf("last entry %v, want a push by carol %s, who is not dave %s", pushed, carol, opener.AccountID)
+	}
+	h.checkDirectPush(remote, writer)
 
 	pr := h.openRegistered(db)
+	if v := pr.Version; v.SourceOID != h.dev || v.TargetOID != h.main || v.MergeBaseOID != h.main {
+		t.Fatalf("opened with source %s, target %s and merge base %s, want carol's commit %s on %s", v.SourceOID, v.TargetOID, v.MergeBaseOID, h.dev, h.main)
+	}
 	pull := "/acme/app/pulls/" + pr.ID
-	if pr.Opener != opener || opener.AccountID == h.binding("carol").GetAccountId() {
+	if pr.Opener != opener || opener.AccountID == carol {
 		t.Fatalf("opened by %+v, want dave %+v, who pushed no commit", pr.Opener, opener)
 	}
 
@@ -179,7 +231,7 @@ func TestReviewWorkflow(t *testing.T) {
 	if e, ok := errors.AsType[*client.Error](err); !ok || e.Code != client.CodeDecisionRefused {
 		t.Errorf("dave's approval: %v, want %s", err, client.CodeDecisionRefused)
 	}
-	if n := h.countReviewers(cfg, pr); n != 0 || h.read().Version != before {
+	if n := h.countReviewers(cfg, pr, seeded); n != 0 || h.read().Version != before {
 		t.Fatalf("%d reviewers count after dave's attempts, want 0 and no commit", n)
 	}
 
@@ -239,7 +291,7 @@ func TestReviewWorkflow(t *testing.T) {
 			t.Errorf("approval %v, want alice's of version %s", e, pr.Version.ID)
 		}
 	}
-	if n := h.countReviewers(cfg, pr); n != 1 {
+	if n := h.countReviewers(cfg, pr, seeded); n != 1 {
 		t.Fatalf("%d reviewers count after both approvals, want 1", n)
 	}
 
@@ -316,5 +368,15 @@ func TestReviewWorkflow(t *testing.T) {
 	}
 	if want := []string{"committed", "merged"}; !slices.Equal(states, want) || !strings.Contains(page(pull, dave), `<span class="tag">Merged</span>`) {
 		t.Errorf("the rows are %q, want %q and a page that says Merged", states, want)
+	}
+
+	// The new clone has no objects of the earlier ones, so all it has comes from the server.
+	reader, _ := accountToken(t, opener.Subject, time.Now(), "acme/app:read")
+	merged := cloneBranch(t, remote, reader, "main")
+	if got := strings.TrimSpace(merged.must("rev-parse", "HEAD")); got != h.dev {
+		t.Errorf("cloned main at %s, want the merged commit %s", got, h.dev)
+	}
+	if got := merged.must("show", "HEAD:"+file); got != content {
+		t.Errorf("%s on main has %q, want %q", file, got, content)
 	}
 }
