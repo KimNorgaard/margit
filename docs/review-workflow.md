@@ -30,7 +30,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   The policy routes (P3) set one, also with required checks (C5).
   The release that ships them is N+1, and R5 lists what it needs.
 - Storage can load forge clients and verify their credential.
-  Only the routes for registrations, moved versions, merges, merge cancellations, merge tickets and merge receipts accept it.
+  Only the routes for registrations, moved versions, automatic versions, merges, merge cancellations, merge tickets and merge receipts accept it.
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
   In the browser they can do the same.
 - The Forge API refuses to open, refresh, comment, close, merge, edit a description, or assign or remove a reviewer without the intent value of ADR [0099], and to list or withdraw a reviewer without the consent value of ADR [0097], so a write from before a restore changes nothing once the operator has replaced the CSRF key.
@@ -847,7 +847,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
     - Version 5, for [#1122] and ADRs [0112] and [0114]: release N reads, commits to and compacts a manifest that already has it.
       It never raises a manifest to version 5 and never registers an automatic version.
         - Existing manifests: `TestVersion5RoundTrip` in `internal/manifest`, `TestCommitsKeepVersion5` and `TestPushRetryAcrossVersion5` in `internal/wal`, and the version 5 cases of `TestCompactKeepsReview`, `TestVerifyStoredReview` and `TestMaintainerReviewNodes`.
-        - No registration: `TestRegisterAutomatic` in `internal/wal` expects that no such entry is signed, and `TestServeBadForgeClients` in `cmd/margit-store` that `serve` refuses a client file with `automatic_versions`.
+        - No registration in release N: [`TestRegisterAutomatic`](https://github.com/KimNorgaard/margit/blob/a122debf/internal/wal/automatic_test.go) checks the signing refusal in that release, and `TestServeBadForgeClients` in `cmd/margit-store` checks that `serve` refuses a client file with `automatic_versions`.
         - Version 5 stored as version 3 or 4: `TestGuardRefusesVersion5StoredLower` in `internal/wal` covers the current code.
           `TestPreviousReviewReader` passed all six cases against commit `5e569068`, which knows only versions up to 4.
           It runs [by hand](releasing.md#previous-release), and that commit isn't a release.

@@ -144,8 +144,8 @@ func TestAttemptSignsRefPolicy(t *testing.T) {
 	}
 
 	// SetRefPolicy can't be reused, because it fits only the manifest with the
-	// policy it sets. TestCommitSetRefPolicy covers it. No writer signs a
-	// RegisterAutomaticVersion, which TestRegisterAutomaticRefused covers.
+	// policy it sets. TestCommitSetRefPolicy covers it. RegisterAutomaticVersion fits
+	// only version 5, which TestRegisterAutomaticVersion covers.
 	oneof := (&margitv1.Entry{}).ProtoReflect().Descriptor().Oneofs().ByName("body")
 	types := map[protoreflect.Name]bool{}
 	for _, e := range bodies {

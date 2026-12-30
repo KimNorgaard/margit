@@ -304,16 +304,23 @@ func (r Registrar) prepare(ctx context.Context, by Caller, repoID string, id ID,
 	if err := by.authorize(ctx); err != nil {
 		return fail(err)
 	}
-	err = ctx.Err()
+	if err := checkPrepared(ctx); err != nil {
+		return fail(err)
+	}
+	return snap, want, registered, nil
+}
 
-	// A timer ends the context, and it can run late.
+// checkPrepared returns an error if ctx, the context of the preparation, has ended. A timer
+// ends it, and that can run late, so the deadline counts too.
+func checkPrepared(ctx context.Context) error {
+	err := ctx.Err()
 	if deadline, _ := ctx.Deadline(); err == nil && !time.Now().Before(deadline) {
 		err = context.DeadlineExceeded
 	}
 	if err != nil {
-		return fail(fmt.Errorf("register: prepare the commit: %w", err))
+		return fmt.Errorf("register: prepare the commit: %w", err)
 	}
-	return snap, want, registered, nil
+	return nil
 }
 
 // match compares want, which a person asks for, with got, what lookUp found under

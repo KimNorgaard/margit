@@ -55,7 +55,7 @@ The routes that write and accept it are off by default.
 Version `3` is for a sign-in that ends in a merge.
 The routes that write and accept it are off, and no setting turns them on.
 
-A writer MUST set `schema_version` to `5` when replacing a `Manifest` of version `5` (Section 3.7), to `4` when encoding any other `Manifest` with `ref_policy`, to `3` when encoding any other one with only `review` or the `LoginState` of a sign-in that ends in a merge, to `2` when encoding any other `Manifest` or the `LoginState` of a sign-in that ends in an approval, and to `1` when encoding any other of these messages.
+A writer MUST set `schema_version` to `5` when registering an automatic version or replacing a `Manifest` of version `5` (Section 3.7), to `4` when encoding any other `Manifest` with `ref_policy`, to `3` when encoding any other one with only `review` or the `LoginState` of a sign-in that ends in a merge, to `2` when encoding any other `Manifest` or the `LoginState` of a sign-in that ends in an approval, and to `1` when encoding any other of these messages.
 A reader MUST refuse a message whose `schema_version` is `0` or any value it does not recognize.
 When a pod refuses a repository's manifest for an unknown schema version, it MUST refuse to serve that repository.
 
@@ -258,7 +258,7 @@ A pod from before version `3` keeps unknown fields but would push without updati
 A version `1` or `2` manifest with `review` is therefore corrupt.
 
 - A writer MUST NOT write a version `1` or `2` manifest with `review`, and MUST NOT drop `review` to write one.
-- A writer that replaces a version `3` manifest MUST write version `3` with `review`.
+- A writer that replaces a version `3` manifest MUST keep `review` and write version `3`, except when setting a ref policy (Section 3.6) or registering an automatic version (Section 3.7).
 
 Enabling review turns a version `2` manifest into version `3` (Section 4.7).
 
@@ -575,7 +575,7 @@ An index is useful only while it is complete, so a commit can extend it only if 
 - If `through_seq` equals the `seq` of the manifest that a commit replaces and the writer holds no `restored-` marker for the repository, the writer MUST refuse the commit unless the marker it holds equals `marker` in `review`.
   This includes a writer that holds no marker or a malformed one.
   It can't tell whether a restore dropped records, and a commit that left `review` as it is would end review in the repository for good.
-  The rule covers `SetDefaultBranch`, `SetVisibility`, `SetRefPolicy`, `RegisterPullRequest`, `RegisterVersion`, `Approve`, `Withdraw`, `CancelMerge` and `ReportCheck` entries as well as pushes.
+  The rule covers `SetDefaultBranch`, `SetVisibility`, `SetRefPolicy`, `RegisterPullRequest`, `RegisterVersion`, `RegisterAutomaticVersion`, `Approve`, `Withdraw`, `CancelMerge` and `ReportCheck` entries as well as pushes.
 - A writer that changes `review` MUST set `through_seq` to the `seq` of its own commit, which MUST be one more than the `seq` of the manifest that the commit replaces.
   If a number were skipped, `through_seq` would vouch for a commit whose records nobody checked.
 - A writer that raises `through_seq` for a push MUST write a ref record for every ref in `Push.updates`, deleted ones included, and MUST refuse a push without updates.
@@ -586,9 +586,9 @@ An index is useful only while it is complete, so a commit can extend it only if 
   The writer needs no node for this, so a missing or damaged node doesn't stop such a commit.
   After a gap or under a `restored-` marker, these entries still commit and leave `review` as it is, as a push does.
   An admin can therefore set a lost rule again after a restore ([ADR 0093](../adr/0093-ref-policy.md#restore)).
-- A writer that raises `through_seq` for a `RegisterPullRequest` entry MUST write the pull request record and the record of the first version in the same commit, and for a `RegisterVersion` entry MUST write the version record.
+- A writer that raises `through_seq` for a `RegisterPullRequest` entry MUST write the pull request record and the record of the first version in the same commit, for a `RegisterVersion` entry MUST write the version record, and for a `RegisterAutomaticVersion` entry MUST write both records of Section 3.5.15.
   These entries move no ref and introduce no commit, so they have no other records.
-- A writer MUST refuse to commit either entry if it may not raise `through_seq` under the rules above.
+- A writer MUST refuse to commit any of these three registrations if it may not raise `through_seq` under the rules above.
   A push commits without its records in such a repository, because Git access goes on after a restore.
   A registration without its records would be in the log and in no index, and nobody could approve it.
 - A writer that raises `through_seq` for an `Approve` or a `Withdraw` entry MUST write the approval or withdrawal record and the operation record in the same commit.
@@ -1211,11 +1211,10 @@ Most commits have nothing to do with automatic versions, but their records can s
 Such a commit builds new copies of the nodes on its paths (Section 3.5.6), and the copies hold the old records too.
 If a copy lost an automatic version, its ID would look unused again.
 
-- A writer that changes the index of a version `5` manifest MUST keep every automatic version and source move record that it holds, with the same `key`, `seq` and `value`.
+- A writer that changes the index of a version `5` manifest MUST keep each automatic version and each source move with its original `key`, `seq` and `value`, except for the source move that a new automatic version advances.
   This also holds when a leaf, a branch or the root is split.
-- A writer MUST refuse a change that adds or replaces an automatic version or source move record, whatever the version of the manifest.
+- A writer MUST refuse to add an automatic version or to add or replace a source move except in the commit of a `RegisterAutomaticVersion` for that pull request.
 
-These rules govern the index that a writer commits.
 Preparing an automatic registration builds a separate tree for a version `5` manifest.
 The old manifest still governs every read of the old tree, including every child on the paths to the new records.
 Otherwise a registration could make a misplaced record in an older tree look valid.
@@ -1225,7 +1224,7 @@ Otherwise a registration could make a misplaced record in an older tree look val
 - Preparation MUST keep every other record with its original `key`, `seq` and `value`, even when a node splits.
 
 Preparation uploads nothing.
-The commit that writes these records is not specified yet.
+[Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.5, describes the commit.
 
 A valid record shows only that its fields are well formed.
 It doesn't show that the previous version is registered, that the branch moved at `source_seq` or that the commits exist.
@@ -1276,7 +1275,7 @@ It gives a manifest of version `1`, `2` or `3` version `4`, and one of version `
 An admin can empty a policy but not remove it, so the version never goes back.
 Every other commit and a compaction keep the policy as it is.
 
-- A writer that replaces a version `4` manifest MUST write version `4` with `ref_policy`, also when the policy has no rules.
+- A writer that replaces a version `4` manifest MUST keep `ref_policy`, even an empty one, and write version `4` except when registering an automatic version (Section 3.7).
 - A writer that replaces a version `4` manifest with `review` MUST write `review` too.
 
 `RefPolicy` is the whole policy.
@@ -1393,9 +1392,10 @@ The entry of a commit signs the review hash of version `5` (Section 4.2), also w
 If a writer lowered the version, older pods would accept the manifest again.
 
 - A writer that replaces a version `5` manifest MUST write version `5` with `review`, and with `ref_policy` if the manifest has one.
-- A writer MUST NOT write version `5` over a manifest of another version, or as the first manifest of a repository.
+- A writer MUST introduce version `5` only in the commit of the first automatic version, over a manifest of version `3` or `4`.
 
-The commit that raises a manifest belongs to a later release (Section 6.2) and is not specified yet.
+Release N reads and preserves version `5`.
+Only N+1 or later may introduce it (Section 6.2).
 
 ## 4. Entries
 
@@ -1496,7 +1496,7 @@ It carries ten header fields (`seq`, `time`, `repo_id`, `actor`, `actor_token_id
 | 25 | `cancel_merge` | `CancelMerge` | `oneof body` case for cancelling a merge that didn't commit. |
 | 26 | `set_ref_policy` | `SetRefPolicy` | `oneof body` case for a change of the ref policy. |
 | 27 | `report_check` | `ReportCheck` | `oneof body` case for the reported result of a check. |
-| 28 | `register_automatic_version` | `RegisterAutomaticVersion` | `oneof body` case for registering a version that a forge asked for by itself, which no writer signs yet (Section 4.13). |
+| 28 | `register_automatic_version` | `RegisterAutomaticVersion` | `oneof body` case for registering a version that a forge asked for by itself (Section 4.13). |
 
 `Entry` carries both `repo_id` and `seq` inside the signed bytes because `Manifest` is unsigned.
 Without those two fields, a corrupted or tampered manifest could point `Manifest.entries` at a validly signed entry copied from another repository or from a different position in the same repository.
@@ -1896,8 +1896,7 @@ A cancellation changes no ref, default branch or visibility, so its `state_sha38
 - A writer MUST NOT sign an entry with an invalid merge or cancellation.
 - A reader MUST reject an entry with an invalid merge or cancellation as corrupt.
   A reader that took an invalid merge for an ordinary push would hide that the log no longer says which merge moved the branch.
-- A writer MUST NOT sign an entry whose `actor` starts with `forge:` unless its body is `CancelMerge`.
-  The registration of an automatic version has such an `actor` too, but no writer signs one yet (Section 4.13).
+- A writer MUST NOT sign an entry whose `actor` starts with `forge:` unless its body is `CancelMerge` or `RegisterAutomaticVersion`.
 - A reader MUST reject an entry as corrupt if its `actor` starts with `forge:` and its body is neither `CancelMerge` nor `RegisterAutomaticVersion`, also when it doesn't recognize the body type.
   WAL read hides the client ID only in a cancellation and an automatic version ([Spec 13, Storage API](13-storage-api.md), section 9), so it would show the ID in any other entry.
 
@@ -1962,10 +1961,7 @@ A `RegisterAutomaticVersion` is valid if it follows these rules.
 
 The last three rules are those of a cancellation (Section 4.11), for the same reason.
 
-Readers accept a valid entry before any writer signs one, because two releases can share a bucket (Section 6.2).
-The commit that writes it is not specified yet.
-
-- A writer MUST NOT sign an entry with a `RegisterAutomaticVersion`, even a valid one.
+- A writer MUST NOT sign an entry with an invalid `RegisterAutomaticVersion`.
 - A reader MUST reject an entry as corrupt if it holds a `RegisterAutomaticVersion` that breaks these rules, or if its stored bytes hold a `register_automatic_version` field of another wire type or next to a second `body` field.
 
 A decoder keeps only the last of several bodies and takes a field of another wire type for an unknown one.
@@ -1980,8 +1976,6 @@ Every reader that finds the entry through a manifest therefore compares it with 
 - WAL read fails, and verify reports a problem ([Spec 13, Storage API](13-storage-api.md), sections 9 and 12).
 - Webhook delivery stops below the entry ([Spec 10, Webhooks](10-webhooks.md), section 5.1).
 - The tool that revokes a key pair stops ([Spec 7, Signatures](07-signatures.md), section 9).
-
-No release writes a version `5` manifest or signs such an entry yet.
 
 ## 5. NameClaim, Organization, KeySet, Revocations, Lease, Cursor, and Endorsement
 
@@ -2804,8 +2798,8 @@ message ReportCheck {
 // RegisterAutomaticVersion registers a version of a pull request that a forge
 // client asked for after the source branch moved. The entry's actor is
 // forge:<client-id>, with the client in version. It has a request ID, but no
-// token ID or account ID, because no person made the request. Readers accept it,
-// and nothing writes it yet. See docs/adr/0112-automatic-pull-request-versions.md.
+// token ID or account ID, because no person made the request.
+// See docs/adr/0112-automatic-pull-request-versions.md.
 message RegisterAutomaticVersion {
   // The IDs of the pull request and the new version, both ULIDs.
   string pull_request_id = 1;
@@ -3587,7 +3581,7 @@ enum CheckState {
 
 // ReviewAutomaticVersion is the value of an automatic version record, a version
 // that a forge client registered without a person after the source branch moved.
-// No node holds one yet. Every field is required, and readers refuse unknown
+// Every field is required, and readers refuse unknown
 // fields. See docs/adr/0112-automatic-pull-request-versions.md.
 message ReviewAutomaticVersion {
   // 1 to 64 bytes of a-z, 0-9 and -.
@@ -3603,8 +3597,8 @@ message ReviewAutomaticVersion {
 }
 
 // ReviewSourceMove is the value of a source move record, which holds the last
-// move of a pull request's source branch that has an automatic version. No node
-// holds one yet. Readers refuse unknown fields. See
+// move of a pull request's source branch that has an automatic version.
+// Readers refuse unknown fields. See
 // docs/adr/0112-automatic-pull-request-versions.md.
 message ReviewSourceMove {
   // The sequence of the move.

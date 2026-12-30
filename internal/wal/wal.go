@@ -55,16 +55,13 @@ const (
 )
 
 // Encode encodes e, signs it with s and wraps both in a SignedEntry. It signs no
-// entry that Decode refuses, and no automatic version, which Decode accepts.
+// entry that Decode refuses.
 func Encode(e *margitv1.Entry, s Signer) ([]byte, error) {
 	if err := checkBody(e); err != nil {
 		return nil, fmt.Errorf("wal: encode entry: %w", err)
 	}
 	if err := protorange.Range(e.ProtoReflect(), checkUnknown); err != nil {
 		return nil, fmt.Errorf("wal: encode entry: %w", err)
-	}
-	if e.GetRegisterAutomaticVersion() != nil {
-		return nil, fmt.Errorf("wal: encode entry: %w", errAutomaticUnsigned)
 	}
 	eb, err := proto.Marshal(e)
 	if err != nil {

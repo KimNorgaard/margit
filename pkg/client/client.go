@@ -26,8 +26,8 @@ import (
 
 // ErrName reports an organization, repository or file name that would change
 // the request path, such as "", "." or a name with a "/". The registration methods,
-// ApproveVersion, SubmitMerge, ReportCheck and the methods of Forge also return it
-// for every other name that storage refuses.
+// GetMovedVersions, ApproveVersion, SubmitMerge, ReportCheck and the methods of Forge also
+// return it for every other name that storage refuses.
 var ErrName = errors.New("client: invalid name")
 
 // ErrLink reports a Link header whose next URI isn't path-absolute, or isn't
@@ -46,7 +46,7 @@ var ErrTooLarge = errors.New("client: response too large")
 // CheckedWriteIntent and the patch methods it can also be a 2xx response other than 200.
 // From SuspendAccount and ReactivateAccount it can be any response, together with
 // ErrOutcomeUnknown when the response doesn't settle the outcome, and so it can
-// from RegisterPullRequest, RegisterVersion, SubmitMerge, ApproveVersion,
+// from RegisterPullRequest, RegisterVersion, RegisterAutomaticVersion, SubmitMerge, ApproveVersion,
 // ReportCheck, AddReviewerSelf, RemoveReviewerSelf, AddComment, AssignReviewer, RemoveReviewer,
 // OpenPullRequest, RefreshPullRequest, ClosePullRequest, EditDescription and MergePullRequest.
 type Error struct {

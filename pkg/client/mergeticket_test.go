@@ -28,8 +28,9 @@ func issueTicket(ctx context.Context, c *Client, cred string) (string, error) {
 	return c.IssueMergeTicket(ctx, "acme", "app", cred, ticketRequest())
 }
 
-// forgeCalls are receiptCalls, the request for a ticket and the one about moved versions,
-// which have the same rules for credentials, transports and errors.
+// forgeCalls are receiptCalls, the request for a ticket, the one about moved versions and
+// the registration of an automatic version, which have the same rules for credentials,
+// transports and errors.
 func forgeCalls() []receiptCall {
 	return append(receiptCalls(), receiptCall{"ticket", func(ctx context.Context, c *Client, cred string) error {
 		_, err := issueTicket(ctx, c, cred)
@@ -39,6 +40,12 @@ func forgeCalls() []receiptCall {
 		return err
 	}, func(string) string {
 		b, _ := json.Marshal(movedAnswer())
+		return string(b)
+	}}, receiptCall{"automatic", func(ctx context.Context, c *Client, cred string) error {
+		_, err := registerAutomatic(ctx, c, cred)
+		return err
+	}, func(string) string {
+		b, _ := json.Marshal(automaticAnswer())
 		return string(b)
 	}})
 }

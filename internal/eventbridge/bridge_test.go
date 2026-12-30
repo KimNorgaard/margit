@@ -1098,7 +1098,6 @@ func (e *env) swapAutomatic(seq uint64, at time.Time) (restore func()) {
 		put(manifest.Key(e.repoID), b, objectstore.IfMatch(snap.Version))
 	}
 
-	// wal.Encode signs no automatic version.
 	raw, err := proto.Marshal(&margitv1.Entry{
 		Seq: seq, RepoId: e.repoID, Time: timestamppb.New(at), Actor: "forge:client-7", RequestId: ulid.New(at),
 		Body: &margitv1.Entry_RegisterAutomaticVersion{RegisterAutomaticVersion: &margitv1.RegisterAutomaticVersion{

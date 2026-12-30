@@ -4154,15 +4154,15 @@ Recorded approvals stay.
 
 `-forge-clients-file` names a JSON file with the forges that may send review requests, and the repositories each may act on ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
 The flag is optional.
-Only the routes for registrations, moved versions, merges, merge cancellations, merge receipts and merge tickets take the credential.
+Only the routes for registrations, moved versions, automatic versions, merges, merge cancellations, merge receipts and merge tickets take the credential.
 `margit-forge` sends it for registrations if it has [`-forge-credential-file`](#register-pull-requests-in-storage).
-The routes for registrations and merges check the caller's access token or browser session and their access to the repository first, and answer 401 or 403 without the code below if either fails.
+The routes for a person's registrations and merges check the caller's access token or browser session and their access to the repository first, and answer 401 or 403 without the code below if either fails.
 After that they answer 403 with the code `invalid_forge_client` to a request without a valid credential for the repository, which on a pod without the file is every request.
-The routes that cancel a merge, read merge receipts, issue merge tickets and tell which versions have moved take only this credential.
+The routes that cancel a merge, read merge receipts, issue merge tickets, report moved versions and register automatic versions take only this credential.
 They answer 401 to a request without a valid one or with an `Authorization` header, and 403 if the client may not act on the repository ([ADR 0101](adr/0101-forge-cancellation-actor.md), [ADR 0108](adr/0108-merge-receipt-credentials.md), [ADR 0110](adr/0110-merge-ticket-credential.md)).
 A proxy that adds an `Authorization` header therefore breaks them.
 If it can read the repository's manifest, the route for merge tickets then answers 501, because no release can turn on browser merges yet ([ADR 0092](adr/0092-browser-merge.md#rollout)).
-The route for moved versions answers 403 to every client, because no release can give one the permission for automatic versions yet ([ADR 0112](adr/0112-automatic-pull-request-versions.md#storage-routes)).
+The routes for moved and automatic versions answer 403 to every client, because no release can give one the permission for automatic versions yet ([ADR 0112](adr/0112-automatic-pull-request-versions.md#storage-routes)).
 A pod refuses to start if the file has the member `automatic_versions`.
 
 | Flag | Default | Meaning |

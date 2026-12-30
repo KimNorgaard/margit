@@ -55,8 +55,9 @@ const (
 	// maxRegisterOverflow bounds the overflow of a registration, whose caller can
 	// look up any number of keys, and of an approval, a withdrawal, a merge, a merge
 	// cancellation or a check report. It has room for seven paths of 9 full nodes. A
-	// registration looks up at most three, a check report one, and the others at most
-	// four, or six for a merge in the browser, which reads the registration too.
+	// person's registration looks up at most three, a check report one, and the others at
+	// most four, or six for a merge in the browser, which reads the registration too. An
+	// automatic version looks up eight, and the update reads a node without room again.
 	maxRegisterOverflow = 1 << 20
 )
 
@@ -581,10 +582,11 @@ func (w *Writer) prepareAttempt(ctx context.Context, a Actor, repoID string, cur
 }
 
 // prepareReview builds the review index of next, the manifest to commit on cur
-// with e, from the index of cur, e and b. It sets next's review state and
-// returns the nodes to upload before the entry. It uploads nothing, and changes
-// next only if it succeeds. The caller got cur from the guard, which
-// authenticates the root, and has set e's seq and repository.
+// with e, from the index of cur, e and b. It sets next's review state, raises next
+// to version 5 if e registers an automatic version, and returns the nodes to upload
+// before the entry. It uploads nothing, and changes next only if it succeeds. The
+// caller got cur from the guard, which authenticates the root, and has set e's seq
+// and repository.
 //
 // It refuses an index with a gap, a marker other than the one in cur, and a next
 // that doesn't follow cur. A commit that must leave the index as it is, such as
@@ -628,12 +630,22 @@ func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest
 		return nil, err
 	}
 
-	// Without records, Update returns the same root and sends no request.
-	root, nodes, err := reviewindex.Update(ctx, reads, tree, append(records, unknown...))
+	var root *margitv1.ObjectRef
+	var nodes []reviewindex.NewNode
+	version := next.GetSchemaVersion()
+	if r := e.GetRegisterAutomaticVersion(); r != nil {
+		// Only a version 5 manifest can name the new nodes, and it never goes back.
+		version = manifest.AutomaticSchemaVersion
+		root, nodes, err = reviewindex.AddAutomaticVersion(ctx, reads, tree, r.GetPullRequestId(), r.GetVersionId(), r.GetVersion())
+	} else {
+		// Without records, Update returns the same root and sends no request.
+		root, nodes, err = reviewindex.Update(ctx, reads, tree, append(records, unknown...))
+	}
 	if err != nil {
 		reads.drop()
 		return nil, err
 	}
+	next.SchemaVersion = version
 	next.Review = &margitv1.ReviewState{Marker: r.GetMarker(), ThroughSeq: next.GetSeq(), Root: root}
 	return nodes, nil
 }
@@ -644,8 +656,9 @@ func (w *Writer) prepareReview(ctx context.Context, cur, next *margitv1.Manifest
 // registration has those of its pull request and version, an approval or a
 // withdrawal its own and its receipt, a merge that of its target branch and its
 // receipt, a merge cancellation only its receipt, a check report its result, and a
-// settings change none. Any other body is refused, because its records would be lost, and so are more than
-// MaxIntroduced commits.
+// settings change none. An automatic version has none here, because only
+// reviewindex.AddAutomaticVersion adds its records. Any other body is refused, because
+// its records would be lost, and so are more than MaxIntroduced commits.
 func reviewRecords(e *margitv1.Entry, b *reviewBatch) ([]reviewindex.Record, error) {
 	introduced := b.introduced
 	switch e.GetBody().(type) {
@@ -656,7 +669,8 @@ func reviewRecords(e *margitv1.Entry, b *reviewBatch) ([]reviewindex.Record, err
 			}
 			return decisionRecords(e, b.entryKey)
 		}
-	case *margitv1.Entry_SetDefaultBranch, *margitv1.Entry_SetVisibility, *margitv1.Entry_SetRefPolicy:
+	case *margitv1.Entry_SetDefaultBranch, *margitv1.Entry_SetVisibility, *margitv1.Entry_SetRefPolicy,
+		*margitv1.Entry_RegisterAutomaticVersion:
 		if len(introduced) > 0 {
 			return nil, fmt.Errorf("%w: introduced commits without a push", errReviewBatch)
 		}

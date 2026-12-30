@@ -8,6 +8,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -48,6 +49,62 @@ type AutomaticDecision struct {
 	// Comparison holds the registered commits if Registered is true. Otherwise it holds
 	// the current tips, which git has yet to compare, and MergeBase is empty.
 	Comparison Comparison
+}
+
+// Automatic registers the version that req asks for, and returns its commits. The caller
+// has checked the credential of req.ClientID and its permission for repoID, the ID of the
+// repository in the request's path. requestID is the ULID of the HTTP request.
+//
+// If the same client already registered req, it returns the commits of that version and
+// writes nothing, even if a branch has moved since. The refusals are those of
+// CheckAutomatic. It also gives ErrRefused if the tips have no merge base or the version
+// is over a limit.
+//
+// It makes one attempt. After wal.ErrConflict or wal.ErrManifestTooLarge this call
+// registered nothing, but another call for the same request still can. After
+// wal.ErrUnknownOutcome the version can exist or still appear. The same request can be
+// sent again after all three, and is then checked against the newer manifest. Any other
+// error decides nothing and can name a commit, so it is for the log only.
+func (r Registrar) Automatic(ctx context.Context, requestID, repoID string, req AutomaticRequest) (Comparison, error) {
+	// The server makes the request ID, so a malformed one isn't ErrInvalid.
+	if !ulid.Valid(requestID) {
+		return Comparison{}, errors.New("register: the request ID isn't a ULID")
+	}
+	if err := req.check(); err != nil {
+		return Comparison{}, err
+	}
+	if err := checkRepository(repoID, req.ID); err != nil {
+		return Comparison{}, err
+	}
+
+	pctx, cancel := context.WithTimeout(ctx, prepareTimeout)
+	defer cancel()
+	snap, err := r.Guard.Read(pctx, repoID)
+	if err != nil {
+		return Comparison{}, err
+	}
+	reads := r.WAL.ReviewReads()
+	d, err := r.eligibleAutomatic(pctx, reads, repoID, snap, req)
+	if err != nil || d.Registered {
+		return d.Comparison, err
+	}
+	if err := checkPrepared(pctx); err != nil {
+		return Comparison{}, err
+	}
+
+	// The commit has a deadline of its own.
+	c := d.Comparison
+	_, err = r.WAL.RegisterAutomaticVersion(ctx, req.ClientID, requestID, repoID, snap, &margitv1.RegisterAutomaticVersion{
+		PullRequestId: req.PullRequestID, VersionId: req.VersionID,
+		Version: &margitv1.ReviewAutomaticVersion{
+			ForgeClientId: req.ClientID, PreviousVersionId: req.PreviousVersionID, SourceSeq: req.SourceSeq,
+			SourceOid: c.SourceOID, TargetOid: c.TargetOID, MergeBase: c.MergeBase,
+		},
+	}, reads)
+	if err != nil {
+		return Comparison{}, err
+	}
+	return c, nil
 }
 
 // CheckAutomatic decides what m says about req. m is as for Get, and the whole answer

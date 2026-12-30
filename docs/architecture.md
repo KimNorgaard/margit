@@ -289,9 +289,9 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The manifest, checkpoints, endorsements, the signing key set, the token revocations, organizations, name claims, leases, cursors and the admission contract carry schema versions.
   The manifest also carries a SHA-384 of its own bytes, and every reader refuses one that doesn't match ([ADR 0060](adr/0060-corrupt-metadata.md)).
   Encoding and decoding refuse a manifest of schema version 1 or 2 that has review state, which needs version 3, 4 or 5 ([ADR 0087](adr/0087-review-storage.md)).
-  They also refuse a version 3 manifest whose review state is missing or invalid, and a rewrite of a version 3 manifest stays version 3.
+  They also refuse a version 3 manifest whose review state is missing or invalid, and a rewrite stays at version 3 unless the writer sets a ref policy or registers an automatic version.
   They refuse a ref policy in schema versions 1 to 3, because it needs version 4 or 5 ([ADR 0093](adr/0093-ref-policy.md)).
-  They also refuse a version 4 manifest whose ref policy is missing or invalid, and a rewrite of a version 4 manifest stays version 4 and keeps the policy.
+  They also refuse a version 4 manifest whose ref policy is missing or invalid, and a rewrite keeps the policy and stays at version 4 unless the writer registers an automatic version.
   A version 5 manifest needs valid review state and can have a ref policy, and a rewrite stays version 5 and keeps both ([ADR 0114](adr/0114-version-five-review-hash.md)).
   A pod that reads a manifest or name claim schema version it doesn't know refuses to serve that repository.
   Organization and repository IDs are ULIDs, and decoders refuse any other value, because the IDs become part of object keys ([ADR 0013](adr/0013-orgs-and-repositories.md)).
@@ -375,7 +375,7 @@ Users have no personal namespaces, and only a host admin creates organizations.
 ## Authentication
 
 Every request resolves to a principal before any authorization runs, and a request without credentials resolves to the anonymous one.
-The exceptions are the Storage API routes that cancel a merge, read merge receipts, issue merge tickets and tell which versions have moved, which authenticate only the forge ([ADR 0101](adr/0101-forge-cancellation-actor.md), [ADR 0108](adr/0108-merge-receipt-credentials.md), [ADR 0110](adr/0110-merge-ticket-credential.md), [ADR 0112](adr/0112-automatic-pull-request-versions.md#storage-routes)).
+The exceptions are the Storage API routes that cancel a merge, read merge receipts, issue merge tickets, report moved versions and register automatic versions, which authenticate only the forge ([ADR 0101](adr/0101-forge-cancellation-actor.md), [ADR 0108](adr/0108-merge-receipt-credentials.md), [ADR 0110](adr/0110-merge-ticket-credential.md), [ADR 0112](adr/0112-automatic-pull-request-versions.md#storage-routes)).
 A principal carries a subject, groups and token scopes.
 No subject starts with `forge:`, which is reserved for the actor of a merge cancellation and of the registration of an automatic version ([ADR 0101](adr/0101-forge-cancellation-actor.md), [ADR 0112](adr/0112-automatic-pull-request-versions.md#formats)).
 Token and session code refuses to issue or accept one.
@@ -566,8 +566,8 @@ Its log names the kind of failure without the text of the store's error.
 `internal/authn/forgeclient` verifies the credential that a forge will send with review requests ([ADR 0087](adr/0087-review-storage.md#forge-credential)).
 
 - `serve` reads the clients from `-forge-clients-file`, with digests of their secrets and the IDs of the repositories each may act on.
-  The registration, moved versions, merge, cancellation, merge receipt and merge ticket routes require the credential.
-  Without the file they refuse every request, those for registrations and merges only after the caller's own checks.
+  The registration, moved versions, automatic versions, merge, cancellation, merge receipt and merge ticket routes require the credential.
+  Without the file they refuse every request, those for a person's registrations and merges only after the caller's own checks.
 - A pod refuses to start if a client's secret is also a session secret, a reviewer secret or the OIDC client secret.
 - The credential has its own header and is never an access token.
 
@@ -645,7 +645,6 @@ The code that registers works as follows.
 - It sets no limit on the list, so a route that calls it has to.
 
 `(Registrar).CheckAutomatic` decides what one manifest says about a forge client's request for an automatic version ([Spec 5](spec/05-wal.md#345-deciding-on-an-automatic-version), [ADR 0112](adr/0112-automatic-pull-request-versions.md#storage-routes)).
-No route calls it yet, and nothing commits what it allows.
 
 - It returns the registered version for a repeated request, a refusal, or the current tips, which still need the merge base, the limits and the manifest cap checked.
 - `ErrSourceSeqAhead` and `ErrSuperseded` are separate errors, because only the second is final.
@@ -662,14 +661,25 @@ No route calls it yet, and nothing commits what it allows.
 - Tips without a merge base and a version over a limit give `ErrRefused`.
   A failure of git, the cache, a slot or an index read gives another error, which can name a commit, so a route must not return its text.
 - It writes nothing and doesn't check the manifest cap.
-  Its caller sets the deadline and repeats the whole check after a lost CAS.
+
+`(Registrar).Automatic` reads one guarded snapshot and gives `eligibleAutomatic` up to 60 seconds including that read.
+A replay returns the stored comparison without a write.
+For a new version, the WAL writer gets the checked tips and merge base, the same snapshot and the same cache of review index reads.
+It checks the manifest cap and has its own 60 seconds for one commit attempt.
+If the compare-and-swap loses, `Automatic` returns `wal.ErrConflict`.
+Only a new call reads a fresh snapshot and repeats the checks.
+
+POST `/-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/automatic-versions` uses the same `automaticForge` checks as the poll below ([Spec 13](spec/13-storage-api.md#453-automatic-versions)).
+After the initial manifest check and the body, `(Registrar).Automatic` takes a fresh snapshot for the registration.
+The forge supplies the IDs, marker and source sequence.
+Storage supplies the commits and takes the client ID from the credential.
 
 `getMovedVersions` answers POST `/-/api/v1/repos/{org}/{repo}/review/moved-versions` ([Spec 13](spec/13-storage-api.md#452-moved-versions)).
 
 - `admitForge` checks the forge credential as for a merge ticket.
   It then asks `storageapi.Config.AutomaticVersions` whether that client may use the routes for automatic versions of this repository ID, and only then reads the manifest and the body.
 - Without that function it refuses every client, with the 403 of a missing repository.
-  `serve` doesn't set it, and `internal/authn/forgeclient` still refuses the member `automatic_versions` in the client file, so only tests can use the route.
+  `serve` doesn't set it, and `internal/authn/forgeclient` still refuses the member `automatic_versions` in the client file, so only tests can use these two routes.
 - One request takes 1 to 100 versions.
   The reads of the index have 30 seconds together.
   In the [measured rounds](performance.md#round-results) over 1,000 open pull requests, the most expensive request read 26 index nodes with 100 versions per request and 101 with 1,000.
@@ -690,6 +700,11 @@ Only `pulls.AskMoved` calls it, and no build uses that yet.
   A missing or null value is an error, because it would otherwise look like a branch that hasn't moved.
   So is a sequence below 2, because sequence 1 creates the repository, and so are two different answers for a version that the request repeats.
 - Its errors hold no text from the answer and no value of the request.
+
+`RegisterAutomaticVersion` in `pkg/client/automaticversion.go` sends the request once with the same credential and transport checks as `GetMovedVersions`.
+It accepts a 200 only for the requested repository, marker, pull request, version, previous version and source move, with a commit ID for each tip and the merge base.
+After a send, only a 409 with a complete error body and a code of that route proves that this attempt registered nothing.
+Every other failure gives `client.ErrOutcomeUnknown`, because a proxy can lose or replace an answer after the commit.
 
 `pkg/client` has a method of `Client` for each of the three routes that take a token, and `RegisterPullRequest` and `RegisterVersion` of `Sessions` for the two that take a browser session.
 `internal/forge/pulls` calls them when it has the forge's own credential, which `margit-forge` reads from `-forge-credential-file` ([Forge pull requests](#forge-pull-requests)).
@@ -1074,7 +1089,7 @@ The same callback completes the sign-in for a merge ([Spec 9](spec/09-auth.md#74
 
 `internal/usecases/decide` also merges a version and cancels a merge ([Spec 5](spec/05-wal.md#371-who-may-merge)).
 The Storage API has a route for each, `merge` and `cancelMerge` in `internal/transport/storageapi/merge.go`.
-The routes for a cancellation, for merge receipts, for merge tickets and for moved versions are the only ones whose entries in the route table take no principal.
+The routes for a cancellation, for merge receipts, for merge tickets, for moved versions and for automatic versions are the only ones whose entries in the route table take no principal.
 `admitForge` checks the forge credential there instead, and refuses any `Authorization` header.
 A cancellation keeps the Bearer challenge in its 401.
 
@@ -1388,7 +1403,6 @@ No command calls `ReportCheck` yet.
 
 An automatic version is one that the forge registers by itself after a source branch moved ([ADR 0112](adr/0112-automatic-pull-request-versions.md)).
 The formats of its two review index records, of its WAL entry and of manifest version 5 exist, with their validation and the decoding of index nodes that hold the records (`internal/reviewindex`, `internal/wal`, `internal/manifest`).
-Nothing registers such a version or raises a manifest to version 5.
 
 - One record holds the forge client, the previous version, the `seq` of the source move, both tips and the merge base.
   The other holds the last source move of a pull request that has an automatic version.
@@ -1428,15 +1442,20 @@ Nothing registers such a version or raises a manifest to version 5.
   It reads each old node under the old manifest's rules, even when the new records split the root.
   It adds an immutable automatic version and advances the source move of the same pull request in one update.
   The caller must first check the registration against that snapshot, including whether a person already used the version ID.
-  No commit calls it yet.
+- `(*Writer).RegisterAutomaticVersion` in `internal/wal` makes one attempt against the snapshot that the caller checked.
+  The caller must pass the authenticated forge client and the request ID.
+  The writer uses `AddAutomaticVersion`, raises the manifest to version 5 and signs the entry with the version 5 review hash.
+  It keeps any ref policy and changes no ref.
+  If the manifest would grow past 2 MiB, the attempt ends before the first upload.
+  After a conflict the caller must check the request again against the new snapshot.
 - `wal.ReviewHash` gives a version 5 manifest a hash with a prefix of its own ([ADR 0114](adr/0114-version-five-review-hash.md)).
   A version 5 manifest that a bucket writer stores as version 3 or 4 then doesn't match its head entry, and the guard refuses it.
   `CheckReviewHash` accepts a manifest without review state only in versions 1, 2 and 4.
-- Pods read a version 5 manifest, commit to it and compact it, so that a later release can write one while pods of this one still run.
-  Every commit clones the manifest it replaces, so it keeps the version and signs the hash of that version, also when it retries on a manifest that was raised in the meantime.
+- Pods on `v0.1.0-rc.2` can read, update and compact an existing version 5 manifest during a rolling upgrade.
+  Once a manifest reaches version 5, every commit keeps it and signs the hash of that version, also when it retries after the upgrade.
 - A `RegisterAutomaticVersion` entry holds both IDs and the value of the first record.
   Its actor is the forge client, and it names no token or account.
-- `wal.Decode` accepts a valid entry, and `wal.Encode` signs none, because the first release that reads the entry must not write it.
+- `wal.Encode` and `wal.Decode` check that the actor matches the forge client in the version.
   `wal.Decode` refuses one with another wire type or a second body, because decoding would hide it.
 - Such an entry in the log of a manifest below version 5 is damage.
   `wal.CheckAutomaticVersion` finds it, and every reader that finds entries through a manifest calls it.
@@ -2168,7 +2187,7 @@ Storage checks the review marker before the receipt, so this route needs no inte
   The poll holds no person's credentials.
   `pulls.AskMoved` makes that function from a storage client and the forge credential, and sends one `GetMovedVersions` for each question.
   It fills the report from storage's answer and not from the question, and returns the client's errors unchanged.
-  The client ID in the credential has to be that of the poll, which nothing checks yet.
+  The caller must give `AskMoved` the credential of the poll's client, because a question carries no client ID to check it against.
 - It uses a report only if the report has the marker of the question and exactly its versions, each with its repository ID, in the same order, and both `seq` values of every version are at least 2.
   It checks the whole report before the first reservation, so one wrong version discards the report for its group.
 - It reserves a request for each version whose source moved, with the `seq` of the last move, also if the branch is back at the same commit.
@@ -2194,6 +2213,8 @@ Storage checks the review marker before the receipt, so this route needs no inte
   A report whose last move is earlier than the one in the request is refused, because `seq` only grows.
 - If the source hasn't moved since storage registered the current version, the report ends the request.
 - If it has moved, `Continue` claims a send of this request, and sends what the claim returned only after its commit succeeded.
+  `pulls.RegisterAutomatic` checks that the credential names the client of the claim before it calls `RegisterAutomaticVersion`.
+  It returns the three commits from storage, or the client's error unchanged.
   If the report names a later move, it still claims the request that it was given and not the one for that move.
   Storage then refuses the request as `superseded`, or repeats its first answer if an earlier send registered it.
 - Only a 409 with the code `superseded` and a known outcome ends the request.
@@ -2228,7 +2249,7 @@ Storage checks the review marker before the receipt, so this route needs no inte
   All progress is in the database, so the next round starts from the beginning in any pod and repeats no publication.
 - It does one step at a time and doesn't wait between rounds, so the caller has to wait, also after an error.
 
-No code that a build runs calls any of these functions, and no function that sends storage a request for an automatic version exists yet.
+No release starts the poll yet.
 
 `pulls.PendingMerges` lists the pending operations that recovery has to finish, with these rules:
 

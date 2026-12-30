@@ -163,6 +163,7 @@ func TestGolden(t *testing.T) {
 	issuing, _ := merged.ticketing(nil)
 	check("merge_ticket", http.StatusOK, askTicket(issuing, ticketRequest(merged.binding(1))))
 	check("moved_versions", http.StatusOK, askMoved(merged.moving(nil), merged.movedRequest(versionRef(pullRequestID, firstVersionID), versionRef(pullRequestID, secondVersionID))))
+	check("automatic_version", http.StatusOK, askAutomatic(merged.moving(nil), merged.automaticRequest()))
 	check("error_receipt_not_found", http.StatusNotFound, getWithForge(settling, merged.receiptsPath(operation(2)), "", mergeCredential))
 
 	admin := &administrator{status: suspendedAlice}

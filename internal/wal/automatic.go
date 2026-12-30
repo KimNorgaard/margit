@@ -1,6 +1,7 @@
 package wal
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -35,10 +36,29 @@ func checkRegisterAutomaticVersion(e *margitv1.Entry, r *margitv1.RegisterAutoma
 	return nil
 }
 
-// errAutomaticUnsigned means that no writer registers an automatic version yet. The
-// first release that reads the entry never signs one, so that every pod can read it
-// before any pod writes it.
-var errAutomaticUnsigned = errors.New("automatic versions aren't supported")
+// RegisterAutomaticVersion commits r on top of snap for the forge client clientID. One
+// CAS writes the entry, the version and the source move, and raises the manifest to
+// version 5 if it is older. requestID is the ULID of the HTTP request, the same for each
+// call that the request makes.
+//
+// The caller has checked the forge credential of clientID for repoID. Against snap
+// itself, it has checked everything that register.Registrar decides about an automatic
+// version, including that no person registered the version ID. Nothing here checks that
+// again. An automatic version with the same ID, or one for the same or a later source
+// move, gives reviewindex.ErrRegistered, also in a manifest at the size cap.
+//
+// A registration that would grow the manifest past MaxManifestSize gives
+// ErrManifestTooLarge and uploads nothing. That says nothing about another call for the
+// same registration.
+//
+// It never retries. ErrConflict means that this call committed nothing and never will,
+// so the caller checks everything again on a newer snapshot. After ErrUnknownOutcome the
+// version can be registered or still appear. reads are those of the caller's checks, or
+// nil. See docs/adr/0112-automatic-pull-request-versions.md.
+func (w *Writer) RegisterAutomaticVersion(ctx context.Context, clientID, requestID, repoID string, snap manifest.Snapshot, r *margitv1.RegisterAutomaticVersion, reads *ReviewReads) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as RegisterVersion, with the client and request in place of the actor.
+	a := Actor{Subject: forgePrefix + clientID, RequestID: requestID}
+	return w.register(ctx, a, repoID, snap, &margitv1.Entry{Body: &margitv1.Entry_RegisterAutomaticVersion{RegisterAutomaticVersion: r}}, reads)
+}
 
 // entryBodies are the fields of Entry that can hold its body.
 var entryBodies = (&margitv1.Entry{}).ProtoReflect().Descriptor().Oneofs().ByName("body").Fields()

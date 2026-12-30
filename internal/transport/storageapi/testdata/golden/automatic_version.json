@@ -1,0 +1,11 @@
+{
+  "marker": "initial-01ARYZ6S41TSV4RRFFQ69G5FAV",
+  "merge_base": "34c4188b7b536cbf777a528920dac5ecad17f09d",
+  "previous_version_id": "<ulid>",
+  "pull_request_id": "<ulid>",
+  "repository_id": "<ulid>",
+  "source_oid": "ef7917eac11378beb326e3f53cb01ace1df6b989",
+  "source_seq": 7,
+  "target_oid": "2f76fab283a90a559dd6a0c1008c2dfd15efca7c",
+  "version_id": "<ulid>"
+}

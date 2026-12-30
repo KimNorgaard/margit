@@ -1,7 +1,7 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2026-12-28
+- Updated: 2026-12-30
 
 ## Abstract
 
@@ -20,7 +20,7 @@ Most of the security bugs we found in other Git servers' APIs follow one pattern
 A route forgot the check that its sibling had.
 So the API has one authorization path, every route declares what it checks, and no route runs code before the check.
 
-This version covers the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, ref policies, refs, trees, files, history, compare, tags, registrations, approvals and their withdrawals, check results, merges, their cancellations and the receipts of both, merge tickets, moved versions, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
+This version covers the caller's identity, active accounts, account suspension, signer keys, organizations, repositories, ref policies, refs, trees, files, history, compare, tags, registrations, approvals and their withdrawals, check results, merges, their cancellations and the receipts of both, merge tickets, moved versions, automatic versions, the write-ahead log, the audit log, tokens, verify, usage and browser sessions.
 Section 17 defines the digest that storage computes for a review request, and section 18 lists what later revisions add.
 The design follows [ADR 0033](../adr/0033-storage-api-foundation.md) and [ADR 0038](../adr/0038-storage-api-openapi.md).
 The OpenAPI 3.1 document `pkg/api/storageapi/v1/openapi.json` describes every route under `/-/api/v1/` and the schema of every body, and the Go types are generated from it.
@@ -69,7 +69,7 @@ Every error response has this body:
 `request_id` is the ULID the server assigned to the request and returned in `X-Request-Id` ([Spec 11, Audit log](11-audit-log.md)).
 A server MUST NOT copy a client's `X-Request-Id` into it.
 Where a client has to tell apart two errors with the same status, the body also has a `code`, a fixed string.
-The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2), `invalid_forge_client` and `not_registered` (section 4.5), `registration_refused`, `registration_mismatch`, `registration_conflict`, `manifest_too_large` (sections 4.5.1, 4.6, 4.7, 4.9.1 and 6.3) and `outcome_unknown` (sections 4.5.1 and 4.9.1), `decision_refused`, `decision_conflict` and `operation_reused` (section 4.6), `merge_refused` (sections 4.7 and 4.7.2), `merge_conflict` (section 4.7), `receipt_not_found` (section 4.7.1), `check_refused` and `check_conflict` (section 4.9.1), `list_changed` (section 4.9.2), and `write_denied` (sections 14.1, 14.2 and 14.3), and every other error leaves the field out.
+The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2), `invalid_forge_client` and `not_registered` (section 4.5), `registration_refused`, `registration_mismatch`, `registration_conflict`, `manifest_too_large` (sections 4.5.1, 4.5.3, 4.6, 4.7, 4.9.1 and 6.3) and `outcome_unknown` (sections 4.5.1, 4.5.3 and 4.9.1), `source_seq_ahead` and `superseded` (section 4.5.3), `decision_refused`, `decision_conflict` and `operation_reused` (section 4.6), `merge_refused` (sections 4.7 and 4.7.2), `merge_conflict` (section 4.7), `receipt_not_found` (section 4.7.1), `check_refused` and `check_conflict` (section 4.9.1), `list_changed` (section 4.9.2), and `write_denied` (sections 14.1, 14.2 and 14.3), and every other error leaves the field out.
 A 409 from the routes of section 4.3 also has `account`, the current state of the account.
 A failed check of a name or value in a body is 422.
 A 500 response carries no detail, and the server logs the cause with the request ID.
@@ -79,7 +79,7 @@ A 500 response carries no detail, and the server logs the cause with the request
 A server MUST set `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Content-Security-Policy: sandbox` on every API response, including errors.
 A browser that opens a response directly then runs no script from it.
 A server MUST NOT send `Access-Control-*` headers and MUST NOT reflect `Origin`.
-A 401 response carries `WWW-Authenticate: Bearer realm="margit"`, except from the two routes that read merge receipts, the one that issues merge tickets and the one for moved versions, which refuse every Bearer token and have a challenge of their own (section 4.7.1).
+A 401 response carries `WWW-Authenticate: Bearer realm="margit"`, except from the two routes that read merge receipts, the one that issues merge tickets and the two for moved and automatic versions, which refuse every Bearer token and have a challenge of their own (section 4.7.1).
 
 ### 3.4. Pagination
 
@@ -96,7 +96,7 @@ There are no page numbers and no totals, because counting the items would mean r
 ## 4. Authorization
 
 Every request passes these steps, in this order, before the route does anything.
-The cancellation of a merge, the reads of merge receipts, the request for a merge ticket and the question about moved versions have no caller, and sections 4.5.2 and 4.7 say what replaces steps 2 to 4 for them.
+The cancellation of a merge, the reads of merge receipts, the request for a merge ticket, the question about moved versions and the registration of an automatic version have no caller, and sections 4.5.2, 4.5.3 and 4.7 say what replaces steps 2 to 4 for them.
 
 1. Match the route, and check the organization and repository names in the path with the rules of [Spec 6, Names and repository creation](06-names.md).
    An unknown path, method or version, a path that isn't in clean form (with `//`, `.` or `..` segments, or a trailing `/`), or an invalid name, is 404.
@@ -125,7 +125,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 | The repository in the path | Repository get and update, ref policy, active accounts, registrations, approvals and withdrawals, check results, merges, refs, browse, write-ahead log |
 
 The two repository lists check `Read` on each item instead (sections 6.1 and 6.2).
-The cancellation of a merge, the reads of merge receipts, the request for a merge ticket and the question about moved versions have no action, because there is no principal to check it for.
+The cancellation of a merge, the reads of merge receipts, the request for a merge ticket, the question about moved versions and the registration of an automatic version have no action, because there is no principal to check it for.
 
 ### 4.1. Caller identity
 
@@ -323,13 +323,14 @@ The server holds only digests of the secret, two while it rotates, and a list of
 - A server without a client file MUST refuse every forge credential.
 - A server MUST NOT take the forge credential for an access token, on this API or for Git.
   It says nothing about a person, so it gives no access through Git and can't replace a person's token where an operation needs one.
-  Without a person's token, it only lets a forge cancel its own merges, read their receipts and ask for merge tickets (section 4.7), and with a further permission ask about moved versions (section 4.5.2).
+  Without a person's token, it only lets a forge cancel its own merges, read their receipts and ask for merge tickets (section 4.7), and with a further permission ask about moved versions and register automatic ones (sections 4.5.2 and 4.5.3).
 
 ### 4.5. Registrations
 
 An approval counts only for a pull request version that storage registered itself ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4).
-A forge that loses the reply to a registration doesn't know whether it exists, and storage is the only place that can say.
-So it asks for the registration by its exact IDs and continues only if every value is the one it sent ([ADR 0087](../adr/0087-review-storage.md#operations)).
+After a lost reply only storage can say whether it registered the version.
+For an automatic version the forge repeats the request as in section 4.5.3.
+For a person's version it asks for the registration by its exact IDs and continues only if every value is the one it sent ([ADR 0087](../adr/0087-review-storage.md#operations)).
 
 | Method and path | Action | Success |
 | --- | --- | --- |
@@ -385,7 +386,7 @@ Nobody is its author, and an account in the answer would name a person who asked
 The two empty fields also protect clients that don't know `automatic`, because they refuse a registration without an author.
 
 - A server MUST set `automatic` to true and leave both author fields empty for an automatic version, and MUST NOT set `automatic` for a version that a person registered.
-- A server MUST NOT return the client ID of an automatic version, its previous version or the `seq` of its source move.
+- In a `Registration` a server MUST NOT return the client ID of an automatic version, its previous version or the `seq` of its source move.
   The caller may read the repository, but which forge acts on it is the operator's business.
 - A client MUST refuse a registration with `automatic` true that has an author or is the first version of its pull request, and one without `automatic` that has no author.
 - A client MUST refuse a registration in which an author field is missing or isn't a string, or in which `automatic` is present and isn't a boolean, null included, because it would otherwise take a damaged answer for one that states the kind of the version.
@@ -394,7 +395,7 @@ A client compares `automatic` with the value it expects, like every other value.
 An automatic version where the client expects a person's is well formed, so it is a registration with other values and not a malformed answer.
 
 A client reads a missing `automatic` as false, so the answer of a server from before automatic versions means what it always did.
-No server returns an automatic version yet, because no release registers one.
+No release can grant the permission to register an automatic version yet.
 
 #### 4.5.1. Registering
 
@@ -549,6 +550,57 @@ The request writes nothing, so a forge that loses the answer asks again.
 | The manifest or the index can't be read or verified, or the read of the manifest takes longer than the server's bound | 500 | |
 
 A server of an older version answers 404 without the code.
+
+#### 4.5.3. Automatic versions
+
+The forge asks storage to register the source move it observed in section 4.5.2.
+Storage chooses the commits from the manifest that the registration replaces ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.4.5).
+
+| Method and path | Action | Success |
+| --- | --- | --- |
+| `POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/automatic-versions` | The forge credential alone and the permission of section 4.5.2 | 200 and an `AutomaticVersion` |
+
+`RegisterAutomaticVersionRequest` has five required fields.
+
+| Field | Content |
+| --- | --- |
+| `repository_id`, `marker` | The repository and review marker of the observation |
+| `version_id` | The ULID the forge reserved for the new version |
+| `previous_version_id` | The ULID of the version the forge asked about |
+| `source_seq` | The sequence number of the source move, at least 2 |
+
+- The server MUST apply the credential, permission, challenge and initial manifest checks of section 4.5.2 before reading the body.
+- It MUST apply the rules of section 4.5.2 for malformed bodies, null fields and the omission of request values and client IDs from errors and logs.
+- It MUST take the client ID from the credential and the refs from the registered pull request, and decide and commit as in Spec 5, section 3.4.5.
+  Storage reads the manifest again after decoding the request.
+  That snapshot supplies both the decision and the condition on the write.
+- On success it MUST return the five fields of the request, `pull_request_id` from the path and the registered `source_oid`, `target_oid` and `merge_base`.
+  This answer lets the forge match the comparison to its pending request.
+  A replay returns the same comparison even after a branch moves or disappears.
+
+| Outcome | Status | Code |
+| --- | --- | --- |
+| The version is registered for this client and request | 200 | |
+| The version ID is in use with other values | 409 | `registration_mismatch` |
+| The repository or marker differs, a previous registration is missing, a branch is gone, the tips have no merge base or a limit is exceeded | 409 | `registration_refused` |
+| The source move is ahead of the one storage sees | 409 | `source_seq_ahead` |
+| The source has moved again, the move is no later than the previous version or it already has an automatic version | 409 | `superseded` |
+| Another write won the compare-and-swap | 409 | `registration_conflict` |
+| The manifest has no room | 409 | `manifest_too_large` |
+| An ID isn't a ULID, the marker is empty, the two version IDs are equal or `source_seq` is missing or below 2 | 422 | |
+| Storage can't tell whether the write committed | 503 | `outcome_unknown` |
+
+A new registration needs a read slot for Git as in section 4.5.1.
+The same 429, 500 and 503 responses apply.
+Only `superseded` ends the pending request on a refusal.
+After a lost reply the forge repeats the same request, because reading a registration by its IDs needs a person's token.
+
+- A client MUST send only the forge credential over HTTPS, without a person's token or cookies, and MUST NOT follow a redirect or retry the POST on its own.
+  The forge claims each send separately ([Spec 14, Forge API](14-forge-api.md), section 5.3).
+- A client MUST refuse a success unless it names the pull request in the path, repeats all five request fields and gives valid object IDs for both tips and the merge base.
+  A comparison for a different request could otherwise become the current version.
+- After sending the request a client MUST treat every failure as an unknown outcome unless it gets a 409 with a complete error body and a code listed for 409 above.
+  Only `superseded` is final, because a later attempt can succeed after any other refusal.
 
 ### 4.6. Approvals and withdrawals
 
@@ -1685,7 +1737,7 @@ That entry is a registration, and its signed `actor` holds the client ID, so the
 - A server MUST NOT return any field of a `RegisterAutomaticVersion` in a `WALEntry`.
 - A server MUST return `forge` as the `actor` of a `RegisterAutomaticVersion`, to every caller including a host admin.
 
-No writer signs such an entry yet, and in the log of a manifest below version `5` it is damage ([Spec 4, Data formats](04-formats.md), section 4.13).
+In the log of a manifest below version `5` such an entry is damage ([Spec 4, Data formats](04-formats.md), section 4.13).
 An answer that showed it would present a damaged log as an ordinary one.
 
 - A server MUST fail a WAL read with 500 if it reads a `RegisterAutomaticVersion` and the manifest's `schema_version` is below `5`.
@@ -2167,16 +2219,17 @@ This table covers the routes under `/-/api/v1/`.
 | A WAL `cursor` fails its check in section 9, or an audit `since` its check in section 10 | 422 |
 | The `git` parameter of verify isn't `true` or `false` (section 12) | 422 |
 | The client secret of an active accounts request is missing or wrong, or the caller has no human account (section 4.2) | 403 |
-| The forge credential of a registration request is missing, wrong or not for the repository (section 4.5), or a caller who registers has no human account (section 4.5.1) | 403 |
+| The forge credential of a person's registration request is missing, wrong or not for the repository (section 4.5), or a caller who registers has no human account (section 4.5.1) | 403 |
 | An ID, the marker, a ref or a commit of a registration request fails its check (sections 4.5 and 4.5.1) | 422 |
 | The repository has another ID than a registration request names, or takes no review request with its marker (section 4.5) | 409 |
 | The pull request has no registered version with the requested IDs (section 4.5), or a later version's pull request isn't registered (section 4.5.1) | 404 |
-| A registration doesn't fit the repository, names an ID with other values, loses to other writes or finds no room in the manifest (section 4.5.1) | 409 |
-| A registration gets no read slot in time (section 4.5.1) | 429 |
-| A registration runs past a time limit before its compare-and-swap (section 4.5.1) | 503 |
-| A question about moved versions has an `Authorization` header or no valid forge credential (section 4.5.2) | 401 |
-| The repository of a question about moved versions doesn't exist, or the forge client may not act on it or has no permission for automatic versions there (section 4.5.2) | 403 |
-| A field of a question about moved versions fails its check (section 4.5.2) | 422 |
+| A registration doesn't fit the repository, names an ID with other values, loses to other writes or finds no room in the manifest (sections 4.5.1 and 4.5.3) | 409 |
+| An automatic version names an unknown previous version, a move ahead of storage or a superseded move (section 4.5.3) | 409 |
+| A registration gets no read slot in time (sections 4.5.1 and 4.5.3) | 429 |
+| A registration runs past a time limit before its compare-and-swap (sections 4.5.1 and 4.5.3) | 503 |
+| A request for moved versions or an automatic version has an `Authorization` header or no valid forge credential (sections 4.5.2 and 4.5.3) | 401 |
+| The repository of a request for moved versions or an automatic version doesn't exist, or the forge client may not act on it or has no permission for automatic versions there (sections 4.5.2 and 4.5.3) | 403 |
+| A field of a request for moved versions or an automatic version fails its check (sections 4.5.2 and 4.5.3) | 422 |
 | A version in a question about moved versions isn't registered (section 4.5.2) | 404 |
 | The repository has another ID than a question about moved versions names, or takes no review request with its marker (section 4.5.2) | 409 |
 | A question about moved versions runs past the server's bound for the index (section 4.5.2) | 503 |
@@ -2237,7 +2290,7 @@ A retry after the first create succeeded gets 409, and the read tells the two ca
 
 ## 16. Security considerations
 
-Every route under `/-/api/v1/` passes the single check of section 4, with the forge credential in place of a principal for a cancellation, a read of merge receipts, a merge ticket and a question about moved versions, and each route declares its action and target in one place, so no route can skip the check.
+Every route under `/-/api/v1/` passes the single check of section 4, with the forge credential in place of a principal for a cancellation, a read of merge receipts, a merge ticket, a question about moved versions and the registration of an automatic version, and each route declares its action and target in one place, so no route can skip the check.
 Responses never depend on whether a repository exists unless the caller may read it, including the `Link` header of a list.
 The list of all repositories is the exception (section 6.2).
 Its `incomplete` tells a caller that the server has more than 500 names, or that a repository can't be read, whether or not the caller may read it.
@@ -2259,6 +2312,8 @@ It also reads the receipts of its own client, and never those of another client.
 With browser merges on, it gets a ticket for any merge of its own client, also for one that it never reserved.
 The ticket alone merges nothing, because a person still has to confirm the merge on storage's page.
 With the permission for automatic versions, a stolen credential tells whether and when the branches of a version have moved, if the thief knows the IDs and the marker.
+It also lets the thief register one version per source move and learn both tips and the merge base.
+The thief cannot choose the commits or transfer an approval.
 A receipt names a person, but that of a cancelled merge doesn't show that this person asked for it.
 Storage may never have received the merge, and the forge alone supplied the name ([ADR 0101](../adr/0101-forge-cancellation-actor.md#signed-entry)).
 Whoever holds a reporter's token can report any result under that name, and no credential of the forge can.

@@ -358,6 +358,38 @@ func TestClientIssueMergeTicket(t *testing.T) {
 	})
 }
 
+// A proxy loses the answer after storage commits. A second pod can learn the
+// comparison with the same request, without another write or a person's token.
+func TestClientRegisterAutomaticVersion(t *testing.T) {
+	m := newMergeEnv(t)
+	req := storageapiv1.RegisterAutomaticVersionRequest{
+		RepositoryId: m.repoID, Marker: reviewMarker, VersionId: thirdVersionID,
+		PreviousVersionId: firstVersionID, SourceSeq: m.enabledSeq + 3,
+	}
+	send := func(c *client.Client) (*storageapiv1.AutomaticVersion, error) {
+		return c.RegisterAutomaticVersion(t.Context(), "acme", "app", mergeCredential, pullRequestID, req)
+	}
+	if got, err := send(clientOf(t, m.moving(nil), http.StatusBadGateway, "")); got != nil || !errors.Is(err, client.ErrOutcomeUnknown) {
+		t.Fatalf("lost reply: got %+v, %v, want unknown outcome", got, err)
+	}
+	c := clientOf(t, m.moving(nil), 0, "")
+	m.unchanged("automatic version replay", func() {
+		want := storageapiv1.AutomaticVersion{
+			RepositoryId: req.RepositoryId, Marker: req.Marker, PullRequestId: pullRequestID, VersionId: req.VersionId,
+			PreviousVersionId: req.PreviousVersionId, SourceSeq: req.SourceSeq,
+			SourceOid: m.second.SourceOid, TargetOid: m.second.TargetOid, MergeBase: m.second.MergeBase,
+		}
+		if got, err := send(c); err != nil || got == nil || *got != want {
+			t.Fatalf("replay: got %+v, %v, want %+v", got, err, want)
+		}
+		req.VersionId = unknownID
+		got, err := send(c)
+		if e, ok := errors.AsType[*client.Error](err); got != nil || !ok || e.StatusCode != http.StatusConflict || e.Code != "superseded" || errors.Is(err, client.ErrOutcomeUnknown) {
+			t.Errorf("another ID for this move: got %+v, %v, want a final superseded refusal", got, err)
+		}
+	})
+}
+
 // The client asks about moved versions without its token, which the route refuses, and
 // takes the route's own answer.
 func TestClientGetMovedVersions(t *testing.T) {

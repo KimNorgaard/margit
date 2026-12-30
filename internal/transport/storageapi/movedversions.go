@@ -15,6 +15,10 @@ import (
 // measurements behind it are in docs/performance.md#round-results.
 const maxMovedVersions = 100
 
+// malformedAutomatic answers every body that the decoder refuses on the two routes for
+// automatic versions. The decoder's own text can repeat what the body holds.
+const malformedAutomatic = "the body must be a JSON object with the fields of this request, in their types, and no others"
+
 // getMovedVersions answers whether the branches of registered versions have moved, for a
 // forge that acts for no person. No answer or log line may hold a ref name, a commit, an
 // account or the client ID, and no error or log line a value of the request, except the
@@ -25,10 +29,9 @@ func (h *handler) getMovedVersions(w http.ResponseWriter, r *http.Request, c *ca
 		return
 	}
 
-	// The decoder's own text can repeat what the body holds.
 	var req storageapiv1.MovedVersionsRequest
 	if unmarshal(body, &req) != nil {
-		h.error(w, r, http.StatusBadRequest, "the body must be a JSON object with the fields of this request, in their types, and no others")
+		h.error(w, r, http.StatusBadRequest, malformedAutomatic)
 		return
 	}
 	if !h.validTarget(w, r, req.RepositoryId, req.Marker) {
@@ -57,13 +60,13 @@ func (h *handler) getMovedVersions(w http.ResponseWriter, r *http.Request, c *ca
 		h.error(w, r, http.StatusConflict, otherRepository)
 	case errors.Is(err, wal.ErrReviewUnavailable):
 		// The cause can be the pod's marker file, which only the operator can fix.
-		h.Log.WarnContext(r.Context(), "storage api: review unavailable", "route", r.Pattern, "repo", c.repoID, "error", err)
+		h.Log.WarnContext(r.Context(), "storage api: review unavailable", "route", r.Pattern, "repo", c.repoID)
 		h.error(w, r, http.StatusConflict, reviewUnavailable)
 	case errors.Is(err, context.DeadlineExceeded):
-		h.Log.WarnContext(r.Context(), "storage api: reading moved versions timed out", "route", r.Pattern, "repo", c.repoID, "error", err)
+		h.Log.WarnContext(r.Context(), "storage api: reading moved versions timed out", "route", r.Pattern, "repo", c.repoID)
 		h.error(w, r, http.StatusServiceUnavailable, "the request took too long, try again")
 	case err != nil:
-		h.fail(w, r, err)
+		h.fail(w, r, automaticFailure("read moved versions", c.repoID, err))
 	default:
 		h.write(w, r, http.StatusOK, toMovedVersions(req, got))
 	}

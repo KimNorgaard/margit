@@ -426,6 +426,36 @@ type AuditTokenRevoked struct {
 	TokenId string     `json:"token_id"`
 }
 
+// AutomaticVersion A version that a forge registered by itself. It names no branch, person or forge client.
+type AutomaticVersion struct {
+	// Marker The review marker of the repository.
+	Marker string `json:"marker"`
+
+	// MergeBase The merge base of both commits. Lowercase hex.
+	MergeBase string `json:"merge_base"`
+
+	// PreviousVersionId The ULID of the version that it follows.
+	PreviousVersionId string `json:"previous_version_id"`
+
+	// PullRequestId The ULID of the pull request.
+	PullRequestId string `json:"pull_request_id"`
+
+	// RepositoryId The ULID of the repository.
+	RepositoryId string `json:"repository_id"`
+
+	// SourceOid The commit that the source branch was at when the version was registered. Lowercase hex.
+	SourceOid string `json:"source_oid"`
+
+	// SourceSeq The sequence number of the source branch's move that the version is for.
+	SourceSeq uint64 `json:"source_seq"`
+
+	// TargetOid The commit that the target branch was at. Lowercase hex.
+	TargetOid string `json:"target_oid"`
+
+	// VersionId The ULID of the version.
+	VersionId string `json:"version_id"`
+}
+
 // BranchList One page of branches, in byte order of their names, with the commits at their tips.
 type BranchList struct {
 	Branches []Ref `json:"branches"`
@@ -884,6 +914,24 @@ type RefPolicyRule struct {
 
 	// RequiredChecks The checks that must succeed before a merge. Absent if there are none. At most 20 distinct pairs per rule and 100 per policy. A response has them in byte order of context and then reporter, and a request can have any order. A rule with any refuses every push to its branch, also at 0 required_approvals.
 	RequiredChecks *[]RequiredCheck `json:"required_checks,omitempty"`
+}
+
+// RegisterAutomaticVersionRequest The version that a forge registers by itself. It names no branch, commit or person.
+type RegisterAutomaticVersionRequest struct {
+	// Marker The review marker that the forge expects the repository to have.
+	Marker string `json:"marker"`
+
+	// PreviousVersionId The ULID of the registered version that the new one follows.
+	PreviousVersionId string `json:"previous_version_id"`
+
+	// RepositoryId The ULID of the repository that the forge means. It must be that of the repository in the path.
+	RepositoryId string `json:"repository_id"`
+
+	// SourceSeq The sequence number of the last move of the source branch that the forge observed, from MovedVersion.
+	SourceSeq uint64 `json:"source_seq"`
+
+	// VersionId The ULID of the new version, which the forge chose.
+	VersionId string `json:"version_id"`
 }
 
 // RegisterPullRequestRequest The body of a request to register a pull request with its first version.
@@ -1659,6 +1707,9 @@ type GetMovedVersionsJSONRequestBody = MovedVersionsRequest
 
 // RegisterPullRequestJSONRequestBody defines body for RegisterPullRequest for application/json ContentType.
 type RegisterPullRequestJSONRequestBody = RegisterPullRequestRequest
+
+// RegisterAutomaticVersionJSONRequestBody defines body for RegisterAutomaticVersion for application/json ContentType.
+type RegisterAutomaticVersionJSONRequestBody = RegisterAutomaticVersionRequest
 
 // RegisterVersionJSONRequestBody defines body for RegisterVersion for application/json ContentType.
 type RegisterVersionJSONRequestBody = RegisterVersionRequest

@@ -333,6 +333,7 @@ var routes = []route{
 	{"POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions", authz.Write, repository, (*handler).registerVersion, signedIn},
 	{"GET /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}", authz.Read, repository, (*handler).getRegistration, signedIn},
 	{"POST /-/api/v1/repos/{org}/{repo}/review/moved-versions", 0, repository, (*handler).getMovedVersions, automaticForge},
+	{"POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/automatic-versions", 0, repository, (*handler).registerAutomaticVersion, automaticForge},
 	// The body says whose approval is withdrawn. withdraw then checks Write for the
 	// caller's own, and Admin for anyone else's.
 	{"POST /-/api/v1/repos/{org}/{repo}/review/pull-requests/{pull_request_id}/versions/{version_id}/approvals", authz.Write, repository, (*handler).approve, signedIn},
