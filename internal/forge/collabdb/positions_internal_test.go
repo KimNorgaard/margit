@@ -27,7 +27,7 @@ FROM margit_collaboration.pull_request_comments`)
 SELECT concat(
 	(SELECT string_agg((to_jsonb(c) - '{position_path,position_side,position_line}'::text[])::text, ' ' ORDER BY id)
 	 FROM margit_collaboration.pull_request_comments c),
-	(SELECT string_agg(k::text, ' ' ORDER BY comment_id) FROM margit_collaboration.idempotency_keys k),
+	(SELECT string_agg(` + keyBeforeApproval + `::text, ' ' ORDER BY comment_id) FROM margit_collaboration.idempotency_keys k),
 	(SELECT string_agg(m::text, ' ' ORDER BY version) FROM margit_collaboration.schema_migrations m WHERE version <= 14))`
 	before := query[string](t, db, rows)
 	wantErr(t, "read before", Read(ctx, db, noQuery), ErrOutdated)

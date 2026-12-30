@@ -9,6 +9,8 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 
 - If you use the [forge database](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#forge-database), back it up and run `margit-forge database migrate` and `margit-forge database check` before starting the new forge pods.
   Schema version 15 adds positions to `pull_request_comments` without changing existing comments or requiring new grants.
+  Schema version 16 adds approval operations to `idempotency_keys`.
+  If you use the pull request API, give its role [the new grant](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#forge-database) to read `approval_operation_id` after the migration.
 - Check your public repositories before you upgrade, and make those private whose names shouldn't be known.
   `margit-store` now lists the names of all public repositories, and of their organizations, to anyone who can reach it ([ADR 0118](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0118-repository-list.md)).
   Before, a visitor had to know the name of an organization.

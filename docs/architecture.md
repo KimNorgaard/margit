@@ -1564,6 +1564,7 @@ The partial index `merge_operations_canceled_idx` on `repository_id`, `pull_requ
 Through it, a query counts the cancelled merges of one version without reading the other merges of the repository.
 `pulls.ClaimAutomaticSend` counts them, and `pulls.PublishAutomaticVersion` counts them again to find a merge that was cancelled in between, without a lock during the request to storage.
 Version 15 adds an optional position in the version's diff to `pull_request_comments` ([ADR 0076](adr/0076-pull-request-versions.md#state-and-api)).
+Version 16 adds four columns to `idempotency_keys` to reserve an [approval operation ID](adr/0076-pull-request-versions.md#approval-and-merge).
 [Forge pull requests](#forge-pull-requests) describes the code that uses the pull request tables.
 
 | Table | Primary key | Other columns |
@@ -1571,7 +1572,7 @@ Version 15 adds an optional position in the version's diff to `pull_request_comm
 | `pull_requests` | `repository_id`, `id` | Opener's account ID and subject, `title`, `state`, `current_version_id`, `created_at`, closer's account ID and subject, `description`, `description_revision`, `description_edited_at`, `org`, `repo` |
 | `pull_request_versions` | `repository_id`, `pull_request_id`, `id` | Author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `created_at`, `automatic_source_seq` |
 | `pull_request_comments` | `repository_id`, `pull_request_id`, `version_id`, `id` | Author's account ID and subject, `body`, `created_at`, `parent_id`, `position_path`, `position_side`, `position_line` |
-| `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id`, `listing_operation`, `listing_expires_at`, `listing_subject`, `assignment_operation`, `assignment_account_id`, `assignment_subject`, `registration_pull_request_id`, `registration_version_id`, `merge_operation_id` |
+| `idempotency_keys` | `repository_id`, `account_id`, `idempotency_key` | `request_digest`, `pull_request_id`, `version_id`, `comment_id`, `listing_operation`, `listing_expires_at`, `listing_subject`, `assignment_operation`, `assignment_account_id`, `assignment_subject`, `registration_pull_request_id`, `registration_version_id`, `merge_operation_id`, `approval_operation_id`, `approval_subject`, `approval_marker`, `approval_withdrawal_seq` |
 | `reviewer_listings` | `repository_id`, `account_id` | `acting_subject`, `expires_at` |
 | `reviewer_assignments` | `repository_id`, `pull_request_id`, `account_id` | Assigner's account ID and subject, `created_at` |
 | `pull_request_registrations` | `repository_id`, `pull_request_id`, `version_id` | `expected_version_id`, `marker`, author's account ID and subject, source and target refs, both tip OIDs, `merge_base_oid`, `state`, `unresolved_sends`, `created_at` |
@@ -1610,8 +1611,8 @@ Version 15 adds an optional position in the version's diff to `pull_request_comm
 - OIDs are non-zero SHA-1 in lowercase hex, as in the manifest.
 - One table holds the idempotency keys of all operations, because a key is unique per repository and account, whichever operation used it.
   A key is 1 to 255 visible ASCII characters.
-  Its row holds the SHA-384 digest of the request and, except for a registration or a merge, its result.
-  If `listing_operation`, `assignment_operation`, the registration columns and `merge_operation_id` are null, the row names a comment if `comment_id` is set, and otherwise the version that was opened, added or closed, or that was current when the description was edited.
+  Its row holds the SHA-384 digest of the request and, except for a registration, a merge or an approval, its result.
+  If `listing_operation`, `assignment_operation`, the registration columns, `merge_operation_id` and `approval_operation_id` are null, the row names a comment if `comment_id` is set, and otherwise the version that was opened, added or closed, or that was current when the description was edited.
 - A key with `listing_operation` belongs to a reviewer listing and names no pull request, version or comment.
   The operation is `list`, with the finite expiry it gave in `listing_expires_at`, or `withdraw`, without one.
   `listing_subject` is the login that acted ([ADR 0077](adr/0077-storage-accounts.md#account-and-subject)), and both operations require it.
@@ -1651,6 +1652,12 @@ Version 15 adds an optional position in the version's diff to `pull_request_comm
       Code must set the deadline to 15 minutes ahead, compute the digest and settle only a pending operation.
 - A key with `merge_operation_id` belongs to a merge operation by the same account, and an operation has at most one key.
   As for a registration, the key never changes and has no result of its own, and code must insert both in one transaction.
+- A key with `approval_operation_id` names a pull request and version in the same repository and no comment.
+  The operation ID is a ULID unique within the repository and account.
+  All four approval columns are set together.
+  `approval_subject` identifies the [login](adr/0077-storage-accounts.md#account-and-subject) that requested the approval and `approval_marker` is `initial-` followed by a ULID.
+  `approval_withdrawal_seq` is the sequence number of the latest withdrawal named by the reviewer, or 0 for none.
+  It uses `numeric` to hold integers through 2^64 - 1 and excludes 1, the sequence of repository creation.
 - `org` and `repo` of a pull request are the repository's name when a version that a person registered was last published, for a forge that polls storage without a person.
   They follow the [name rules of storage](spec/06-names.md#2-name-rules), and are both set or both null.
   Null means that the name is unknown.
@@ -1690,6 +1697,7 @@ Version 15 adds an optional position in the version's diff to `pull_request_comm
   Every read of a pull request uses them, to tell whether a person registered its version or, for an automatic one, the opening.
   The columns that it reads in `idempotency_keys` include the two registration columns, because a retry finds a registration only through them, also in a forge without the credential to register.
   Together they are enough to answer a retry with the published version, or with a 409 if the registration was refused or superseded.
+  Of the four approval columns, reserving an approval needs `SELECT` only on `approval_operation_id`.
 - The role needs no privilege on `merge_operations` unless `serve` has `-recover-merges`, because nothing else that it runs uses the table.
   [Recovery](deployment.md#recover-merges) needs `SELECT` of every column except `created_at` and `UPDATE` of only `state`, so it can't reserve a merge.
   A forge that merges needs [grants of its own](deployment.md#grants-to-merge) besides those to register.
@@ -1943,6 +1951,20 @@ Refreshing adds a version, with these rules:
   In the other order, a retry could miss the key of an attempt that commits in between and report its version as a conflict.
 - The commits can be the same as before.
   Without the registration described below, the new version isn't registered in storage.
+
+`pulls.reserveApproval` reserves an operation ID for an approval ([Spec 13, section 4.6](spec/13-storage-api.md#46-approvals-and-withdrawals)).
+No Forge API route calls it yet.
+
+- The forge chooses a fresh ULID.
+  One statement inserts the key only if the reviewer's full refs, both tip OIDs and the merge base match the immutable version in that repository and pull request.
+  The key and version together keep the values of the request.
+- A second statement reads the operation ID and digest under the key, even if a concurrent attempt inserted it.
+  The forge computes a [separate key digest](adr/0100-review-request-digest.md#consequences) as SHA-384 over `approval`, a NUL and the raw bytes of `reviewdigest.Approve` for that ID and the caller's values, including the account and subject.
+  Another login of the same account therefore gets a conflict.
+- The function returns the operation ID only after PostgreSQL confirms the commit.
+  The reviewer must supply the comparison on every attempt ([ADR 0086](adr/0086-approval-attestations.md#approval)).
+  The forge never sends an approval from the row or stores its outcome.
+  Only storage's receipt says that it recorded the approval.
 
 `pulls.ReserveMerge` reserves a merge ([ADR 0092](adr/0092-browser-merge.md#reservation)), with these rules:
 

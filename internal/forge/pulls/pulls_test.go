@@ -289,6 +289,10 @@ ALTER TABLE margit_collaboration.pull_requests
 	DROP COLUMN description_edited_at`)
 	exec(t, db, `
 ALTER TABLE margit_collaboration.idempotency_keys
+	DROP COLUMN approval_operation_id,
+	DROP COLUMN approval_subject,
+	DROP COLUMN approval_marker,
+	DROP COLUMN approval_withdrawal_seq,
 	DROP CONSTRAINT idempotency_keys_result_check,
 	DROP CONSTRAINT idempotency_keys_merge_operation_fkey,
 	DROP CONSTRAINT idempotency_keys_merge_operation_key,

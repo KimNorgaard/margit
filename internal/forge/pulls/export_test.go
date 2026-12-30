@@ -6,9 +6,11 @@ import (
 )
 
 var (
-	CommitNotSent   = commitNotSent
-	StoredReceipt   = MergeOperation.receipt
-	ErrInconsistent = errInconsistent
+	ReserveApproval       = reserveApproval
+	ErrApprovalComparison = errApprovalComparison
+	CommitNotSent         = commitNotSent
+	StoredReceipt         = MergeOperation.receipt
+	ErrInconsistent       = errInconsistent
 )
 
 const (

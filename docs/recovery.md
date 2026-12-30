@@ -892,6 +892,9 @@ From version 12, there is also the `merge_operations` table, `idempotency_keys` 
 From version 13, there is also the `automatic_version_requests` table, `pull_requests` has columns for the name of the repository, and a version can name a source move in place of an author.
 Version 14 adds only four indexes, one each on that table, `pull_requests`, `pull_request_registrations` and `merge_operations`, which `pg_restore` builds again from the rows.
 From version 15, `pull_request_comments` can also hold the raw path, side and line of a comment on a diff.
+From version 16, `idempotency_keys` can also hold an approval operation ID, the acting subject, the review marker and the latest withdrawal sequence.
+Only storage records the approval.
+Never submit an approval from a restored key.
 With `-recover-merges`, the forge settles a pending merge operation, which changes the state of the operation and of its pull request.
 Of what version 13 adds, only the name of the repository is written yet, by a forge that registers.
 [ADR 0078](adr/0078-forge-persistence.md) makes PostgreSQL the only owner of profiles, pull requests, versions, comments, reviewer listings and assignments.
@@ -1028,7 +1031,7 @@ Restore only dumps you made, because a dump can run any SQL as the restoring rol
 
    `psql` must print `INSERT 0 1` twice, then `SET CONSTRAINTS` and `ROLLBACK`.
 
-1. If the ledger has version 4 or later, make the same check with a comment, its idempotency key, from version 6 a reply to the comment, from version 7 a profile with a reviewer listing and an assignment, from version 8 the key of a listing, from version 9 the key of an assignment, from version 11 a pending registration with its key, from version 12 a pending merge operation with its key, from version 13 an automatic version with its request, and from version 15 a comment on a line.
+1. If the ledger has version 4 or later, make the same check with a comment, its idempotency key, from version 6 a reply to the comment, from version 7 a profile with a reviewer listing and an assignment, from version 8 the key of a listing, from version 9 the key of an assignment, from version 11 a pending registration with its key, from version 12 a pending merge operation with its key, from version 13 an automatic version with its request, from version 15 a comment on a line and from version 16 the key of an approval operation.
 
    ```sh
    psql -X -v ON_ERROR_STOP=1 -d service=forge-restore <<'SQL'
@@ -1141,12 +1144,21 @@ Restore only dumps you made, because a dump can run any SQL as the restoring rol
      '00000000000000000000000002', '00000000000000000000000000',
      'oidc-00000000000000000000000000000000:drill', 'drill', decode('ff', 'hex'), 'old', 1);
    \endif
+   SELECT max(version) >= 16 AS has_approval_keys FROM margit_collaboration.schema_migrations \gset
+   \if :has_approval_keys
+   INSERT INTO margit_collaboration.idempotency_keys
+     (repository_id, account_id, idempotency_key, request_digest, pull_request_id, version_id,
+      approval_operation_id, approval_subject, approval_marker, approval_withdrawal_seq)
+   VALUES ('00000000000000000000000000', '00000000000000000000000001', 'approve', decode(repeat('00', 48), 'hex'),
+     '00000000000000000000000000', '00000000000000000000000000', '00000000000000000000000003',
+     'oidc-00000000000000000000000000000000:reviewer', 'initial-00000000000000000000000000', 18446744073709551615);
+   \endif
    SET CONSTRAINTS ALL IMMEDIATE;
    ROLLBACK;
    SQL
    ```
 
-   `psql` must print `INSERT 0 1` four times, five times with version 6, eight times with version 7, nine times with version 8, ten times with version 9 or 10, twelve times with version 11, fourteen times with version 12, sixteen times with version 13 or 14, or seventeen times from version 15, then `SET CONSTRAINTS` and `ROLLBACK`.
+   `psql` must print `INSERT 0 1` four times, five times with version 6, eight times with version 7, nine times with version 8, ten times with version 9 or 10, twelve times with version 11, fourteen times with version 12, sixteen times with version 13 or 14, seventeen times with version 15 or eighteen times from version 16, then `SET CONSTRAINTS` and `ROLLBACK`.
 
 1. Keep the destination isolated until you restore and verify grants and revocations on the database and its objects.
    The dump omits database privileges and `--no-acl` skips object privileges.
@@ -1699,7 +1711,7 @@ They were not run against AWS S3.
 The `kubectl` commands were not run.
 On GCS the same steps apply, but the commands differ and were not tested.
 
-The tests in `internal/forge/collabdb` and `cmd/margit-forge` cover the upgrades from version 1, from version 2 with a profile, from version 3 with idempotency keys, from version 4 with a closed pull request, from version 5 with a comment, from version 6 with a profile and a pull request, from version 7 with keys and a listing, from version 8 with listing keys and an assignment, from version 9 with a pull request, from version 10 with an edited description and keys, from version 11 with registrations and keys, from version 12 with a merge and its key and from version 13 with automatic version requests, the constraints of `profiles` and of the pull request, comment, key, reviewer, registration, merge and automatic version request tables, interrupted migrations, concurrent migrators, damaged ledgers and the messages of `check`.
+The tests in `internal/forge/collabdb` and `cmd/margit-forge` cover the upgrades from version 1, from version 2 with a profile, from version 3 with idempotency keys, from version 4 with a closed pull request, from version 5 with a comment, from version 6 with a profile and a pull request, from version 7 with keys and a listing, from version 8 with listing keys and an assignment, from version 9 with a pull request, from version 10 with an edited description and keys, from version 11 with registrations and keys, from version 12 with a merge and its key, from version 13 with automatic version requests, from version 14 with replies and from version 15 with a line comment and its key, the constraints of `profiles` and of the pull request, comment, key, reviewer, registration, merge and automatic version request tables, interrupted migrations, concurrent migrators, damaged ledgers and the messages of `check`.
 The backup and restore drill passed on PostgreSQL 17.12 with separate databases on one test server.
 `TestIntentAfterRestore` in `internal/forge/pulls` delivers API requests from before a restore, of a copied database and of only the bucket.
 It shows that they are refused with a new CSRF key and take effect with the old one.

@@ -41,7 +41,7 @@ FROM margit_collaboration.pull_request_comments`)
 
 	const rows = `
 SELECT concat((SELECT (to_jsonb(c) - '{parent_id,position_path,position_side,position_line}'::text[])::text FROM margit_collaboration.pull_request_comments c),
-	(SELECT (to_jsonb(k) - '{listing_operation,listing_expires_at,listing_subject,assignment_operation,assignment_account_id,assignment_subject,registration_pull_request_id,registration_version_id,merge_operation_id}'::text[])::text FROM margit_collaboration.idempotency_keys k))`
+	(SELECT (` + keyBeforeApproval + ` - '{listing_operation,listing_expires_at,listing_subject,assignment_operation,assignment_account_id,assignment_subject,registration_pull_request_id,registration_version_id,merge_operation_id}'::text[])::text FROM margit_collaboration.idempotency_keys k))`
 	before := query[string](t, db, rows)
 	wantErr(t, "Read before", Read(ctx, db, noQuery), ErrOutdated)
 	wantErr(t, "Write before", Write(ctx, db, noQuery), ErrOutdated)

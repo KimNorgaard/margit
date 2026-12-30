@@ -72,9 +72,10 @@ func TestUpgradeKeepsRegisteringRole(t *testing.T) {
 			}
 		}
 	})
-	for _, block := range []string{"profiles TO forge_serve", "reviewer_listings TO forge_serve"} {
-		exec(db, documentedSQL(t, role, block))
-	}
+	exec(db, documentedSQL(t, role, "profiles TO forge_serve"))
+	// Version 11 has no column for an approval operation.
+	api := documentedSQL(t, role, "reviewer_listings TO forge_serve")
+	exec(db, strings.Replace(api, ", approval_operation_id", "", 1))
 
 	// Version 11 has no columns for the repository's name.
 	register := documentedSQL(t, role, "GRANT INSERT (created_at)")
@@ -132,6 +133,8 @@ JOIN pg_attribute c ON c.attrelid = t.oid AND c.attnum > 0 AND NOT c.attisdroppe
 	unnest('{SELECT, INSERT, UPDATE, DELETE}'::text[]) AS p (name)
 WHERE t.relnamespace = 'margit_collaboration'::regnamespace AND t.relkind = 'r'
 	AND (t.relname, c.attname) NOT IN (('idempotency_keys', 'merge_operation_id'), ('pull_request_versions', 'automatic_source_seq'))
+	AND NOT (t.relname = 'idempotency_keys' AND p.name = 'INSERT'
+		AND c.attname IN ('approval_operation_id', 'approval_subject', 'approval_marker', 'approval_withdrawal_seq'))
 	AND NOT (t.relname = 'pull_request_comments' AND c.attname IN ('position_path', 'position_side', 'position_line')
 		AND p.name IN ('SELECT', 'INSERT'))
 	AND CASE p.name WHEN 'DELETE' THEN has_table_privilege('` + role + `', t.oid, p.name)
@@ -191,6 +194,15 @@ VALUES ('`+repo+`', '`+pull+`', '`+automatic+`', 'refs/heads/topic', 'refs/heads
 	if pgErr, ok := errors.AsType[*pgconn.PgError](addAutomatic()); !ok || pgErr.Code != "42501" {
 		t.Errorf("automatic version with the grants to register: got %v, want insufficient_privilege", pgErr)
 	}
+	// The existing INSERT covers approval keys. Only the operation ID becomes readable.
+	exec(db, documentedSQL(t, role, "GRANT SELECT (approval_operation_id)"))
+	exec(serve, `
+INSERT INTO margit_collaboration.idempotency_keys
+	(repository_id, account_id, idempotency_key, request_digest, pull_request_id, version_id,
+	 approval_operation_id, approval_subject, approval_marker, approval_withdrawal_seq)
+VALUES ('`+repo+`', '`+account+`', 'approve', decode(repeat('00', 48), 'hex'), '`+pull+`', '`+version+`',
+	'01JQ0000000000000000000000', '`+subject+`', '`+marker+`', 0)
+RETURNING approval_operation_id`)
 	exec(db, documentedSQL(t, role, "merge_operations TO forge_serve"))
 
 	// The documented query, with both sets of lines, lists nothing else.
