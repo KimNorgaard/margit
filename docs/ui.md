@@ -194,6 +194,7 @@ The forms to open and refresh a pull request also need `-forge-credential-file` 
   The branches are full names, and the fields start with `refs/heads/`.
 - The page of an open pull request says which branch has moved, and has a Refresh pull request button below that when a new version is of use.
   The page has no button while the version is current, because a refresh takes the earlier comments off the page.
+  With automatic versions on, a branch that moved and came back also counts as moved, because storage refuses to approve that version ([ADR 0132](adr/0132-matched-branch-movement.md)).
   If the branches have diverged, the page advises to rebase the source branch and push it, and has the button only if the source has moved.
   If the target contains the source, a branch is gone or the branches can't be compared, the page says so and has no button.
   The forge checks the branches again when the form is sent, and if they no longer allow a refresh, nothing is added and the page says why.

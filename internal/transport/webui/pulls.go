@@ -73,10 +73,12 @@ type PullDetails struct {
 
 	// Movement is set for an open pull request. For another one it can be nil, and
 	// then only Outdated is known. CompareErr says why the branches couldn't be
-	// compared, and is only logged. Refreshable means that Auth.RefreshPull would
+	// compared, and MatchErr why it isn't known whether one moved and came back. Both
+	// are only logged. Refreshable means that Auth.RefreshPull would
 	// accept the branches as they are in Movement.
 	Movement    *Movement
 	CompareErr  error
+	MatchErr    error
 	Refreshable bool
 
 	// Description can be empty. DescriptionEditedAt is zero before the first edit.
@@ -257,6 +259,9 @@ func (h *handler) pull(ctx context.Context, r *http.Request) (*view, error) {
 	if pr.CompareErr != nil {
 		h.log.WarnContext(ctx, "pull request page without a comparison of the branches", "error", pr.CompareErr)
 	}
+	if pr.MatchErr != nil {
+		h.log.WarnContext(ctx, "pull request page: branch moves unknown", "error", pr.MatchErr)
+	}
 	repo := &storageapiv1.Repository{Org: org, Name: name}
 	v := &view{Template: "pull", Org: org, Repo: name}
 	v.page(viewURL(r, cursorParam, ""), cursor, next)
@@ -334,7 +339,7 @@ func movementNotices(pr *PullDetails) []string {
 	case forward == "possible":
 		return notices
 	case forward == "rebase_needed" && pr.Refreshable:
-		return append(notices, rebase+" The new commits can be reviewed before that, but the rebase needs another version.")
+		return append(notices, rebase+" The pull request can be refreshed before that, but the rebase needs another version.")
 	case forward == "rebase_needed":
 		return append(notices, rebase+" The pull request can be refreshed after that.")
 	case forward == "integrated":

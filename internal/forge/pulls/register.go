@@ -18,8 +18,8 @@ import (
 var ErrUnregistrable = errors.New("pulls: storage can't register the version")
 
 // ErrUnchanged means that both branches still point at the commits of the version to
-// refresh. Only a request with a browser session gets it, and the API adds a version
-// with the same commits.
+// refresh, and that no move away and back is known. Only a request with a browser session
+// gets it, and the API adds a version with the same commits.
 var ErrUnchanged = errors.New("pulls: the branches haven't moved")
 
 // ErrRebaseNeeded means that the branches have diverged and the source still points at

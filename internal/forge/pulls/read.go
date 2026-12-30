@@ -76,6 +76,10 @@ type PullView struct {
 	Movement   *Movement
 	CompareErr error
 
+	// MatchErr says why storage's record of branch moves is unknown. Movement then has
+	// only what the tips show.
+	MatchErr error
+
 	// Refreshable means that PostRefresh would accept the branches as Movement has
 	// them.
 	Refreshable bool
@@ -97,12 +101,15 @@ type PullView struct {
 // A malformed cursor is a refusal with status 422. If the pull request has
 // another current version than the previous page showed, or gets one during the
 // read, the refusal is a 409, and the caller starts again without a cursor.
-func ReadPull(ctx context.Context, db *sql.DB, storage *client.Client, r PageRequest) (PullView, error) {
+//
+// moved adds storage's record of branch moves to Movement, unless it is nil
+// (docs/adr/0132-matched-branch-movement.md).
+func ReadPull(ctx context.Context, db *sql.DB, storage *client.Client, moved MovedFunc, r PageRequest) (PullView, error) {
 	version, after, err := splitCursor(r.Cursor)
 	if err != nil {
 		return PullView{}, err
 	}
-	c := call{client: storage, org: r.Org, repo: r.Repo}
+	c := call{client: storage, org: r.Org, repo: r.Repo, moved: moved}
 	pr, err := c.current(ctx, db, r.ID)
 	if err != nil {
 		return PullView{}, err
@@ -115,7 +122,7 @@ func ReadPull(ctx context.Context, db *sql.DB, storage *client.Client, r PageReq
 	for {
 		if pr.State == stateOpen {
 			var m Movement
-			m, v.CompareErr, err = c.movement(ctx, pr.Version, pageCompareTimeout, pageReserve, nil)
+			m, v.CompareErr, err = c.movement(ctx, pr.Version, pageCompareTimeout, pageReserve, c.matching(db, pr, &v.MatchErr))
 			v.Outdated, v.Movement, v.Refreshable = m.Outdated, &m, m.checkRefresh() == nil
 		} else {
 			v.Outdated, err = c.outdated(ctx, pr.Version)

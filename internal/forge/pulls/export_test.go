@@ -21,6 +21,7 @@ const (
 	AccessReserve           = accessReserve
 	PageReserve             = pageReserve
 	ReviewReserve           = reviewReserve
+	RegisterReserve         = registerReserve
 )
 
 // SetEvery shortens the wait between rounds and the first backoff.

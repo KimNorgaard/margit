@@ -261,6 +261,11 @@ type RefreshPost struct {
 
 	IdempotencyKey string
 
+	// Moved is as for ReadPull. With it, a branch that moved away and back counts as
+	// moved, so the same commits can be recorded again. It comes from the forge's
+	// configuration, never from the visitor's request.
+	Moved MovedFunc
+
 	// The rest is as in OpenPost.
 	Confirm                  func(accountID, repositoryID string) error
 	Sessions                 *client.Sessions
@@ -270,7 +275,7 @@ type RefreshPost struct {
 // PostRefresh is the API's route to refresh a pull request, for the web UI, in the
 // way that PostOpen is the one to open it. It returns ErrUnregistrable also for a
 // pull request that was opened without registration. A request with a new key also gets
-// ErrUnchanged if it would record the commits of the current version again,
+// ErrUnchanged for the same commits if no branch move is confirmed. Otherwise it gets
 // ErrRebaseNeeded if the branches have diverged and only the target has moved, and
 // ErrIntegrated if the target contains the source.
 //
@@ -280,7 +285,7 @@ type RefreshPost struct {
 func PostRefresh(ctx context.Context, db *sql.DB, storage *client.Client, credential string, p RefreshPost) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	c := call{client: storage, org: p.Org, repo: p.Repo}
+	c := call{client: storage, org: p.Org, repo: p.Repo, moved: p.Moved}
 	d := Dispatcher{
 		Storage: storage, Credential: credential, Org: p.Org, Repo: p.Repo,
 		Sessions: p.Sessions, SessionID: p.SessionID, SessionDigest: p.SessionDigest,

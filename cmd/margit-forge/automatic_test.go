@@ -266,6 +266,15 @@ func (s *movingStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"repository_id": body["repository_id"], "marker": body["marker"], "versions": versions})
 }
 
+// The pages and forms of the web UI ask about moves only with the flag.
+func TestAskMovedNeedsFlag(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		if got := (pullConfig{automaticVersions: on}).askMoved(client.New("https://git.example", nil, nil), "forge:"+keyText(5)); (got != nil) != on {
+			t.Errorf("with the flag %v: asks %v", on, got != nil)
+		}
+	}
+}
+
 // A forge without the flag asks nothing, also for the GET of a pull request. One with it
 // stops during its first question, and the next one publishes the version by itself and
 // asks for each GET, with only the documented grants to register and for automatic

@@ -3141,10 +3141,11 @@ A target move alone does not create a version.
 A merge in progress delays publication.
 A registered pull request without a stored repository name needs a manual refresh first.
 
-With the flag, the API's GET of an open, registered pull request also asks storage whether a branch moved and came back ([ADR 0132](adr/0132-matched-branch-movement.md)).
-It then answers `outdated` as true although both branches are at the recorded commits, because storage refuses to approve that version.
-Each GET costs up to one extra question, and a reported move up to one more of them and two comparisons.
-The pages of the web UI don't show such a move.
+With the flag, the API's GET and the web UI's page of an open, registered pull request also ask storage whether a branch moved and came back ([ADR 0132](adr/0132-matched-branch-movement.md)).
+The version is then outdated although both branches are at the recorded commits, because storage refuses to approve it.
+Each of them costs up to one extra question, and a reported move up to one more of them and two comparisons.
+The page offers a refresh for such a move where [the rules of the form](spec/14-forge-api.md#621-the-refresh-form) allow one.
+The form asks again when it is sent, but only if the branches alone would refuse it, with up to two questions and one more comparison.
 
 1. Upgrade every storage pod to `v0.1.0-rc.2` before upgrading to a build that can register automatic versions.
    Use `Recreate`.
@@ -3156,7 +3157,8 @@ The pages of the web UI don't show such a move.
    Storage refuses those outside the grant, and the round continues with the others.
    Even one such repository causes a `poll for automatic versions` warning on every round on every pod.
    It counts failed pages and requests but describes only the first failure, so an expected refusal can hide another problem.
-   A GET of a pull request in such a repository logs `branch moves unknown` and answers from the branches alone.
+   A GET or a page of a pull request in such a repository logs `branch moves unknown` and answers from the branches alone.
+   A refresh form that the branches alone refuse has the same words in its `refresh refused` line.
    Each such refusal counts toward the limit on how many storage logs.
 1. Give only the role of the polling forge the extra grants below.
    Check the grants, then add `-automatic-versions` to every forge pod.
@@ -3829,7 +3831,7 @@ A 409 means that the form stored nothing, usually because the description was ed
 #### Forms to open and refresh
 
 With both `-browser-pull-requests` and `-forge-credential-file`, a writer can open a pull request from the list of a repository, and refresh an open one from its page once a branch has moved ([Spec 14](spec/14-forge-api.md#620-the-form-to-open-a-pull-request)).
-If the branches have diverged, the page has the form only after a push to the source branch, and it has none while the target contains the source ([Spec 14](spec/14-forge-api.md#621-the-refresh-form)).
+If the branches have diverged, the page has the form only after the source branch has moved, and it has none while the target contains the source ([Spec 14](spec/14-forge-api.md#621-the-refresh-form)).
 With only one of the flags, neither the forms nor their routes exist.
 
 The forms register in storage with the visitor's session, and never open or refresh without that.
@@ -3864,6 +3866,7 @@ A form has these time limits:
   They count toward the web UI's limit of 16 pages at once.
 - A form makes up to ten Storage API calls, the session's included, and one of them is a comparison, which takes one of storage's read slots.
   It makes the tenth only if the same form is sent twice at once, because the later request can first look up the registration of the other.
+  With `-automatic-versions`, a refresh can make up to three more, and one of those is a comparison.
 - If storage can't say whether the visitor may write, the list of pull requests has a note in place of the form, and the log has a `pull request list without a form` line.
 - The log has an `open failed` or `refresh failed` line for each 503, and a `refused` line for every other refusal.
   None has the title, the description, a branch, the account or the repository.

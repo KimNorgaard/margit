@@ -72,8 +72,7 @@ type handler struct {
 
 	forgeCredential string // "" never starts a registration
 
-	// moved asks storage which branches have moved. It is nil without automatic versions.
-	moved func(context.Context, MovedScope, []VersionRef) (MovedReport, error)
+	moved MovedFunc
 }
 
 // NewHandler returns the handler for the paths under PathPrefix. It calls
@@ -151,6 +150,7 @@ type call struct {
 	client    *client.Client
 	org, repo string
 	header    http.Header // of the response
+	moved     MovedFunc
 }
 
 // route adapts fn, which returns the body of a response with status. A []byte
@@ -172,7 +172,7 @@ func (h *handler) route(fn func(*http.Request, call) (status int, body any, err 
 		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
 		defer cancel()
 
-		status, v, err := fn(r.WithContext(ctx), call{h.storage.WithToken(tok), r.PathValue("org"), r.PathValue("repo"), w.Header()})
+		status, v, err := fn(r.WithContext(ctx), call{h.storage.WithToken(tok), r.PathValue("org"), r.PathValue("repo"), w.Header(), h.moved})
 		switch {
 		case r.Context().Err() != nil: // The client is gone.
 		case err != nil:
@@ -247,7 +247,7 @@ func (c call) open(ctx context.Context, db *sql.DB, req OpenRequest, d Dispatche
 		return answer(pr, err)
 	}
 
-	marker, cmpErr := c.compare(ctx, &req, d.Credential != "")
+	_, marker, cmpErr := c.compare(ctx, &req, d.Credential != "")
 	if cmpErr == nil {
 		cmpErr = d.checkMarker(marker)
 	}
@@ -314,11 +314,8 @@ func (h *handler) getPull(r *http.Request, c call) (int, any, error) {
 	var matchErr error
 
 	// The mux also sends HEAD here.
-	if r.Method == http.MethodGet && h.moved != nil && pr.State == stateOpen && pr.Registered {
-		match = func(ctx context.Context, m Movement) Movement {
-			m, matchErr = c.matchMoves(ctx, h.db, h.moved, pr, m)
-			return m
-		}
+	if r.Method == http.MethodGet {
+		match = c.matching(h.db, pr, &matchErr)
 	}
 	m, compareErr, err := c.movement(ctx, pr.Version, reviewTimeout, accessReserve, match)
 	if err != nil {
@@ -461,12 +458,17 @@ func (c call) refresh(ctx context.Context, db *sql.DB, req RefreshRequest, d Dis
 		}
 	}
 	branches := OpenRequest{SourceRef: pr.Version.SourceRef, TargetRef: pr.Version.TargetRef}
-	marker, cmpErr := c.compare(ctx, &branches, registers)
+	cmp, marker, cmpErr := c.compare(ctx, &branches, registers)
 	if cmpErr == nil {
 		cmpErr = d.checkMarker(marker)
 	}
 	if cmpErr == nil {
 		cmpErr = d.checkMoved(pr.Version, branches)
+	}
+	if c.moved != nil && movable(cmpErr, cmp) {
+		// The marker stays, because a later comparison is used only with the same one.
+		cmp, cmpErr = c.matchRefresh(ctx, db, pr, cmp, cmpErr)
+		branches.SourceOID, branches.TargetOID, branches.MergeBaseOID = cmp.HeadOid, cmp.BaseOid, cmp.MergeBase
 	}
 	ref, refused := errors.AsType[*refusal](cmpErr)
 	refused = refused && ref.status == http.StatusUnprocessableEntity
@@ -790,32 +792,32 @@ func (h *handler) checkWrite(ctx context.Context, c call, repositoryID string) e
 	return nil
 }
 
-// compare sets the OIDs of req from one comparison of its branches.
+// compare sets the OIDs of req from one comparison of its branches, and returns that.
 // Branches that can't be compared are a 422 refusal.
 //
 // With register it also returns the review marker of the same manifest, or "" if
 // storage says that it can't register in the repository. An answer that doesn't say
 // so, as from a storage pod that predates the marker, is an error, because a pull
 // request opened without registration can never get one.
-func (c call) compare(ctx context.Context, req *OpenRequest, register bool) (marker string, err error) {
+func (c call) compare(ctx context.Context, req *OpenRequest, register bool) (cmp *storageapiv1.Comparison, marker string, err error) {
 	compare := c.client.Compare
 	if register {
 		compare = c.client.CompareForRegistration
 	}
-	cmp, err := compare(ctx, c.org, c.repo, req.TargetRef, req.SourceRef)
+	cmp, err = compare(ctx, c.org, c.repo, req.TargetRef, req.SourceRef)
 	switch {
 	case status(err) == http.StatusNotFound:
-		return "", &refusal{http.StatusUnprocessableEntity, "a branch doesn't exist, or the branches have no common history"}
+		return nil, "", &refusal{http.StatusUnprocessableEntity, "a branch doesn't exist, or the branches have no common history"}
 	case status(err) == http.StatusUnprocessableEntity, errors.Is(err, client.ErrTooLarge):
-		return "", &refusal{http.StatusUnprocessableEntity, "these branches can't be compared"}
+		return nil, "", &refusal{http.StatusUnprocessableEntity, "these branches can't be compared"}
 	case err != nil:
-		return "", storageError("comparison", err)
+		return nil, "", storageError("comparison", err)
 	}
 	req.SourceOID, req.TargetOID, req.MergeBaseOID = cmp.HeadOid, cmp.BaseOid, cmp.MergeBase
 	if cmp.Review != nil && cmp.Review.Marker != nil {
 		marker = *cmp.Review.Marker
 	}
-	return marker, nil
+	return cmp, marker, nil
 }
 
 // outdated is the field Outdated of Movement. It compares the branches only if the

@@ -1540,7 +1540,8 @@ In every other case the handle is the safe way to try again, because the list do
 The page of an open pull request says what its branches have done since the current version was recorded, and has a form to refresh it when a new version is of use ([ADR 0112](../adr/0112-automatic-pull-request-versions.md#forge)).
 The form exists under the same conditions as the one of section 6.20.
 The forge decides from the fields of section 6.2, and a branch counts as moved only if `source_moved` or `target_moved` is true.
-The page and the form use only the tips, and don't ask for storage's record of branch moves.
+With `-automatic-versions`, the page also asks storage for its record of branch moves, under the conditions and with the steps of section 6.2 ([ADR 0132](../adr/0132-matched-branch-movement.md)).
+A branch that moved away and back then counts as moved.
 
 | `fast_forward` | The page says | Refresh allowed |
 | --- | --- | --- |
@@ -1551,7 +1552,7 @@ The page and the form use only the tips, and don't ask for storage's record of b
 
 A version for a target that moved away from the source would have the same source commit, and it couldn't be merged either.
 A refresh is of use only after the rebase, and the push of the rebased branch moves the source.
-A source that moved away and back therefore has null in `source_moved` here, so the forge treats it as one that hasn't moved.
+A source that moved away and back has null in `source_moved` when the record isn't used or doesn't match, and the forge then treats it as one that hasn't moved.
 The API refreshes in every case in which it can compare the branches (section 6.8).
 
 A pull request that isn't open can't be refreshed.
@@ -1561,7 +1562,8 @@ If the pull request is open again after the comments were read, the forge looks 
 
 margit gives the whole page 40 seconds.
 When the page of branches already has an answer, the comparison for the page of an open pull request gets at most 10 of them, and none of the last 30.
-If less is left, the forge makes no comparison.
+The calls for the record of branch moves share that time.
+If less is left, the forge makes none of these calls.
 The recorded diff comes after it and gets at most 20 seconds, but none of the last 5, because the page shows nothing without the access check that follows (section 4).
 The page of one version (section 6.8.2) shows none of this.
 
@@ -1576,12 +1578,28 @@ Section 6.9's requirements for a form apply to this one too, and so do those of 
 It makes the same record as section 6.8, and only at the version that the page showed.
 
 A branch can move after the page was made, so the forge applies the table again when it gets the form.
-It uses the comparison that names the commits to register, and asks storage nothing more for it.
+It uses the comparison that names the commits to register.
+If the tips in it allow a refresh, or the target contains the source, that is the answer.
+Otherwise no branch has moved, or the source needs a rebase, and a move that the tips don't show can change that.
+With `-automatic-versions`, the forge then asks for the record, only for a version published with its registration.
+
+1. If the record adds no move, the refusal stays.
+1. If the marker and both `seq` of the comparison match the record, the forge applies the table with the moves of the record.
+1. If a `seq` differs, the forge asks for the record and makes a new comparison, once.
+   If those two match, the table applies to them, and the new comparison names the commits to register.
+
+In every other case, the refusal that the first comparison gave stays.
+These calls get at most 20 seconds together, and none of the last 40 of the form's 90, because the registration and the checks around it need that time.
+If less is left, the forge makes none of them.
+
 A key that already recorded its commits never gets this far, so a retry isn't refused for what the branches did since.
 Storage takes a version for stale once a branch has moved, even if it moved back ([ADR 0086](../adr/0086-approval-attestations.md)).
-Approving the same commits then needs a new version, which the visitor adds through the API.
+Approving the same commits then needs a new version.
+The visitor adds it with this form if the record shows the move and the table allows a refresh, and otherwise through the API.
 
-- A forge MUST NOT start a registration from this form if the comparison of the request has both tips of the expected version, because the new version would have the same commits and take the comments off the page.
+- A forge MUST NOT start a registration from this form if the comparison of the request has both tips of the expected version, unless a matching record shows that a branch moved, because the new version would have the same commits and take the comments off the page.
+- A forge MUST NOT use the record for this form unless the comparison that names the commits to register has the marker that the version was registered with and both sequence numbers of the record, because it could otherwise register commits that the record says nothing about.
+- A forge MUST keep the refusal that the tips gave when the record or the second comparison fails or doesn't match, and MUST leave time for the registration and the last checks, because the answer of the tips doesn't depend on them.
 - A forge MUST look the key up again after that comparison and before it refuses the form, because another request with the key can have recorded other commits meanwhile.
 - A forge MUST apply the table again to the comparison that names the commits to register, and MUST NOT start a registration if a refresh isn't allowed, because a branch can move after the page was made.
 - A forge MUST NOT start a registration if a tip or the merge base in that comparison is missing, malformed or all zeros, because it would otherwise apply the table to a damaged answer.

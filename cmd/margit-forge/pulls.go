@@ -45,7 +45,7 @@ func addPullFlags(flags *flag.FlagSet, c *pullConfig) {
 	flags.BoolVar(&c.forms, "browser-pull-requests", false, "let signed-in users comment on and close pull requests, list themselves as reviewers, and find, assign and remove reviewers in the web UI, show them the pull requests that wait for their review, and with -forge-credential-file also open and refresh pull requests; needs sign-in, -reviewer-secret-file and storage pods with the session routes for each of these")
 	flags.BoolVar(&c.recoverMerges, "recover-merges", false, "settle pending merges in the background with the receipts from storage, and cancel those that have none after their deadline; needs -forge-credential-file and the database grants to recover merges")
 	flags.BoolVar(&c.apiMerges, "api-merges", false, "let people merge pull requests through the pull request API; needs -recover-merges on every forge pod, the database grants to merge, and storage pods that all enforce required checks")
-	flags.BoolVar(&c.automaticVersions, "automatic-versions", false, "add a version to an open, registered pull request after its source branch has moved, and let the API show a branch that moved and came back; needs -forge-credential-file, the automatic_versions permission of that client in storage and the database grants for automatic versions")
+	flags.BoolVar(&c.automaticVersions, "automatic-versions", false, "add a version to an open, registered pull request after its source branch has moved, and let the API and the web UI show a branch that moved and came back; needs -forge-credential-file, the automatic_versions permission of that client in storage and the database grants for automatic versions")
 	flags.StringVar(&c.storagePublicURL, "storage-public-url", "", "the store's -public-url, a `URL` https://host[:port] with another host than -public-url, which links registered pull requests to the store's approval page; needs -reviewer-secret-file and a store that serves the page")
 }
 
@@ -178,8 +178,8 @@ func readReviewerSecret(file string, s authSecrets) ([32]byte, error) {
 
 // showPulls turns on the web UI's pull request pages, which read from db. They
 // get no account ID and no subject. They link to storage's approval page at
-// storagePublicURL, unless that is "".
-func showPulls(auth *webui.Auth, db *sql.DB, storagePublicURL string) {
+// storagePublicURL, unless that is "". moved is as for pulls.ReadPull.
+func showPulls(auth *webui.Auth, db *sql.DB, storagePublicURL string, moved pulls.MovedFunc) {
 	auth.StorageOrigin = storagePublicURL
 	auth.ListPulls = func(ctx context.Context, c *client.Client, org, repo, cursor string) ([]webui.PullRequest, string, error) {
 		prs, next, err := pulls.ReadList(ctx, db, c, pulls.PageRequest{Org: org, Repo: repo, Cursor: cursor})
@@ -193,7 +193,7 @@ func showPulls(auth *webui.Auth, db *sql.DB, storagePublicURL string) {
 		return list, next, nil
 	}
 	auth.ReadPull = func(ctx context.Context, c *client.Client, org, repo, id, cursor string) (*webui.PullDetails, string, error) {
-		got, err := pulls.ReadPull(ctx, db, c, pulls.PageRequest{Org: org, Repo: repo, ID: id, Cursor: cursor})
+		got, err := pulls.ReadPull(ctx, db, c, moved, pulls.PageRequest{Org: org, Repo: repo, ID: id, Cursor: cursor})
 		if err != nil {
 			return nil, "", err
 		}
@@ -207,6 +207,7 @@ func showPulls(auth *webui.Auth, db *sql.DB, storagePublicURL string) {
 			Outdated:            got.Outdated,
 			Movement:            (*webui.Movement)(got.Movement),
 			CompareErr:          got.CompareErr,
+			MatchErr:            got.MatchErr,
 			Refreshable:         got.Refreshable,
 			Description:         got.PullRequest.Description,
 			DescriptionRevision: got.PullRequest.DescriptionRevision,
@@ -257,8 +258,8 @@ func showPulls(auth *webui.Auth, db *sql.DB, storagePublicURL string) {
 // section of the front page with the pull requests that wait for the visitor. reviewerSecret is
 // for client.Sessions.ActiveAccounts. The forms to open and refresh a pull request
 // need forgeCredential too, because they never do so without registration, and stay
-// off if it is "".
-func allowForms(auth *webui.Auth, db *sql.DB, reviewerSecret, forgeCredential string) {
+// off if it is "". moved is as for pulls.RefreshPost.
+func allowForms(auth *webui.Auth, db *sql.DB, reviewerSecret, forgeCredential string, moved pulls.MovedFunc) {
 	auth.WaitingPulls = func(ctx context.Context, c *client.Client, limit int) ([]webui.WaitingPull, error) {
 		prs, err := reviewers.Waiting(ctx, db, c, limit)
 		list := make([]webui.WaitingPull, len(prs))
@@ -299,7 +300,10 @@ func allowForms(auth *webui.Auth, db *sql.DB, reviewerSecret, forgeCredential st
 		return id, formError(err)
 	}
 	auth.RefreshPull = func(ctx context.Context, c *client.Client, p webui.RefreshPost) error {
-		return formError(pulls.PostRefresh(ctx, db, c, forgeCredential, pulls.RefreshPost(p)))
+		return formError(pulls.PostRefresh(ctx, db, c, forgeCredential, pulls.RefreshPost{
+			Org: p.Org, Repo: p.Repo, PullRequestID: p.PullRequestID, VersionID: p.VersionID, IdempotencyKey: p.IdempotencyKey,
+			Moved: moved, Confirm: p.Confirm, Sessions: p.Sessions, SessionID: p.SessionID, SessionDigest: p.SessionDigest,
+		}))
 	}
 }
 

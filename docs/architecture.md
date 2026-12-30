@@ -1894,15 +1894,15 @@ To open a pull request, the handler makes these calls to storage with the caller
   If that comparison gives no answer, the rest comes from the page, `fast_forward` is null and `fast_forward_reason` says why.
   A comparison that failed also puts a warning in the log.
   That comparison ends at least 10 seconds before the request does, so that the last access check has time to run.
-- With `-automatic-versions`, the API's GET of an open, registered pull request also uses storage's record of branch moves ([ADR 0132](adr/0132-matched-branch-movement.md)).
+- With `-automatic-versions`, the API's GET and the web UI's page of an open, registered pull request also use storage's record of branch moves ([ADR 0132](adr/0132-matched-branch-movement.md)).
   `call.matchMoves` in `internal/forge/pulls/matched.go` asks for it with the forge credential, unless both branches are already known to have moved or can't be compared.
   If the record adds a move, it compares the branches with `review=true` and the caller's token.
   It uses the pair only if the marker and both `seq` match, and asks for both once more if a `seq` differs.
   Otherwise the answer of the tips stays, and a failed call puts a warning in the log.
   These calls share the time limit of the comparison above.
   The marker comes from the registration in the database, which needs only the grants to register.
-- The web UI's page of an open pull request uses the same code without storage's record, with at most 10 seconds for that comparison.
-  It ends at least 30 seconds before the page's time does, which leaves 20 for the recorded diff and 10 for the access checks around it.
+- The web UI's page of an open pull request uses the same code, with at most 10 seconds for that comparison and the calls for storage's record.
+  That time ends at least 30 seconds before the page's time does, which leaves 20 for the recorded diff and 10 for the access checks around it.
   For any other pull request the page reads only whether the version is outdated, because nobody can refresh it.
   If the pull request is open once its comments are read, because a merge was cancelled meanwhile, `pulls.ReadPull` reads the branches and the comments again.
 - Listing pull requests makes the first two calls and one database query.
@@ -2486,7 +2486,12 @@ With the credential, the routes differ in these ways:
   A key whose registration isn't published gets the answers above, also without the credential.
 - `PostRefresh` refuses with status 422, and stores nothing, if the comparison has both tips of the current version (`ErrUnchanged`), if the branches have diverged and the source hasn't moved (`ErrRebaseNeeded`), or if the target contains the source (`ErrIntegrated`).
   `Movement.checkRefresh` holds this rule, and `ReadPull` uses it too, so the page offers a refresh only where the form would be accepted.
-  `PostRefresh` checks the comparison that the registration would record, so it makes no other call for it, and looks the key up again before it refuses.
+  `PostRefresh` checks the comparison that the registration would record, and looks the key up again before it refuses.
+  With `-automatic-versions`, `call.matchRefresh` first asks for storage's record of branch moves after `ErrUnchanged` or `ErrRebaseNeeded`, and applies the rule again if the record matches that comparison ([ADR 0132](adr/0132-matched-branch-movement.md)).
+  It doesn't ask if the target contains the source, because no move can then allow a refresh.
+  If a `seq` differs, it asks for both once more, and the new comparison then names the commits.
+  These calls get at most 20 seconds, and none of the last 40 of the deadline below.
+  If they fail, the first refusal stays and its log line has the cause.
   The API still adds such a version.
 - A refusal with status 409 also wraps `ErrNotPending` if the form needs a new key, and `ErrOtherLogin` if the first login can still finish with the same key.
   For a refresh it wraps `ErrMerging` while a merge is pending, because the same key can succeed if the merge is cancelled.

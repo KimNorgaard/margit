@@ -182,7 +182,7 @@ func TestCompareForRegistration(t *testing.T) {
 
 			c := call{client: client.New(srv.URL, nil, srv.Client()), org: "acme", repo: "app"}
 			req := OpenRequest{SourceRef: "refs/heads/topic", TargetRef: "refs/heads/main"}
-			got, err := c.compare(t.Context(), &req, tt.register)
+			_, got, err := c.compare(t.Context(), &req, tt.register)
 			if got != tt.marker || (err == nil) != tt.ok || refusalStatus(err) != tt.want {
 				t.Errorf("got %q, %v, want %q and status %d", got, err, tt.marker, tt.want)
 			}
