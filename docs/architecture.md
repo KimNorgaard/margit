@@ -95,6 +95,30 @@ flowchart TB
 Server components and the CLI are written in Go.
 [principles.md](principles.md#loose-coupling) has the rules for how the parts depend on each other.
 
+## Request trace recorder
+
+`internal/tracing` implements the in-memory recorder in [ADR 0130](adr/0130-optional-request-tracing.md).
+Neither server uses it yet.
+A recorder admits up to 64 active requests and queues up to 64 sealed traces without waiting for space.
+Ending a root detaches the recording from all handles and drops unfinished children.
+
+Each trace has one root and up to 127 direct children.
+Storage claims slots when steps start, so an overlapping git process still has its slot when publication ends.
+The groups have separate limits to keep cold reads, git processes and review node uploads from consuming the slots for commit.
+
+| Storage step | Slots |
+|---|---:|
+| Queue waits, cache waits and reconciles | 18 |
+| Git processes | 25 |
+| Store requests for entry uploads, manifest CAS and read-backs | 24 |
+| Other store requests | 48 |
+| WAL publication | 6 |
+| Manifest CAS | 6 |
+
+The last two groups each cover all six rounds even if individual store requests exceed their limits.
+A push uses one publication slot across its retries.
+Forge traces share all 127 child slots between storage calls and PostgreSQL transactions.
+
 ## Storage
 
 Each repository has one mutable object, its manifest, which names everything else the repository consists of.
