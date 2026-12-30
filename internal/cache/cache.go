@@ -544,7 +544,11 @@ func (c *Cache) reconcile(ctx context.Context, id string, r *repo) (_ manifest.S
 			err = errors.Join(err, removePack(packDir, name))
 		}
 	}()
+	// The lock and pin keep packs found above in place through eviction.
 	for name, p := range packs {
+		if !r.partial[name] {
+			continue
+		}
 		if err := downloadPack(ctx, c.g, packDir, name, p); err != nil {
 			return manifest.Snapshot{}, err
 		}

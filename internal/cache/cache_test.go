@@ -585,6 +585,23 @@ func TestFailedReconcileForgets(t *testing.T) {
 	}
 }
 
+func TestReconcileAfterFailedDownloadAndCompaction(t *testing.T) {
+	e := newChecked(t)
+	key := e.snap.Manifest.GetPacks()[0].GetData().GetKey()
+	e.s.Add(fake.Rule{Op: fake.OpGet, Key: key, Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
+	err := e.c.Write(t.Context(), repoID, func(string, manifest.Snapshot) error { return nil })
+	if !errors.Is(err, objectstore.ErrUnknownOutcome) {
+		t.Fatalf("Write = %v, want failed download", err)
+	}
+
+	e.compacted(0, e.c1)
+	e.read()
+	if got := e.packFiles(); len(got) != 2 {
+		t.Fatalf("pack files %v, want only the replacement pair", got)
+	}
+	git(t, e.gitDir(), nil, "--git-dir=.", "fsck", "--full", "--strict")
+}
+
 // A reconcile that finds the disk full removes the packs downloaded since the
 // last one that succeeded, and keeps older ones. After another error the packs
 // stay, so the next try downloads only the rest.
