@@ -18,6 +18,8 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
+	"github.com/KimNorgaard/margit/internal/cache"
+	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/requestid"
@@ -30,8 +32,6 @@ import (
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
-// privatePage is a page of the private repository acme/app that storage
-// serves from the manifest, without git.
 const privatePage = "/acme/app/branches/"
 
 const forgeSessionCookie = "__Host-margit-forge-session"
@@ -58,6 +58,14 @@ func createApp(t *testing.T, st *fake.Store) string {
 		t.Fatal(err)
 	}
 	return id
+}
+
+// The branches page requests commit details even for an empty repository.
+func browserPod(t *testing.T, idp *forgeIdP, st *fake.Store) *httptest.Server {
+	t.Helper()
+	return storagePod(t, idp, st, func(c *storageapi.Config) {
+		c.Cache, c.Git = cache.New(t.TempDir(), st, c.Guard, cache.Options{}), gitexectest.Runner()
+	})
 }
 
 // storagePod serves the sign-in routes and the Storage API over st without
@@ -228,8 +236,8 @@ func TestBrowserLogoutAcrossPods(t *testing.T) {
 	idp, st := newForgeIdP(t), newBrowserStore(t)
 	auth := forgeAuth(t, idp)
 	pods := [2]http.Handler{
-		forgePod(storagePod(t, idp, st), auth, forgeSecret(1)),
-		forgePod(storagePod(t, idp, st), auth, forgeSecret(1)),
+		forgePod(browserPod(t, idp, st), auth, forgeSecret(1)),
+		forgePod(browserPod(t, idp, st), auth, forgeSecret(1)),
 	}
 	if w := browse(t, pods[1], privatePage, nil); w.Code != http.StatusNotFound {
 		t.Errorf("anonymous: status %d, want 404", w.Code)
@@ -285,7 +293,7 @@ func TestBrowserLogoutAcrossPods(t *testing.T) {
 // UI doesn't take it for an ended session, which gets 401.
 func TestBrowserForgeSecret(t *testing.T) {
 	idp, st := newForgeIdP(t), newBrowserStore(t)
-	srv, auth := storagePod(t, idp, st), forgeAuth(t, idp)
+	srv, auth := browserPod(t, idp, st), forgeAuth(t, idp)
 	good := client.NewSessions(srv.URL, forgeSecret(1), srv.Client())
 	bad := client.NewSessions(srv.URL, forgeSecret(9), srv.Client())
 	ctx, digest := t.Context(), digestOf(string(bytes.Repeat([]byte{7}, 32)))
@@ -322,5 +330,12 @@ func TestBrowserForgeSecret(t *testing.T) {
 	}
 	if w := browse(t, forgePod(srv, auth, forgeSecret(1)), privatePage, nil, cookie); w.Code != http.StatusOK {
 		t.Errorf("page with the right forge secret: status %d, want 200", w.Code)
+	}
+	// The page can still return 200 by falling back to plain refs.
+	api := client.New(srv.URL, func(ctx context.Context) (string, error) {
+		return good.Token(ctx, id, digest)
+	}, srv.Client())
+	if _, err := api.ListBranches(ctx, "acme", "app", client.RefQuery{}); err != nil {
+		t.Errorf("list branches: %v", err)
 	}
 }
