@@ -1,6 +1,6 @@
 # 0133. CEL conditions for Git policies
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-30
 - Feature: [Host baseline policy #35](https://github.com/KimNorgaard/margit/issues/35) and [In-repo ref policy #36](https://github.com/KimNorgaard/margit/issues/36)
 
