@@ -99,7 +99,15 @@ jobs:
             ~/.cache/go-build
             ~/go/pkg/mod
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
-  race:
+  race-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: uncached
+            cache: go-uncached
+          - shard: rest
+            cache: go-test
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
@@ -127,23 +135,30 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-test-${{ hashFiles('go.sum') }}-${{ github.sha }}
-          restore-keys: go-test-${{ hashFiles('go.sum') }}-
+          key: ${{ matrix.cache }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ matrix.cache }}-${{ hashFiles('go.sum') }}-
+            go-test-${{ hashFiles('go.sum') }}-
       - uses: ./.github/actions/setup-just
-      - name: Run migration tests against this PostgreSQL image
-        run: go test -race -count=1 ./internal/forge/collabdb ./internal/forge/profiles ./internal/forge/pulls
-        env:
-          MARGIT_TEST_POSTGRES_DSN: postgres://postgres:localtest@127.0.0.1:5432/postgres?sslmode=disable
-
-      # Pull requests reuse the test results cached on main. Drop them here, so every package runs again with the race detector.
-      - if: github.event_name == 'push'
+      - if: matrix.shard == 'rest'
+        run: .github/scripts/race-packages_test.sh
+      - if: github.event_name == 'push' && matrix.shard == 'rest'
         run: go clean -testcache
-
-      # internal/transport/storageapi can take longer than Go's default timeout of 10 minutes per package.
-      - run: just race
+      - name: Run race tests
+        shell: bash
         env:
-          GOFLAGS: -timeout=20m
+          SHARD: ${{ matrix.shard }}
           MARGIT_TEST_POSTGRES_DSN: postgres://postgres:localtest@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          packages=$(.github/scripts/race-packages.sh "$SHARD")
+          test -n "$packages"
+          mapfile -t pkgs <<<"$packages"
+          flags=()
+          if [[ "$SHARD" == uncached ]]; then
+            flags+=(-count=1)
+          fi
+          just race -timeout=20m "${flags[@]}" "${pkgs[@]}"
+          mv coverage/unit.out "coverage/unit-$SHARD.out"
       - if: github.event_name == 'push' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -153,9 +168,16 @@ jobs:
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-unit
-          path: coverage/unit.out
+          name: coverage-unit-${{ matrix.shard }}
+          path: coverage/unit-${{ matrix.shard }}.out
           if-no-files-found: error
+  # Preserve the required check name and fail it if either shard failed.
+  race:
+    needs: [changes, race-tests]
+    if: ${{ always() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.race-tests.result }}" = success
   # Not a required check, because a new git in Alpine fails it for every pull request.
   image:
     needs: changes
@@ -201,7 +223,11 @@ jobs:
           restore-keys: go-test-${{ hashFiles('go.sum') }}-
       - uses: ./.github/actions/setup-just
       - run: just vuln
-  e2e:
+  e2e-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [crash, rest]
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.skip_e2e != 'true' }}
     runs-on: ubuntu-latest
@@ -225,12 +251,22 @@ jobs:
       - run: just up
       # For TestFullDisk*, which skip without it.
       - run: sudo mkdir /mnt/small && sudo mount -t tmpfs -o size=64m,mode=1777 tmpfs /mnt/small
-      - run: just e2e
+      - name: Run end-to-end tests
+        shell: bash
         env:
+          SHARD: ${{ matrix.shard }}
           MARGIT_TEST_SMALL_DISK: /mnt/small
+        run: |
+          filter=-skip
+          if [[ "$SHARD" == crash ]]; then
+            filter=-run
+          fi
+          just e2e "$filter" '^TestCrash$'
+          mv coverage/e2e.out "coverage/e2e-$SHARD.out"
 
       # Here rather than in model.yml, so a change to the Go code runs it. The runner image brings Java.
       - id: conformance
+        if: matrix.shard == 'crash'
         run: just conformance
       - if: failure() && steps.conformance.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -239,9 +275,15 @@ jobs:
           path: histories
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-e2e
-          path: coverage/e2e.out
+          name: coverage-e2e-${{ matrix.shard }}
+          path: coverage/e2e-${{ matrix.shard }}.out
           if-no-files-found: error
+  e2e:
+    needs: [changes, e2e-tests]
+    if: ${{ always() && needs.changes.outputs.code != 'false' && needs.changes.outputs.skip_e2e != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.e2e-tests.result }}" = success
   coverage:
     needs:
       - changes
@@ -270,9 +312,14 @@ jobs:
           path: coverage
       - shell: bash
         run: |
+          test -s coverage/unit-uncached.out
+          test -s coverage/unit-rest.out
           fence='```'
           if [[ "${{ needs.e2e.result }}" == skipped ]]; then
             echo "Unit coverage only (this pull request skips e2e)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            test -s coverage/e2e-crash.out
+            test -s coverage/e2e-rest.out
           fi
           echo "$fence" >> "$GITHUB_STEP_SUMMARY"
           trap 'echo "$fence" >> "$GITHUB_STEP_SUMMARY"' EXIT
