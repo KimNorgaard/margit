@@ -98,7 +98,7 @@ Server components and the CLI are written in Go.
 ## Request trace recorder
 
 `internal/tracing` records requests in memory, encodes one sealed trace per OTLP message and reads the collector's rejection count ([ADR 0130](adr/0130-optional-request-tracing.md)).
-It has no network transport and neither server uses it yet.
+Neither server uses it yet.
 The depguard rule `tracing` allows only the standard library, the four OTLP message packages and `google.golang.org/protobuf/proto`.
 A recorder admits up to 64 active requests and queues up to 64 sealed traces without waiting for space.
 Ending a root detaches the recording from all handles and drops unfinished children.
@@ -119,6 +119,13 @@ The groups have separate limits to keep cold reads, git processes and review nod
 The last two groups each cover all six rounds even if individual store requests exceed their limits.
 A push uses one publication slot across its retries.
 Forge traces share all 127 child slots between storage calls and PostgreSQL transactions.
+
+The collector transport opens a fresh [mutual TLS](cryptography.md#tls) connection per trace and sends one HTTP/1.1 POST to `/v1/traces`.
+Using `http.Request.Write` and `http.ReadResponse` keeps the dial, handshake and exchange on a single two-second deadline without proxies, redirects, retries or compression.
+The request body limit is 64 KiB.
+The reply has separate 16 KiB limits for headers (including informational responses) and body.
+Only a protobuf 200 reply without trailers and with a valid rejection count confirms delivery.
+The transport discards diagnostics and returns only the count and whether delivery was confirmed.
 
 ## Storage
 
