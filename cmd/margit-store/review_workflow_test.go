@@ -61,16 +61,14 @@ func (h *reviewHost) serveGit(cfg storageapi.Config) string {
 	return srv.URL + "/acme/app.git"
 }
 
-// gitClone is a clone of one branch, in which the real git client runs with the token of one
-// person.
+// gitClone runs git in a working directory with one person's token.
 type gitClone struct {
 	t   *testing.T
 	dir string
 	env []string
 }
 
-// cloneBranch clones branch from remote with tok.
-func cloneBranch(t *testing.T, remote, tok, branch string) *gitClone {
+func gitWorkdir(t *testing.T, tok string) *gitClone {
 	t.Helper()
 
 	// The token is only in git's environment, so no URL, argument or failure message has it.
@@ -79,7 +77,12 @@ func cloneBranch(t *testing.T, remote, tok, branch string) *gitClone {
 	env = append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com",
 		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Bearer "+tok)
-	c := &gitClone{t: t, dir: t.TempDir(), env: env}
+	return &gitClone{t: t, dir: t.TempDir(), env: env}
+}
+
+func cloneBranch(t *testing.T, remote, tok, branch string) *gitClone {
+	t.Helper()
+	c := gitWorkdir(t, tok)
 	c.must("clone", "-q", "--single-branch", "--branch", branch, remote, ".")
 	return c
 }
@@ -132,8 +135,8 @@ func (h *reviewHost) checkDirectPush(remote, tok string) {
 // turn on browser merges yet, so the fixture wires them. See docs/review-workflow.md, B7.
 func TestReviewWorkflow(t *testing.T) {
 	db := newForgeDatabase(t)
-	h := newReviewHost(t, "alice")
-	person := "dave"
+	h := emptyReviewHost(t)
+	person := "carol"
 	h.idp.subject = func(string) string { return person }
 
 	// This pod has every route but those of the merge page, which serveMerges adds later.
@@ -165,6 +168,19 @@ func TestReviewWorkflow(t *testing.T) {
 		}
 	}
 
+	// carol creates the branches before main is protected.
+	signIn(t, forge, forge)
+	remote := h.serveGit(cfg)
+	pusher, _ := accountToken(t, authn.HumanSubject(h.idp.URL, "carol"), time.Now(), "acme/app:write")
+	initial := gitWorkdir(t, pusher)
+	initial.must("init", "-q", "-b", "main")
+	initial.must("commit", "-q", "--allow-empty", "-m", "Start main")
+	h.main = strings.TrimSpace(initial.must("rev-parse", "HEAD"))
+	initial.must("checkout", "-q", "-b", "dev")
+	initial.must("commit", "-q", "--allow-empty", "-m", "Start development")
+	h.dev = strings.TrimSpace(initial.must("rev-parse", "HEAD"))
+	initial.must("push", "-q", remote, "main", "dev")
+
 	// An admin protects main.
 	admin, _ := accountToken(t, adminAccount, time.Now(), "acme/app:admin")
 	put, err := http.NewRequestWithContext(t.Context(), http.MethodPut, api.URL+"/-/api/v1/repos/acme/app/ref-policy", strings.NewReader(
@@ -179,14 +195,13 @@ func TestReviewWorkflow(t *testing.T) {
 	}
 
 	// The first sign-in gives dave the account that his token needs.
+	person = "dave"
 	dave := signIn(t, forge, forge)
 	opener := pulls.Actor{AccountID: h.binding("dave").GetAccountId(), Subject: authn.HumanSubject(h.idp.URL, "dave")}
 	writer, _ := accountToken(t, opener.Subject, time.Now(), "acme/app:write")
-	remote := h.serveGit(cfg)
 
 	// carol pushes, so that dave is refused as the opener and not as an introducer.
 	const file, content = "search.txt", "search\n"
-	pusher, _ := accountToken(t, authn.HumanSubject(h.idp.URL, "carol"), time.Now(), "acme/app:write")
 	work := cloneBranch(t, remote, pusher, "dev")
 	if err := os.WriteFile(filepath.Join(work.dir, file), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
