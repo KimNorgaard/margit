@@ -34,6 +34,9 @@ const (
 	// Only a service account can have it. See
 	// docs/adr/0098-required-status-checks.md.
 	Check
+	// ReportStatus posts a Gitea status for display. It cannot satisfy a
+	// required check. See docs/adr/0131-gitea-commit-statuses.md.
+	ReportStatus
 )
 
 // Resource is a repository. An empty Repo makes it an organization, and the

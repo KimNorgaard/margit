@@ -190,7 +190,7 @@ One API is planned.
 
 | API | Served by | Covers |
 |---|---|---|
-| Status compat | Storage | Gitea-compatible subset for commit statuses, so Tekton and Flux work unmodified. Needs its own decision on the order of reports ([ADR 0098](adr/0098-required-status-checks.md#consequences)) |
+| Status compat | Storage | Forgejo SDK v3.0.0 version probe, `CreateStatus` and `ListStatuses` for display only ([ADR 0131](adr/0131-gitea-commit-statuses.md)). Storage already implements the [scope](architecture.md#policy) |
 
 - Browse and compare need git objects, so they stay in storage.
   The Forge API proxies them.

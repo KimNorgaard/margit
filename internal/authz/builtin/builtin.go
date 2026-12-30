@@ -1,8 +1,8 @@
 // Package builtin is the authorizer used without OpenFGA. It allows reads of
 // public repositories and decides everything else from token scopes. See
 // docs/adr/0021-visibility-and-builtin-authorizer.md,
-// docs/adr/0033-storage-api-foundation.md and
-// docs/adr/0098-required-status-checks.md.
+// docs/adr/0033-storage-api-foundation.md, docs/adr/0098-required-status-checks.md
+// and docs/adr/0131-gitea-commit-statuses.md.
 package builtin
 
 import (
@@ -16,8 +16,10 @@ import (
 	"github.com/KimNorgaard/margit/internal/names"
 )
 
-// hostAdmin is the scope that grants authz.HostAdmin.
-const hostAdmin = "host:admin"
+const (
+	hostAdmin    = "host:admin"
+	statusAction = "status"
+)
 
 // Authorizer is the built-in authz.Authorizer.
 type Authorizer struct{}
@@ -30,8 +32,8 @@ func New() *Authorizer {
 // Check allows a read of a public repository, a named principal's read of its
 // own identity, a change of a human's own account with a token that may write to
 // a repository, and an action that one of its scopes grants. Only a service
-// account may report a check. It denies everything else and never returns an
-// error.
+// account may report a check or a status. It denies everything else and never
+// returns an error.
 func (*Authorizer) Check(_ context.Context, p authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
 	if !applies(act, res) {
 		return false, nil
@@ -51,7 +53,7 @@ func (*Authorizer) Check(_ context.Context, p authn.Principal, act authz.Action,
 	if act == authz.HostAdmin {
 		return slices.Contains(p.Scopes, hostAdmin), nil
 	}
-	if act == authz.Check && !isServiceAccount(p.Subject) {
+	if (act == authz.Check || act == authz.ReportStatus) && !isServiceAccount(p.Subject) {
 		return false, nil
 	}
 	for _, s := range p.Scopes {
@@ -64,14 +66,14 @@ func (*Authorizer) Check(_ context.Context, p authn.Principal, act authz.Action,
 
 // applies reports whether act can be granted on res at all: HostAdmin, ReadSelf
 // and WriteSelf only on the host, Admin on an organization or a repository, and
-// Read, Write and Check only on a repository.
+// Read, Write, Check and ReportStatus only on a repository.
 func applies(act authz.Action, res authz.Resource) bool {
 	switch act {
 	case authz.HostAdmin, authz.ReadSelf, authz.WriteSelf:
 		return res == authz.Resource{}
 	case authz.Admin:
 		return names.CheckOrg(res.Org) == nil && (res.Repo == "" || names.CheckRepo(res.Repo) == nil)
-	case authz.Read, authz.Write, authz.Check:
+	case authz.Read, authz.Write, authz.Check, authz.ReportStatus:
 		return names.CheckOrg(res.Org) == nil && names.CheckRepo(res.Repo) == nil
 	default:
 		return false
@@ -113,6 +115,8 @@ func grants(s string, act authz.Action, res authz.Resource) bool {
 		return act == authz.Read
 	case "check":
 		return act == authz.Check
+	case statusAction:
+		return act == authz.ReportStatus && repo != "*"
 	default:
 		return false
 	}
@@ -120,20 +124,20 @@ func grants(s string, act authz.Action, res authz.Resource) bool {
 
 // CheckScope reports whether s is a scope that can grant something: host:admin,
 // or <org>/<repo>:<action>, with <repo> a name or *, and <action> read, write,
-// admin or check.
+// admin, check or status. Status requires a named repository.
 func CheckScope(s string) error {
 	if s == hostAdmin {
 		return nil
 	}
 	target, action, _ := strings.Cut(s, ":")
 	org, repo, _ := strings.Cut(target, "/")
-	if action != "read" && action != "write" && action != "admin" && action != "check" {
-		return fmt.Errorf("scope %q: the action isn't read, write, admin or check", s)
+	if action != "read" && action != "write" && action != "admin" && action != "check" && action != statusAction {
+		return fmt.Errorf("scope %q: the action isn't read, write, admin, check or status", s)
 	}
 	if err := names.CheckOrg(org); err != nil {
 		return fmt.Errorf("scope %q: %w", s, err)
 	}
-	if repo == "*" {
+	if repo == "*" && action != statusAction {
 		return nil
 	}
 	if err := names.CheckRepo(repo); err != nil {
@@ -143,13 +147,14 @@ func CheckScope(s string) error {
 }
 
 // CheckGroupScope is CheckScope for a scope that an IdP group grants. It also
-// refuses check, which only a service account can use.
+// refuses both actions reserved for service accounts.
 func CheckGroupScope(s string) error {
 	if err := CheckScope(s); err != nil {
 		return err
 	}
-	if strings.HasSuffix(s, ":check") {
-		return fmt.Errorf("scope %q: a group can't grant check", s)
+	_, action, _ := strings.Cut(s, ":")
+	if action == "check" || action == statusAction {
+		return fmt.Errorf("scope %q: a group can't grant %s", s, action)
 	}
 	return nil
 }

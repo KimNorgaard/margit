@@ -69,6 +69,7 @@ func FuzzParseScopeMap(f *testing.F) {
 	f.Add([]byte(`{"a": [], "a": []}`))
 	f.Add([]byte(`null`))
 	f.Add([]byte(`{"ops": ["acme/app:read", "acme/app:check"]}`))
+	f.Add([]byte(`{"ops": ["acme/app:read", "acme/app:status"]}`))
 	f.Add([]byte(`{"ops": ["acme/app:\u0063heck"]}`))
 	f.Add([]byte(`{"ops": ["host:admin"], "dev": ["acme/app.git:read"]}`))
 	f.Fuzz(func(t *testing.T, b []byte) {
