@@ -17,6 +17,7 @@ Sources reviewed (December 2026):
 - [cli/cli](https://github.com/cli/cli) (`gh`), [gitlab-org/cli](https://gitlab.com/gitlab-org/cli) (`glab`) and [gitea/tea](https://gitea.com/gitea/tea): fixes to authentication, configuration, host and HTTP client code, and `gh`'s security advisories
 - [git-ecosystem/git-credential-manager](https://github.com/git-ecosystem/git-credential-manager): fixes to its core library and its security advisories
 - [git/git](https://github.com/git/git): security advisories that concern credential helpers
+- Merged fixes and security advisory titles from the [OpenTelemetry Go SDK and exporters](https://github.com/open-telemetry/opentelemetry-go) and [Go contrib](https://github.com/open-telemetry/opentelemetry-go-contrib)
 
 tobi/walgit, Zabaca walgit and objgit were largely generated with AI tools.
 Treat their design documents as claims, not as verified behavior.
@@ -922,6 +923,80 @@ Cancelling and rerunning a workflow avoided the approval ([GHSA-pvjf-7jrm-6w9g](
 **Not applicable to CI runs.**
 margit runs no CI (`docs/features.md:131`).
 ADR 0076 decides the same question for approvals and merges (`docs/adr/0076-pull-request-versions.md:69`, `docs/adr/0076-pull-request-versions.md:95`), but neither is built.
+
+## Lessons for tracing
+
+[ADR 0032](adr/0032-health-endpoints-and-metrics.md) left tracing for later, and the roadmap requires an ADR for [#1330](https://github.com/KimNorgaard/margit/issues/1330) (`docs/features.md:72`).
+The verdicts describe safeguards at `2967244d`, where margit has no trace exporter.
+
+### Who controls sampling
+
+The Go SDK used the parent context for sampling even when the caller asked for a new root span ([#2032](https://github.com/open-telemetry/opentelemetry-go/pull/2032)).
+
+- Test a request with the sampled flag set and a value in `baggage`.
+  An untrusted client must be unable to force sampling or choose recorded attributes.
+
+**Not covered.**
+Storage ignores the client's request ID (`cmd/margit-store/serve.go:358`, `internal/requestid/requestid.go:19-26`).
+The forge has no equivalent middleware (`cmd/margit-forge/main.go:149-160`), and neither server has a rule for trusting trace context.
+
+### Secrets in spans and logs
+
+`otelhttp` recorded signed URL query values in `url.full` ([#9950](https://github.com/open-telemetry/opentelemetry-go-contrib/pull/9950)).
+Logging the exporter configuration could also disclose endpoint URLs ([GHSA-8wmf-6v46-5gfg](https://github.com/open-telemetry/opentelemetry-go/security/advisories/GHSA-8wmf-6v46-5gfg)).
+
+- On success and failure, check exported spans and events against the full allowlist of names and attributes.
+  Look for leaks in both exports and diagnostic logs, including signed URLs, credentials, raw error text, reviewer handles in paths and merge operation IDs in paths and queries.
+
+**Partly covered.**
+Tracing wrappers must redact every value the client contract forbids logging or exporting (`pkg/client/client.go:121-152`, `docs/architecture.md:848-858`).
+Spec 12 limits metric labels (`docs/spec/12-operations.md:106-108`), leaving server spans, span events and exporter diagnostics without an allowlist.
+
+### Memory limits on export
+
+The Go OTLP HTTP exporters read response bodies without a size limit ([GHSA-w8rr-5gcm-pp58](https://github.com/open-telemetry/opentelemetry-go/security/advisories/GHSA-w8rr-5gcm-pp58)).
+
+- Bound collector replies, spans per trace and the export queue.
+  Test an oversized reply and a stalled collector.
+  A full queue must drop and count spans without blocking requests.
+
+**Not covered.**
+The webhook sender drains at most 64 KiB of a reply (`internal/eventbridge/send.go:18`, `internal/eventbridge/send.go:64`).
+
+### Retry and shutdown deadlines
+
+The OTLP HTTP exporters could retry past the configured timeout ([#9080](https://github.com/open-telemetry/opentelemetry-go/pull/9080)).
+The batch span processor failed to return the exporter's shutdown error ([#8197](https://github.com/open-telemetry/opentelemetry-go/pull/8197)).
+
+- Include waits between attempts in the export deadline.
+  Test that the exporter reports shutdown errors within a fixed time.
+
+**Not covered.**
+The forge gives its metrics listener five seconds to shut down (`cmd/margit-forge/metrics.go:103-109`).
+Both main listeners wait without a shutdown deadline, so a later flush could have little of the pod's grace period left (`cmd/margit-store/serve.go:746-757`, `cmd/margit-forge/main.go:253`).
+
+### Git errors after HTTP 200
+
+The `otelhttp` response wrapper hid errors from `http.ResponseController.Flush` ([#9798](https://github.com/open-telemetry/opentelemetry-go-contrib/pull/9798)).
+
+- Test a flush failure through the tracing wrapper after the client receives 200.
+  Check that git stops and the trace records the failed transfer.
+
+**Partly covered.**
+The deadline wrapper provides `FlushError` and `Unwrap` (`internal/writedeadline/writedeadline.go:183-194`).
+`flushWriter` cancels git on a flush error (`internal/transport/smarthttp/smarthttp.go:898-907`).
+The handler aborts a response already in progress (`internal/transport/smarthttp/smarthttp.go:814-826`).
+
+### The collector address and TLS
+
+An environment variable could make the Go OTLP trace exporter send plain HTTP to an HTTPS endpoint ([#9273](https://github.com/open-telemetry/opentelemetry-go/pull/9273)).
+
+- Check the destination and transport with conflicting endpoint, TLS and proxy settings.
+  Verify that collector credentials reach only the intended endpoint.
+  With tracing off, check that the process opens no collector connection.
+
+**Not covered.**
+The deployment guide covers proxy settings for storage pods (`docs/deployment.md:533-554`) and lists the forge's HTTPS destinations without describing its proxy behavior (`docs/deployment.md:2416`).
 
 ## Adding lessons
 
