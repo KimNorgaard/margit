@@ -48,10 +48,10 @@ func reviewerForms(t *testing.T, db *sql.DB) func(*webui.Auth) {
 }
 
 // Check the profile before the second sign-in can retry a missed assignment.
-func (h *reviewHost) reviewerLogins(forge http.Handler, db *sql.DB, person string) (string, string, []*http.Cookie) {
+func (h *reviewHost) reviewerLogins(forge http.Handler, db *sql.DB, person string) (account, handle string, logins []*http.Cookie) {
 	h.t.Helper()
 	first := signIn(h.t, forge, forge)
-	account := h.binding(person).GetAccountId()
+	account = h.binding(person).GetAccountId()
 	handle, err := profiles.Lookup(h.t.Context(), db, account)
 	if err != nil {
 		h.t.Fatalf("profile after first sign-in: %v", err)

@@ -201,12 +201,12 @@ func (idp *forgeIdP) idToken(t *testing.T, audience, nonce string) string {
 }
 
 // sign is idToken for a goroutine that can't end the test.
-func (idp *forgeIdP) sign(audience, nonce string) (string, string, error) {
+func (idp *forgeIdP) sign(audience, nonce string) (raw, subject string, err error) {
 	now, subject := time.Now(), "alice"
 	if idp.subject != nil {
 		subject = idp.subject(audience)
 	}
-	raw, err := jwt.Signed(idp.signer).Claims(jwt.Claims{
+	raw, err = jwt.Signed(idp.signer).Claims(jwt.Claims{
 		Issuer: idp.URL, Subject: subject, Audience: jwt.Audience{audience},
 		IssuedAt: jwt.NewNumericDate(now), Expiry: jwt.NewNumericDate(now.Add(5 * time.Minute)),
 	}).Claims(map[string]any{"groups": []string{"dev"}, "nonce": nonce}).Claims(idp.claims).Serialize()
