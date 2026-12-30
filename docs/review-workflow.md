@@ -714,8 +714,13 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       It requires one approval on the target branch through the Storage API, approves in the browser and counts that one approval.
       The same account then merges with a ticket, a sign-in and the form on storage's page.
       It starts at storage's ticket route and doesn't cover the forge's merge form.
+    - A local trial of ADR 0113 at `ba4b5bca` used Chrome 159.0.8154.113, Firefox 162.0.2 and Safari 27.3.1.
+      A temporary test served the forge and storage handlers over HTTPS with a synthetic identity provider on a third origin.
+      In each browser, the opener pressed "Reserve merge", followed "Confirm merge", signed in to storage and reached "Merge this version".
+      The trial stopped before submitting that form.
+      The target branch and manifest version were unchanged on arrival and ten seconds later.
     - The forge's `-browser-merge` isn't built yet.
-      The trial of the handoff in Chrome, Firefox and Safari is left too.
+      Repeat the handoff on the deployed servers when both binaries can enable it.
     - Done when the tests of ADR 0092 pass, and storage refuses to start with `-browser-merge` unless it enforces ref policy on every merge.
 - [x] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.
   [#721], ADRs [0084], [0097] and [0099].
