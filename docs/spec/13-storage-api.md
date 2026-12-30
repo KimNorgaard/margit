@@ -1,7 +1,7 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2026-12-28
+- Updated: 2026-12-30
 
 ## Abstract
 
@@ -1685,7 +1685,7 @@ That entry is a registration, and its signed `actor` holds the client ID, so the
 - A server MUST NOT return any field of a `RegisterAutomaticVersion` in a `WALEntry`.
 - A server MUST return `forge` as the `actor` of a `RegisterAutomaticVersion`, to every caller including a host admin.
 
-No writer signs such an entry yet, and in the log of a manifest below version `5` it is damage ([Spec 4, Data formats](04-formats.md), section 4.13).
+In the log of a manifest below version `5` such an entry is damage ([Spec 4, Data formats](04-formats.md), section 4.13).
 An answer that showed it would present a damaged log as an ordinary one.
 
 - A server MUST fail a WAL read with 500 if it reads a `RegisterAutomaticVersion` and the manifest's `schema_version` is below `5`.

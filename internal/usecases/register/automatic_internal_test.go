@@ -121,7 +121,7 @@ func TestGetVersionKinds(t *testing.T) {
 }
 
 // A person can't register an ID that an automatic version has, even with the same
-// commits. No writer registers an automatic version yet, so this calls match directly.
+// commits.
 func TestMatchAutomatic(t *testing.T) {
 	l := newLookedUp(t)
 	automatic := Registration{PullRequest: l.pull, Automatic: l.automatic}

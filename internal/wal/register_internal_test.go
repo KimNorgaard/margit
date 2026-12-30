@@ -280,7 +280,7 @@ func TestRegisterLookupsBounded(t *testing.T) {
 }
 
 // putLeaf stores a leaf with records as the whole index of a manifest at seq 7. It
-// can hold automatic versions, which no writer registers yet.
+// can hold records that no commit would put together.
 func putLeaf(t *testing.T, s *fake.Store, version uint32, records ...reviewindex.Record) *margitv1.Manifest {
 	t.Helper()
 	n := &margitv1.ReviewNode{SchemaVersion: 1, RepoId: reviewRepo}

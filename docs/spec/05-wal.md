@@ -1,7 +1,7 @@
 # 5. The write-ahead log and commit protocol
 
 - Status: draft
-- Updated: 2026-12-28
+- Updated: 2026-12-30
 
 ## Abstract
 
@@ -40,7 +40,7 @@ Compaction later folds older entries out (Section 8).
 Storing descriptors rather than entry bodies keeps `repos/<id>/manifest` small as the log grows.
 
 Each WAL object contains a `SignedEntry` protobuf message whose `entry` field holds the encoded bytes of an `Entry` message.
-`Entry` records `seq`, `time` (taken from the writing pod's clock), `repo_id`, who caused the change (`actor`, `actor_token_id`, `request_id`, and `actor_account_id`), and a typed `oneof` `body` (`Push`, `CreateRepository`, `SetDefaultBranch`, `SetVisibility`, `EnableReview`, `RegisterPullRequest`, `RegisterVersion`, `Approve`, `Withdraw`, `CancelMerge`, `SetRefPolicy`, `ReportCheck`, or `RegisterAutomaticVersion`, which no writer signs yet).
+`Entry` records `seq`, `time` (taken from the writing pod's clock), `repo_id`, who caused the change (`actor`, `actor_token_id`, `request_id`, and `actor_account_id`), and a typed `oneof` `body` (`Push`, `CreateRepository`, `SetDefaultBranch`, `SetVisibility`, `EnableReview`, `RegisterPullRequest`, `RegisterVersion`, `Approve`, `Withdraw`, `CancelMerge`, `SetRefPolicy`, `ReportCheck`, or `RegisterAutomaticVersion`).
 New change types add new `oneof` cases, so an older consumer decodes an unknown case with no body and skips it ([Spec 4, Data formats](04-formats.md)).
 
 Because every `SignedEntry` carries hybrid `ML-DSA-87` and `ECDSA-P384-SHA384` signatures from the writing pod ([Spec 7, Signatures](07-signatures.md)), the log also serves as the repository's signed audit trail.
@@ -246,6 +246,11 @@ A ref policy change has the same limit and the same order as a merge.
 
 A renewal after a restore has no exemption, because the writer can't tell that a manifest was restored.
 
+An automatic registration also measures the manifest before uploading anything.
+A forge can send the same request again after it loses a reply, and each refusal after an upload would leave more objects for GC.
+
+- In every commit attempt of a `RegisterAutomaticVersion` entry, the writer MUST refuse the registration before it uploads any node or the entry when the next manifest encodes to more than 2 MiB and to more bytes than the manifest it replaces.
+
 A check report has the same limit at the same point, because a reporter can send a refused report again without a limit too.
 
 - In every commit attempt of a `ReportCheck` entry, the writer MUST refuse the report before it uploads any node or the entry when the next manifest encodes to more than 2 MiB and to more bytes than the manifest it replaces.
@@ -274,10 +279,11 @@ A pack, review node or entry uploaded before the refusal stays unreferenced unti
 ### 3.4. Registrations
 
 An approval counts only for a pull request version that storage registered itself ([ADR 0087](../adr/0087-review-storage.md#operations)).
-A `RegisterPullRequest` or `RegisterVersion` entry holds such a registration, and the review index gets the same values in the same compare-and-swap ([Spec 4, Data formats](04-formats.md), sections 3.5.6 and 4.8).
+For a person, a `RegisterPullRequest` or `RegisterVersion` entry holds the registration, and the review index gets the same values in the same compare-and-swap ([Spec 4, Data formats](04-formats.md), sections 3.5.6 and 4.8).
 A registration carries no pack and changes no ref, default branch or visibility.
 
-Before it uploads anything, the writer refuses a registration if the index can't take its records, if the index already holds one of its IDs, or if the opener or the author isn't the entry's actor.
+For a forge client acting on its own, Section 3.4.5 applies instead.
+Before it uploads anything, the writer refuses a person's registration if the index can't take its records, if the index already holds one of its IDs, or if the opener or the author isn't the entry's actor.
 All of these are failures before commit (Section 6).
 The commit makes one attempt.
 The retry of Section 6.1 is only for pushes, because a registration depends on the tips of two branches and another write can have moved either.
@@ -432,8 +438,19 @@ The writer therefore makes the same checks with Git and the index as for a perso
 - It MUST fail the request without a decision if Git can't answer, or if it can't read a node for the count of the introducer records.
   Such a failure can be temporary, and a refusal would report a merge base or a limit that nobody checked.
 
-A request that passes registers nothing yet.
-The manifest cap and the commit of an automatic version are not specified yet, and neither is the route.
+The last row allows one commit attempt against the manifest used for the checks.
+
+- The writer MUST commit the `RegisterAutomaticVersion` entry, the automatic version and the source move together in a version `5` manifest, with the same marker and any existing ref policy.
+  The writer signs the review hash of version `5` even on the first such commit.
+  It changes no ref and checks the cap of Section 3.3 before uploading anything.
+
+A lost compare-and-swap ends the attempt.
+Another attempt needs the checks above on the new manifest, because either branch can have moved.
+A size refusal proves only that this attempt committed nothing.
+Compaction can make room, and another attempt can still commit.
+After a size refusal or an unknown outcome, the forge retries the same request while it remains pending ([ADR 0112](../adr/0112-automatic-pull-request-versions.md#forge)).
+It has no person's token for a registration lookup, and the first row returns an existing registration on a retry.
+The storage route is not specified yet.
 Only the index of a version `5` manifest can hold an automatic version or a source move record ([Spec 4, Data formats](04-formats.md), section 3.5.15), so with an older manifest the first row never applies and no move has a version.
 
 ### 3.5. Approvals and withdrawals
@@ -868,9 +885,9 @@ On any outcome other than committed, the writer MUST NOT delete any object it up
 | Committed | CAS returned success, or read-back found this writer's entry key in `Manifest.entries` | Definitely yes | Acknowledge the change and adopt the returned snapshot |
 | Stale | Push precondition check failed before any upload (no updates, mismatched `old_oid`, or duplicate ref) | Definitely no | Reject the change without retrying |
 | Conflict | Read-back showed a changed version with `seq` unchanged or a different entry at `snapshot.seq + 1`, and the writer didn't retry, or its retries ran out or were refused | Definitely no | Tell the client the repository changed and to fetch and push again |
-| Manifest too large | The next manifest of a push, a registration, an approval, a merge, a merge cancellation, a ref policy change or a check report was above 2 MiB and larger than the manifest it replaces, before a compare-and-swap (Section 3.3) | Definitely no | Tell the client the push would grow the manifest past 2 MiB. For a ref policy or a check report (Section 3.9), tell the client to make room and send the same request again. For the others, see Sections 3.4.3 and 3.5 to 3.7 |
+| Manifest too large | The next manifest of a push, a registration, an approval, a merge, a merge cancellation, a ref policy change or a check report was above 2 MiB and larger than the manifest it replaces, before a compare-and-swap (Section 3.3) | Definitely no | Tell the client the push would grow the manifest past 2 MiB. For a ref policy or a check report (Section 3.9), tell the client to make room and send the same request again. For the others, see Sections 3.4.3, 3.4.5 and 3.5 to 3.7 |
 | Failed before commit | Any error before the manifest CAS was sent (missing snapshot version, manifest validation, upload error, cancelled request before the CAS, a first CAS rejected locally, or a day passed before the first CAS) | Definitely no | Report failure and let the client retry |
-| Unknown outcome | CAS was sent and read-back hit the commit deadline, an unknown `schema_version`, a refused manifest, 3 unchanged resends, a resend error before sending, a day passed before a resend, or an advanced manifest without `snapshot.seq + 1` | Maybe | Tell the client the change may have succeeded and to fetch to check |
+| Unknown outcome | CAS was sent and read-back hit the commit deadline, an unknown `schema_version`, a refused manifest, 3 unchanged resends, a resend error before sending, a day passed before a resend, or an advanced manifest without `snapshot.seq + 1` | Maybe | For an automatic version, see Section 3.4.5. Otherwise tell the client the change may have succeeded and to fetch to check |
 
 ### 6.1. Retrying on the newer manifest
 

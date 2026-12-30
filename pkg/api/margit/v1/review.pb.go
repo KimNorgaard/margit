@@ -1086,7 +1086,7 @@ func (x *ReviewCheckResult) GetTokenId() string {
 
 // ReviewAutomaticVersion is the value of an automatic version record, a version
 // that a forge client registered without a person after the source branch moved.
-// No node holds one yet. Every field is required, and readers refuse unknown
+// Every field is required, and readers refuse unknown
 // fields. See docs/adr/0112-automatic-pull-request-versions.md.
 type ReviewAutomaticVersion struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1177,8 +1177,8 @@ func (x *ReviewAutomaticVersion) GetMergeBase() string {
 }
 
 // ReviewSourceMove is the value of a source move record, which holds the last
-// move of a pull request's source branch that has an automatic version. No node
-// holds one yet. Readers refuse unknown fields. See
+// move of a pull request's source branch that has an automatic version.
+// Readers refuse unknown fields. See
 // docs/adr/0112-automatic-pull-request-versions.md.
 type ReviewSourceMove struct {
 	state protoimpl.MessageState `protogen:"open.v1"`

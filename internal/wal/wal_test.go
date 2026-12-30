@@ -1033,7 +1033,7 @@ func TestDecodeGarbage(t *testing.T) {
 }
 
 func FuzzDecode(f *testing.F) {
-	for _, e := range []*margitv1.Entry{push(), enableReview(marker), registerPullRequest(), registerVersion(), approve(), withdraw(), merge(), cancelMerge(), setPolicy(f), reportCheck()} {
+	for _, e := range []*margitv1.Entry{push(), enableReview(marker), registerPullRequest(), registerVersion(), approve(), withdraw(), merge(), cancelMerge(), setPolicy(f), reportCheck(), registerAutomatic()} {
 		b, err := wal.Encode(e, signingtest.Signer())
 		if err != nil {
 			f.Fatal(err)
@@ -1041,22 +1041,9 @@ func FuzzDecode(f *testing.F) {
 		f.Add(b)
 	}
 
-	// Encode signs no automatic version, so this one has no signatures.
-	automatic, err := proto.Marshal(registerAutomatic())
-	if err != nil {
-		f.Fatal(err)
-	}
-	f.Add(bytesField(1, automatic))
-
 	f.Fuzz(func(t *testing.T, b []byte) {
 		_, e, err := wal.Decode(b)
 		if err != nil {
-			return
-		}
-		if e.GetRegisterAutomaticVersion() != nil {
-			if out, err := wal.Encode(e, signingtest.Signer()); out != nil || err == nil {
-				t.Fatalf("signed %v", e)
-			}
 			return
 		}
 		if set := e.GetSetRefPolicy(); set != nil {

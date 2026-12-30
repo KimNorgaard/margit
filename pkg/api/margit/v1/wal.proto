@@ -209,8 +209,8 @@ message ReportCheck {
 // RegisterAutomaticVersion registers a version of a pull request that a forge
 // client asked for after the source branch moved. The entry's actor is
 // forge:<client-id>, with the client in version. It has a request ID, but no
-// token ID or account ID, because no person made the request. Readers accept it,
-// and nothing writes it yet. See docs/adr/0112-automatic-pull-request-versions.md.
+// token ID or account ID, because no person made the request.
+// See docs/adr/0112-automatic-pull-request-versions.md.
 message RegisterAutomaticVersion {
   // The IDs of the pull request and the new version, both ULIDs.
   string pull_request_id = 1;

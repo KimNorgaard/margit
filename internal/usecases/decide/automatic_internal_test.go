@@ -21,8 +21,7 @@ import (
 
 // Both browser pages take the commits of a version of either kind, and the rules for
 // approvals and merges accept what they build. Anything but one intact record gives
-// neither. No writer registers an automatic version yet, so the test calls the steps that
-// build the approval and the binding.
+// neither.
 func TestBrowserVersionKinds(t *testing.T) {
 	const (
 		repoID, marker     = "01JF0000000000000000000000", "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"
