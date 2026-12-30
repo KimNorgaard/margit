@@ -181,4 +181,10 @@ Both rejected pushes sent stale ref updates after the competing push had committ
 The separate counter for conflicts on manifest write attempts, `margit_manifest_cas_attempts_total{operation="push",result="conflict"}`, was zero in the pilot.
 The pilot added no store delay and forced the order of writes, so these times cannot estimate throughput.
 
+With [20 writers on one branch](performance.md#retries-on-shared-and-separate-branches), 35 updates exhausted ten attempts in one burst.
+For a busy deployment branch, try running artifact builds in parallel and [queuing the final update](https://github.com/KimNorgaard/margit/issues/1395) per repository and branch.
+Fetch the tip and repeat the source ancestry check inside that queue.
+Queuing only the push leaves a commit based on an older tip.
+Measure the time from the start of the wait and count updates that never land.
+
 Stop the port-forward and delete the disposable cluster after checking the results.
