@@ -7,6 +7,9 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 
 ## Unreleased
 
+- If you enabled `-gitea-status` on a read-only build from `main`, remove it before upgrading.
+  The same flag now lets service accounts with the repository's `status` scope post [Gitea commit statuses](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#gitea-commit-statuses).
+  Enable it only once every storage pod supports writes and turn it off before rollback.
 - If you use the [forge database](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#forge-database), back it up and run `margit-forge database migrate` and `margit-forge database check` before starting the new forge pods.
   Schema version 15 adds positions to `pull_request_comments` without changing existing comments or requiring new grants.
   Schema version 16 adds approval operations to `idempotency_keys`.

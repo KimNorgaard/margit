@@ -70,7 +70,7 @@ Every error response has this body:
 `request_id` is the ULID the server assigned to the request and returned in `X-Request-Id` ([Spec 11, Audit log](11-audit-log.md)).
 A server MUST NOT copy a client's `X-Request-Id` into it.
 Where a client has to tell apart two errors with the same status, the body also has a `code`, a fixed string.
-The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2), `invalid_forge_client` and `not_registered` (section 4.5), `registration_refused`, `registration_mismatch`, `registration_conflict`, `manifest_too_large` (sections 4.5.1, 4.5.3, 4.6, 4.7, 4.9.1 and 6.3) and `outcome_unknown` (sections 4.5.1, 4.5.3 and 4.9.1), `source_seq_ahead` and `superseded` (section 4.5.3), `decision_refused`, `decision_conflict` and `operation_reused` (section 4.6), `merge_refused` (sections 4.7 and 4.7.2), `merge_conflict` (section 4.7), `receipt_not_found` (section 4.7.1), `check_refused` and `check_conflict` (section 4.9.1), `list_changed` (section 4.9.2), and `write_denied` (sections 14.1, 14.2 and 14.3), and every other error leaves the field out.
+The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2), `invalid_forge_client` and `not_registered` (section 4.5), `registration_refused`, `registration_mismatch`, `registration_conflict`, `manifest_too_large` (sections 4.5.1, 4.5.3, 4.6, 4.7, 4.9.1 and 6.3) and `outcome_unknown` (sections 4.5.1, 4.5.3, 4.9.1 and 4.10.1), `source_seq_ahead` and `superseded` (section 4.5.3), `decision_refused`, `decision_conflict` and `operation_reused` (section 4.6), `merge_refused` (sections 4.7 and 4.7.2), `merge_conflict` (section 4.7), `receipt_not_found` (section 4.7.1), `check_refused` and `check_conflict` (section 4.9.1), `list_changed` (section 4.9.2), and `write_denied` (sections 14.1, 14.2 and 14.3), and every other error leaves the field out.
 A 409 from the routes of section 4.3 also has `account`, the current state of the account.
 A failed check of a name or value in a body is 422.
 A 500 response carries no detail, and the server logs the cause with the request ID.
@@ -123,7 +123,7 @@ Each route checks one of three targets ([Spec 9, Authentication and authorizatio
 | --- | --- |
 | The host | Caller identity, Gitea version probe, account suspension, signer keys, organization create and get, audit log, tokens, verify, usage |
 | The organization in the path | Repository create |
-| The repository in the path | Repository get and update, ref policy, active accounts, registrations, approvals and withdrawals, check results, Gitea status list, merges, refs, browse, write-ahead log |
+| The repository in the path | Repository get and update, ref policy, active accounts, registrations, approvals and withdrawals, check results, Gitea status reports and lists, merges, refs, browse, write-ahead log |
 
 The two repository lists check `Read` on each item instead (sections 6.1 and 6.2).
 The cancellation of a merge, the reads of merge receipts, the request for a merge ticket, the question about moved versions and the registration of an automatic version have no action, because there is no principal to check it for.
@@ -1120,37 +1120,65 @@ A pod of an older version answers 404 on both routes.
 
 ### 4.10. Gitea commit statuses
 
-The Forgejo SDK v3.0.0 asks for a version before listing statuses.
+The Forgejo SDK v3.0.0 asks for a version before reporting or listing statuses.
 The answer covers only this compatibility interface ([ADR 0131](../adr/0131-gitea-commit-statuses.md)).
 The server omits the reporter, and the unsigned rows never satisfy a required check.
 
 | Method and path | Action | Success |
 | --- | --- | --- |
 | `GET /api/v1/version` | Signed in, `ReadSelf` on the host | 200 and `{"version":"1.11.0+margit.status"}` |
+| `POST /api/v1/repos/{org}/{repo}/statuses/{sha}` | Signed in, `ReportStatus` on the repository | 201 and the recorded row |
 | `GET /api/v1/repos/{org}/{repo}/commits/{sha}/statuses` | Signed in, `Read` on the repository | 200 and a JSON array in reverse write order |
 
-A server MUST keep both routes off by default and answer 404 while they are off.
-Even when enabled, `POST /api/v1/repos/{org}/{repo}/statuses/{sha}` returns 404 in this release.
+A server MUST keep all three routes off by default and answer 404 while they are off.
 The list requires a signed-in caller even for a public repository.
-A percent escape in either path gives 404.
+A percent escape in any of these paths gives 404.
 Only these routes accept `Authorization: token <margit-token>` as `Bearer` ([Spec 9, Authentication and authorization](09-auth.md#42-http-credentials)).
 A server MUST answer 401 to multiple `Authorization` headers or to a `Sudo`, `Margit-Forge-Client` or `Margit-Reviewer-Client` header.
 
-Either request may omit the body or send an empty JSON object.
-The version probe accepts no query parameters.
+Either GET may omit the body or send an empty JSON object.
+The version probe and POST accept no query parameters.
 The list accepts only `page=1` and `limit=0`, each optional and at most once.
 The list has no `Link` to another page.
-Neither route accepts a query credential or `sudo`.
+None of the routes accepts a query credential or `sudo`.
 After authorization, the server MUST answer 422 for an unknown or repeated query parameter or an invalid value.
 `{sha}` is a full lowercase commit ID ([Spec 3, Bucket layout](03-bucket-layout.md#35-git-commit-ids)).
 
-The server reads up to 30 rows in one object ([Spec 4, Data formats](04-formats.md#512-gitea-commit-statuses)), without checking whether Git has the commit.
+To list statuses, the server reads up to 30 rows in one object ([Spec 4, Data formats](04-formats.md#512-gitea-commit-statuses)), without checking whether Git has the commit.
 It MUST return `[]` only for an absent object and fail the whole list with 500 if the object is unreadable or corrupt.
 Before returning even an empty list, the server MUST repeat authentication and authorization and require the same repository ID and caller.
 If access still passes but the repository ID, subject, token ID, account ID, scopes or groups changed, the answer is 403.
 Each row MUST contain exactly four strings, `status` from `state`, `context`, `description` and `target_url`.
 An absent description or URL becomes the empty string.
 Descriptions and URLs are untrusted text.
+
+#### 4.10.1. Reporting
+
+The built-in authorizer requires `{org}/{repo}:status` on a service account token.
+This scope grants neither `Read` nor `Check`.
+Even if the authorizer allows the request, the server MUST answer 403 before reading the body unless the caller is a service account, its token ID is a ULID and it has no human account ID.
+
+`GiteaStatusReport` requires `context` and `state`.
+The state is `pending`, `success`, `error`, `failure` or `warning`.
+The optional fields are `description` and `target_url`.
+All four are strings and follow [Spec 4, Data formats](04-formats.md#512-gitea-commit-statuses), including the credential rules.
+A server MUST give a fixed 400 message for a decoding error, because decoder messages can repeat submitted values.
+Missing required fields, nulls and invalid values are 422.
+
+A server MUST check that the repository has the commit, using a read slot for Git (section 8.7) and a 60-second deadline for the lookup.
+A request that gets no slot in time is 429 with `Retry-After: 10` on a closed connection.
+A missing commit is 422.
+Before every conditional PUT, including a resend, the server MUST repeat the checks of section 4.10 with `ReportStatus` in place of `Read`.
+[Spec 4, Data formats](04-formats.md#5121-publishing-a-report) gives publication a separate 60 seconds, including read-back.
+A server MUST return 201 on known success without a further access check.
+If a write may have landed and the server cannot tell, it MUST answer 503 with `outcome_unknown`.
+A failed access check that blocks a resend cannot settle the earlier PUT.
+Otherwise a failed access check has its ordinary status.
+
+The response has the same four fields as a list row.
+Storage uses its own request ID throughout one POST.
+A new POST after a lost reply can add another row and evict another reporter's only row.
+A delayed success can appear above a newer failure.
 
 ## 5. Organizations
 
@@ -2296,7 +2324,10 @@ This table covers the routes under `/-/api/v1/` and `/api/v1/`.
 | The commit or the query of a list of check results fails its check (section 4.9.2) | 422 |
 | A list of check results names another repository ID, finds review unavailable or has a cursor from before another commit (section 4.9.2) | 409 |
 | A list of check results runs past a time limit for the index (section 4.9.2) | 503 |
-| A Gitea version or status query fails its check, or the commit ID of a status list is invalid (section 4.10) | 422 |
+| A signed-in caller lacks a service account token for a Gitea status report (section 4.10.1) | 403 |
+| A Gitea query, commit ID or report value fails its check, or a reported commit is missing (section 4.10) | 422 |
+| A Gitea report gets no read slot in time (section 4.10.1) | 429 |
+| A Gitea report times out checking the commit or exhausts its retries after contention (section 4.10.1) | 503 |
 | The `account_ids` of an active accounts request fail their check (section 4.2) | 422 |
 | The `subject` or `suspension_event_id` of a suspension or reactivation fails its check (section 4.3) | 422 |
 | The subject of a suspension or reactivation has no account (section 4.3) | 404 |
@@ -2317,7 +2348,7 @@ This table covers the routes under `/-/api/v1/` and `/api/v1/`.
 | A browse request gets no read slot in time (section 8.7) | 429 |
 | A response over 64 KiB passes the bound on waiting responses (section 8.7) | 429 |
 | A token issue request reaches a server without an issuing key | 501 |
-| A write's outcome is unknown ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 4.3 for accounts, and section 4.8 for signer keys) | 503 |
+| A write's outcome is unknown ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 4.3 for accounts, section 4.8 for signer keys and section 4.10.1 for Gitea status reports) | 503 |
 | A WAL entry fails its checks, or the chain skips a sequence number | 500 |
 | Any other failure | 500 |
 

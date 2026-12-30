@@ -1307,7 +1307,7 @@ The authorizer refuses the action to every other caller, the scope map of the id
 Only the route that [reports a check](#check-reports) asks for it.
 The separate scope `<org>/<repo>:status` grants a service account only `ReportStatus` for display-only Gitea commit statuses ([ADR 0131](adr/0131-gitea-commit-statuses.md)).
 It requires a named repository and cannot come from an OIDC group or browser session.
-No route asks for it yet.
+Only the [Gitea status POST](#gitea-commit-status-format) asks for it.
 The separate scope `host:admin` covers host actions, such as creating an organization or issuing a token.
 Every signed-in caller may read its own identity, whatever its scopes, through the action `ReadSelf`.
 Only the caller route and the Gitea version probe use it alone.
@@ -1389,12 +1389,16 @@ The codec preserves unknown fields on the list and each retained row.
 If the reply is ambiguous, [read-back](spec/04-formats.md#5121-publishing-a-report) can find that row even after other writers have prepended theirs.
 The writer retries on a new version only when it can rule out eviction of its row.
 
-`margit-store serve -gitea-status` opens the [version and list routes](spec/13-storage-api.md#410-gitea-commit-statuses) in `internal/transport/storageapi`.
-Both require a signed-in caller.
+`margit-store serve -gitea-status` opens the [version, report and list routes](spec/13-storage-api.md#410-gitea-commit-statuses) in `internal/transport/storageapi`.
+All three require a signed-in caller.
 Only these routes accept `token` as an alias for `Bearer`.
 `listStatuses` checks `Read` again after the object read and omits the stored reporter subject, token ID and request ID.
 It never consults Git, so a status can outlive its commit.
-The POST route is still planned.
+
+`createStatus` requires a service account token before it reads the body and checks the commit in Git with a read slot.
+It passes `Publish` the server's request ID and rechecks access and identity before each PUT.
+A repeated POST gets a new ID and can evict another reporter's only row.
+The signed [native checks](#check-reports) and their quotas are independent.
 
 ### Check result format
 

@@ -701,6 +701,19 @@ type GiteaCommitStatus struct {
 // GiteaState defines model for GiteaState.
 type GiteaState string
 
+// GiteaStatusReport No value can be null. An omitted description or target_url means the empty string.
+type GiteaStatusReport struct {
+	// Context The name of the check, 1 to 255 bytes without control characters. It is compared byte for byte.
+	Context string `json:"context"`
+
+	// Description A short text for people, at most 255 bytes.
+	Description *string    `json:"description,omitempty"`
+	State       GiteaState `json:"state"`
+
+	// TargetUrl A link to the run, with http or https, at most 1024 bytes and without credentials.
+	TargetUrl *string `json:"target_url,omitempty"`
+}
+
 // GiteaVersion defines model for GiteaVersion.
 type GiteaVersion struct {
 	// Version 1.11.0+margit.status
@@ -1778,3 +1791,6 @@ type AddSignerKeyJSONRequestBody = AddSignerKeyRequest
 
 // IssueTokenJSONRequestBody defines body for IssueToken for application/json ContentType.
 type IssueTokenJSONRequestBody = IssueTokenRequest
+
+// CreateStatusJSONRequestBody defines body for CreateStatus for application/json ContentType.
+type CreateStatusJSONRequestBody = GiteaStatusReport

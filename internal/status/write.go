@@ -43,7 +43,8 @@ type Report struct {
 
 // Publish prepends one row. Only ErrUnknownOutcome leaves open whether the
 // report landed. A changed version allows a new attempt only when it also
-// rules out eviction of our row. See ADR 0131.
+// rules out eviction of our row. Its errors contain only fixed causes,
+// safe for the handler to log. See ADR 0131.
 func Publish(ctx context.Context, s store, r Report) error {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
@@ -52,7 +53,8 @@ func Publish(ctx context.Context, s store, r Report) error {
 	base, err := Read(ctx, s, r.RepoID, r.Commit)
 	switch {
 	case errors.Is(err, ErrCorrupt):
-		return err
+		// Even a store error can wrap ErrCorrupt and include private data.
+		return fmt.Errorf("%w: initial read", ErrCorrupt)
 	case err != nil && !errors.Is(err, objectstore.ErrNotFound):
 		return fmt.Errorf("%w: initial read", ErrStore)
 	case find(base, r.Row.GetRequestId()) != nil:

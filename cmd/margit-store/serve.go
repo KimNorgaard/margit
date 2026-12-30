@@ -123,7 +123,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&revoked, "revoked-key-ids", "", "comma-separated revoked signing key `IDs`, trusted only for endorsed messages")
 	addOIDCFlags(fs, &c.oidc)
 	addAccountServeFlags(fs, &c.accounts)
-	fs.BoolVar(&c.giteaStatus, "gitea-status", false, "serve the Gitea version probe and read-only commit status list")
+	fs.BoolVar(&c.giteaStatus, "gitea-status", false, "serve the Gitea version probe and accept and list commit statuses for display")
 	fs.StringVar(&webhooks, "webhooks", "", "JSON `file` with the webhooks that get push events")
 	fs.StringVar(&reviewMarkers, "review-markers-file", "", "JSON `file` that maps repository IDs to review markers; doesn't enable review")
 	fs.StringVar(&forgeClients, "forge-clients-file", "", "JSON `file` with the ID, secret digests and repository IDs of each forge client")

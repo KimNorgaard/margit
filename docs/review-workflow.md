@@ -41,6 +41,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   An admin can set a rule with checks (C5).
   A service account with the scope `check` reports results through the Storage API, and anyone signed in with `Read` lists them, in a repository with review enabled (C2).
   A branch with required checks therefore moves only in a repository with review enabled.
+  Gitea commit statuses ([#41], ADR [0131]) are for display only and never satisfy a required check.
 
 ## How to update
 
@@ -1021,7 +1022,6 @@ The work below isn't needed for either.
 | ID | Work | Milestone | State |
 |---|---|---|---|
 | D2 | Host baseline policy, [#35] | Reviewed changes | Needs its own decision (ADR [0093]) |
-| D3 | Commit status compat API, [#41] | Reviewed changes | Needs C2 and its own decision on the order of reports (ADR [0098]) |
 | D4 | WAL projector, [#49] | Reviewed changes | ADR [0078] is accepted, not built |
 | D6 | [Withdrawal in the browser](https://github.com/KimNorgaard/margit/issues/1327) | None | Listed under [Later](features.md#later). The Storage API has a route for it ([#39], S13). No accepted ADR covers browser withdrawal |
 | D7 | Review after a restore, [#39] | Reviewed changes | Refused until a new ADR defines reconciliation (ADR [0087]) |
@@ -1082,3 +1082,4 @@ The work below isn't needed for either.
 [0126]: adr/0126-cli-pull-request-reads.md
 [0127]: adr/0127-cli-write-destinations.md
 [0128]: adr/0128-cli-write-retries.md
+[0131]: adr/0131-gitea-commit-statuses.md

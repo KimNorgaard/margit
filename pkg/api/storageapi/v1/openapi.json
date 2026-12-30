@@ -91,6 +91,111 @@
         ]
       }
     },
+    "/api/v1/repos/{org}/{repo}/statuses/{sha}": {
+      "post": {
+        "operationId": "createStatus",
+        "summary": "Report a Gitea commit status for display. Needs a service account token with ReportStatus.",
+        "description": "Enabled by -gitea-status. The commit must exist. No query parameters are accepted. Reports never satisfy a required check.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/org"
+          },
+          {
+            "$ref": "#/components/parameters/repo"
+          },
+          {
+            "name": "sha",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "description": "The full lowercase commit ID, never all zeros."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GiteaStatusReport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The recorded status. A repeated POST records a new row.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GiteaCommitStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "408": {
+            "description": "The request body stalled for 60 seconds. The server closes the connection.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "The commit lookup timed out or other reports kept changing the list. With code outcome_unknown the report may have been recorded. A retry can add a duplicate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          },
+          {
+            "tokenAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/repos/{org}/{repo}/commits/{sha}/statuses": {
       "get": {
         "operationId": "listStatuses",
@@ -4652,6 +4757,32 @@
         },
         "required": [
           "version"
+        ]
+      },
+      "GiteaStatusReport": {
+        "type": "object",
+        "description": "No value can be null. An omitted description or target_url means the empty string.",
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/GiteaState"
+          },
+          "context": {
+            "type": "string",
+            "description": "The name of the check, 1 to 255 bytes without control characters. It is compared byte for byte."
+          },
+          "description": {
+            "type": "string",
+            "description": "A short text for people, at most 255 bytes."
+          },
+          "target_url": {
+            "type": "string",
+            "description": "A link to the run, with http or https, at most 1024 bytes and without credentials."
+          }
+        },
+        "required": [
+          "state",
+          "context"
         ]
       },
       "GiteaCommitStatus": {
