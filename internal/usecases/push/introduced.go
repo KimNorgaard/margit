@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha512"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -248,6 +247,10 @@ func parseLookUp(answer []byte, commits []string) ([]wal.IntroducedCommit, error
 // in m, because git reports an object as missing without any message if its ID
 // in the index is damaged.
 func checkPacks(ctx context.Context, gitDir string, m *margitv1.Manifest) error {
+	if len(m.GetPacks()) == 0 {
+		return nil
+	}
+	buf := make([]byte, 32<<10)
 	for _, p := range m.GetPacks() {
 		for _, ref := range []*margitv1.ObjectRef{p.GetData(), p.GetIndex()} {
 			fi, err := os.Lstat(filepath.Join(gitDir, "objects", "pack", "pack-"+path.Base(ref.GetKey())))
@@ -258,7 +261,7 @@ func checkPacks(ctx context.Context, gitDir string, m *margitv1.Manifest) error 
 				return fmt.Errorf("push: %s isn't a regular file of %d bytes", fi.Name(), ref.GetSize())
 			}
 		}
-		if err := checkIndex(ctx, gitDir, p.GetIndex()); err != nil {
+		if err := checkIndex(ctx, gitDir, p.GetIndex(), buf); err != nil {
 			return err
 		}
 	}
@@ -267,7 +270,7 @@ func checkPacks(ctx context.Context, gitDir string, m *margitv1.Manifest) error 
 
 // checkIndex returns an error unless the local index has the SHA-384 in ref.
 // The caller has checked its size.
-func checkIndex(ctx context.Context, gitDir string, ref *margitv1.ObjectRef) error {
+func checkIndex(ctx context.Context, gitDir string, ref *margitv1.ObjectRef, buf []byte) error {
 	name := "pack-" + path.Base(ref.GetKey())
 	f, err := gitexec.Open(gitDir, filepath.Join("objects", "pack", name))
 	if err != nil {
@@ -282,10 +285,12 @@ func checkIndex(ctx context.Context, gitDir string, ref *margitv1.ObjectRef) err
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("push: hash %s: %w", name, err)
 		}
-		if _, err := io.CopyN(h, r, 1<<20); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
+		n, err := io.CopyBuffer(h, io.LimitReader(r, 1<<20), buf)
+		if err != nil {
 			return fmt.Errorf("push: hash %s: %w", name, err)
+		}
+		if n < 1<<20 {
+			break
 		}
 	}
 	if !bytes.Equal(h.Sum(nil), ref.GetSha384()) {
