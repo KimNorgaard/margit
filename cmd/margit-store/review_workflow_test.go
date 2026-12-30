@@ -321,20 +321,46 @@ func TestReviewWorkflow(t *testing.T) {
 		t.Fatalf("the refused merge changed the manifest, with main at %s", h.target())
 	}
 	ci, _ := accountToken(t, "serviceaccount:ci", time.Now(), "acme/app:check")
-	if _, err := storage.WithToken(ci).ReportCheck(t.Context(), "acme", "app", storageapiv1.CheckReport{
-		RepositoryId: h.repo, Marker: sessionMarker, Commit: h.dev, Context: "ci/build", State: storageapiv1.CheckStateSuccess, Id: "01ARYZ6S41TSV4RRFFQ69G5FC1", After: new(uint64),
-	}); err != nil {
-		t.Fatal(err)
+	report := func(id string, state storageapiv1.CheckState, after uint64) uint64 {
+		t.Helper()
+		result, err := storage.WithToken(ci).ReportCheck(t.Context(), "acme", "app", storageapiv1.CheckReport{
+			RepositoryId: h.repo, Marker: sessionMarker, Commit: h.dev, Context: "ci/build", State: state, Id: id, After: &after,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Seq
 	}
-	confirm, ok := submittedForm(h.get(h.srv.URL+callback.location, c).body, callback.location, "Merge this version")
-	if !ok || h.target() != h.main {
-		t.Fatalf("storage's page after the check: has the form to merge: %t, with main at %s", ok, h.target())
+	mergeForm := func() url.Values {
+		t.Helper()
+		confirm, ok := submittedForm(h.get(h.srv.URL+callback.location, c).body, callback.location, "Merge this version")
+		if !ok || h.target() != h.main {
+			t.Fatalf("storage's page after the check: has the form to merge: %t, with main at %s", ok, h.target())
+		}
+		return confirm
 	}
-	req := newRequest(t, http.MethodPost, h.srv.URL+callback.location, confirm)
-	req.Header.Set("Origin", "null")
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	req.AddCookie(c)
-	if r := send(t, h.srv, req); r.status != http.StatusOK || !strings.Contains(r.body, "<h1>Merge committed</h1>") || h.target() != h.dev {
+	merge := func(confirm url.Values) reply {
+		t.Helper()
+		req := newRequest(t, http.MethodPost, h.srv.URL+callback.location, confirm)
+		req.Header.Set("Origin", "null")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.AddCookie(c)
+		return send(t, h.srv, req)
+	}
+
+	// CI restarts while dave is reading the confirmation page.
+	success := report("01ARYZ6S41TSV4RRFFQ69G5FC1", storageapiv1.CheckStateSuccess, 0)
+	confirm := mergeForm()
+	pending := report("01ARYZ6S41TSV4RRFFQ69G5FC2", storageapiv1.CheckStatePending, success)
+	before = h.read().Version
+	if r := merge(confirm); r.status != http.StatusConflict || !strings.Contains(html.UnescapeString(r.body), noCheck) {
+		t.Fatalf("merge during CI rerun: %d, want 409 because %s", r.status, noCheck)
+	}
+	if h.read().Version != before || h.target() != h.main {
+		t.Fatalf("merge during CI rerun changed the manifest, with main at %s", h.target())
+	}
+	report("01ARYZ6S41TSV4RRFFQ69G5FC3", storageapiv1.CheckStateSuccess, pending)
+	if r := merge(mergeForm()); r.status != http.StatusOK || !strings.Contains(r.body, "<h1>Merge committed</h1>") || h.target() != h.dev {
 		t.Fatalf("merge: %d with main at %s, want %s", r.status, h.target(), h.dev)
 	}
 	entries := h.read().Manifest.GetEntries()
