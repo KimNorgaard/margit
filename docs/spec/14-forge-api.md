@@ -510,10 +510,11 @@ When the page has the answer, the size of the comparison doesn't matter for `out
 `outdated` doesn't say which branch has moved, or whether the target can still move to the source without a merge commit.
 Four more fields of the version do ([ADR 0112](../adr/0112-automatic-pull-request-versions.md)).
 
-`source_moved` and `target_moved` are true when the branch points at another commit than the recorded one or is gone, and null when the server doesn't know.
+`source_moved` and `target_moved` are true when the branch points at another commit than the recorded one or is gone, and null when the server doesn't know of a move.
 They are never false.
 A branch can move away and back to the same commit, and storage then refuses the version although its tips are the recorded ones ([ADR 0086](../adr/0086-approval-attestations.md)).
-The tips can't show this, so a branch at its recorded commit has null.
+The tips can't show this, so a branch at its recorded commit has null unless storage's record of branch moves shows otherwise.
+With that record, `outdated` can be true although both tips are the recorded ones.
 
 `fast_forward` compares the two current tips, and not the recorded ones.
 
@@ -554,13 +555,34 @@ If the page had no answer either, a 404 or a comparison that is too large means 
 margit gives a comparison at most 20 seconds when the page already has an answer, and keeps the last 10 of the request's 90 seconds for the access check that follows (section 4).
 If less is left, it makes no comparison.
 
-- A server MUST NOT send false for `source_moved` or `target_moved`, because equal tips don't show that a branch never moved.
+With `-automatic-versions`, the server then also asks storage for its record of branch moves ([ADR 0132](../adr/0132-matched-branch-movement.md)).
+It asks only if a branch isn't known to have moved, and not after `branch_gone`, `not_comparable` or `comparison_too_large`, because the comparison below would then fail too.
+The question is the request for moved versions of [Spec 13, Storage API](13-storage-api.md), section 4.5.2, for this one version.
+
+1. If the record adds no move to those that the tips show, the answer stays as it is.
+1. Otherwise the server compares the branches with `review=true` ([Spec 13](13-storage-api.md), section 8.6), which returns the marker and the `seq` of the last move of each branch.
+1. If a `seq` differs from the one in the record, a branch moved between the two answers, and the server asks for both once more.
+1. If the marker and both `seq` match, all the fields come from this comparison.
+   Each branch that moved according to the record has true, and so does `outdated`.
+
+In every other case, the answer of the tips stays.
+The comparison that the page made necessary and all of these calls share the 20 seconds.
+When the page had no answer, the time starts after the comparison that gave one.
+Without `-automatic-versions`, or without the permission for the repository, only the tips count.
+
+- A server MUST NOT send false for `source_moved` or `target_moved`, even when storage reports no move, because equal tips don't show that a branch never moved and a client can refuse an answer with false.
 - A server MUST send null for `source_moved`, `target_moved` or `fast_forward` when it doesn't know the value, and MUST NOT leave the field out, because a client could otherwise not tell an unknown value from a server that predates the field.
-- A server MUST take `outdated`, `source_moved`, `target_moved` and `fast_forward` in one response from the same answer of storage, because together they could otherwise describe branches that never existed at the same time.
+- A server MUST take `outdated`, `source_moved`, `target_moved` and `fast_forward` in one response from the same answer of storage, or from a comparison and a record of branch moves that match as described above, because together they could otherwise describe branches that never existed at the same time.
 - A server MUST NOT refuse the request because the comparison fails when the page of branches has already shown that the version is outdated, because the rest of the answer doesn't depend on it.
 - A server MUST send one of the values above for `fast_forward_reason` when `fast_forward` is null, and null when it isn't, because a client could otherwise not tell a deleted branch from a comparison that failed.
 - A server MUST NOT put text or a status from storage in `fast_forward_reason`, because that text can name things that the answer doesn't show.
 - A server MUST treat a comparison in which a tip or the merge base is missing, malformed or all zeros as failed, because it would otherwise classify branches from a damaged answer.
+- A server MUST NOT ask for the record unless the operator has turned automatic versions on, because each refusal of a client without the permission counts toward the limit on how many storage logs.
+- It MUST ask with the forge credential alone, and only about the current version of an open pull request that was published with its registration, because storage has no record of another one.
+- It MUST make the comparison with the caller's token, because the forge credential doesn't show that the caller may read the branches.
+- It MUST NOT use the record unless the comparison has the marker that the version was registered with and both sequence numbers of the record, because a branch can move between the two answers.
+- It MUST keep the answer of the tips when the record or the comparison fails, is missing a value or doesn't match, and MUST NOT take a comparison that is too large for a sign of a move, because the review fields count toward the size limit.
+- It MUST bound all of these calls together and leave time for the access check that follows (section 4), because the answer of the tips doesn't depend on them.
 
 Only the response to a GET of one pull request has these five fields.
 A list leaves them out (section 6.4).
@@ -1518,6 +1540,7 @@ In every other case the handle is the safe way to try again, because the list do
 The page of an open pull request says what its branches have done since the current version was recorded, and has a form to refresh it when a new version is of use ([ADR 0112](../adr/0112-automatic-pull-request-versions.md#forge)).
 The form exists under the same conditions as the one of section 6.20.
 The forge decides from the fields of section 6.2, and a branch counts as moved only if `source_moved` or `target_moved` is true.
+The page and the form use only the tips, and don't ask for storage's record of branch moves.
 
 | `fast_forward` | The page says | Refresh allowed |
 | --- | --- | --- |
@@ -1528,7 +1551,7 @@ The forge decides from the fields of section 6.2, and a branch counts as moved o
 
 A version for a target that moved away from the source would have the same source commit, and it couldn't be merged either.
 A refresh is of use only after the rebase, and the push of the rebased branch moves the source.
-A source that moved away and back has null in `source_moved`, so the forge treats it as one that hasn't moved.
+A source that moved away and back therefore has null in `source_moved` here, so the forge treats it as one that hasn't moved.
 The API refreshes in every case in which it can compare the branches (section 6.8).
 
 A pull request that isn't open can't be refreshed.
@@ -1930,3 +1953,4 @@ Whoever can write to the forge's database can change who opened, refreshed or cl
 - [ADR 0113](../adr/0113-browser-merge-handoff.md).
 - [ADR 0127](../adr/0127-cli-write-destinations.md).
 - [ADR 0128](../adr/0128-cli-write-retries.md).
+- [ADR 0132](../adr/0132-matched-branch-movement.md).

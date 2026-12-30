@@ -266,9 +266,10 @@ func (s *movingStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"repository_id": body["repository_id"], "marker": body["marker"], "versions": versions})
 }
 
-// A forge without the flag asks nothing. One with it stops during its first question, and
-// the next one publishes the version by itself, with only the documented grants to
-// register and for automatic versions.
+// A forge without the flag asks nothing, also for the GET of a pull request. One with it
+// stops during its first question, and the next one publishes the version by itself and
+// asks for each GET, with only the documented grants to register and for automatic
+// versions.
 func TestServeAutomaticVersions(t *testing.T) {
 	t.Setenv("PGSERVICE", "")
 	db, file := newTestDatabase(t)
@@ -332,6 +333,13 @@ func TestServeAutomaticVersions(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &opened); err != nil {
 		t.Fatal(err)
 	}
+	get := func() {
+		t.Helper()
+		if status, body := sendAPI(t, base, apiRequest{method: http.MethodGet, path: "/pulls/" + opened.ID, tok: registerToken}); status != http.StatusOK {
+			t.Errorf("get: status %d, want 200: %s", status, body)
+		}
+	}
+	get()
 	logs := []string{stop()}
 	storage.mu.Lock()
 	if storage.questions != 0 {
@@ -356,7 +364,7 @@ func TestServeAutomaticVersions(t *testing.T) {
 	}
 
 	// The first round is enough, so this ends before a second one could start.
-	_, stop = startForge(t, with)
+	base, stop = startForge(t, with)
 	current := func() []string {
 		t.Helper()
 		return queryStrings(t, db, `
@@ -375,6 +383,18 @@ WHERE v.author_account_id IS NULL`)
 			t.Fatalf("no automatic version, serve logged:\n%s", stop())
 		}
 	}
+
+	// The round is over, because it had only this request.
+	questions := func() int {
+		storage.mu.Lock()
+		defer storage.mu.Unlock()
+		return storage.questions
+	}
+	before := questions()
+	get()
+	if n := questions() - before; n != 1 {
+		t.Errorf("%d questions for a GET, want 1", n)
+	}
 	logs = append(logs, stop())
 	storage.mu.Lock()
 	defer storage.mu.Unlock()
@@ -390,7 +410,7 @@ WHERE v.author_account_id IS NULL`)
 	}
 	for _, log := range logs {
 		wantNoSecrets(t, log)
-		if strings.Contains(log, "poll for automatic versions") || strings.Contains(log, password) || strings.Contains(log, opened.ID) {
+		if strings.Contains(log, "poll for automatic versions") || strings.Contains(log, "branch moves unknown") || strings.Contains(log, password) || strings.Contains(log, opened.ID) {
 			t.Errorf("a failed round, the password or an ID in the log:\n%s", log)
 		}
 	}

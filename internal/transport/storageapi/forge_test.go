@@ -214,7 +214,7 @@ func (f *forgeEnv) pod(change func(*storageapi.Config)) *forgePod {
 
 	// The client sends credentials only to an https URL.
 	p.client = client.New("https://git.example", nil, &http.Client{Transport: p})
-	p.handler = pulls.NewHandler(f.db, p.client, secret(4), forgeCredential, forgeKey, true, slog.New(slog.DiscardHandler))
+	p.handler = pulls.NewHandler(f.db, p.client, secret(4), forgeCredential, forgeKey, true, false, slog.New(slog.DiscardHandler))
 	return p
 }
 
@@ -981,4 +981,42 @@ func TestForgeMergeLostReply(t *testing.T) {
 	})
 	wantMerges(t, "first pod", first, "200")
 	wantMerges(t, "second pod", second)
+}
+
+// The GET of a pull request shows a branch that moved away and back, from storage's own
+// record and comparison, and shows nothing without the permission.
+func TestForgeMatchedMovement(t *testing.T) {
+	f := &forgeEnv{registrationEnv: newRegistrationEnv(t), db: newForgeDatabase(t)}
+	source, target := f.second.SourceOid, f.tip(mainRef)
+	f.move(topicRef, source)
+	permitted := true
+	p := f.pod(func(c *storageapi.Config) {
+		c.AutomaticVersions = func(client, repoID string) bool {
+			return permitted && strings.HasPrefix(forgeCredential, client+":") && repoID == f.repoID
+		}
+	})
+	p.handler = pulls.NewHandler(f.db, p.client, secret(4), forgeCredential, forgeKey, true, true, slog.New(slog.DiscardHandler))
+	w := forgeWrite{forgePulls, `{"title":"Add search","source_ref":"` + topicRef + `","target_ref":"` + mainRef + `"}`, pulls.WriteIntent(forgeKey, carolID, f.repoID)}
+	pr := w.want(t, p, "open", http.StatusCreated)
+
+	want := func(name, outdated, sourceMoved, targetMoved string) {
+		t.Helper()
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, forgePulls+"/"+pr.ID, nil)
+		r.Header.Set("Authorization", "Bearer "+carolToken)
+		rec := httptest.NewRecorder()
+		p.handler.ServeHTTP(rec, r)
+		fields := `"outdated":` + outdated + `,"source_moved":` + sourceMoved + `,"target_moved":` + targetMoved + `,"fast_forward":"rebase_needed","fast_forward_reason":null`
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), fields) {
+			t.Errorf("%s: got %d %s, want %s", name, rec.Code, rec.Body, fields)
+		}
+	}
+	want("no move", "false", "null", "null")
+	f.move(topicRef, f.first.SourceOid)
+	f.move(topicRef, source)
+	want("source away and back", "true", "true", "null")
+	f.move(mainRef, f.first.SourceOid)
+	f.move(mainRef, target)
+	want("target away and back", "true", "true", "true")
+	permitted = false
+	want("no permission", "false", "null", "null")
 }

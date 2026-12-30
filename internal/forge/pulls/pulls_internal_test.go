@@ -20,7 +20,7 @@ import (
 // Nothing listens at the storage URL, so a request that gets a slot is a 503
 // with another message.
 func TestHandlerBusy(t *testing.T) {
-	h, ok := NewHandler(nil, client.New("https://127.0.0.1:1", nil, nil), "", "", [32]byte{1}, false, slog.New(slog.DiscardHandler)).(*handler)
+	h, ok := NewHandler(nil, client.New("https://127.0.0.1:1", nil, nil), "", "", [32]byte{1}, false, false, slog.New(slog.DiscardHandler)).(*handler)
 	if !ok {
 		t.Fatal("NewHandler returned another type")
 	}
