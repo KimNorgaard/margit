@@ -218,16 +218,24 @@ func (e *env) enroll(bin string, x *external, m *move) (flags []string) {
 	m.markers = e.tempFile("markers.json", fmt.Sprintf(`{%q: %q}`, m.repoID, reviewMarker))
 	m.merge.ActorAccountId, m.token = e.addPerson(bin, x, m.pin, "alice")
 
+	m.forge = "forge:" + random32()
+	flags = append(x.serveArgs(), x.archiveArgs()...)
+	return append(flags, "-account-pin-file="+m.pin, "-review-markers-file="+m.markers, e.clientsFlag(*m, ""))
+}
+
+// clientsFlag returns the flag for a file with the forge client of m, which may act on
+// the repository of m. members holds more JSON members of the client, each after a comma.
+func (e *env) clientsFlag(m move, members string) string {
+	e.Helper()
+	id, secret, _ := strings.Cut(m.forge, ":")
+
 	// The digest covers the 32 bytes and not their base64 form.
-	secret := random32()
 	raw, err := base64.RawURLEncoding.DecodeString(secret)
 	if err != nil {
 		e.Fatal(err)
 	}
-	m.forge = "forge:" + secret
-	flags = append(x.serveArgs(), x.archiveArgs()...)
-	return append(flags, "-account-pin-file="+m.pin, "-review-markers-file="+m.markers,
-		"-forge-clients-file="+e.tempFile("clients.json", fmt.Sprintf(`{"clients": [{"id": "forge", "secret_sha384": ["%x"], "repositories": [%q]}]}`, sha512.Sum384(raw), m.repoID)))
+	return "-forge-clients-file=" + e.tempFile("clients.json",
+		fmt.Sprintf(`{"clients": [{"id": %q, "secret_sha384": ["%x"], "repositories": [%q]%s}]}`, id, sha512.Sum384(raw), m.repoID, members))
 }
 
 // open registers m as alice's pull request through p, and fills in the binding of its

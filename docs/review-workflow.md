@@ -922,7 +922,12 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
         - `v0.1.0-rc.2` has to refuse a push to the protected branch, and a merge before the check and the approval are there.
           It then has to record the approval and commit the merge, and the current code has to return the same receipt.
         - After pushes through both, each has to clone and verify the compacted repository, and the review index has to be complete.
-        - The test stays on `v0.1.0-rc.2`, so it doesn't cover later pairs of adjacent releases, a manifest of version 3 or 5, or the published release N+1.
+        - A pod of `v0.1.0-rc.2` must refuse to start with the new client file.
+          The test checks this in the run where a different pod of the same release does the maintenance.
+          Only the current build gets the grant and registers the first automatic version.
+          The older pod pushes and compacts, then the current one reads the registration again and pushes.
+          The test checks manifest version 5, the signed head and the complete review index after each push and after compaction.
+        - The test stays on `v0.1.0-rc.2`, so it doesn't cover later pairs of adjacent releases, a manifest of version 3 or the published release N+1.
     - Formal model of review state and node GC: `just model`, which also runs the variants that have to violate a property.
         - Node GC, also after an abandoned `review enable`: `review/nodes`, `review/two-gcs` and `review/enable` ([bounds](../model/README.md#review-node-collection)).
         - A merge that races its cancellation, pushes or check reports: `review/merge`, `review/cancel` and `review/checks` (bounds of [merges](../model/README.md#merges-and-cancellations) and [checks](../model/README.md#required-checks)).
@@ -957,7 +962,8 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
       This includes a repository that has only a policy, even an empty one, and so every repository after the [restore steps of ADR 0093](adr/0093-ref-policy.md#restore).
     - Automatic versions ([#1122]) can start in this release or a later one, which is then N+1 in ADRs [0112] and [0114].
       Before that release, the [mixed release test of ADR 0114](adr/0114-version-five-review-hash.md#consequences) has to pass with releases N and N+1 on one bucket.
-      It is outstanding, because release N+1 doesn't exist yet.
+      On 2026-12-30 both cases of `TestReviewAcrossReleases` passed locally with `v0.1.0-rc.2` and the current build on VersityGW.
+      The run with a published N+1 is outstanding.
 - [ ] **R6. Browser rollout.** Turn on the flags in the order of ADRs [0090], [0091] and [0092], and the reviewer routes of ADR [0084].
   [#51], [#721].
     - Needs R5, B3, B4, B6 and B9.

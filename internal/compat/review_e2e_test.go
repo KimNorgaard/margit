@@ -4,30 +4,40 @@ package compat
 
 import (
 	"bytes"
+	"context"
+	"encoding/json/v2"
+	"fmt"
 	"net/http"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/authn/forgeclient"
 	"github.com/KimNorgaard/margit/internal/compact"
 	"github.com/KimNorgaard/margit/internal/lease"
 	"github.com/KimNorgaard/margit/internal/maintenance"
 	"github.com/KimNorgaard/margit/internal/manifest"
+	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/ulid"
+	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
 // beforeReviewEnable is the release that reads and enforces review state, a ref policy
 // and required checks, but can't create them. It is release N of
 // docs/adr/0087-review-storage.md and release M of
-// docs/adr/0098-required-status-checks.md, so it stays the same when previousRelease
-// moves.
+// docs/adr/0098-required-status-checks.md. It is also release N of
+// docs/adr/0114-version-five-review-hash.md, which commits to and compacts a version 5
+// manifest but never introduces one. It stays the same when previousRelease moves.
 const beforeReviewEnable = "v0.1.0-rc.2"
 
 // TestReviewAcrossReleases runs a pod of beforeReviewEnable and one of the current code
 // on one bucket, where the current code enables review and requires an approval and a
-// check. Each of them does the maintenance once.
+// check. Each of them does the maintenance once. Where the older one does, the current code
+// then registers the first automatic version.
 func TestReviewAcrossReleases(t *testing.T) {
 	older := install(t, beforeReviewEnable)
 	current := buildCurrent(t)
@@ -144,6 +154,127 @@ func shareReview(t *testing.T, x *external, olderBin, currentBin string, olderMa
 	e.refusesPush(older, "HEAD")
 	e.verifies(older)
 	e.completeReview(m.repoID)
+	if olderMaintains {
+		e.automaticVersion(older, olderBin, currentBin, flags, m)
+	}
+}
+
+// automaticVersion lets a pod of currentBin register the first automatic version of
+// two/app, and older, a pod of olderBin that holds the maintenance lease, push and
+// compact after that. flags are those of older, and m is a merged pull request. See
+// docs/adr/0114-version-five-review-hash.md.
+func (e *env) automaticVersion(older *pod, olderBin, currentBin string, flags []string, m move) {
+	e.Helper()
+
+	// The last of two equal flags counts, so only the client file differs from that of older.
+	flags = append(slices.Clone(flags), e.clientsFlag(m, fmt.Sprintf(`, "automatic_versions": [%q]`, m.repoID)))
+	e.refusesStart(olderBin, `"error":"-forge-clients-file: invalid forge clients: not a JSON object of the expected form"`, flags...)
+	current := e.serve(currentBin, flags...)
+
+	e.propose(current, &m)
+	pullRequestID, firstID := ulid.New(time.Now()), ulid.New(time.Now())
+	if status, body := e.review(current, m, "pull-requests", storageapiv1.RegisterPullRequestRequest{
+		RepositoryId: m.repoID, Marker: reviewMarker, PullRequestId: pullRequestID, VersionId: firstID,
+		SourceRefRaw: []byte("refs/heads/proposal"), TargetRefRaw: []byte("refs/heads/main"),
+		SourceOid: m.source, TargetOid: m.target, MergeBase: m.target,
+	}); status != http.StatusOK {
+		e.Fatalf("register the pull request = %d %q, want 200", status, body)
+	}
+	mustGit(e.T, e.work, "commit", "-q", "--allow-empty", "-m", "move the source")
+	mustGit(e.T, e.work, "push", "-q", e.url(older, "two"), "HEAD:refs/heads/proposal")
+
+	// The move is the newest entry, and the manifest is still at version 4.
+	seq := e.completeReview(m.repoID)
+	want := storageapiv1.AutomaticVersion{
+		RepositoryId: m.repoID, Marker: reviewMarker, PullRequestId: pullRequestID, VersionId: ulid.New(time.Now()), PreviousVersionId: firstID,
+		SourceSeq: seq, SourceOid: mustGit(e.T, e.work, "rev-parse", "HEAD"), TargetOid: m.target, MergeBase: m.target,
+	}
+	e.registersAutomatic(current, m, want)
+	seq++
+	before := e.signedVersion5(m.repoID, seq).GetCheckpoint().GetKey()
+
+	// The repository already has a checkpoint, so only a new one shows a compaction.
+	const compacted = `"msg":"compacted"`
+	compactions := older.logged(e.T, compacted)
+	for range compact.RepackAt {
+		e.pushDev(older)
+		seq++
+		e.signedVersion5(m.repoID, seq)
+	}
+	e.waitFor("a compaction of the version 5 manifest by "+older.bin, 2*maintenance.SweepEvery, func() bool {
+		return older.logged(e.T, compacted) > compactions && e.signedVersion5(m.repoID, seq).GetCheckpoint().GetKey() != before
+	})
+	if n := current.logged(e.T, compacted); n != 0 {
+		e.Errorf("%s compacted %d times, want only %s to compact", current.bin, n, older.bin)
+	}
+	e.refusesPush(older, "HEAD")
+
+	// The same request gets the first answer from the index and commits nothing.
+	e.verifies(current)
+	e.registersAutomatic(current, m, want)
+	e.signedVersion5(m.repoID, seq)
+
+	e.pushDev(current)
+	seq++
+	e.signedVersion5(m.repoID, seq)
+	e.verifies(older)
+}
+
+// refusesStart expects a pod of bin with the extra flags in args to exit because of
+// reason.
+func (e *env) refusesStart(bin, reason string, args ...string) {
+	e.Helper()
+	ctx, cancel := context.WithTimeout(e.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, e.podArgs(e.TempDir(), args...)...)
+	out, err := cmd.CombinedOutput()
+	if cmd.ProcessState.ExitCode() != 1 || !strings.Contains(string(out), reason) {
+		e.Fatalf("serve of %s: %v, want exit status 1 with %s\n%s", bin, err, reason, out)
+	}
+}
+
+// registersAutomatic sends the request for the automatic version want to p with only the
+// credential of the forge client of m, and expects want as the answer.
+func (e *env) registersAutomatic(p *pod, m move, want storageapiv1.AutomaticVersion) {
+	e.Helper()
+	b, err := json.Marshal(storageapiv1.RegisterAutomaticVersionRequest{
+		RepositoryId: want.RepositoryId, Marker: want.Marker, VersionId: want.VersionId,
+		PreviousVersionId: want.PreviousVersionId, SourceSeq: want.SourceSeq,
+	})
+	if err != nil {
+		e.Fatal(err)
+	}
+	status, body := e.post(p, "/-/api/v1/repos/two/app/review/pull-requests/"+want.PullRequestId+"/automatic-versions",
+		http.Header{forgeclient.Header: {m.forge}, "Content-Type": {"application/json"}}, b)
+	if status != http.StatusOK {
+		e.Fatalf("an automatic version on %s = %d %q, want 200", p.bin, status, body)
+	}
+	var got storageapiv1.AutomaticVersion
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		e.Fatal(err)
+	}
+	if got != want {
+		e.Fatalf("the automatic version on %s is %+v, want %+v", p.bin, got, want)
+	}
+}
+
+// signedVersion5 returns a repository's manifest. It expects version 5 at seq, a review
+// index without a gap, and a head entry that signs the review hash of version 5.
+func (e *env) signedVersion5(repoID string, seq uint64) *margitv1.Manifest {
+	e.Helper()
+
+	// A guard skips the head entry of a manifest that it has accepted before. It finds the
+	// entry in the checkpoints too.
+	snap, err := wal.NewGuard(e.store, signing.NewVerifier(e.store, strings.Split(e.trusted, ","), nil)).Read(e.Context(), repoID)
+	if err != nil {
+		e.Fatal(err)
+	}
+	got := snap.Manifest
+	if got.GetSchemaVersion() != 5 || got.GetSeq() != seq || got.GetReview().GetThroughSeq() != seq {
+		e.Fatalf("the manifest has version %d, seq %d and a review index up to %d, want version 5 and both at %d",
+			got.GetSchemaVersion(), got.GetSeq(), got.GetReview().GetThroughSeq(), seq)
+	}
+	return got
 }
 
 // maintenanceHolder returns the holder of the maintenance lease, which is empty if the
