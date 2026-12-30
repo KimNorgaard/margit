@@ -718,7 +718,7 @@ Storage supplies the commits and takes the client ID from the credential.
   If the lookup of the name fails, `admitForge` logs the kind of failure without the text of the error, which holds the name, on every route that takes only the forge credential.
 
 `GetMovedVersions` in `pkg/client/movedversions.go` asks this route.
-Only `pulls.AskMoved` calls it, and no build uses that yet.
+The forge uses `pulls.AskMoved` for each question in a source poll.
 
 - It sends only the forge credential, never the client's token or a cookie, with the same rules for the server, redirects and the transport as `GetMergeReceipt`.
 - It sends the request once and refuses a malformed one, or one without 1 to 100 versions, before it sends anything.
@@ -1603,7 +1603,7 @@ Publishing a registration writes `org` and `repo`.
 `pulls.EndAutomaticRequest` updates only the state of a request, and `pulls.PendingAutomaticRequests` and `pulls.OpenVersions` only read.
 `(pulls.SourcePoll).Page` calls `pulls.OpenVersions` and `pulls.ReserveAutomaticVersion`.
 `(pulls.SourcePoll).Continue` ends, claims and publishes one pending request with the functions above.
-Nothing that a build runs calls any of them yet.
+With `-automatic-versions`, every forge pod calls both through `(pulls.SourcePoll).Round`.
 Version 14 adds the partial index `automatic_version_requests_pending_idx` on `forge_client_id`, `repository_id`, `pull_request_id` and `version_id` of the pending requests, for `pulls.PendingAutomaticRequests`.
 It also adds the partial index `pull_requests_open_idx` on `repository_id` and `id` of the open pull requests that have a repository name, so that a page of them doesn't have to read the closed and merged ones.
 `pulls.OpenVersions` reads its pages in the order of that index.
@@ -1748,7 +1748,7 @@ Version 16 adds four columns to `idempotency_keys` to reserve an [approval opera
   The columns that it reads in `idempotency_keys` include the two registration columns, because a retry finds a registration only through them, also in a forge without the credential to register.
   Together they are enough to answer a retry with the published version, or with a 409 if the registration was refused or superseded.
   Of the four approval columns, reserving an approval needs `SELECT` only on `approval_operation_id`.
-- The role needs no privilege on `merge_operations` unless `serve` has `-recover-merges`, because nothing else that it runs uses the table.
+- The role needs no privilege on `merge_operations` unless `serve` has `-recover-merges` or `-automatic-versions`.
   [Recovery](deployment.md#recover-merges) needs `SELECT` of every column except `created_at` and `UPDATE` of only `state`, so it can't reserve a merge.
   A forge that merges needs [grants of its own](deployment.md#grants-to-merge) besides those to register.
   On `merge_operations` they are `SELECT` of every column except `created_at`, `INSERT` of the same columns except `state`, and `UPDATE` of only `state`, so the role can't change a binding or a deadline.
@@ -1757,7 +1757,7 @@ Version 16 adds four columns to `idempotency_keys` to reserve an [approval opera
   To stop merging but not recovery, the operator takes back [only `INSERT` and `SELECT` of `merge_operation_id`](deployment.md#keep-only-the-grants-to-recover-merges).
   Without `INSERT` the role can reserve nothing, but still settles what is pending.
   Its `UPDATE` of `state` on `pull_requests` also covers `merging` and `merged`.
-- The role needs no privilege on `automatic_version_requests`, because nothing that a build runs uses it yet, or on `org` and `repo` of `pull_requests` unless it registers.
+- Only a forge with `-automatic-versions` needs privileges on `automatic_version_requests`.
   Reading or merging an automatic version doesn't use that table either, so a role that only does this never sees the forge client in it.
   Without `INSERT` on `automatic_source_seq` it can't add an automatic version, even for a pending request, and the grants to register don't include it.
   A role from before version 13 has `INSERT` on the whole table, which the operator [takes back](deployment.md#take-back-insert-on-whole-versions).
@@ -1770,9 +1770,9 @@ Version 16 adds four columns to `idempotency_keys` to reserve an [approval opera
   `pulls.OpenVersions` needs nothing on `automatic_version_requests`, only `SELECT` of `org` and `repo` on `pull_requests` and of `marker` on `pull_request_registrations`, besides the grants to read pull requests.
   `(pulls.SourcePoll).Page` needs the grants of `pulls.OpenVersions` and `pulls.ReserveAutomaticVersion`.
   `(pulls.SourcePoll).Continue` needs those of `pulls.EndAutomaticRequest`, `pulls.ClaimAutomaticSend` and `pulls.PublishAutomaticVersion`.
-  A build that calls them must document those grants for the forge that has automatic versions turned on, and for no other role.
+  Only the role that polls gets [the additional grants](deployment.md#automatic-pull-request-versions).
 - Registering needs more privileges, which come with the flag for the forge's credential.
-  They include `INSERT` and `UPDATE` of `org` and `repo`, but not `SELECT`, because nothing that a build runs reads the name yet.
+  They include `INSERT` and `UPDATE` of `org` and `repo`, but only the poll needs `SELECT` on those columns.
   `UPDATE` on `idempotency_keys` must not be one of them.
   Publication doesn't need it, and with it the role could make a retry return another pull request.
 - A listing and an assignment name the reviewer by account ID, with a foreign key to `profiles`, so a listed or assigned person always has a handle and a changed handle changes neither.
@@ -1796,7 +1796,7 @@ Code that uses collaboration tables runs in a `collabdb.Read` or `collabdb.Write
 
 The browser and Git paths do not call the migrator.
 With [profiles](#forge-profiles) on, a sign-in and the profile page open PostgreSQL connections, and so do the [pull request API](#forge-pull-requests), its [reviewer routes](#forge-reviewer-listings) and the web UI's pull request pages when that API is on.
-With `-recover-merges`, [merge recovery](#forge-pull-requests) opens them in the background too.
+Both `-recover-merges` and `-automatic-versions` open connections in the background, even without visitors.
 A page with signed commits or tags opens one too, for the handles of the signers, when the visitor is signed in.
 Apart from them, only the [forge database commands](deployment.md#forge-database) do.
 
@@ -2266,7 +2266,7 @@ Storage checks the review marker before the receipt, so this route needs no inte
 - It calls `Page` for all pages of the open versions, and then `Continue` for every request in all pages of `pulls.PendingAutomaticRequests`.
   A move that it finds can therefore be published in the same round.
 - The caller gives the page size of both lists, which has to be positive and at most the number of versions that storage takes in one question, which is 100.
-  There is no default, because nothing runs the poll and the interval between rounds isn't set yet.
+  The forge uses 100 for both lists to keep the number of storage reads down ([measurements](performance.md#round-results)).
 - A failure skips only the versions or the request that it concerns.
   If a page of a list can't be read, that list ends for this round, and the pending requests are still continued after the list of open versions failed.
   Both cursors strictly decrease otherwise, so every round ends.
@@ -2275,7 +2275,11 @@ Storage checks the review marker before the receipt, so this route needs no inte
   All progress is in the database, so the next round starts from the beginning in any pod and repeats no publication.
 - It does one step at a time and doesn't wait between rounds, so the caller has to wait, also after an error.
 
-No release starts the poll yet.
+Each `margit-forge serve -automatic-versions` starts one poll after setup.
+It needs `-forge-credential-file` and uses the storage client without a token source.
+The first round starts immediately.
+The pod waits 30 seconds from the end of each round, including a failed one, so even a slow round never overlaps the next on that pod.
+Shutdown cancels the poll and waits for it before closing the database.
 
 `pulls.PendingMerges` lists the pending operations that recovery has to finish, with these rules:
 
@@ -2386,6 +2390,7 @@ Its caller has to check read access again after it, whatever it returned.
 - An operation that stays pending is tried again after a backoff that doubles from 10 seconds to 2 minutes.
   Every wait is shortened by up to half at random and the first round starts at a random time, so pods don't stay in step after a rollout or an outage.
 - At most 8 attempts run at once, and with the read of a page they use at most 9 connections to the database.
+  A concurrent source poll can use the tenth, leaving requests waiting for a connection.
   Each takes at most 6 minutes and 30 seconds, the sum of the limits of `RecoverMerge`, and the read of a page takes at most 30 seconds.
   An attempt that hangs holds only its own worker, and the round goes on with the others.
   If all 8 hang, the round waits for one of them.

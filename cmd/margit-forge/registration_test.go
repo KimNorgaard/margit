@@ -493,6 +493,15 @@ func TestServeRegisters(t *testing.T) {
 
 	exec(register)
 	check("grants to register", registerLines)
+
+	// A forge that polls can read four merge columns without having the grants to merge.
+	poll := documented("GRANT INSERT (automatic_source_seq)")
+	unpoll := documented("REVOKE INSERT (automatic_source_seq)")
+	pollLines := documented("('automatic_version_requests', 'SELECT'")
+	exec(poll)
+	check("automatic versions", registerLines+pollLines)
+	exec(unpoll)
+	check("automatic versions off", registerLines)
 	exec("GRANT UPDATE (expected_version_id) ON margit_collaboration.pull_request_registrations TO " + role)
 	check("another grant", registerLines, "column pull_request_registrations.expected_version_id UPDATE")
 	exec("REVOKE UPDATE (expected_version_id) ON margit_collaboration.pull_request_registrations FROM " + role)
@@ -537,7 +546,7 @@ func TestServeRegisters(t *testing.T) {
 
 	// The block to merge adds only what its lines allow, and running the first block
 	// again takes one of its grants back.
-	merge := documented("merge_operations TO forge_serve")
+	merge := documented("GRANT SELECT (merge_operation_id)")
 	mergeLines := registerLines + documented("('merge_operations', 'UPDATE', '{state}')")
 	readsKey := func(name, want string) {
 		t.Helper()
@@ -583,6 +592,27 @@ SELECT has_column_privilege($1, 'margit_collaboration.idempotency_keys', 'merge_
 	}
 	exec(documented("LOCK TABLE margit_collaboration.merge_operations"))
 	check("grants to merge taken back", registerLines)
+
+	// Either feature can stop while the other still needs the shared merge columns.
+	exec(merge)
+	exec(poll)
+	check("poll and merge", mergeLines+pollLines)
+	withoutShared, _, ok := strings.Cut(unpoll, "REVOKE SELECT (repository_id, pull_request_id, version_id, state)")
+	if !ok {
+		t.Fatal("no separate revoke of the shared columns")
+	}
+	exec(withoutShared + "COMMIT;")
+	check("poll off, merge on", mergeLines)
+	readsKey("poll off, merge on", "true")
+	exec(poll)
+	stopMerge := documented("LOCK TABLE margit_collaboration.merge_operations")
+	stopMerge = strings.Replace(stopMerge, "-- GRANT SELECT", "GRANT SELECT", 1)
+	exec(strings.Replace(stopMerge, "--   ON margit_collaboration.merge_operations", "  ON margit_collaboration.merge_operations", 1))
+	check("merge off, poll on", registerLines+pollLines)
+	if got := queryStrings(t, db, `SELECT has_column_privilege($1, 'margit_collaboration.merge_operations', 'state', 'SELECT')::text`, role); !slices.Equal(got, []string{"true"}) {
+		t.Errorf("poll lost access to merge state: %q", got)
+	}
+	exec(unpoll)
 	exec(unregister)
 	check("all grants taken back", "")
 

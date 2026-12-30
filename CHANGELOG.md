@@ -20,6 +20,8 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   It is now `file failed`, and also covers raw files ([ADR 0116](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0116-raw-files.md)).
 - The optional `automatic_versions` list in [the forge client file](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#forge-clients) grants permission to check branch movement and register automatic versions for the listed repositories.
   Existing files grant neither operation.
+  Only a forge with `-automatic-versions` needs [the extra grants](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#automatic-pull-request-versions) to record source moves and publish new versions.
+  Leave the flag off until the storage upgrade, client permissions and database grants are in place.
   Upgrade all storage pods and the forge before adding the list.
   Remove every such list before rolling back to `v0.1.0-rc.2`, which refuses even an empty one.
   After the first automatic registration, the repository needs at least `v0.1.0-rc.2` to read manifest version 5.

@@ -5,7 +5,8 @@
 // docs/adr/0076-pull-request-versions.md, docs/adr/0078-forge-persistence.md,
 // docs/adr/0082-forge-profiles.md, docs/adr/0084-reviewer-search-and-assignment.md,
 // docs/adr/0090-browser-review-actions.md, docs/adr/0091-browser-approval.md,
-// docs/adr/0092-browser-merge.md, docs/adr/0095-browser-reviewer-assignment.md and
+// docs/adr/0092-browser-merge.md, docs/adr/0095-browser-reviewer-assignment.md,
+// docs/adr/0112-automatic-pull-request-versions.md and
 // docs/adr/0129-forge-metrics-listener.md.
 package main
 
@@ -99,7 +100,6 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		fs.Usage()
 		return errUsage
 	}
-
 	store, err := openProfiles(pc)
 	if err != nil {
 		return err
@@ -155,8 +155,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		handler = withAPI(pullAPI, reviewerAPI, handler)
 	}
 
-	// This stops before the deferred close of the database, also when serving fails.
+	// These stop before the deferred close of the database, also when serving fails.
 	defer prc.startRecovery(ctx, store, anonymous, forgeCredential, log)()
+	defer prc.startAutomaticVersions(ctx, store, anonymous, forgeCredential, log)()
 	return serveHTTP(ctx, ln, handler)
 }
 
