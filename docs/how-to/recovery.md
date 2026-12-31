@@ -101,7 +101,7 @@ If all copies of a review index node are permanently lost, deploy a fresh `resto
 Any restore of a manifest, the whole bucket, or the forge PostgreSQL database (including failover to a standby missing recent commits) must follow a strict sequence so in-flight writes cannot land on top of restored state and old branch policies or approvals cannot be replayed:
 
 1. **Stop collaboration writes on `margit-forge`.**
-   If the Pull Request API was ever enabled, remove `-reviewer-secret-file`, `-forge-credential-file`, `-automatic-versions`, `-recover-merges`, `-api-merges`, `-browser-pull-requests`, `-storage-public-url`, and `-profile-assign-handles` in one forge rollout and wait for old pods to terminate.
+   If the Pull Request API was ever enabled, remove `-reviewer-secret-file`, `-forge-credential-file`, `-automatic-versions`, `-recover-merges`, `-api-merges`, `-browser-merge`, `-browser-pull-requests`, `-storage-public-url`, and `-profile-assign-handles` in one forge rollout and wait for old pods to terminate.
    Otherwise, remove `-profile-assign-handles` if set.
 1. **Close storage on the network** (for manifest or bucket restores).
    While at least one pod (or a credential-free stand-in HTTP pod with the same labels) is `Ready`, remove ingress and in-cluster `NetworkPolicy` rules to port `8080`, verify via `kubectl port-forward` that admin access works while probes from external and cluster namespaces cannot reach the pod, then close the port-forward.
@@ -285,4 +285,16 @@ SQL
 
 ## Clear an earlier check success
 
-If a CI system's new `pending` check report was refused with `manifest_too_large` on a commit that already held an earlier `success` for the same check, fence client and forge access, inspect current check sequence numbers on the commit (`GET /-/api/v1/repos/<org>/<repo>/commits/<oid>/checks`), [free room in the manifest](#make-room-for-a-ref-policy) (~150 bytes per report), allow the CI reporter to resend the exact `pending` report with the same `id` and `after`, and reopen storage once the `success` is superseded.
+If storage refuses a `pending` report with `manifest_too_large`, an earlier `success` can still allow a merge.
+A merge already sent by an old pod can commit until the replacement `pending` commits.
+For both listings below, follow each `Link` until a page has none.
+On 409 `list_changed`, restart the listing without a cursor.
+
+1. Block all other access to storage, including the forge, replace every storage pod and wait for the old pods to exit.
+1. For each refused `pending` recorded by CI, list the results with `GET /-/api/v1/repos/<org>/<repo>/review/checks/<commit>?repository_id=<id>`.
+   Clear only a `success` for the same reporter and context whose `seq` equals that report's `after`.
+1. [Free room in the manifest](#make-room-for-a-ref-policy) for all matching reports.
+   If deleting refs, free the excess over 2,097,152 bytes plus about 150 bytes for the deletion and 150 bytes per report.
+   Admit the CI reporter and resend those `pending` reports unchanged.
+1. List the results again and reopen access only when no matching success remains.
+   If CI's list may be incomplete, keep storage closed unless you accept the risk of merging on an earlier success.
