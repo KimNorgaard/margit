@@ -246,11 +246,11 @@ func registerVersion() *margitv1.Entry {
 	}
 }
 
-func marshal(t *testing.T, m proto.Message) []byte {
-	t.Helper()
+func marshal(tb testing.TB, m proto.Message) []byte {
+	tb.Helper()
 	b, err := proto.Marshal(m)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	return b
 }
@@ -1039,6 +1039,18 @@ func FuzzDecode(f *testing.F) {
 			f.Fatal(err)
 		}
 		f.Add(b)
+	}
+
+	// Encode refuses pins. Exercise the wire checks for each policy separately.
+	for _, old := range []bool{true, false} {
+		e := setPolicy(f)
+		set := e.GetSetRefPolicy()
+		if old {
+			set.Old = pinnedRules()
+		} else {
+			set.New.Rules = pinnedRules().GetRules()
+		}
+		f.Add(signedBytes(f, marshal(f, e)))
 	}
 
 	f.Fuzz(func(t *testing.T, b []byte) {

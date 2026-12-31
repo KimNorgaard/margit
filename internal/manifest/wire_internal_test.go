@@ -204,6 +204,7 @@ func TestRefPolicyRefusedBeforeDecoding(t *testing.T) {
 		"one policy":         many,
 		"many policies":      split,
 		"many checks":        bytesField(refPolicyField, bytesField(policyRulesField, bytes.Repeat(bytesField(ruleChecksField, nil), 20000))),
+		"many signers":       bytesField(refPolicyField, bytesField(policyRulesField, bytes.Repeat(bytesField(ruleSignersField, nil), 20000))),
 		"long name":          bytesField(refPolicyField, rule(8<<20)),
 		"long names":         bytesField(refPolicyField, bytes.Repeat(rule(2<<10), names)),
 		"names in policies":  bytes.Repeat(bytesField(refPolicyField, rule(2<<10)), names),
@@ -262,14 +263,18 @@ func TestRefPolicyRuleCount(t *testing.T) {
 	}
 }
 
-// The limit on required checks counts those of all rules in all policies. Unlike
-// CheckRefPolicy, it also applies where one rule has them all.
-func TestRefPolicyCheckCount(t *testing.T) {
+// Each limit counts all rules in all policies, even if one rule holds them all.
+func TestRefPolicyCheckCount(t *testing.T) { testPolicyCount(t, 3) }
+
+func TestRefPolicySignerCount(t *testing.T) { testPolicyCount(t, 4) }
+
+func testPolicyCount(t *testing.T, field protowire.Number) {
+	t.Helper()
 	m := protected()
 	m.RefPolicy = nil
 	plain := marshal(t, m)
-	policy := func(rules, checks int) []byte {
-		rule := bytesField(policyRulesField, bytes.Repeat(bytesField(ruleChecksField, nil), checks))
+	policy := func(rules, count int) []byte {
+		rule := bytesField(policyRulesField, bytes.Repeat(bytesField(field, nil), count))
 		return bytesField(refPolicyField, bytes.Repeat(rule, rules))
 	}
 	for name, tc := range map[string]struct {
@@ -290,8 +295,9 @@ func TestRefPolicyCheckCount(t *testing.T) {
 	}
 
 	// A rule that isn't a message is refused too.
-	if _, err := open(withChecksum(slices.Concat(plain, bytesField(refPolicyField, bytesField(policyRulesField, []byte{0x1a, 5}))))); !errors.Is(err, ErrCorrupt) {
-		t.Errorf("truncated check: got %v, want ErrCorrupt", err)
+	bad := append(protowire.AppendTag(nil, field, protowire.BytesType), 5)
+	if _, err := open(withChecksum(slices.Concat(plain, bytesField(refPolicyField, bytesField(policyRulesField, bad))))); !errors.Is(err, ErrCorrupt) {
+		t.Errorf("truncated rule field: got %v, want ErrCorrupt", err)
 	}
 }
 

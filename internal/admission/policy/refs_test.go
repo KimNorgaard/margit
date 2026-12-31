@@ -102,11 +102,16 @@ func TestCheckRefsNoAncestry(t *testing.T) {
 	}
 }
 
+func pinOpenBranch(p *margitv1.RefPolicy) {
+	p.Rules[1].RequiredSshSigners = []*margitv1.RequiredSSHSigner{{AccountId: p.GetRevision(), Fingerprint: make([]byte, 32)}}
+}
+
 // An invalid policy refuses every push, also one to a branch without a rule.
 func TestCheckRefsInvalidPolicy(t *testing.T) {
-	unknown := []byte{0x20, 1} // Field 4, which a later release can define.
+	unknown := []byte{0x28, 1} // Field 5, which a later release can define.
 	for name, edit := range map[string]func(p *margitv1.RefPolicy){
 		"empty":                   func(p *margitv1.RefPolicy) { p.Reset() },
+		"signer pin":              pinOpenBranch,
 		"invalid rule":            func(p *margitv1.RefPolicy) { p.Rules[1].Ref = []byte("refs/heads/*") },
 		"unknown field":           func(p *margitv1.RefPolicy) { p.ProtoReflect().SetUnknown(unknown) },
 		"unknown field in a rule": func(p *margitv1.RefPolicy) { p.GetRules()[0].ProtoReflect().SetUnknown(unknown) },
@@ -124,7 +129,8 @@ func TestCheckRefsInvalidPolicy(t *testing.T) {
 // checks of docs/adr/0098-required-status-checks.md.
 func TestCheckMerge(t *testing.T) {
 	boom := errors.New("boom")
-	emptied, invalid := refPolicy(), refPolicy()
+	emptied, invalid, pinned := refPolicy(), refPolicy(), refPolicy()
+	pinOpenBranch(pinned)
 	emptied.Rules = nil
 	invalid.Rules[1].Ref = []byte("refs/heads/*")
 	both := refPolicy()
@@ -164,6 +170,7 @@ func TestCheckMerge(t *testing.T) {
 		"1 of 2 checks":                   {p: both, u: ref("old", "new", "refs/heads/checked"), passed: []string{build}, n: 1, denied: `requires the check "lint"`},
 		"2 checks, no approval":           {p: both, u: ref("old", "new", "refs/heads/checked"), passed: []string{build, lint}, denied: "requires 1 approvals"},
 		"2 checks and 1 approval":         {p: both, u: ref("old", "new", "refs/heads/checked"), passed: []string{build, lint}, n: 1},
+		"signer pin":                      {p: pinned, u: ref("old", "new", "refs/heads/open"), want: manifest.ErrRefPolicy},
 		"invalid policy":                  {p: invalid, u: ref("old", "new", "refs/heads/other"), n: 1, want: manifest.ErrRefPolicy},
 	} {
 		err := policy.RefChecker{}.CheckMerge(t.Context(), tc.p, tc.u, ancestry, func(_ context.Context, oid string, c *margitv1.RequiredCheck) (bool, error) {
