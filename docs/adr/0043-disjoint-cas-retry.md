@@ -1,6 +1,6 @@
 # 0043. Retry the manifest CAS when pushed refs don't overlap
 
-- Status: accepted
+- Status: accepted, only the `wal.Recheck` signature in "API" superseded by [0134](0134-required-ssh-signatures.md)
 - Date: 2026-12-14
 - Feature: Object storage backend (phase 1), upkeep in [#290](https://github.com/KimNorgaard/margit/issues/290)
 - Supersedes: the "Retry a lost CAS on the newer manifest" alternative and the sentence "A push that loses the CAS isn't retried on the newer manifest" in [0010](0010-wal-write-path.md)
