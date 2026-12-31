@@ -26,6 +26,11 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    # A new PostgreSQL major can't read the data of the old one.
+    ignore:
+      - dependency-name: postgres
+        update-types:
+          - version-update:semver-major
     commit-message:
       prefix: test
   - package-ecosystem: docker
