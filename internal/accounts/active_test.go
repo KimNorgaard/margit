@@ -174,3 +174,27 @@ func TestActiveRefusedArchive(t *testing.T) {
 	checkRejected(t, "Replace", err, objectstore.ErrNotFound)
 	wantNoState(t, "cached copy", c, accounts.ErrArchive)
 }
+
+func TestAllActive(t *testing.T) {
+	b, _ := stateBuckets(t)
+	s, err := b.pod(t).Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.AllActive([]string{bobAccount, bobAccount}) {
+		t.Error("two keys of the same active account")
+	}
+	for _, ids := range [][]string{nil, {bobAccount, aliceAccount}, {id(99)}, slices.Repeat([]string{bobAccount}, 101)} {
+		if s.AllActive(ids) {
+			t.Errorf("accepted %v", ids)
+		}
+	}
+	r, start := newBucket(t).initialized(t)
+	old, err := r.Replace(t.Context(), operator, start, bindTo("bob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.AllActive([]string{old.Directory().GetBindings()[0].GetAccountId()}) {
+		t.Error("accepted a directory without suspension state")
+	}
+}

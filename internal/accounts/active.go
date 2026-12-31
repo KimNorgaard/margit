@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 // maxActiveIDs bounds the account IDs in one call of Active. See
@@ -30,6 +32,18 @@ func (c *CredentialChecker) Active(ctx context.Context, ids []string) ([]string,
 		return nil, err
 	}
 
+	return activeIDs(d, ids), nil
+}
+
+// AllActive reports whether every ID names an active account in this
+// confirmed directory. A directory without suspension state cannot prove it.
+func (s Snapshot) AllActive(ids []string) bool {
+	d := s.Directory()
+	return len(ids) > 0 && len(ids) <= maxActiveIDs && checkHoldsStates(d) == nil &&
+		len(activeIDs(d, ids)) == len(ids)
+}
+
+func activeIDs(d *margitv1.AccountDirectory, ids []string) []string {
 	active := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		active[id] = false
@@ -42,5 +56,5 @@ func (c *CredentialChecker) Active(ctx context.Context, ids []string) ([]string,
 			active[id] = !FindState(d.GetStates(), id).GetSuspended()
 		}
 	}
-	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !active[id] }), nil
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !active[id] })
 }
