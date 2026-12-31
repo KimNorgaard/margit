@@ -33,6 +33,7 @@ The table below maps every bucket object defined in [Spec 3, Bucket layout](03-b
 | `auth/accounts` | `margit.v1.SignedAccountDirectory` | Create-only, then CAS |
 | `auth/signing-keys` | `margit.v1.KeySet` | Create-only, then CAS |
 | `auth/signer-keys` | `margit.v1.SignedSignerKeys` | Create-only, then CAS |
+| `auth/ssh-login-keys` | `margit.v1.SignedSSHLoginKeys` | Create-only, then CAS |
 | `auth/revocations` | `margit.v1.Revocations` | Create-only, then CAS |
 | `auth/endorsements/<key-id>/<scope>` | `margit.v1.SignedEndorsement` | Create-only |
 
@@ -2458,7 +2459,8 @@ Without evidence that the writer lost the race, another attempt on a new version
 
 ### 5.13. SSH login keys
 
-`SignedSSHLoginKeys` wraps an encoded `SSHLoginKeys` and its signatures (Appendix A.17).
+`auth/ssh-login-keys` holds a `SignedSSHLoginKeys` wrapping an encoded `SSHLoginKeys` and its signatures (Appendix A.17).
+[Spec 3, Bucket layout](03-bucket-layout.md#411-ssh-login-keys) gives the read rules.
 The 4 MiB limit covers the entire signed registry, including the envelope and signatures.
 [Spec 7, Signatures](07-signatures.md#33-ssh-login-keys) defines the signed bytes, size checks and verification.
 Publication is not specified yet.

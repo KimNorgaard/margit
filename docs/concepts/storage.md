@@ -27,7 +27,7 @@ Because the name claim appears last, readers never observe a half-created reposi
 | `repos/<id>/wal/` | Dual-signed protobuf WAL entries recording every ref update, setting change, approval, check, and merge |
 | `repos/<id>/checkpoints/` | Immutable rollups of older WAL entry descriptors so the manifest stays below 2 MiB |
 | `repos/<id>/review-nodes/`, `review-observations/` | Persistent tree nodes for registered pull requests, approvals, and checks, plus daily GC observations |
-| `auth/` | Public signing keys, key revocation endorsements, token revocations, canonical account directory, and SSH signer keys |
+| `auth/` | Public signing keys, key revocation endorsements, token revocations, canonical account directory, SSH signer keys, and the SSH login registry |
 | `sessions/<id>/` | MAC-protected browser session records and create-only logout markers |
 | `audit/` | Dual-signed host-level audit events |
 | `events/`, `maintenance/` | Per-repository webhook cursors and the two coordination leases |
@@ -35,6 +35,17 @@ Because the name claim appears last, readers never observe a half-created reposi
 | `probe/` | Temporary keys used by the startup conditional-write probe |
 
 [Spec 3, Bucket layout](../spec/03-bucket-layout.md) lists every key pattern and its precondition rule.
+
+### SSH login registry
+
+`internal/sshlogin.Reader` fetches and verifies [`auth/ssh-login-keys`](../spec/03-bucket-layout.md#411-ssh-login-keys) on every read.
+It pins the first verified epoch and remembers the highest verified generation per pod.
+Replies can arrive out of order, so the reader checks each generation against the highest it knew before sending that request.
+A missing or invalid registry, a changed epoch or a lower generation disables the reader until restart after repair.
+
+Authentication, commands, browser requests and revocation each have one slot.
+A caller waits at most 30 seconds in all, but the worker holds its slot through verification because another signing key read can block it past that deadline.
+No server starts the reader yet and no code writes the registry.
 
 ## How a push commits
 
@@ -168,7 +179,7 @@ See [prior art](https://github.com/KimNorgaard/margit/blob/main/docs/prior-art.m
   The probe rewrites each of its own `probe/<id>` objects once, the only exception to the rule that keys are never overwritten.
   Each pod start uses new random ids, and GC deletes old probe objects, although writers of one probe contend for some of them.
 - WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
-  The manifest, checkpoints, endorsements, the signing key set, the token revocations, organizations, name claims, leases, cursors, Gitea commit statuses and the admission contract carry schema versions.
+  The manifest, checkpoints, endorsements, the signing key set, the SSH login registry, the token revocations, organizations, name claims, leases, cursors, Gitea commit statuses and the admission contract carry schema versions.
   The manifest also carries a SHA-384 of its own bytes, and every reader refuses one that doesn't match ([ADR 0060](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0060-corrupt-metadata.md)).
   Encoding and decoding refuse a manifest of schema version 1 or 2 that has review state, which needs version 3, 4 or 5 ([ADR 0087](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0087-review-storage.md)).
   They also refuse a version 3 manifest whose review state is missing or invalid, and a rewrite stays at version 3 unless the writer sets a ref policy or registers an automatic version.

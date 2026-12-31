@@ -70,7 +70,7 @@ For SSH:
 |---|---|---|
 | git over SSH | SSH login key registered to an account on the storage page ([ADR 0135](adr/0135-ssh-login-grants.md)) | Git compatibility |
 
-Storage will keep the [login registry](concepts/identity-and-policy.md#ssh-commit-and-tag-signatures) in one signed bucket object, independent of PostgreSQL.
+Storage will keep the [login registry](concepts/storage.md#ssh-login-registry) in one signed bucket object, independent of PostgreSQL.
 
 ## Trusted-proxy authentication
 
