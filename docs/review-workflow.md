@@ -22,11 +22,13 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   It must stay off until every storage pod enforces required checks, which `v0.1.0-rc.2` is the first release to do (R8), and it can merge only in a repository with review enabled.
 - The forge can reserve a merge from the browser with `-browser-merge`.
   Storage has its own `-browser-merge` to issue tickets and confirm merges (B6).
-  Both flags default to off and production browser rollout still needs B13.
+  Both flags default to off.
+  Production browser rollout (R6) still needs B6 and B13.
 - Storage can serve a page on which a person approves a version in the browser, and the forge can link to it.
   Each has its own flag, `-review-forge-url` and `-storage-public-url`, and both are off by default.
   They need review enabled too.
-  The page is built (B4), but independent verification of storage confirmation is still required before production browser rollout (B13, [#1427]).
+  The maintainer signed off on the assessment of browser approval (B4).
+  Its additional test still needs to land before production rollout (B13, [#1427]).
 - The code that maintains the review index and the GC of its nodes are merged, and production code reads and writes manifests with review state.
   `margit-store review enable` turns review on for one repository, and no release has the command before R5.
   `serve` turns on that GC for repositories in its marker file.
@@ -552,11 +554,14 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       These tests establish the normal workflow only.
 - [ ] **B13. Independent verification of browser approval.** [#1427], [#39], [#51], ADR [0091].
     - Needs B4.
-    - Deferred until before production browser rollout (R6).
+    - The maintainer signed off on the [independent assessment](https://github.com/KimNorgaard/margit/issues/1427#issuecomment-8250722137) of browser approval at `e359bf09`.
+      [#1436](https://github.com/KimNorgaard/margit/pull/1436) fixed the reported read deadline problem.
+      `TestRefusedFormDeadline` in `internal/transport/reviewpage` failed before the fix and passed afterwards on both confirmation routes.
+    - The assessment used an additional test outside the repository.
+      Link the committed test here and in [T10.6](threat-model.md#b10-forge-to-pod) before production browser rollout (R6).
       B6 and B7 can proceed in the meantime.
-    - The outstanding requirement covers a compromised forge, including the reviewer service and visitor session, and all credential cases required by ADR 0091.
-      The normal submission tests in B4 alone cannot establish this property.
-    - Done when independent verification covers that scope and shows that storage records no approval without the reviewer's explicit confirmation on its page.
+    - The requirement covers a compromised forge, including the reviewer service and visitor session, and all credential cases required by ADR 0091.
+      Done when the committed test and independent assessment cover that scope and show that storage records no approval without the reviewer's explicit confirmation on its page.
       Link the evidence and the resolution of any findings in [#1427].
 - [x] **B12. Approve through the Forge API.** The reviewer supplies the comparison and the forge reserves an operation ID for every [approval](spec/14-forge-api.md#625-approving-a-version).
   [#50], [#51], ADRs [0076], [0078], [0086] and [0087].
@@ -822,18 +827,26 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - It sends the requests of a browser but runs none, so nothing enforces the policy headers.
         - It calls the functions that count approvals for a merge directly.
           The merge itself shows only that at least one counts.
-    - A separate trial with Chrome 159.0.8154.113 ran both servers with their merge flags enabled on an isolated Compose stack with PostgreSQL 19 and VersityGW.
-      It used the local storage build from `2c716d3c` with the form deadline fix from [#1436](https://github.com/KimNorgaard/margit/pull/1436).
-      The rule on `main` required one approval and `ci/build` from `serviceaccount:ci`.
-      Git refused Alice's direct push.
-      She pushed a topic branch and opened a pull request, and storage refused her own approval.
-      Alice found Bob in the reviewer search after he listed himself.
-      Bob assigned himself and approved.
-      In a second login he saw one assignment and storage told him his approval already counted.
-      Storage showed Alice no merge form until the reporter sent a success for that commit.
-      She confirmed the merge, the forge settled it and a fresh clone of `main` had the source commit and its file.
-    - No single test yet runs the deployed browser workflow and checks both the refusal of a submitted merge without the check and the exact assignment and approval counts across two logins.
-      The trial observed the pages, while `TestReviewWorkflow` checks the refusal and the counts directly.
+    - On 2026-12-31 a [single browser trial](https://github.com/KimNorgaard/margit/pull/1439) ran both commands with their merge flags on.
+      Both binaries came from local revision `2c716d3c` with the form fix in `96018d1c`.
+      The isolated Compose stack used PostgreSQL 19, VersityGW and Dex.
+      The driver ran Chrome 159.0.8154.113 and was temporary.
+        - Git refused Alice's direct push to `main`.
+          She pushed a topic branch and opened a pull request.
+          Storage refused her own approval.
+        - Alice found Bob in the reviewer search only after he listed himself.
+          Both of Bob's logins assigned him and approved the same version.
+          The forge showed one assignment.
+        - Storage first refused the merge for the missing `ci/build` check.
+          After the check passed, storage reported one counted approval against a requirement of two.
+        - Alice set the trial rule to one approval and kept the required check.
+          A CI rerun started after she opened the merge form.
+          Storage refused her submission with 409 and neither ref moved.
+        - After the rerun passed, Alice confirmed the merge on storage.
+          A fresh clone had the expected commit and file, and the forge showed Merged.
+    - The trial exercised the steps below.
+      `TestReviewWorkflow` provides regression coverage within the limits above.
+      B7 still waits for B6.
     - Done when an end-to-end test protects a branch, opens a pull request as one account, finds and assigns a listed reviewer in the browser, approves as that reviewer, reports the required check and merges it in the browser.
       The same test must see a direct push, a self-approval and a merge without the check refused.
       It also assigns and approves through two logins of one account, and expects one assignment and one counted reviewer.
