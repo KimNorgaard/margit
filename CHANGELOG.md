@@ -9,10 +9,10 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 
 ### Buckets
 
-- Keep your bucket when upgrading from `v0.1.0-rc.2`.
+- Keep your bucket when upgrading from `v0.1.0-rc.2` or `v0.1.0-rc.3`.
   You can push to existing repositories without recreating them.
 
-### Upgrading from v0.1.0-rc.2 or a build of main
+### Upgrading from v0.1.0-rc.2, v0.1.0-rc.3 or a build of main
 
 - If you enabled `-gitea-status` on a read-only build from `main`, remove it before upgrading.
   The same flag now lets service accounts with the repository's `status` scope post [Gitea commit statuses](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#gitea-commit-statuses).
@@ -36,11 +36,12 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
   Update clients that take `outdated` for a sign that a commit differs.
   Leave the flag off until the storage upgrade, client permissions and database grants are in place.
   Upgrade all storage pods and the forge before adding the list.
-  Remove every such list before rolling back to `v0.1.0-rc.2`, which refuses even an empty one.
+  Remove every such list before rolling back to `v0.1.0-rc.2` or `v0.1.0-rc.3` because both refuse even an empty one.
   After the first automatic registration, the repository needs at least `v0.1.0-rc.2` to read manifest version 5.
 - Run `v0.1.0-rc.2` or later on every storage pod, with no older pod left, before you enable review, set a ref policy or use required checks.
   `v0.1.0-rc.2` is the first release that enforces all three, but it can't turn them on.
-  Builds after it add `margit-store review enable`, the route that sets a ref policy, also with `required_checks`, and the route that reports check results.
+  The same applies to the security rebuild `v0.1.0-rc.3`.
+  This upgrade adds `margit-store review enable`, the route that sets a ref policy, also with `required_checks`, and the route that reports check results.
     - Upgrade storage with the `Recreate` strategy.
       The minimum of `v0.1.0-rc.2` doesn't make rolling upgrades supported.
     - Before you enable review, meet the [conditions for the repository](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#enable-review-in-a-repository), such as accounts and an `initial-` marker on every pod.
@@ -50,6 +51,22 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
       Older releases refuse the repository, and removing its checks or emptying its policy [doesn't change that](https://github.com/KimNorgaard/margit/blob/main/docs/deployment.md#roll-back-storage-after-review-or-merging).
     - The same limit applies after you restore a manifest or the bucket, because the restore steps [set a policy, which can be empty](https://github.com/KimNorgaard/margit/blob/main/docs/recovery.md#renew-the-ref-policy), in every restored repository.
       The restore also ends review there for good, so a branch that requires approvals or checks can't move until an admin removes both requirements.
+
+## v0.1.0-rc.3 (2026-12-31)
+
+This security rebuild uses the same source commit as [v0.1.0-rc.2](https://github.com/KimNorgaard/margit/releases/tag/v0.1.0-rc.2) (`a122debf0a1618ac1e10c6eb7bb4b0786170d722`).
+
+### Security
+
+The margit-store image picks up Alpine's musl fix for [OVE-20261229-0001](https://www.openwall.com/lists/oss-security/2026/12/30/3).
+Pull and redeploy `ghcr.io/kimnorgaard/margit-store:v0.1.0-rc.3` to get the fix.
+
+### Buckets
+
+Reuse rc.2 buckets without migration.
+This rebuild introduces no changes to the bucket format, API or configuration.
+Rolling upgrades remain unsupported.
+For upgrades from earlier versions, follow the rc.2 upgrade notes first.
 
 ## v0.1.0-rc.2 (2026-12-28)
 

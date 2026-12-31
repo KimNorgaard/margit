@@ -36,7 +36,7 @@ import (
 
 // previousRelease is the release that must share a bucket with the current
 // code. docs/releasing.md says when to change it. Empty skips the tests.
-const previousRelease = "v0.1.0-rc.2"
+const previousRelease = "v0.1.0-rc.3"
 
 // signingKeyDir has the keys that signed the golden files. They are revoked
 // there, and a second key pair endorses what they signed.
