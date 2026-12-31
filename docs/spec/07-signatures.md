@@ -1,7 +1,7 @@
 # 7. Signatures
 
 - Status: draft
-- Updated: 2026-12-28
+- Updated: 2026-12-31
 
 ## Abstract
 
@@ -111,6 +111,21 @@ Section 10 has the signatures that people make with those keys.
 - A verifier of signer keys MUST verify both signatures over those bytes before it decodes them.
 - A verifier of signer keys MUST reject a revoked key even if an endorsement exists.
   The object has one current version, so the operator signs it again instead of endorsing it (section 8).
+
+### 3.3. SSH login keys
+
+The signed message is the ASCII string `margit.v1.SSHLoginKeys`, one zero byte and the exact bytes of `SignedSSHLoginKeys.ssh_login_keys` ([Spec 4, Data formats](04-formats.md#513-ssh-login-keys)).
+A signature over the registry of commit signers cannot authenticate the login registry.
+
+- Writers and readers MUST refuse an envelope over 4 MiB or an encoded `Signature` over 5 KiB excluding its tag and length.
+- A writer MUST validate the registry, sign its canonical encoding and verify both signatures before returning the envelope.
+- A reader MUST require one payload and exactly one signature of each algorithm in Section 2, reject unknown envelope and signature fields and verify both signatures before decoding the payload.
+- Both keys MUST be trusted and neither may be revoked, even with an endorsement.
+- After verification a reader MUST reject a noncanonical payload or one that fails the checks in Spec 4, Section 5.13.
+
+Only the payload uses the [canonical encoding rules](04-formats.md#591-canonical-encoding) of the account directory.
+The two signatures can occur in either order.
+An empty signature takes only two bytes on the wire, so a reader can bound allocations by reserving space for exactly two signatures and rejecting a third.
 
 ## 4. Keys and key IDs
 

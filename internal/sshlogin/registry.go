@@ -16,6 +16,8 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
+const maxKeys = 8192
+
 // ErrCorrupt means the registry is invalid or belongs to another directory.
 var ErrCorrupt = errors.New("sshlogin: invalid login key registry")
 
@@ -25,7 +27,7 @@ func Validate(directoryID string, registry *margitv1.SSHLoginKeys) error {
 	if registry.GetSchemaVersion() != 1 || len(registry.GetWriterToken()) != 16 ||
 		!ulid.Valid(directoryID) || registry.GetDirectoryId() != directoryID ||
 		!ulid.Valid(registry.GetEpoch()) || registry.GetGeneration() == 0 ||
-		len(registry.GetKeys()) > 8192 || len(registry.ProtoReflect().GetUnknown()) != 0 {
+		len(registry.GetKeys()) > maxKeys || len(registry.ProtoReflect().GetUnknown()) != 0 {
 		return ErrCorrupt
 	}
 
