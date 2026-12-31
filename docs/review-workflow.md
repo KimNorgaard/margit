@@ -23,6 +23,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - Storage can serve a page on which a person approves a version in the browser, and the forge can link to it.
   Each has its own flag, `-review-forge-url` and `-storage-public-url`, and both are off by default.
   They need review enabled too.
+  The page is built (B4), but independent verification of storage confirmation is still required before production browser rollout (B13, [#1427]).
 - The code that maintains the review index and the GC of its nodes are merged, and production code reads and writes manifests with review state.
   `margit-store review enable` turns review on for one repository, and no release has the command before R5.
   `serve` turns on that GC for repositories in its marker file.
@@ -68,7 +69,7 @@ These items can proceed at the same time.
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
 | Review storage | R2 | None | None |
-| Browser review and merge | B4 | B6 after B4, then B7 | None |
+| Browser review and merge | B6 | B7 after B6 | B13 |
 
 R2 has to finish before release N+1.
 
@@ -475,11 +476,11 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - Approval by another account, and refusal of the opener: `TestBrowserOpenedPullApproval` in `cmd/margit-store`.
 
       `TestServeRegistrationForms` in `cmd/margit-forge` covers the wiring with both flags, and `TestServeRegistrationFormsWithoutDatabase` there that the routes don't exist with only one of them.
-- [ ] **B4. Approval page.** Storage serves `/-/review/approve` and `/-/review/confirm`, and the forge links to them.
+- [x] **B4. Approval page.** Storage serves `/-/review/approve` and `/-/review/confirm`, and the forge links to them.
   The forge's approval link ([#53]) is built.
-  [#39] tracks the remaining storage tests for ADR [0091].
+  [#39] tracks approvals and B13 tracks the remaining verification of ADR [0091].
     - Needs S13 and B1.
-    - Built so far, and off without `-review-forge-url`:
+    - Off without `-review-forge-url`:
         - The messages `LoginState` version 2 and `ReviewConfirmation`.
         - Sealing and opening the values of both cookies in `internal/authn/token`.
         - `StartApproval` in `internal/authn/oidc`, which starts the sign-in for one version.
@@ -504,11 +505,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestReviewFirstSignIn` there covers the audit events of a first sign-in in `automatic` mode, also after a lost race and with an email address as `sub`.
       `TestReviewApprovalOnlyOnSubmit` there checks that a registration, a sign-in to the forge, a sign-in to storage and the page record no approval, and that the form on the page then records one.
       It sends no request with a credential that the route doesn't accept.
-    - Left:
-        - The test of ADR 0091 with a forge that holds all its secrets, including the reviewer secret, and a visitor's session.
-          It expects no approval without a POST from storage's page, for each credential alone and for their combinations.
-          It also covers the rest of the ADR's POST with every other credential, because `TestSubmitCookie` sends only an access token and a confirmation under another cookie name.
-    - Built so far: `TestSignInAcrossUpgrade` in `internal/compat` is the test of ADR 0091 that finishes a sign-in on an older pod.
+    - `TestSignInAcrossUpgrade` in `internal/compat` is the test of ADR 0091 that finishes a sign-in on an older pod.
       It runs pods of `c610b2b0`, before `LoginState` version 2, and of the current code on one bucket, and starts each sign-in on the current one.
       The older pod completes an ordinary sign-in.
       It answers one for an approval with 400 and logs the reason `login schema version 2`, without redeeming the code, writing an audit event or setting the confirmation cookie, and the page holds no token.
@@ -516,14 +513,14 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       The test is skipped by default, and [Releasing](releasing.md#previous-release) has the command.
       It passed on 2026-12-29 with the current code at `5cb077f9`.
       `TestReviewOff` and `TestBrowserApprovalState` run the current code with approvals off.
-    - Built so far: the `ReviewGrant` audit event of [ADR 0109](adr/0109-review-grant-event.md) and its body in the Storage API.
+    - The `ReviewGrant` audit event of [ADR 0109](adr/0109-review-grant-event.md) and its body in the Storage API.
       `TestReviewGrantAudit` in `internal/transport/storageapi` covers it.
       The callback writes it for an approval, and B4 and B6 own the ADR's tests of their sign-ins.
-    - Built so far on the forge: `margit-forge serve -storage-public-url` links the current version of an open pull request to `/-/review/approve`, if that version is registered and not outdated.
+    - On the forge: `margit-forge serve -storage-public-url` links the current version of an open pull request to `/-/review/approve`, if that version is registered and not outdated.
       `TestApprovalLink` in `internal/transport/webui`, and `TestParseOrigin`, `TestParseOriginRefused`, `FuzzParseOrigin`, `TestOriginSameHost`, `TestStoragePublicURLFlag`, `TestStoragePublicURLNeedsComparableHost`, `TestStoragePublicURL`, `TestServePullPages` and `TestServeRegistrationForms` in `cmd/margit-forge` cover the link, the flag and that it doesn't change where the forge sends requests.
-    - Built so far: `TestBrowserOpenedPullApproval` in `cmd/margit-store` covers the whole flow on PostgreSQL, from the open form and the forge's link through storage's sign-in and page to the entry in the log.
+    - `TestBrowserOpenedPullApproval` in `cmd/margit-store` covers the whole flow on PostgreSQL, from the open form and the forge's link through storage's sign-in and page to the entry in the log.
       It uses one pod of each server, and storage has an object store in memory.
-    - Built so far: `TestChangedForgeDatabaseApproval` there is the changed forge database test of ADR 0086, also on PostgreSQL.
+    - `TestChangedForgeDatabaseApproval` there is the changed forge database test of ADR 0086, also on PostgreSQL.
       It changes each ref, each tip and the merge base of a registered version in the forge's database, and then gets all three diffs from the Forge API's handler, which are the comparison, the patch and the patch of one file.
       The forge refuses the comparison if the target tip or the merge base was changed, and the patch of one file if the source tip or the merge base was.
       Every other diff names the changed values in its headers, the plain patch in all five cases, and the Storage API refuses an approval that repeats them.
@@ -547,8 +544,17 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - Hostile text, a binary file and a patch on each side of 1 MiB: `TestWriteHostileText`, `TestApprovalPatch` and `TestApprovalPatchNotShown`.
         - A sign-in that ends on a pod of the current build with approvals off: `TestReviewOff`, and `TestBrowserApprovalState` for the login state.
         - An internal `-storage-url`: `TestServeRegistrationForms`.
-    - Done when the tests of ADR 0091 pass, including a forge that holds all its secrets and still can't approve.
-      The changed forge database test of ADR 0086 passes too.
+    - Evidence: #1087, #1090 and #1113 cover the browser flow, explicit submission and the changed forge database.
+      On `e359bf09`, `TestBrowserOpenedPullApproval`, `TestReviewApprovalOnlyOnSubmit` and `TestReviewApprovalSameCommits` passed with the race detector and PostgreSQL available.
+      These tests establish the normal workflow only.
+- [ ] **B13. Independent verification of browser approval.** [#1427], [#39], [#51], ADR [0091].
+    - Needs B4.
+    - Deferred until before production browser rollout (R6).
+      B6 and B7 can proceed in the meantime.
+    - The outstanding requirement covers a compromised forge, including the reviewer service and visitor session, and all credential cases required by ADR 0091.
+      The normal submission tests in B4 alone cannot establish this property.
+    - Done when independent verification covers that scope and shows that storage records no approval without the reviewer's explicit confirmation on its page.
+      Link the evidence and the resolution of any findings in [#1427].
 - [x] **B12. Approve through the Forge API.** The reviewer supplies the comparison and the forge reserves an operation ID for every [approval](spec/14-forge-api.md#625-approving-a-version).
   [#50], [#51], ADRs [0076], [0078], [0086] and [0087].
     - Needs B1 and S13.
@@ -975,7 +981,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
       The run with a published N+1 is outstanding.
 - [ ] **R6. Browser rollout.** Turn on the flags in the order of ADRs [0090], [0091] and [0092], and the reviewer routes of ADR [0084].
   [#51], [#721].
-    - Needs R5, B3, B4, B6 and B9.
+    - Needs R5, B3, B4, B6, B9 and B13.
     - Done when [deployment.md](deployment.md) has the order, the ingress routes and how to turn merging off, and one deployment has followed it.
       Storage pods come before the forge, also for the reviewer routes, and approval before merge.
       The forge client keeps its credential and repositories while an operation is pending.
@@ -1062,6 +1068,7 @@ The work below isn't needed for either.
 [#721]: https://github.com/KimNorgaard/margit/issues/721
 [#1122]: https://github.com/KimNorgaard/margit/issues/1122
 [#1249]: https://github.com/KimNorgaard/margit/issues/1249
+[#1427]: https://github.com/KimNorgaard/margit/issues/1427
 [0074]: adr/0074-web-ui-architecture.md
 [0076]: adr/0076-pull-request-versions.md
 [0077]: adr/0077-storage-accounts.md
