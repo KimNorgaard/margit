@@ -101,6 +101,7 @@ Like `SignedEntry`, it keeps the encoded event as raw bytes and puts the signatu
 | 27 | `signer_keys_signed` | `SignerKeysSigned` | Proposed new signature on `auth/signer-keys`. |
 | 28 | `signer_keys_restored` | `SignerKeysRestored` | Proposed replacement of `auth/signer-keys` by a copy. |
 | 29 | `review_grant` | `ReviewGrant` | `oneof body` case for a sign-in to confirm one approval or merge. |
+| 30 | `ssh_login_keys_changed` | `SSHLoginKeysChanged` | Proposed write of `auth/ssh-login-keys`. |
 
 `id` is inside the signed bytes for the same reason `Entry` carries `repo_id` and `seq`.
 Without it, anyone with bucket write access could copy a validly signed event to a second key and make one action appear twice.
@@ -257,6 +258,42 @@ It names no pull request, because events are never deleted and would otherwise k
 The WAL entry of the approval or merge holds what was confirmed.
 The scope names the repository as it was called at sign-in, so after a rename the event alone doesn't identify it.
 
+`SSHLoginKeysChanged` describes one proposed write of the [SSH login registry](03-bucket-layout.md#411-ssh-login-keys) ([ADR 0135](../adr/0135-ssh-login-grants.md)).
+The event alone proves neither ownership nor a grant, since the write can fail after the event.
+Readers recognize this body, but no action writes it yet.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `operation` | `SSHLoginOperation` | Proposed change. |
+| 2 | `directory_id` | `string` | Account directory ULID. |
+| 3 | `epoch` | `string` | Proposed registry epoch ULID. |
+| 4 | `generation` | `uint64` | Proposed registry generation. |
+| 5 | `fingerprint` | `bytes` | SHA-256 digest of the SSH wire key. |
+| 6 | `algorithm` | `string` | SSH key type. |
+| 7 | `account_id` | `string` | ULID of the account that owns the key. |
+| 8 | `grant_token_id` | `string` | Token ID of the proposed grant or the grant being revoked, if any. |
+| 9 | `grant_expires` | `google.protobuf.Timestamp` | Expiry of that grant. |
+| 10 | `scopes` | `repeated string` | Exact reduced Git scopes on add or renewal. |
+
+`SSHLoginOperation` has these values.
+
+| Value | Name | Meaning |
+| --- | --- | --- |
+| 0 | `SSH_LOGIN_OPERATION_UNSPECIFIED` | Unset. |
+| 1 | `SSH_LOGIN_OPERATION_INIT` | Create the registry with generation 1 and a fresh epoch. |
+| 2 | `SSH_LOGIN_OPERATION_SIGN` | Sign the registry again. |
+| 3 | `SSH_LOGIN_OPERATION_ADD` | Register one key and grant access. |
+| 4 | `SSH_LOGIN_OPERATION_RENEW` | Replace one key's grant. |
+| 5 | `SSH_LOGIN_OPERATION_REVOKE` | Revoke one key permanently. |
+| 6 | `SSH_LOGIN_OPERATION_EXEMPT` | Exclude one tombstone from its owner's total. |
+| 7 | `SSH_LOGIN_OPERATION_RESTORE` | Restore the registry with a fresh epoch and no grants. |
+
+Only add, renewal, revocation and exemption name a key and owner in fields 5 to 7.
+The header identifies who requested the change.
+For an operator command, `actor` is `operator` and `actor_token_id` and `request_id` are empty.
+For an owner's request, they hold the subject, the token ID used for this request and the HTTP request ID.
+The token used to revoke a key can differ from the one that granted access.
+
 New kinds of host action add body cases.
 A reader that decodes an event whose body carries a field number it does not recognize gets no body, and MUST skip the body rather than fail.
 The event's other fields still hold, so the Storage API lists such an event without a body ([Spec 13, Storage API](13-storage-api.md)).
@@ -385,3 +422,4 @@ This specification relies on the BCP 14 requirement keywords and the companion s
 - [ADR 0101, Actor of a merge cancellation](../adr/0101-forge-cancellation-actor.md).
 - [ADR 0109, Audit event for a review sign-in](../adr/0109-review-grant-event.md).
 - [ADR 0131, Gitea commit statuses for display](../adr/0131-gitea-commit-statuses.md).
+- [ADR 0135, SSH login keys and eight-hour grants](../adr/0135-ssh-login-grants.md).

@@ -1,0 +1,20 @@
+{
+  "actor": "operator",
+  "actor_token_id": "",
+  "corrupt": false,
+  "id": "<ulid>",
+  "key_ids": [
+    "<key-id>",
+    "<key-id>"
+  ],
+  "request_id": "",
+  "ssh_login_keys_changed": {
+    "directory_id": "<ulid>",
+    "epoch": "<ulid>",
+    "generation": 1,
+    "grant_expires": null,
+    "operation": "SSH_LOGIN_OPERATION_INIT",
+    "scopes": []
+  },
+  "time": "2026-01-01T00:00:00Z"
+}

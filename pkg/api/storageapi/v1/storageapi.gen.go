@@ -341,6 +341,9 @@ type AuditEvent struct {
 	// SigningKeyRevoked An operator endorsed the messages the revoked keys signed before a time.
 	SigningKeyRevoked *AuditSigningKeyRevoked `json:"signing_key_revoked,omitempty"`
 
+	// SshLoginKeysChanged A proposed change to the SSH login registry. Only a change to one key includes fingerprint, algorithm and account_id. The event does not prove the write succeeded.
+	SshLoginKeysChanged *AuditSSHLoginKeysChanged `json:"ssh_login_keys_changed,omitempty"`
+
 	// Time The clock of the pod that wrote the event. RFC 3339 in UTC, or null.
 	Time *time.Time `json:"time"`
 
@@ -374,6 +377,33 @@ type AuditReviewGrant struct {
 
 	// TokenId The token ID in the cookie, which is the ID to revoke.
 	TokenId string `json:"token_id"`
+}
+
+// AuditSSHLoginKeysChanged A proposed change to the SSH login registry. Only a change to one key includes fingerprint, algorithm and account_id. The event does not prove the write succeeded.
+type AuditSSHLoginKeysChanged struct {
+	// AccountId The account that owns the key.
+	AccountId   *string `json:"account_id,omitempty"`
+	Algorithm   *string `json:"algorithm,omitempty"`
+	DirectoryId string  `json:"directory_id"`
+	Epoch       string  `json:"epoch"`
+
+	// Fingerprint The key's SHA256 fingerprint as printed by ssh-keygen.
+	Fingerprint *string `json:"fingerprint,omitempty"`
+
+	// Generation The proposed generation.
+	Generation uint64 `json:"generation"`
+
+	// GrantExpires When that grant expires. RFC 3339 in UTC, or null without a grant.
+	GrantExpires *time.Time `json:"grant_expires"`
+
+	// GrantTokenId The ID of the proposed grant or the grant being revoked, if any.
+	GrantTokenId *string `json:"grant_token_id,omitempty"`
+
+	// Operation The SSHLoginOperation enum name, or the decimal number of an unknown value.
+	Operation string `json:"operation"`
+
+	// Scopes The proposed Git scopes on add or renewal, otherwise empty.
+	Scopes []string `json:"scopes"`
 }
 
 // AuditSessionEndRequested An authenticated logout request before the marker is written.

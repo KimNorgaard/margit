@@ -134,6 +134,8 @@ func toAuditEvent(se *margitv1.SignedAuditEvent, e *margitv1.AuditEvent) *storag
 	case *margitv1.AuditEvent_SessionEndRequested:
 		end := b.SessionEndRequested
 		out.SessionEndRequested = &storageapiv1.AuditSessionEndRequested{SessionId: end.GetSessionId(), Subject: end.GetSubject()}
+	case *margitv1.AuditEvent_SshLoginKeysChanged:
+		out.SshLoginKeysChanged = sshLoginChange(b.SshLoginKeysChanged)
 	case *margitv1.AuditEvent_ReviewGrant:
 		g := b.ReviewGrant
 		out.ReviewGrant = &storageapiv1.AuditReviewGrant{
@@ -164,4 +166,24 @@ func toAuditEvent(se *margitv1.SignedAuditEvent, e *margitv1.AuditEvent) *storag
 		signerKeyEvent(out, e)
 	}
 	return out
+}
+
+func sshLoginChange(c *margitv1.SSHLoginKeysChanged) *storageapiv1.AuditSSHLoginKeysChanged {
+	change := &storageapiv1.AuditSSHLoginKeysChanged{
+		Operation: c.GetOperation().String(), DirectoryId: c.GetDirectoryId(), Epoch: c.GetEpoch(),
+		Generation: c.GetGeneration(), GrantExpires: timestamp(c.GetGrantExpires()), Scopes: c.GetScopes(),
+	}
+	if len(c.GetFingerprint()) != 0 {
+		change.Fingerprint = new(fingerprint(c.GetFingerprint()))
+	}
+	if c.GetAlgorithm() != "" {
+		change.Algorithm = &c.Algorithm
+	}
+	if c.GetAccountId() != "" {
+		change.AccountId = &c.AccountId
+	}
+	if c.GetGrantTokenId() != "" {
+		change.GrantTokenId = &c.GrantTokenId
+	}
+	return change
 }
