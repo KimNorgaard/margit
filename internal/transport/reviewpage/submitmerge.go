@@ -44,12 +44,11 @@ func (h *handler) submitMerge(w http.ResponseWriter, r *http.Request) {
 	}
 	m, bm := h.browserMerge(mc)
 	repoID := mc.GetMergeTicket().GetRepoId()
-	f, err := readForm(w, r, parseMergeForm)
+	f, err := readForm(h, w, r, parseMergeForm)
 	if err == nil && !f.matches(mc) {
 		err = errForm
 	}
 	if err != nil {
-		h.skipBody(w, r)
 		h.refuseMerge(w, r, bm.Principal, repoID, err)
 		return
 	}

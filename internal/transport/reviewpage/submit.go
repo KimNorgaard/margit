@@ -66,12 +66,11 @@ func (h *handler) submit(w http.ResponseWriter, r *http.Request) {
 	// Approve has limits of its own, which start only after the first check.
 	checkCtx, cancel := context.WithTimeout(ctx, checkWait)
 	defer cancel()
-	f, err := readForm(w, r, parseForm)
+	f, err := readForm(h, w, r, parseForm)
 	if err == nil && !f.matches(rc) {
 		err = errForm
 	}
 	if err != nil {
-		h.skipBody(w, r)
 		h.refuseSubmit(w, r, p, rc.GetRepoId(), err)
 		return
 	}
@@ -162,17 +161,21 @@ func sameOrigin(r *http.Request, origin string) bool {
 
 // readForm reads the body of r, at most maxForm bytes within formWait, and returns what
 // parse makes of it. No error holds a value of the form.
-func readForm[T any](w http.ResponseWriter, r *http.Request, parse func(body string) (T, bool)) (T, error) {
+// Only interrupt unread bodies. After EOF a new deadline can cancel the next request.
+func readForm[T any](h *handler, w http.ResponseWriter, r *http.Request, parse func(body string) (T, bool)) (T, error) {
 	var none T
 	if ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || ct != "application/x-www-form-urlencoded" {
+		h.skipBody(w, r)
 		return none, fmt.Errorf("%w: content type", errForm)
 	}
 	rc := http.NewResponseController(w)
 	if err := rc.SetReadDeadline(time.Now().Add(formWait)); err != nil {
+		h.skipBody(w, r)
 		return none, fmt.Errorf("reviewpage: set read deadline: %w", err)
 	}
 	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxForm))
 	if err != nil {
+		h.skipBody(w, r)
 		return none, fmt.Errorf("%w: read body: %w", errForm, err)
 	}
 
