@@ -1320,7 +1320,7 @@ Storage calls policy at three points:
 - **Admission** once per push, from `pre-receive`, and in each attempt of a merge, with the principal, the ref updates and the visibility.
 - **The ref policy check** once per push, after git's object checks, and in each attempt of a merge, with the policy and the ref updates.
 
-The built-in authorizer allows reads of public repositories and decides everything else from token scopes.
+The built-in authorizer allows reads of public repositories and checks the principal and its scopes for other actions.
 A scope grants `read`, `write`, `admin` or `check` on one repository or on all repositories of one organization.
 `check` lets a service account report status checks and grants nothing else, and no other scope includes it ([ADR 0098](adr/0098-required-status-checks.md#reporter-and-report)).
 The authorizer refuses the action to every other caller, the scope map of the identity provider's groups can't grant it, and a browser session can't have it.
@@ -1332,6 +1332,9 @@ The separate scope `host:admin` covers host actions, such as creating an organiz
 Every signed-in caller may read its own identity, whatever its scopes, through the action `ReadSelf`.
 Only the caller route and the Gitea version probe use it alone.
 The access check of an approval in the browser asks for it together with `Read` and `Write`.
+The host action `ManageSSHKeys` is for a person's own SSH login keys ([ADR 0135](adr/0135-ssh-login-grants.md)).
+The authorizer allows it only for humans, even without scopes, so losing repository access cannot prevent revocation.
+The action alone checks neither account state nor key ownership, and no route uses it yet.
 
 - Admission has one step today, which checks write access again on the visibility of the snapshot the push commits on.
   The steps planned after it are in [planned-design.md](planned-design.md#policy).

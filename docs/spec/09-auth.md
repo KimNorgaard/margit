@@ -1199,7 +1199,7 @@ Every repository grant is bounded to a single organization.
 Authorization knows three kinds of target.
 A repository is `{org, repo}`.
 An organization is `{org}` with no repository name, and only `Admin` applies to it, for creating a repository inside it.
-The host is the empty target, and only `HostAdmin`, `ReadSelf` and `WriteSelf` apply to it.
+The host is the empty target, and only `HostAdmin`, `ReadSelf`, `WriteSelf` and `ManageSSHKeys` apply to it.
 
 When matching a `<org>/<repo>:<action>` scope against a repository or organization target and an action, all three conditions below MUST hold.
 
@@ -1227,7 +1227,7 @@ Scopes attached to the anonymous principal are ignored.
 
 ### 8.3. Built-in authorizer
 
-Authorization defines eight actions, `Read`, `Write`, `Admin`, `Check`, `ReportStatus`, `HostAdmin`, `ReadSelf` and `WriteSelf`.
+Authorization defines nine actions, `Read`, `Write`, `Admin`, `Check`, `ReportStatus`, `HostAdmin`, `ReadSelf`, `WriteSelf` and `ManageSSHKeys`.
 On Git over HTTP endpoints ([Spec 8, Git over HTTP](08-git-http.md)), `git-upload-pack` ref advertisement and POST map to `Read`, and `git-receive-pack` ref advertisement and POST map to `Write`.
 The active accounts route of the Storage API checks `Write` too, and needs a client secret of the forge besides the caller's token ([Spec 13, Storage API](13-storage-api.md), section 4.2).
 `Admin` covers changes to a repository's settings, repository creation and the withdrawal of another person's approval ([Spec 13, Storage API](13-storage-api.md), section 4.6).
@@ -1245,10 +1245,15 @@ The access check of an approval in the browser asks for it too, but only togethe
 The built-in authorizer allows it for a human whose token can write to some repository.
 The tokens of a browser session only read, so a compromised forge can't change the accounts of its visitors.
 
+`ManageSSHKeys` covers a person's own SSH login keys ([ADR 0135](../adr/0135-ssh-login-grants.md)).
+A person who loses repository access still needs to revoke a key.
+The built-in authorizer MUST allow `ManageSSHKeys` if and only if the target is the host and the principal is human, regardless of scopes.
+No route uses this action yet.
+
 The built-in authorizer evaluates rules in the exact order below.
 
 1. If the action and target don't fit together, deny.
-   `HostAdmin`, `ReadSelf` and `WriteSelf` fit only the host target.
+   `HostAdmin`, `ReadSelf`, `WriteSelf` and `ManageSSHKeys` fit only the host target.
    `Admin` fits an organization or a repository.
    `Read`, `Write`, `Check` and `ReportStatus` fit only a repository.
    Any other action fits nothing.
@@ -1257,6 +1262,7 @@ The built-in authorizer evaluates rules in the exact order below.
 1. If the principal is anonymous, deny.
 1. If the action is `ReadSelf`, allow.
 1. If the action is `WriteSelf`, allow when the principal is a human who carries a valid repository scope with `write` or `admin`, and deny otherwise.
+1. If the action is `ManageSSHKeys`, allow a human and deny everyone else.
 1. If the action is `HostAdmin`, allow when the principal carries the scope `host:admin`, and deny otherwise.
 1. If the principal is not a service account, deny `Check` and `ReportStatus`.
 1. If any scope on the principal matches the target and action, allow.

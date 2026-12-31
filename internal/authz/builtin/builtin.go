@@ -1,8 +1,7 @@
-// Package builtin is the authorizer used without OpenFGA. It allows reads of
-// public repositories and decides everything else from token scopes. See
+// Package builtin is the authorizer used without OpenFGA. See
 // docs/adr/0021-visibility-and-builtin-authorizer.md,
-// docs/adr/0033-storage-api-foundation.md, docs/adr/0098-required-status-checks.md
-// and docs/adr/0131-gitea-commit-statuses.md.
+// docs/adr/0033-storage-api-foundation.md, docs/adr/0098-required-status-checks.md,
+// docs/adr/0131-gitea-commit-statuses.md and docs/adr/0135-ssh-login-grants.md.
 package builtin
 
 import (
@@ -30,11 +29,10 @@ func New() *Authorizer {
 	return &Authorizer{}
 }
 
-// Check allows a read of a public repository, a named principal's read of its
-// own identity, a change of a human's own account with a token that may write to
-// a repository, and an action that one of its scopes grants. Only a service
-// account may report a check or a status. It denies everything else and never
-// returns an error.
+// Check allows public reads, a named principal's read of its own identity,
+// a human's management of their SSH login keys and actions granted by scope.
+// WriteSelf requires a human with repository write access. Only service
+// accounts may report checks or statuses. Check never returns an error.
 func (*Authorizer) Check(_ context.Context, p authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
 	if !applies(act, res) {
 		return false, nil
@@ -51,6 +49,9 @@ func (*Authorizer) Check(_ context.Context, p authn.Principal, act authz.Action,
 	if act == authz.WriteSelf {
 		return authn.IsHuman(p.Subject) && slices.ContainsFunc(p.Scopes, writes), nil
 	}
+	if act == authz.ManageSSHKeys {
+		return authn.IsHuman(p.Subject), nil
+	}
 	if act == authz.HostAdmin {
 		return slices.Contains(p.Scopes, hostAdmin), nil
 	}
@@ -65,12 +66,10 @@ func (*Authorizer) Check(_ context.Context, p authn.Principal, act authz.Action,
 	return false, nil
 }
 
-// applies reports whether act can be granted on res at all: HostAdmin, ReadSelf
-// and WriteSelf only on the host, Admin on an organization or a repository, and
-// Read, Write, Check and ReportStatus only on a repository.
+// applies reports whether act can be granted on res at all.
 func applies(act authz.Action, res authz.Resource) bool {
 	switch act {
-	case authz.HostAdmin, authz.ReadSelf, authz.WriteSelf:
+	case authz.HostAdmin, authz.ReadSelf, authz.WriteSelf, authz.ManageSSHKeys:
 		return res == authz.Resource{}
 	case authz.Admin:
 		return names.CheckOrg(res.Org) == nil && (res.Repo == "" || names.CheckRepo(res.Repo) == nil)
