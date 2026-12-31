@@ -152,47 +152,54 @@ type signed struct {
 // key that made it. Whose key that is, the caller has to know. The last line of
 // armor must be the end line, with or without a newline.
 func Verify(armor, msg []byte, namespace string) (Key, error) {
+	k, _, err := verifyWithFormat(armor, msg, namespace)
+	return k, err
+}
+
+// verifyWithFormat returns the signature format separately because ssh-rsa
+// keys can make both rsa-sha2-256 and rsa-sha2-512 signatures.
+func verifyWithFormat(armor, msg []byte, namespace string) (Key, string, error) {
 	blob, err := dearmor(armor)
 	if err != nil {
-		return Key{}, err
+		return Key{}, "", err
 	}
 	rest, ok := bytes.CutPrefix(blob, []byte(magic))
 	if !ok {
-		return Key{}, fmt.Errorf("%w: no SSHSIG data", ErrInvalid)
+		return Key{}, "", fmt.Errorf("%w: no SSHSIG data", ErrInvalid)
 	}
 
 	// Unmarshal refuses bytes after the last field.
 	var e envelope
 	if err := ssh.Unmarshal(rest, &e); err != nil {
-		return Key{}, fmt.Errorf("%w: envelope: %w", ErrInvalid, err)
+		return Key{}, "", fmt.Errorf("%w: envelope: %w", ErrInvalid, err)
 	}
 	switch {
 	case e.Version != version:
-		return Key{}, fmt.Errorf("%w: envelope version %d", ErrInvalid, e.Version)
+		return Key{}, "", fmt.Errorf("%w: envelope version %d", ErrInvalid, e.Version)
 	case e.Namespace != namespace:
-		return Key{}, fmt.Errorf("%w: another namespace", ErrInvalid)
+		return Key{}, "", fmt.Errorf("%w: another namespace", ErrInvalid)
 	case len(e.Reserved) > 0:
-		return Key{}, fmt.Errorf("%w: reserved field is set", ErrInvalid)
+		return Key{}, "", fmt.Errorf("%w: reserved field is set", ErrInvalid)
 	}
 	sum, err := digest(e.Hash, msg)
 	if err != nil {
-		return Key{}, err
+		return Key{}, "", err
 	}
 	k, pub, err := parseBlob(e.PublicKey)
 	if err != nil {
-		return Key{}, err
+		return Key{}, "", err
 	}
 	sig, err := parseSignature(k.Algorithm, e.Signature)
 	if err != nil {
-		return Key{}, err
+		return Key{}, "", err
 	}
 
 	// The library refuses a hardware key's signature without the touch flag.
 	data := append([]byte(magic), ssh.Marshal(signed{Namespace: e.Namespace, Hash: e.Hash, Digest: sum})...)
 	if err := pub.Verify(data, sig); err != nil {
-		return Key{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+		return Key{}, "", fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
-	return k, nil
+	return k, sig.Format, nil
 }
 
 // dearmor returns the bytes between the begin and the end line.
