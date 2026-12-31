@@ -822,9 +822,12 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
 - [x] **R1. Release N.** The first release that reads, writes and enforces versions 3 and 4, and can't turn on either.
   [#36], [#39], ADRs [0087], [0093] and [0094].
     - Needs S6, S7, S8, S10, P1 and P2.
-    - Evidence: `v0.1.0-rc.2`, published from `a122debf` by release run 52318374785, and [`previousRelease`](releasing.md#previous-release) names it.
+    - Evidence: `v0.1.0-rc.2`, published from `a122debf` by release run 52318374785.
       The signed provenance of its Linux archive and its image was verified after publication.
       The release can't enable review or set a policy.
+      Release run 52935934638 rebuilt the same commit as `v0.1.0-rc.3` for a security update.
+      The Darwin arm64 archive and the image index passed provenance verification against the new tag.
+      This rebuild becomes [`previousRelease`](releasing.md#previous-release) for compatibility tests while R5 stays open.
     - The tests of S8 also pass on version 4 manifests with `review`, and these are the ones that cover them.
       A manifest has a checksum but no signature ([ADR 0052](adr/0052-signed-state-hash.md)).
       The tests that store one in a bucket also store its head entry, which signs the hashes of `review` and the policy.
