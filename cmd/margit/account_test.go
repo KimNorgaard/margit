@@ -132,13 +132,13 @@ func TestAdminAccount(t *testing.T) {
 
 // An administrator looks up the message on stderr to decide whether to retry.
 func TestAdminAccountRunbook(t *testing.T) {
-	doc, err := os.ReadFile("../../docs/deployment.md")
+	doc, err := os.ReadFile("../../docs/how-to/authentication.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, message := range []string{accountConflictMessage, accountBusyMessage, accountUnknownMessage} {
 		if !strings.Contains(string(doc), message) {
-			t.Errorf("docs/deployment.md is missing %q", message)
+			t.Errorf("docs/how-to/authentication.md is missing %q", message)
 		}
 	}
 }
@@ -275,7 +275,7 @@ func TestSubjectSnippet(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("needs python3")
 	}
-	doc, err := os.ReadFile("../../docs/deployment.md")
+	doc, err := os.ReadFile("../../docs/how-to/authentication.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestSubjectSnippet(t *testing.T) {
 	_, snippet, found := strings.Cut(string(doc), start)
 	snippet, _, closed := strings.Cut(snippet, "```")
 	if !found || !closed {
-		t.Fatal("docs/deployment.md has no command that sets SUBJECT with python3")
+		t.Fatal("docs/how-to/authentication.md has no command that sets SUBJECT with python3")
 	}
 	script := start + snippet + "\nstatus=$?\nprintf '<%s>' \"$SUBJECT\"\nexit $status"
 

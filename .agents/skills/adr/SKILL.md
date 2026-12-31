@@ -19,7 +19,7 @@ They should understand it in one read, without looking anything up.
    Link all relevant issues when a decision spans features.
    For a fix or audit finding outside the feature list, write `Feature: none` and cite the finding or issue.
    Follow the [project workflow](../../../CONTRIBUTING.md#from-issue-to-implementation) for feature issues only.
-1. Read `docs/principles.md`, `docs/architecture.md`, `docs/planned-design.md`, `docs/prior-art.md` and the existing ADRs.
+1. Read `docs/principles.md`, `docs/concepts/architecture.md`, `docs/concepts/storage.md`, `docs/planned-design.md`, `docs/prior-art.md` and the existing ADRs.
 1. Check the subsystem the ADR covers against [Adding lessons](../../../docs/prior-art.md#adding-lessons) in `docs/prior-art.md`.
    If the subsystem has a row in its table, or the file has no lessons for it, stop and ask the human whether to collect lessons first.
    New lessons go in their own pull request, before the ADR's.
@@ -44,7 +44,7 @@ Then set the old one's status to `superseded by NNNN` and leave the rest untouch
 - Alternatives: one bullet per option, with the reason it lost in one or two sentences.
 - Consequences: short bullets.
   Always say whether a format or contract changes, whether the change is breaking, and how it is tested.
-- Link to `architecture.md` or `principles.md` instead of repeating them.
+- Link to `docs/concepts/` or `principles.md` instead of repeating them.
 
 ## Language
 

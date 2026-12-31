@@ -1,5 +1,8 @@
 .envrc
 .DS_Store
+.cache/
+.venv/
+site/
 bin/
 dist/
 completions/

@@ -1,0 +1,117 @@
+# System overview
+
+margit is a Git server designed around one constraint: every durable Git byte lives in an object store bucket, and storage pods share nothing else.
+Any `margit-store` pod can serve clones, fetches, and pushes for any repository without a shared POSIX filesystem, block replication, or a SQL database on the Git path.
+
+This page explains how margit's components fit together and why storage and collaboration are separated.
+Wire formats, bucket keys, and protocol rules are specified in [Specifications 1 to 14](../spec/01-overview.md).
+
+## Goals and non-goals
+
+margit focuses on a narrow set of guarantees:
+
+- Stateless storage pods backed solely by S3, Google Cloud Storage, or a compatible object store that honors conditional writes.
+- Git reads, Git writes, authentication, authorization, and branch protection keep working even when the web UI or its database is down.
+- Protected branch rules, required approvals, and required status checks are evaluated on the storage write path from signed records in the bucket.
+- Cryptographically signed, attributable ref updates in each repository's write-ahead log (WAL).
+- Every browser action has a corresponding HTTP API route and CLI command.
+
+Several things are deliberately out of scope:
+
+- Feature parity with full software forges such as GitHub, GitLab, or Gitea (issues, wikis, built-in CI runners, and package registries belong in dedicated tools).
+- Exactly-once webhook delivery; margit delivers push events at least once with deterministic event IDs so receivers can deduplicate.
+- Repositories larger than a pod's local cache disk.
+- Object stores without atomic conditional writes (`If-Match` and `If-None-Match: *`, or GCS generation preconditions).
+
+## Components
+
+A full margit deployment runs two independent server binaries, `margit-store` and `margit-forge`, alongside an OpenID Connect identity provider, an object store, and an optional PostgreSQL database for collaboration metadata.
+
+```mermaid
+flowchart TB
+    client["git client, Flux, Tekton"]
+    cli["margit CLI"]
+    browser["Browser"]
+    forge["Web UI and Forge API (margit-forge)"]
+    forgedb[("Forge PostgreSQL (optional)")]
+    idp["OIDC identity provider"]
+    recv["Webhook receivers"]
+
+    subgraph pod["Storage pod (margit-store)"]
+        http["Smart HTTP and Storage API"]
+        auth["Authn, authz, admission"]
+        git["Sandboxed git subprocess"]
+        cache[("Disposable local cache")]
+        wal["WAL writer"]
+        bridge["Event bridge"]
+        maint["Compaction and GC"]
+    end
+
+    bucket[("Object store bucket")]
+
+    client --> http
+    cli --> http
+    cli --> forge
+    cli -->|"device flow"| idp
+    browser --> forge
+    forge -->|"Storage API and sessions"| http
+    forge -->|"OIDC"| idp
+    forge --> forgedb
+    http --> auth
+    auth -->|"OIDC"| idp
+    auth -->|"keys, revocations, accounts, sessions"| bucket
+    http --> git
+    git --> cache
+    cache -->|"reads manifest and packs"| bucket
+    git -->|"pre-receive socket"| http
+    http -->|"commits push"| wal
+    wal -->|"packs, signed WAL entry, manifest CAS"| bucket
+    wal -->|"nudge"| bridge
+    bridge -->|"reads WAL, updates cursors"| bucket
+    bridge -->|"signed push events"| recv
+    maint -->|"repacks, checkpoints, deletes"| bucket
+```
+
+| Component | Role | Specified in |
+|---|---|---|
+| `margit-store` | Serves Git Smart HTTP, the Storage API, OIDC login, webhook delivery, compaction, and garbage collection | [Spec 5](../spec/05-wal.md), [Spec 8](../spec/08-git-http.md), [Spec 13](../spec/13-storage-api.md) |
+| Object store bucket | Holds all repositories, manifests, signed WAL entries, packs, audit events, revocations, and leases | [Spec 2](../spec/02-object-store.md), [Spec 3](../spec/03-bucket-layout.md), [Spec 4](../spec/04-formats.md) |
+| Sandboxed `git` | Runs `git upload-pack` and `git receive-pack` inside Landlock, seccomp, and resource limits against a local bare cache | [Spec 8](../spec/08-git-http.md) |
+| `margit-forge` | Optional server-rendered web UI and pull request API; never accesses the bucket or holds storage keys | [Spec 14](../spec/14-forge-api.md) |
+| Forge PostgreSQL | Optional database owned by `margit-forge` for user handles, pull requests, versions, comments, and reviewer assignments | [Spec 14](../spec/14-forge-api.md) |
+| `margit` CLI | Command-line client for authentication, organizations, repositories, SSH signing keys, pull requests, and host administration | [CLI reference](../reference/cli.md) |
+
+## Why storage and the forge are split
+
+Most Git servers put repository management, web pages, and code review into a single application backed by a relational database and shared disk.
+When that database goes down for maintenance or loses a primary, `git clone` and `git push` often fail along with the web UI.
+
+margit draws a strict boundary between storage and collaboration:
+
+1. **`margit-store` is self-contained.**
+   Operators can deploy `margit-store` in production without `margit-forge` or PostgreSQL.
+   Git clients, CI pipelines, and administrators work entirely against Smart HTTP and the Storage API.
+1. **Browsing works without PostgreSQL.**
+   `margit-forge` can run with no database configured, serving public repositories anonymously and private repositories to signed-in users via short-lived read tokens issued by `margit-store`.
+1. **PostgreSQL owns only collaboration records.**
+   When PostgreSQL is configured on `margit-forge`, it stores user handles, pull request titles and descriptions, version metadata, review comments, and reviewer assignments.
+   If PostgreSQL becomes unavailable, pull request operations return HTTP `503`, while Git clones, pushes, and repository browsing stay up.
+1. **Storage enforces branch rules on its own.**
+   `margit-store` does not trust `margit-forge` or PostgreSQL to decide whether a protected branch may move.
+   Pull request registrations, reviewer approvals, and required CI check results are committed as signed records in `margit-store`.
+   Even if `margit-forge` or its database were compromised, storage refuses any merge that lacks the required independent approvals or passing checks.
+
+## HTTP surfaces
+
+`margit-store` serves client endpoints on one HTTP listener (`-listen`, default `:8080`) and operational endpoints on a separate unauthenticated listener (`-admin-listen`, default `:8081`):
+
+- `/<org>/<repo>` (with or without `.git`): Git Smart HTTP (`info/refs`, `git-upload-pack`, `git-receive-pack`).
+- `/-/api/v1/`: the JSON Storage API, described by an OpenAPI schema (`pkg/api/storageapi/v1/openapi.json`), using the same bearer tokens and authorization rules as Smart HTTP.
+- `/api/v1/`: optional Gitea-compatible commit status endpoints (`-gitea-status`) for CI tools that speak the Gitea or Forgejo status API.
+- `/-/auth/`: OIDC browser login and token exchange endpoints.
+- `/-/sessions/`: internal session routes called only by `margit-forge`, authenticated with a shared session secret.
+- `/-/review/`: optional browser confirmation pages where a human reviewer signs directly into `margit-store` to record an approval.
+- `/livez`, `/readyz`, `/metrics` (on `-admin-listen`): Kubernetes liveness and readiness probes and Prometheus metrics.
+
+`margit-forge` runs on its own origin (`-listen`, default `:8090`), rendering HTML pages for browsers and serving the JSON Pull Request API under `/-/forge/v1/`.
+If `-admin-listen` is set on `margit-forge`, it exposes Prometheus metrics on that separate port.

@@ -15,13 +15,38 @@ build:
 release *args:
     goreleaser release --clean {{ args }}
 
-# Assemble the margit.cloud page in dist/website/, with its images from docs/brand/.
+# Build the documentation site into dist/website/docs/ with Zensical.
+docs:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if command -v zensical >/dev/null 2>&1; then
+        zensical build --clean --strict
+    elif [[ -x .venv/bin/zensical ]]; then
+        .venv/bin/zensical build --clean --strict
+    else
+        echo "zensical not found (install into .venv or PATH)" >&2
+        exit 1
+    fi
+    # Rewrite relative links in spec/ HTML that point to excluded repo-only docs (ADRs, prior-art.md).
+    python3 - <<'PY'
+    import pathlib, re
+    base = "https://github.com/KimNorgaard/margit/blob/main/docs/"
+    pat = re.compile(r'href="(?:\.\./)+(adr/[^"#?/]+|prior-art)(?:\.md|/)([#?][^"]*)?"')
+    for p in pathlib.Path("dist/website/docs").rglob("*.html"):
+        s = p.read_text()
+        n = pat.sub(lambda m: 'href="' + base + re.sub(r"\.md$", "", m.group(1)) + ".md" + (m.group(2) or "") + '"', s)
+        if n != s:
+            p.write_text(n)
+    PY
+
+# Assemble margit.cloud and margit.cloud/docs/ in dist/website/, with images from docs/brand/.
 website:
     rm -rf dist/website
     mkdir -p dist/website
     cp website/index.html docs/brand/favicon/favicon.{ico,svg} docs/brand/favicon/apple-touch-icon.png dist/website/
     cp docs/brand/svg/lockup/margit-lockup-stacked-light.svg dist/website/logo.svg
     cp docs/brand/png/social/margit-social-light.png dist/website/social.png
+    just docs
 
 # Write the sources of the image's Alpine packages to image-sources/. A release build on the same buildx builder then uses the same packages.
 image-sources:
@@ -272,7 +297,7 @@ model *configs: _tlc
 up:
     docker compose up -d --wait
 
-# Build margit-store from this checkout and serve it on http://localhost:8080, with versitygw as its store. See docs/quickstart.md.
+# Build margit-store from this checkout and serve it on http://localhost:8080, with versitygw as its store. See docs/tutorials/quickstart.md.
 dev:
     docker compose up -d --build --wait margit-store
 
@@ -280,7 +305,7 @@ dev:
 dev-token:
     @docker compose exec -T margit-store margit-dev token
 
-# Build storage and the forge from this checkout and serve them over HTTPS with PostgreSQL and a local identity provider, on https://forge.localhost:8443. See docs/quickstart.md#run-the-full-stack.
+# Build storage and the forge from this checkout and serve them over HTTPS with PostgreSQL and a local identity provider, on https://forge.localhost:8443. See docs/tutorials/full-stack.md.
 dev-full:
     docker compose up -d --build --wait full-forge
 
@@ -361,7 +386,7 @@ trace:
         [[ -f "docs/spec/${matrix##*/}" ]] || { echo "$matrix: no spec of that name" >&2; fail=1; }
     done
 
-    awk '/^### Storage invariants/ { on = 1; next } on && /^(#|##|###) / { exit } on && /^(- |  +[^ ])/' docs/architecture.md | awk "$norm" > "$tmp/want"
+    awk '/^### Storage invariants/ { on = 1; next } on && /^(#|##|###) / { exit } on && /^(- |  +[^ ])/' docs/concepts/storage.md | awk "$norm" > "$tmp/want"
     {
         awk "$cells" docs/traceability/invariants.md
         awk '/^## Not mapped/ { on = 1; next } on && /^#/ { exit } on && /^- /' docs/traceability/invariants.md

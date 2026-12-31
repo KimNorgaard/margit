@@ -1,0 +1,161 @@
+[project]
+site_name = "margit"
+site_url = "https://margit.cloud/docs/"
+site_description = "Documentation for margit, a self-hosted Git server backed by object storage."
+site_dir = "dist/website/docs"
+repo_url = "https://github.com/KimNorgaard/margit"
+repo_name = "KimNorgaard/margit"
+edit_uri = "blob/main/docs"
+
+exclude_docs = """
+adr/**
+traceability/**
+ui/**
+brand/*.md
+brand/*.png
+brand/png/**
+brand/source/**
+configuration-plan.md
+dependencies.md
+features.md
+forge-storage-options.md
+organization-access-plan.md
+planned-design.md
+principles.md
+prior-art.md
+releasing.md
+review-checklist.md
+review-workflow.md
+storage-audit.md
+ui.md
+"""
+
+extra_css = ["stylesheets/extra.css"]
+
+[project.validation.links]
+# docs/spec/ links to excluded repository-only ADRs; just docs rewrites those in built HTML.
+not_found = "ignore"
+anchors = "warn"
+
+nav = [
+  { "Overview" = "index.md" },
+  { "Tutorials" = [
+    { "Run margit locally" = "tutorials/quickstart.md" },
+    { "Review a change end-to-end" = "tutorials/full-stack.md" },
+    { "GitOps with Flux and Tekton" = "tutorials/gitops.md" },
+  ]},
+  { "How-to guides" = [
+    { "Deploy storage on Kubernetes" = "how-to/deploy-storage.md" },
+    { "Manage keys and secrets" = "how-to/keys-and-secrets.md" },
+    { "Configure authentication and accounts" = "how-to/authentication.md" },
+    { "Deploy the web UI and forge" = "how-to/deploy-forge.md" },
+    { "Configure webhooks, branch rules, and checks" = "how-to/webhooks-and-checks.md" },
+    { "Monitor metrics, logs, and traces" = "how-to/observability.md" },
+    { "Back up and restore" = "how-to/recovery.md" },
+    { "Migrate off margit" = "how-to/migrate.md" },
+  ]},
+  { "Concepts" = [
+    { "System overview" = "concepts/architecture.md" },
+    { "Storage engine and commit protocol" = "concepts/storage.md" },
+    { "Identity, access, and change control" = "concepts/identity-and-policy.md" },
+    { "Web UI and pull requests" = "concepts/forge.md" },
+    { "Limitations and scale" = "concepts/limitations.md" },
+  ]},
+  { "Reference" = [
+    { "CLI (margit)" = "reference/cli.md" },
+    { "Server flags and config files" = "reference/server-configuration.md" },
+    { "Cryptography and FIPS 140-3" = "reference/cryptography.md" },
+    { "Threat model" = "reference/threat-model.md" },
+    { "NIST SP 800-53 mapping" = "reference/nist-800-53.md" },
+    { "Specifications" = [
+      { "1. Overview and terminology" = "spec/01-overview.md" },
+      { "2. Object store contract" = "spec/02-object-store.md" },
+      { "3. Bucket layout" = "spec/03-bucket-layout.md" },
+      { "4. Data formats" = "spec/04-formats.md" },
+      { "5. Write-ahead log and commit protocol" = "spec/05-wal.md" },
+      { "6. Names and repository creation" = "spec/06-names.md" },
+      { "7. Signatures" = "spec/07-signatures.md" },
+      { "8. Git over HTTP" = "spec/08-git-http.md" },
+      { "9. Authentication and authorization" = "spec/09-auth.md" },
+      { "10. Webhooks" = "spec/10-webhooks.md" },
+      { "11. Audit log" = "spec/11-audit-log.md" },
+      { "12. Operations" = "spec/12-operations.md" },
+      { "13. Storage API" = "spec/13-storage-api.md" },
+      { "14. Forge API" = "spec/14-forge-api.md" },
+    ]},
+  ]},
+]
+
+[project.theme]
+custom_dir = "website/overrides"
+favicon = "brand/favicon/favicon.svg"
+language = "en"
+features = [
+  "content.code.annotate",
+  "content.code.copy",
+  "content.code.select",
+  "content.footnote.tooltips",
+  "content.tabs.link",
+  "content.tooltips",
+  "navigation.footer",
+  "navigation.indexes",
+  "navigation.instant",
+  "navigation.instant.prefetch",
+  "navigation.path",
+  "navigation.sections",
+  "navigation.tabs",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+  "toc.follow",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
+
+[[project.extra.social]]
+icon = "fontawesome/brands/github"
+link = "https://github.com/KimNorgaard/margit"
+
+[project.markdown_extensions]
+abbr = {}
+admonition = {}
+attr_list = {}
+def_list = {}
+footnotes = {}
+md_in_html = {}
+toc.permalink = true
+pymdownx.betterem = {}
+pymdownx.caret = {}
+pymdownx.details = {}
+pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
+pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
+pymdownx.highlight.anchor_linenums = true
+pymdownx.highlight.line_spans = "__span"
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.keys = {}
+pymdownx.magiclink = {}
+pymdownx.mark = {}
+pymdownx.smartsymbols = {}
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
+pymdownx.tabbed.alternate_style = true
+pymdownx.tabbed.combine_header_slug = true
+pymdownx.tasklist.custom_checkbox = true
+pymdownx.tilde = {}

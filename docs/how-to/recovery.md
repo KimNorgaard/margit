@@ -1,0 +1,288 @@
+# Back up and restore
+
+Because `margit-store` pods keep only a disposable local cache, pod and node failures require no operator recovery.
+This guide covers backing up and restoring the object store bucket, individual repository objects and manifests, the canonical account directory, and the optional `margit-forge` PostgreSQL database, as well as freeing space when a repository manifest reaches its 2 MiB size cap.
+
+Examples use the live bucket `margit`, the backup bucket `margit-backup`, and the repository `acme/widgets`.
+
+## Quick triage
+
+| Symptom | Action |
+|---|---|
+| A storage pod or its cache disk is lost, or a pod dies mid-push | Nothing to restore. Clients retry `git push` (`Everything up-to-date` if the CAS already landed), and replacement pods populate their caches on demand. |
+| `margit_cache_corrupt_total` increments | The pod automatically re-downloads the damaged pack from the bucket; inspect the underlying node's disk hardware. |
+| `margit admin verify` reports a missing or corrupt pack, `.idx`, WAL entry, checkpoint, or review index node | [Restore a write-once object](#restore-a-write-once-object) (stop all pods first if the object is a review index node). |
+| `verify` reports `the entry signs review state...` or `the entry signs a ref policy...` mismatch, or `margit_manifest_refused_total` rises | The WAL entry is intact; `repos/<id>/manifest` was rolled back or altered outside margit. Preserve a copy for investigation, then [restore a valid manifest](#restore-a-manifest). |
+| `names/<org>/<repo>` is corrupt in GC error logs | **Never delete the claim** (GC deletes unnamed repositories older than 7 days); [overwrite the claim](#repair-a-name-claim). |
+| The live bucket is lost | [Restore the bucket](#restore-the-bucket). |
+| The account directory needs an epoch rollover or v1-to-v2 upgrade | [Recover the account directory](#recover-the-account-directory). |
+| A pull request stays `merging` and the forge logs `code manifest_too_large` | Nothing to restore; [finish a merge at the manifest cap](#finish-a-merge-at-the-manifest-cap). |
+| Setting a ref policy or reporting a check fails with `manifest_too_large` | [Make room for a ref policy](#make-room-for-a-ref-policy) or [clear an earlier check success](#clear-an-earlier-check-success). |
+
+## Prepare backups and verification
+
+### Keys
+
+Back up `-signing-key-dir`, `-token-key-dir`, `-trusted-key-ids`, `-review-markers-file`, and (if accounts are enabled) `account.pin` and your external generation evidence outside the cluster and buckets.
+Lost private signing keys can be rotated ([Manage keys and secrets](keys-and-secrets.md)), whereas lost token keys invalidate all active tokens.
+
+### Versioning and Object Lock
+
+!!! danger "Never enable versioning or Object Lock on Ceph RGW"
+
+    On Ceph RGW, enabling bucket versioning or Object Lock breaks conditional writes under concurrency and silently loses pushes ([#543](https://github.com/KimNorgaard/margit/issues/543)).
+    On Ceph RGW, rely solely on scheduled backups to a separate bucket.
+
+On S3-compatible stores that support it cleanly (and on GCS), enable bucket versioning so overwritten manifests keep prior versions, and configure a lifecycle policy to expire *noncurrent* object versions after 7+ days:
+
+```sh
+aws s3api put-bucket-versioning --bucket margit \
+  --versioning-configuration Status=Enabled
+```
+
+Do **not** set a default Object Lock retention on the live `margit` bucket (stores reject unchecksummed writes or retain every 5-second lease update forever).
+To make host audit records immutable, enable Object Lock without a default retention policy and apply retention per object under `audit/` from an external job:
+
+```sh
+aws s3api put-object-retention --bucket margit --key "audit/<ulid>" \
+  --retention Mode=COMPLIANCE,RetainUntilDate=<time>
+```
+
+### Back up the bucket
+
+Always copy `names/` and `repos/*/manifest` **first**, and sync immutable pack/WAL/checkpoint objects **afterwards** into a shared, append-only `objects/` prefix (never pass `--delete` to `objects/`, and finish within 6 days so 7-day GC cannot remove packs named by the copied manifests).
+Exclude `sessions/*`, `repos/*/review-observations/*`, `events/*`, `maintenance/*`, and `probe/*`:
+
+```sh
+at=$(date -u +%Y%m%dT%H%M%SZ)
+aws s3 cp --recursive s3://margit/names/ "s3://margit-backup/$at/names/"
+aws s3 cp --recursive s3://margit/repos/ "s3://margit-backup/$at/repos/" \
+  --exclude '*' --include '*/manifest'
+aws s3 sync s3://margit s3://margit-backup/objects \
+  --exclude 'names/*' --exclude 'repos/*/manifest' \
+  --exclude 'events/*' --exclude 'maintenance/*' --exclude 'probe/*' \
+  --exclude 'sessions/*' --exclude 'repos/*/review-observations/*'
+```
+
+If you use [SSH commit signer keys](authentication.md#ssh-commit-signing-keys), copy `auth/signer-keys` into `$at/auth/signer-keys` and record its `sha256sum` outside both buckets.
+
+### Schedule `margit admin verify`
+
+Run `margit admin verify --git` periodically with a token holding `host:admin` and `<org>/*:read` so damaged objects are caught while backups still hold intact copies:
+
+```sh
+for org in acme; do
+  for repo in $(margit repo list "$org" --json | jq -r '.[] | .org + "/" + .name'); do
+    margit admin verify --git "$repo" || echo "$repo has problems"
+  done
+done
+```
+
+### Find the repository ID
+
+Extract a repository's 26-character ULID from its name claim:
+
+```sh
+aws s3 cp s3://margit/names/acme/widgets - | LC_ALL=C grep -aoE '[0-9A-HJKMNP-TV-Z]{26}'
+```
+
+If `names/acme/widgets` is unreadable and you have no backup of `names/`, scan the signed `CreateRepository` entries (`wal/00000000000000000001-*`) across `repos/` for the encoded `<org>` and `<repo>` strings.
+
+## Restore a write-once object
+
+Packs, `.idx` files, WAL entries, and checkpoints are immutable, so you can copy an intact version back from `s3://margit-backup/objects/<key>` (or a prior S3 object version) while storage pods stay up, then re-verify with `margit admin verify acme/widgets`.
+
+**Exception for `review-nodes/`:** never restore a missing or damaged review index node while pods run, because an in-flight `DELETE` from GC could remove the restored copy.
+Scale `margit-store` to `0`, obtain confirmation from the object store operator that no earlier requests remain in flight, copy the node back, restart storage, and re-run `margit admin verify`.
+If all copies of a review index node are permanently lost, deploy a fresh `restored-<ULID>` marker for that repository (stopping all storage pods first) to permanently disable review on the repository while keeping Git clones and pushes working.
+
+## Order of a manifest, bucket, or database restore
+
+Any restore of a manifest, the whole bucket, or the forge PostgreSQL database (including failover to a standby missing recent commits) must follow a strict sequence so in-flight writes cannot land on top of restored state and old branch policies or approvals cannot be replayed:
+
+1. **Stop collaboration writes on `margit-forge`.**
+   If the Pull Request API was ever enabled, remove `-reviewer-secret-file`, `-forge-credential-file`, `-automatic-versions`, `-recover-merges`, `-api-merges`, `-browser-pull-requests`, `-storage-public-url`, and `-profile-assign-handles` in one forge rollout and wait for old pods to terminate.
+   Otherwise, remove `-profile-assign-handles` if set.
+1. **Close storage on the network** (for manifest or bucket restores).
+   While at least one pod (or a credential-free stand-in HTTP pod with the same labels) is `Ready`, remove ingress and in-cluster `NetworkPolicy` rules to port `8080`, verify via `kubectl port-forward` that admin access works while probes from external and cluster namespaces cannot reach the pod, then close the port-forward.
+1. **Stop storage for a restore.**
+   Scale `deploy/margit-store` to `0`, stop any `margit-store` CLI jobs, wait for all pods to exit, and **obtain confirmation from your object store operator that no earlier write can still land**.
+   Assign a brand-new `restored-<ULID>` entry in [`-review-markers-file`](webhooks-and-checks.md#review-markers-and-enabling-review) for every affected repository (that repository for a single manifest, every repository in `repos/` for a bucket restore, or every review-enabled repository for a database-only restore).
+1. **Perform the restore** while storage replicas remain `0`.
+1. **Start storage closed** (with the updated `-review-markers-file` mounted on every pod), port-forward `8080` as admin, run `margit admin verify --git`, and **renew the ref policy** on every restored repository before reopening network access.
+
+### Restore a manifest
+
+Within the 7-day GC retention window, copy the current `repos/<id>` prefix to `s3://margit-backup/before-restore/$id` (excluding `review-observations/*`) while storage is stopped at `0` replicas, then copy the desired manifest version (or backup manifest) into `s3://margit/repos/$id/manifest`.
+Start storage closed, verify with `margit admin verify --git acme/widgets`, delete `s3://margit/events/cursors/$id` if webhooks are enabled so new pushes past the rewind point emit webhooks, renew the ref policy below, and reopen network traffic.
+
+### Restore the bucket
+
+Restore into a **new, empty bucket** (`margit-restored`) while storage is stopped and account writers are fenced (`-account-provisioning=disabled`):
+
+```sh
+at=20261217T120000Z
+aws s3 sync s3://margit-backup/objects s3://margit-restored \
+  --exclude 'sessions/*' --exclude 'repos/*/review-observations/*' --exclude 'auth/signer-keys'
+aws s3 cp --recursive "s3://margit-backup/$at/repos/" s3://margit-restored/repos/
+aws s3 cp --recursive "s3://margit-backup/$at/names/" s3://margit-restored/names/
+```
+
+Rotate `-token-key-dir` to fresh HMAC keys (since `auth/revocations` may predate recent token revocations), point `-bucket` at `margit-restored` with the new `restored-` markers file, run [account directory recovery](#recover-the-account-directory) and [signer-key restore](#restore-ssh-signer-keys) if used, start storage closed, verify all repositories, renew every repository's ref policy, reopen storage, and configure versioning and backups on the new bucket.
+
+### Renew the ref policy
+
+A restored manifest carries an older `ref-policy` revision, allowing a delayed pre-restore `PUT` to overwrite rules.
+Before reopening storage on the network, `GET` and `PUT` the policy on every restored repository until its `revision` advances (remember to set `required_approvals` to `0` and `required_checks` to `[]`, because restoring ends review on that repository):
+
+```sh
+url=http://localhost:8080/-/api/v1/repos/acme/widgets/ref-policy
+curl --fail-with-body -H "Authorization: Bearer $ADMIN_TOKEN" "$url" > policy.json
+# Adjust rules in policy.json if needed, keeping revision unchanged
+curl --fail-with-body -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" -d @policy.json "$url"
+```
+
+### Make room for a ref policy
+
+If `PUT /ref-policy` returns HTTP `409` with `manifest_too_large`, check whether compaction is due (16+ packs or 256+ entries) and wait for it; otherwise [delete unused, unprotected refs](#delete-refs-to-make-room) to free `(manifest_size - 2,097,152) + 300 + rule_bytes` before retrying.
+
+## Repair a name claim
+
+**Never delete `names/<org>/<repo>`.**
+Overwrite it directly from backup (`aws s3 cp "s3://margit-backup/<backup>/names/acme/widgets" s3://margit/names/acme/widgets`) or reconstruct the protobuf claim from the verified repository `$id`, restart all storage pods to clear their in-memory name caches, and run `margit admin verify acme/widgets`.
+
+## Recover the account directory
+
+`margit-store account recover` rolls an intact account directory into a new epoch (and upgrades legacy v1 directories to v2, checkable ahead of time via `-check-capacity-file`).
+It requires your saved `parent.pin` and external evidence (`-parent-epoch`, `-parent-generation`, `-parent-sha384`) recorded **outside** both buckets.
+
+1. Fence all account writers: [close accounts](authentication.md#close-accounts) on every pod, stop `margit-store account` commands and sync jobs, and revoke old archive credentials.
+1. Generate and save `new.pin` outside both buckets (contacts no bucket):
+
+   ```sh
+   umask 077
+   set -C
+   set -- -store=s3 -bucket=live \
+     -signing-key-dir=/run/secrets/signing -trusted-key-ids="$TRUSTED_IDS" \
+     -oidc-issuer=https://id.example.org -oidc-client-id=storage \
+     -oidc-cli-client-id=cli -oidc-forge-client-id=forge \
+     -archive-bucket=account-backup -archive-region=eu-north-1 \
+     -archive-endpoint=https://backup.example.org \
+     -archive-credentials-file=/run/secrets/archive \
+     -parent-pin-file=parent.pin -parent-schema-version=2 \
+     -parent-epoch=<epoch> -parent-generation=<number> -parent-sha384=<digest>
+
+   margit-store account recover "$@" > new.pin
+   ```
+
+1. Verify `new.pin` is backed up externally, then publish the new epoch:
+
+   ```sh
+   margit-store account recover "$@" -new-pin-file=new.pin \
+     -confirm-fenced-writers -confirm-independent-evidence -confirm-new-pin-saved \
+     > new.evidence
+   ```
+
+1. On exit `0`, save `new.evidence` externally, start new pods with `-account-pin-file=new.pin` and fresh archive credentials, wait for `account directory confirmed`, lift the fence, and terminate closed pods.
+   If `account recover` fails, **never** generate a second `new.pin` or rerun blindly; inspect `auth/accounts` and the archive versions against external evidence first so you do not overwrite or mask a lost archive record.
+
+## Restore SSH signer keys
+
+Never run `signer-keys init` to repair a missing or untrusted `auth/signer-keys` object (which would let removed keys be re-added).
+Instead, stop all storage pods, collect every `signer_key_removed` fingerprint from `GET /-/api/v1/audit` since the backup timestamp, and restore from your externally checksummed backup copy:
+
+```sh
+margit-store signer-keys restore \
+  -store=s3 -bucket=margit-prod \
+  -signing-key-dir=/run/secrets/signing \
+  -trusted-key-ids="$TRUSTED_IDS" \
+  -pin-file=/etc/margit/account.pin \
+  -copy-file=signer-keys.backup \
+  -copy-sha256=<64-char-sha256-hex> \
+  -removed-fingerprints=SHA256:...,SHA256:... \
+  -confirm-stopped-pods
+```
+
+Pass `-confirm-none-removed` instead of `-removed-fingerprints` only when the audit log confirms zero keys were removed after the backup.
+
+## Back up and restore the forge database
+
+Back up PostgreSQL on a schedule and before every `margit-forge database migrate`, recording the migration ledger alongside the custom-format dump:
+
+```sh
+umask 077
+at=$(date -u +%Y%m%dT%H%M%SZ)
+cat > ledger.sql <<'SQL'
+SELECT version, name, checksum, extract(epoch FROM applied_at)
+FROM margit_collaboration.schema_migrations ORDER BY version;
+SQL
+margit-forge database check -database-dsn-file /run/secrets/forge-db &&
+  pg_dump -Fc --file="forge-$at.dump" service=forge &&
+  psql -XAt -v ON_ERROR_STOP=1 -d service=forge -f ledger.sql > "forge-$at.ledger"
+```
+
+To restore (following the [order of a restore](#order-of-a-manifest-bucket-or-database-restore) first, never running `bootstrap` on a damaged installation, and always restoring into a newly created database `CREATE DATABASE forge_restore OWNER migrator TEMPLATE template0`):
+
+1. Run `pg_restore --no-owner --no-acl --exit-on-error --single-transaction --dbname=service=forge-restore "forge-$at.dump"`, diff `schema_migrations` against `forge-$at.ledger`, and run `margit-forge database migrate` + `check` if upgrading to your deployed binary.
+1. Reapply the exact [PostgreSQL grants and audit queries](deploy-forge.md#pull-request-api) for `forge_serve` matching the flags you will enable after recovery.
+1. **Delete all reviewer listings** in the target database (`DELETE FROM margit_collaboration.reviewer_listings` inside a `SET LOCAL synchronous_commit = on` transaction after verifying `\conninfo`), because a backup may contain a listing the user later withdrew.
+1. **Restore missing handles** in `margit_collaboration.profiles` from your synchronous standby or continuous WAL archive before ever re-enabling `-profile-assign-handles` (if your profile history has a gap, keep `-profile-assign-handles` permanently off so no new user can claim a lost handle).
+1. **Generate a brand-new `-csrf-key-file`** (never reused from backup), cut `margit-forge` over to the new database and new CSRF key with Pull Request API flags (`-reviewer-secret-file`, `-forge-credential-file`, `-automatic-versions`, `-recover-merges`, `-api-merges`, `-browser-merge`, `-browser-pull-requests`, `-storage-public-url`) still off, reconcile records against storage, and only then re-enable them (restoring `-browser-merge` last).
+   Clients with pending CLI pull request writes retry via `margit pr retry <key> --host https://git.example.com`.
+
+## Finish a merge at the manifest cap
+
+Storage refuses a merge and its cancellation if either would grow the repository's manifest past 2 MiB (`2,097,152` bytes).
+The pull request then stays `merging`, and nobody can close, refresh, or merge it until storage has room for one receipt.
+
+With `-recover-merges`, each forge pod logs a JSON warning like this on every refused attempt:
+
+```json
+{"time":"2026-12-27T09:00:00Z","level":"WARN","msg":"recover merge","retry_in":7500000000,"error":"pulls: storage answered with status 409 and code manifest_too_large"}
+```
+
+Keep `-recover-merges` enabled and do not edit `merge_operations`, `pull_requests`, the manifest, or the review marker by hand.
+
+1. Find merges still pending 10 minutes past their deadline and check the manifest's `ContentLength` in the bucket:
+
+   ```sh
+   psql "service=forge" -X -c "SELECT org, repo, repository_id, operation_id, pull_request_id, deadline
+     FROM margit_collaboration.merge_operations WHERE state = 'pending' AND deadline < now() - interval '10 minutes'"
+
+   aws s3api head-object --bucket margit --key "repos/<repository_id>/manifest" --query ContentLength
+   ```
+
+   If compaction is due (16+ packs or 256+ entries in `margit admin usage <org>/<repo>`), wait for compaction or inspect pod logs if compaction is failing; below both thresholds, free space by deleting refs below.
+
+### Delete refs to make room
+
+1. In a local clone owned by a writer who knows the repository, verify that `origin` reads and pushes to the exact same margit repository URL (both commands must print one identical line):
+
+   ```sh
+   git remote get-url --all origin
+   git remote get-url --push --all origin
+   ```
+
+1. List branches and tags with `git ls-remote --refs --heads --tags origin` and get owner approval to remove obsolete, unprotected refs (excluding the default branch, open pull request branches, protected branches, and ref names outside `[A-Za-z0-9/._-]`).
+   Each ref uses its full name length plus roughly 48 bytes; one atomic push must free at least `(manifest_size - 2,097,152) + 300` (including 300 bytes for the entries of the deletion and the receipt).
+1. Fetch each approved ref locally under `refs/deleted/<name>` so it can be restored if needed, verify its OID matches the approved OID, and delete all approved refs in a single atomic push (`git push --atomic origin --force-with-lease=<ref>:<oid> ':<ref>' ...`).
+
+### Check the outcome in the forge
+
+Query the settled state in PostgreSQL once the next recovery pass completes (within ~2 minutes):
+
+```sh
+psql "service=forge" -X -v repository="<repository_id>" -v operation="<operation_id>" <<'SQL'
+SELECT m.state AS merge, p.state AS pull_request
+FROM margit_collaboration.merge_operations m
+JOIN margit_collaboration.pull_requests p ON p.repository_id = m.repository_id AND p.id = m.pull_request_id
+WHERE m.repository_id = :'repository' AND m.operation_id = :'operation';
+SQL
+```
+
+`merge = committed` with `pull_request = merged` means the target branch advanced; `merge = cancelled` with `pull_request = open` means the reservation was cancelled cleanly and the pull request is unlocked.
+
+## Clear an earlier check success
+
+If a CI system's new `pending` check report was refused with `manifest_too_large` on a commit that already held an earlier `success` for the same check, fence client and forge access, inspect current check sequence numbers on the commit (`GET /-/api/v1/repos/<org>/<repo>/commits/<oid>/checks`), [free room in the manifest](#make-room-for-a-ref-policy) (~150 bytes per report), allow the CI reporter to resend the exact `pending` report with the same `id` and `after`, and reopen storage once the `success` is superseded.

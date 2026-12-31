@@ -1,40 +1,61 @@
 ---
-# Publishes website/ to GitHub Pages at https://margit.cloud.
+# Builds and publishes website/ and the Zensical docs site to GitHub Pages at https://margit.cloud.
 name: website
 on:
+  pull_request:
+    paths:
+      - website/**
+      - docs/**
+      - zensical.toml
+      - justfile
+      - .github/requirements-docs.txt
+      - .github/workflows/website.yml
   push:
     branches:
       - main
     paths:
       - website/**
-      - docs/brand/**
+      - docs/**
+      - zensical.toml
       - justfile
+      - .github/requirements-docs.txt
       - .github/workflows/website.yml
   workflow_dispatch:
 permissions: {}
 
-# A deployment that has started runs to the end.
+# A deployment on main runs to the end; pull request checks cancel superseded runs.
 concurrency:
-  group: ${{ github.workflow }}
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-just
+      - name: Install Zensical
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --disable-pip-version-check --require-hashes -r .github/requirements-docs.txt
+      - run: just website
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: dist/website
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-just
-      - run: just website
-      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
-        with:
-          path: dist/website
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

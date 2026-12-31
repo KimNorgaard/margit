@@ -1,0 +1,211 @@
+# Server flags and config files
+
+`margit-store` and `margit-forge` use Go's standard `flag` package (`-flag value` or `-flag=value`) and refuse unknown, empty, or conflicting settings at startup.
+
+## `margit-store` commands
+
+### `margit-store serve`
+
+#### Core listener, object store, cache, and Git limits
+
+| Flag | Default | Required / constraints |
+|---|---|---|
+| `-listen` | `:8080` | HTTP address for Smart HTTP, Storage API, OIDC, sessions, and approval page |
+| `-admin-listen` | `:8081` | Unauthenticated HTTP address for `/livez`, `/readyz`, and `/metrics` |
+| `-store` | `""` | **Required.** `s3` or `gcs` |
+| `-bucket` | `""` | **Required.** Bucket name |
+| `-s3-endpoint` | `""` (AWS) | S3-compatible endpoint URL; refused when `-store=gcs` |
+| `-s3-path-style` | `false` | Use path-style S3 URLs; refused when `-store=gcs` |
+| `-signing-key-dir` | `""` | **Required.** Directory holding `ml-dsa-87.pem` and `ecdsa-p384.pem` |
+| `-trusted-key-ids` | `""` | **Required.** Comma-separated 96-char hex SHA-384 key IDs (must include pod's own keys) |
+| `-revoked-key-ids` | `""` | Comma-separated 96-char hex SHA-384 key IDs (disjoint from `-trusted-key-ids`) |
+| `-token-key-dir` | `""` | **Required.** Directory holding 32–128 byte HMAC key files |
+| `-token-issue-key-id` | `""` | Key ID in `-token-key-dir` used to sign human and API-issued tokens (required with `-oidc-issuer`) |
+| `-cache-dir` | `/var/lib/margit/repos` | Local bare repository cache directory (wiped on startup; must allow `exec`) |
+| `-cache-max-bytes` | `0` | LRU eviction threshold in bytes (`0` disables eviction) |
+| `-git-max-cpu` | `1h` | `RLIMIT_CPU` per `git` process (`>= 1s`) |
+| `-git-max-memory` | `4294967296` | `RLIMIT_DATA` bytes per `git` process (`>= 1`) |
+| `-max-pushes` | `4` | Concurrent pushes per pod (`>= 1`) |
+| `-max-reads` | `16` | Concurrent `git` read processes per pod (`>= 1`) |
+| `-sweep-workers` | `16` | Concurrent repositories per maintenance/webhook sweep and concurrent deliveries per webhook (`>= 1`) |
+| `-max-compactions` | `2` | Concurrent compactions on the `maintenance/lease` holder (`>= 1`) |
+| `-gitea-status` | `false` | Enable `/api/v1/version` and Gitea commit status endpoints under `/api/v1/repos/` |
+
+#### Public URL, OIDC, sessions, accounts, webhooks, reviews, and tracing
+
+| Flag | Default | Required / constraints |
+|---|---|---|
+| `-public-url` | `""` | `https://host[:port]` (no path/query/fragment). **Required** with `-oidc-issuer` or `-webhooks`; refused otherwise |
+| `-oidc-issuer` | `""` | `https://` issuer URL. Enables human login; requires `-public-url`, `-oidc-client-id`, `-oidc-client-secret-file`, `-oidc-cli-client-id`, `-oidc-scope-map`, and `-token-issue-key-id` |
+| `-oidc-client-id` | `""` | Confidential OIDC client ID for browser login (distinct from CLI and forge IDs) |
+| `-oidc-client-secret-file` | `""` | File containing the browser OIDC client secret |
+| `-oidc-cli-client-id` | `""` | Public OIDC client ID for CLI device flow |
+| `-oidc-scopes` | `openid` | Comma-separated scopes (must include `openid`, no duplicates) |
+| `-oidc-groups-claim` | `groups` | ID token claim carrying group names (cannot be a standard OIDC registered claim) |
+| `-oidc-algorithms` | `RS256,RS384,RS512,PS256,PS384,PS512,ES384,ES512` | Allowed ID token JWS algorithms (`ES256` and `EdDSA` may be added) |
+| `-oidc-scope-map` | `""` | Path to [OIDC scope map JSON](#oidc-scope-map) |
+| `-oidc-forge-client-id` | `""` | Enables `/-/sessions` for `margit-forge`; requires `-oidc-issuer` and `-session-secret-file` |
+| `-session-secret-file` | `""` | 32-byte unpadded base64url secret shared with `margit-forge` |
+| `-previous-session-secret-file` | `""` | Second accepted session secret during rotation |
+| `-account-pin-file` | `""` | Pin file from `account init` or `account recover`; requires `-oidc-issuer`, `-archive-bucket`, `-archive-region`, and `-archive-credentials-file`. Mismatched OIDC flags start the pod with **closed accounts** |
+| `-account-provisioning` | `restricted` | `restricted`, `automatic`, or `disabled` (requires `-account-pin-file`) |
+| `-archive-bucket` | `""` | Separate S3 bucket with default Object Lock (`COMPLIANCE` mode) for account history |
+| `-archive-region` | `""` | AWS/S3 region for `-archive-bucket` |
+| `-archive-endpoint` | `""` (AWS) | Optional `https://host[:port]` origin for a private S3 archive store |
+| `-archive-credentials-file` | `""` | AWS shared credentials file (`[default]` static keys, distinct from live bucket access key) |
+| `-reviewer-secret-file` | `""` | 32-byte unpadded base64url secret for active-accounts routes (requires `-account-pin-file`; distinct from session and OIDC secrets) |
+| `-previous-reviewer-secret-file` | `""` | Second accepted reviewer secret during rotation |
+| `-webhooks` | `""` | Path to [webhooks JSON](#webhooks) (requires `-public-url`) |
+| `-review-markers-file` | `""` | Path to [review markers JSON](#review-markers) (`<= 1 MiB`) |
+| `-forge-clients-file` | `""` | Path to [forge clients JSON](#forge-clients) (`<= 1 MiB`) |
+| `-review-forge-url` | `""` | Forge public `https://host[:port]` (enables `/-/review/`; requires `-oidc-issuer`, `-account-pin-file`, and a different hostname than `-public-url`) |
+| `-browser-merge` | `false` | Enables browser merge ticket issuance, sign-in, and confirmation on `/-/review/merge` (requires `-review-forge-url` and `-forge-clients-file`) |
+| `-trace-collector` | `""` | `https://host[:port]` OTLP collector origin (setting **any** `-trace-*` flag requires `-trace-collector`, `-trace-ca-file`, `-trace-cert-file`, and `-trace-key-file`) |
+| `-trace-ca-file`, `-trace-cert-file`, `-trace-key-file` | `""` | PEM files for mutual-TLS OTLP trace export |
+| `-trace-percent` | `1` | Trace sampling percentage (`1` to `100`) |
+
+### Operator subcommands on `margit-store`
+
+- **`margit-store token issue`**: `-store`, `-bucket`, `[-s3-endpoint]`, `[-s3-path-style]`, `-signing-key-dir`, `-token-key-dir`, `-key-id`, `-name`, `[-scope ...]` (may include `host:admin`), `-ttl` (`<= 8784h`).
+- **`margit-store token revoke`**: store flags, `-signing-key-dir`, and exactly one of `-id <ulid>` or `-subject <subject>`.
+- **`margit-store key revoke`**: store flags, `-signing-key-dir`, `-trusted-key-ids`, `[-revoked-key-ids]`, `-key-ids <ids>`, `-before <rfc3339>`, `[-write]` (dry-run without `-write`).
+- **`margit-store account init`**: store flags, `-signing-key-dir`, `-trusted-key-ids`, `[-revoked-key-ids]`, `-oidc-issuer`, `-oidc-client-id`, `-oidc-cli-client-id`, `[-oidc-forge-client-id]`, archive flags, `-confirm-fresh-install`, `-confirm-common-namespace`, `-confirm-complete-client-set`.
+- **`margit-store account confirm-init`**: shared account flags (no `-signing-key-dir`), `-pin-file`, `[-schema-version 1|2]`, `-confirm-fenced-writers`, `-confirm-fresh-install`, `-confirm-common-namespace`, `-confirm-complete-client-set`.
+- **`margit-store account add`**: shared account flags, `-signing-key-dir`, `-pin-file`, `-account-provisioning <restricted|automatic|disabled>`, `-subject-file <json-string-file>`, `-confirm-common-namespace`, `-confirm-verified-subject`.
+- **`margit-store account recover`**:
+    - *Capacity check only:* `-check-capacity-file <file>`, store flags, `-trusted-key-ids`, `[-revoked-key-ids]`, `-parent-schema-version=1`, `-parent-epoch`, `-parent-generation`, `-parent-sha384`.
+    - *Print new pin (offline):* shared account flags, `-signing-key-dir`, `-parent-pin-file`, `-parent-schema-version <1|2>`, `-parent-epoch`, `-parent-generation`, `-parent-sha384`, `[-client-changes-file]`.
+    - *Publish recovered epoch:* all flags above plus `-new-pin-file`, `-confirm-fenced-writers`, `-confirm-independent-evidence`, `-confirm-new-pin-saved`.
+- **`margit-store signer-keys init|sign|restore`**: store flags, `-signing-key-dir`, `-trusted-key-ids`, `-pin-file`; `init` requires `-confirm-fresh-install`; `restore` requires `-copy-file`, `-copy-sha256`, `-confirm-stopped-pods`, and either `-removed-fingerprints` or `-confirm-none-removed`.
+- **`margit-store review enable`** (development builds only): shared account flags, `-signing-key-dir`, `-pin-file`, `-review-markers-file`, `-repo <org/name>`, `-confirm-never-restored`.
+- **`margit-store version`**: prints version.
+
+## `margit-forge` commands
+
+### `margit-forge serve`
+
+| Flag | Default | Required / constraints |
+|---|---|---|
+| `-listen` | `:8090` | HTTP listen address |
+| `-admin-listen` | `""` (disabled) | Unauthenticated HTTP address serving `/metrics` |
+| `-storage-url` | `""` | **Required.** `https://host[:port]` of `margit-store` |
+| `-clone-url` | `-storage-public-url` | External `https://host[:port]` shown in repository Clone controls |
+| `-public-url` | `""` | External `https://host[:port]` of `margit-forge` (setting any sign-in flag requires all seven sign-in flags) |
+| `-oidc-issuer` | `""` | Same OIDC issuer URL as `margit-store` |
+| `-oidc-client-id` | `""` | Forge confidential OIDC client ID (matches storage's `-oidc-forge-client-id`) |
+| `-oidc-client-secret-file` | `""` | File containing the forge's OIDC client secret |
+| `-oidc-scopes` | `openid` | Comma-separated scopes (`openid` required) |
+| `-oidc-algorithms` | same as storage | Allowed ID token JWS algorithms |
+| `-session-secret-file` | `""` | Shared 32-byte base64url session secret matching `margit-store` |
+| `-login-key-file` | `""` | 32-byte base64url key encrypting 10-minute OIDC login cookies |
+| `-csrf-key-file` | `""` | 32-byte base64url key protecting HTML forms and API write-intent / reviewer-consent values |
+| `-database-dsn-file` | `""` | File holding `postgres://...` URL (requires sign-in; enables user profiles) |
+| `-profile-assign-handles` | `false` | Create permanent handles on sign-in for accounts without a profile |
+| `-profile-handle-claim` | `""` | Optional ID token claim to derive handles from |
+| `-profile-handle-format` | `""` | `full` or `local-part` (required with `-profile-handle-claim`) |
+| `-profile-reserved-handles` | `""` | Comma-separated reserved handles in addition to `admin` and `margit` |
+| `-reviewer-secret-file` | `""` | Enables `/-/forge/v1/` Pull Request API and PR web pages (requires `-database-dsn-file`; matches storage's `-reviewer-secret-file`) |
+| `-forge-credential-file` | `""` | File containing `<client-id>:<secret>` for registering pull requests in storage (requires `-reviewer-secret-file`) |
+| `-browser-pull-requests` | `false` | Enables web UI forms for PR comments, descriptions, closing, reviewers, and (with `-forge-credential-file`) opening/refreshing |
+| `-automatic-versions` | `false` | Poll storage every 30 s for source-branch moves on open registered PRs (requires `-forge-credential-file`) |
+| `-recover-merges` | `false` | Background settlement and post-deadline cancellation of pending merges (requires `-forge-credential-file`) |
+| `-api-merges` | `false` | Enable `POST .../merge` in the Forge API (requires `-recover-merges`) |
+| `-browser-merge` | `false` | Enable browser merge reservation and confirmation links on storage (requires `-browser-pull-requests`, `-recover-merges`, `-forge-credential-file`, and `-storage-public-url`) |
+| `-storage-public-url` | `""` | Storage public `https://host[:port]` on a distinct hostname from `-public-url`; turns on browser approval links (requires `-reviewer-secret-file`) |
+| `-trace-collector`, `-trace-ca-file`, `-trace-cert-file`, `-trace-key-file`, `-trace-percent` | disabled / `1` | Same mutual-TLS OpenTelemetry flags as `margit-store serve` |
+
+### Database and utility subcommands on `margit-forge`
+
+- **`margit-forge database bootstrap -database-dsn-file <file>`**: create `margit_collaboration` and `schema_migrations` on a new installation.
+- **`margit-forge database migrate -database-dsn-file <file>`**: apply pending schema migrations under an advisory lock.
+- **`margit-forge database check -database-dsn-file <file>`**: verify the database matches the exact ordered migration history of this binary.
+- **`margit-forge version`**: print version.
+
+## Configuration file schemas
+
+### OIDC scope map
+
+Passed to `margit-store serve -oidc-scope-map`:
+
+```json
+{
+  "groups": {
+    "admins": ["host:admin", "acme/*:admin"],
+    "devs": ["acme/*:write", "shared/tools:read"]
+  }
+}
+```
+
+### Webhooks
+
+Passed to `margit-store serve -webhooks`:
+
+```json
+{
+  "webhooks": [
+    {
+      "name": "tekton",
+      "url": "http://el-margit.tekton-pipelines.svc:8080",
+      "repos": ["apps/*", "infra/cluster-config"],
+      "secret_file": "/etc/margit/webhooks/tekton"
+    }
+  ]
+}
+```
+
+### Forge clients
+
+Passed to `margit-store serve -forge-clients-file`:
+
+```json
+{
+  "clients": [
+    {
+      "id": "forge",
+      "secret_sha384": ["<96-char-lowercase-hex-sha384-of-raw-32-bytes>"],
+      "repositories": ["01JF0000000000000000000001"],
+      "automatic_versions": ["01JF0000000000000000000001"]
+    }
+  ]
+}
+```
+
+### Review markers
+
+Passed to `margit-store serve -review-markers-file`:
+
+```json
+{
+  "01JF0000000000000000000001": "initial-01JF000000000000000000000A",
+  "01JF0000000000000000000002": "restored-01JF000000000000000000000B"
+}
+```
+
+### Account client changes
+
+Passed to `margit-store account recover -client-changes-file`:
+
+```json
+[
+  {
+    "generation": 7,
+    "browser": "storage-2",
+    "cli": "cli",
+    "forge": "forge"
+  }
+]
+```
+
+## Object store timeouts and retries
+
+Every object store HTTP request aborts after **60 seconds without progress**; shorter per-operation caps apply on interactive paths:
+
+| Operation | Single request cap | Total operation cap | Retry policy |
+|---|---|---|---|
+| Pack download (fetch, push reconcile, repack) | 60 s idle | None | Up to 2 retries on S3 (3 on GCS) before streaming starts |
+| Pack upload | 60 s idle | Commit must occur within 24 h (`MaxCommitDelay`) | No automatic write retry |
+| Push manifest commit | 10 s | 60 s | Up to 3 resends/read-backs on same manifest; up to 5 retries within 10 s on disjoint ref conflicts |
+| Compaction commit | 10 s | 60 s | Up to 3 resends on same manifest, then next 1-minute sweep |
+| Repository or organization creation | 10 s | 60 s per object | Up to 3 retries per write |
+| Token revocation refresh | 10 s | 10 s | Fails closed if unreachable |
+| Startup probe, signing keys, revocations | 30 s | 30 s each | Pod exits; Kubernetes restarts with backoff |

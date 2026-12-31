@@ -1,10 +1,10 @@
 # Planned design
 
 This document holds the design of features that are not built yet.
-[architecture.md](architecture.md) describes what runs today, and [features.md](features.md) lists every feature with its milestone.
+[concepts/](concepts/architecture.md) describes what runs today, and [features.md](features.md) lists every feature with its milestone.
 Use these notes to scope the feature issue and identify [decisions that need an ADR](../CONTRIBUTING.md#when-an-adr-is-required).
 Accepted ADRs take precedence over these notes.
-When a feature is built, its text moves to `architecture.md` and the [specs](spec/).
+When a feature is built, its text moves to `docs/concepts/` and the [specs](spec/).
 
 ## Overview
 
@@ -12,9 +12,9 @@ The storage pods gain SSH, OpenFGA and the rest of policy.
 The optional forge adds a projector for repository activity.
 The diagram shows the proposed full deployment.
 The forge UI that runs today browses public repositories, and private ones after sign-in ([ADR 0075](adr/0075-browser-sessions.md)).
-It also shows pull requests, their changes and their comments to signed-in users, who can comment on, close and describe them if the operator turns the [pull request forms](deployment.md#pull-request-forms) on, and open and refresh them if the forge can also [register them](deployment.md#forms-to-open-and-refresh).
-It calls the Storage API directly from the server ([architecture.md](architecture.md#web-ui)).
-The [Forge API](architecture.md#forge-pull-requests) already serves pull requests, versions, diffs, comments, approvals and merges.
+It also shows pull requests, their changes and their comments to signed-in users, who can comment on, close and describe them if the operator turns the [pull request forms](how-to/deploy-forge.md#browser-forms-approval-links-and-reviewers) on, and open and refresh them if the forge can also [register them](how-to/deploy-forge.md#register-pull-requests-in-storage).
+It calls the Storage API directly from the server ([concepts/forge.md](concepts/forge.md)).
+The [Forge API](concepts/forge.md#profiles-and-pull-requests-in-postgresql) already serves pull requests, versions, diffs, comments, approvals and merges.
 
 ```mermaid
 flowchart TB
@@ -70,7 +70,7 @@ For SSH:
 |---|---|---|
 | git over SSH | SSH login key registered to an account on the storage page ([ADR 0135](adr/0135-ssh-login-grants.md)) | Git compatibility |
 
-Storage will keep the [login registry](architecture.md#ssh-login-key-proofs) in one signed bucket object, independent of PostgreSQL.
+Storage will keep the [login registry](concepts/identity-and-policy.md#ssh-commit-and-tag-signatures) in one signed bucket object, independent of PostgreSQL.
 
 ## Trusted-proxy authentication
 
@@ -87,7 +87,7 @@ margit will run `git receive-pack` with these settings:
 
 ## Repository rename and transfer
 
-A pod never reads a name claim twice, so this feature must first let a pod detect a stale repository ID from the manifest ([architecture.md](architecture.md#organizations-and-repositories)).
+A pod never reads a name claim twice, so this feature must first let a pod detect a stale repository ID from the manifest ([concepts/storage.md](concepts/storage.md#names-organizations-and-repository-ids)).
 
 - A rename or transfer is serialized through the repository's manifest:
   1. CAS the manifest to record the pending new name.
@@ -100,7 +100,7 @@ A pod never reads a name claim twice, so this feature must first let a pod detec
 
 ## Policy
 
-Admission runs authorization first ([architecture.md](architecture.md#policy)), then these steps in order, and each step fails closed:
+Admission runs authorization first ([concepts/identity-and-policy.md](concepts/identity-and-policy.md#principals-tokens-and-visibility)), then these steps in order, and each step fails closed:
 
 1. Host baseline policy.
 1. Repository ref rules.
@@ -129,12 +129,12 @@ Policy data comes from three places:
 ### Ref policy
 
 [ADR 0093](adr/0093-ref-policy.md) is the accepted design for protecting branches.
-[architecture.md](architecture.md#ref-policy) covers it, because all of it is built.
+[concepts/identity-and-policy.md](concepts/identity-and-policy.md#branch-protection-and-change-control) covers it, because all of it is built.
 
 [ADR 0098](adr/0098-required-status-checks.md) is the accepted design for required checks.
-[architecture.md](architecture.md#check-result-format) covers what exists, which is the format of a result in the review index, the WAL entry that records a report, and the [routes that report and list results](architecture.md#check-reports).
-[Authorization](architecture.md#policy) has the scope `check` for reporters.
-The [ref policy](architecture.md#ref-policy) holds the checks that a rule requires, and pushes to a branch with such a rule are refused.
+[Spec 5](spec/05-wal.md) and [Spec 13](spec/13-storage-api.md) cover what exists, which is the format of a result in the review index, the WAL entry that records a report, and the routes that report and list results.
+[Authorization](concepts/identity-and-policy.md#principals-tokens-and-visibility) has the scope `check` for reporters.
+The [ref policy](concepts/identity-and-policy.md#branch-protection-and-change-control) holds the checks that a rule requires, and pushes to a branch with such a rule are refused.
 A merge into it looks up the results.
 An admin sets such a rule through the Storage API.
 
@@ -142,7 +142,7 @@ An admin sets such a rule through the Storage API.
 - A merge to a branch with required checks needs `success` from that account for the exact source commit.
 
 [ADR 0134](adr/0134-required-ssh-signatures.md) specifies required SSH signatures.
-The [wire format, verification and trust checks](architecture.md#ref-policy) exist.
+The [wire format, verification and trust checks](concepts/identity-and-policy.md#branch-protection-and-change-control) exist.
 Storing and serving pins, configuring allowed formats and enforcing them on pushes and merges remain to be built.
 
 Rules for tags and the host baseline need their own decisions.
@@ -173,7 +173,7 @@ That is a later ADR.
 
 | What | Proves | Mechanism |
 |---|---|---|
-| Commit signature | Who holds the key that signed the commit, which can be someone else than the author it names | SSH first ([ADR 0104](adr/0104-ssh-commit-signatures.md)). The [keys and results](architecture.md#signer-keys) exist in the Storage API, and the web UI shows them. GPG, x509 and gitsign later |
+| Commit signature | Who holds the key that signed the commit, which can be someone else than the author it names | SSH first ([ADR 0104](adr/0104-ssh-commit-signatures.md)). The [keys and results](concepts/identity-and-policy.md#ssh-commit-and-tag-signatures) exist in the Storage API, and the web UI shows them. GPG, x509 and gitsign later |
 | Ref-update record | Who moved the ref, from which OID to which | Push certificate (`git push --signed`) verified in `pre-receive`. The WAL entry records the signer, or the authenticated principal for unsigned pushes |
 | Approval | A reviewer approved a head commit for a target ref | Typed WAL entry |
 | Status check | A CI system reported a result for a commit | Typed WAL entry, posted through the Storage API |
@@ -195,7 +195,7 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
   The Forge API proxies them.
 - The forge reads the WAL through the Storage API and never reads the bucket.
   Its projector cursor lives in Postgres.
-- The [`margit pr` commands](architecture.md#cli) use the Forge API.
+- The [`margit pr` commands](reference/cli.md#pull-requests-margit-pr) use the Forge API.
 - Subcommands for a part that isn't deployed report that it is missing.
   They don't fail in some other way.
 
@@ -203,7 +203,7 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
 
 [ADR 0078](adr/0078-forge-persistence.md) separates collaboration records from indexes that the forge can rebuild.
 
-- PostgreSQL holds the [profiles](architecture.md#forge-profiles), [pull requests with their versions and comments](architecture.md#forge-pull-requests) and [operation records](architecture.md#forge-database-migrations).
+- PostgreSQL holds the [profiles and pull requests](concepts/forge.md#profiles-and-pull-requests-in-postgresql) and the [schema migrations](how-to/deploy-forge.md#forge-postgresql-database).
   Only a version that the forge [registered in storage](spec/14-forge-api.md#52-registering-in-storage) can qualify for independent review.
   A pull request that was opened without registration never does.
   Back up these records separately from the bucket.
@@ -213,7 +213,7 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
   It updates derived indexes and cursors in a separate schema.
   Replaying an entry twice has the same effect as replaying it once.
   After a restore, the same sequence can name a different entry.
-  The projector therefore stores the `repository_id`, `seq` and `entry_id` that [WAL read returns](spec/13-storage-api.md#91-entry-ids) with its cursor, and runs the [cursor check](architecture.md#forge-projection-cursor) before it applies newer entries ([ADR 0115](adr/0115-wal-entry-id.md)).
+  The projector therefore stores the `repository_id`, `seq` and `entry_id` that [WAL read returns](spec/13-storage-api.md#91-entry-ids) with its cursor, and checks the cursor before it applies newer entries ([ADR 0115](adr/0115-wal-entry-id.md)).
   Every storage pod must run a release with both ID fields before the projector is turned on.
   After `Continue`, the projector applies the newer entries.
   After `Mismatch` or `Rewind`, block affected collaboration operations and reconcile with storage before rebuilding the projection.
@@ -224,7 +224,7 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
 - Storage and the forge each refuse delayed requests from before a restore.
     - Storage refuses delayed registrations, approvals and merges, because the operator gives every affected repository a new `restored-` marker ([ADR 0087](adr/0087-review-storage.md#restore)).
     - The forge refuses delayed collaboration writes, which storage never processes.
-      It does so [today](architecture.md#forge-pull-requests) for opening, refreshing, commenting, closing and editing a description, for listing requests and for reviewer assignments.
+      It does so [today](concepts/forge.md#profiles-and-pull-requests-in-postgresql) for opening, refreshing, commenting, closing and editing a description, for listing requests and for reviewer assignments.
       The operator replaces the forge's CSRF key, which makes the intent value of a Forge API write ([ADR 0099](adr/0099-forge-writes-after-restore.md)), the consent value of a listing request ([ADR 0097](adr/0097-reviewer-consent-after-restore.md)) and the token of a browser form stale.
 - Storage verifies identity, permissions and admission independently of PostgreSQL.
   It records the facts needed to enforce independent review and decides whether a fast-forward can commit.

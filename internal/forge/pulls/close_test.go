@@ -315,7 +315,7 @@ func TestCloseInvalid(t *testing.T) {
 }
 
 // documentedRole connects to the database of cfg as a role with the grants of an
-// earlier version and then those of docs/deployment.md. db is its owner.
+// earlier version and then those of docs/how-to/deploy-forge.md. db is its owner.
 func documentedRole(t *testing.T, db *sql.DB, cfg *pgx.ConnConfig) *sql.DB {
 	t.Helper()
 	var super bool
@@ -325,14 +325,14 @@ func documentedRole(t *testing.T, db *sql.DB, cfg *pgx.ConnConfig) *sql.DB {
 	if !super {
 		t.Skip("creating a role and switching to it needs a superuser")
 	}
-	doc, err := os.ReadFile("../../../docs/deployment.md")
+	doc, err := os.ReadFile("../../../docs/how-to/deploy-forge.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, block, _ := strings.Cut(string(doc), "  ```sql\n  BEGIN;\n  REVOKE SELECT, INSERT ON margit_collaboration.pull_requests ")
 	block, _, ok := strings.Cut(block, "  ```\n")
 	if !ok {
-		t.Fatal("docs/deployment.md has no block with the grants")
+		t.Fatal("docs/how-to/deploy-forge.md has no block with the grants")
 	}
 	block = "BEGIN; REVOKE SELECT, INSERT ON margit_collaboration.pull_requests " + block
 	role := "margit_test_" + strings.ToLower(rand.Text())
