@@ -555,9 +555,36 @@ func TestSubmitSlowAccess(t *testing.T) {
 }
 
 // deadlineRecorder is a recorder for submit, which needs a read deadline.
-type deadlineRecorder struct{ *httptest.ResponseRecorder }
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
 
-func (deadlineRecorder) SetReadDeadline(time.Time) error { return nil }
+func (w *deadlineRecorder) SetReadDeadline(d time.Time) error {
+	w.deadline = d
+	return nil
+}
+
+// An expired deadline after EOF can cancel net/http's next request on the connection.
+func TestRefusedFormDeadline(t *testing.T) {
+	approval, merge := newPod(t), newMergeConfirmPod(t)
+	for _, tc := range []struct {
+		p             *pod
+		path, cookies string
+	}{
+		{approval, "/-/review/confirm", cookie + "=" + approval.confirmation(0, nil)},
+		{merge, mergeConfirm, mergeCookie + "=" + merge.mergeConfirmation(nil)},
+	} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader("incomplete=form"))
+		maps.Copy(r.Header, browserHeaders())
+		r.Header.Set("Cookie", tc.cookies)
+		w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		reviewpage.NewHandler(tc.p.cfg).ServeHTTP(w, r)
+		if w.Code != http.StatusBadRequest || !w.deadline.IsZero() {
+			t.Errorf("%s: status %d, read deadline %v, want 400 with no deadline", tc.path, w.Code, w.deadline)
+		}
+	}
+}
 
 // An access check that passes at the deadline is too late, even if the timer that ends
 // its context hasn't run yet.
@@ -582,7 +609,7 @@ func TestSubmitAccessDeadline(t *testing.T) {
 				}
 				w := httptest.NewRecorder()
 				before := p.snapshot().Version
-				reviewpage.NewHandler(p.cfg).ServeHTTP(deadlineRecorder{w}, r)
+				reviewpage.NewHandler(p.cfg).ServeHTTP(&deadlineRecorder{ResponseRecorder: w}, r)
 				if status == http.StatusOK {
 					approved(t, w)
 					return
