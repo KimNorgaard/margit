@@ -125,10 +125,10 @@ func (h *reviewHost) checkDirectPush(remote, tok string) {
 }
 
 // One pull request goes from a protected branch to a settled merge. carol pushes a
-// commit to dev with git. main requires one approval and a check, so it refuses dave's direct
+// commit to dev with git. main requires two approvals and a check, so it refuses dave's direct
 // push. dave opens the pull request with the form and can't approve it. The search finds
 // alice once she has listed herself. She assigns herself and approves in two logins, and
-// counts once. Storage refuses dave's merge until CI reports a success, then commits it, and
+// counts once. Only after CI passes and bob approves can dave merge. Storage commits it and
 // the forge settles it. A new clone of main then has carol's commit.
 //
 // The test wires the handlers directly and runs no browser. See docs/review-workflow.md, B7.
@@ -180,7 +180,7 @@ func TestReviewWorkflow(t *testing.T) {
 	// An admin protects main.
 	admin, _ := accountToken(t, adminAccount, time.Now(), "acme/app:admin")
 	put, err := http.NewRequestWithContext(t.Context(), http.MethodPut, api.URL+"/-/api/v1/repos/acme/app/ref-policy", strings.NewReader(
-		`{"revision": "", "rules": [{"ref_raw": "cmVmcy9oZWFkcy9tYWlu", "required_approvals": 1, "required_checks": [{"context": "ci/build", "reporter": "serviceaccount:ci"}]}]}`))
+		`{"revision": "", "rules": [{"ref_raw": "cmVmcy9oZWFkcy9tYWlu", "required_approvals": 2, "required_checks": [{"context": "ci/build", "reporter": "serviceaccount:ci"}]}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,6 +294,11 @@ func TestReviewWorkflow(t *testing.T) {
 		t.Fatalf("%d reviewers count after both approvals, want 1", n)
 	}
 
+	// The forge shows the approval link only while the pull request is open.
+	person = "bob"
+	bob := signIn(t, forge, forge)
+	approval, _, bobPage := h.openApproval(forge, pull, bob)
+
 	// dave reserves the merge on the forge and follows the link to storage.
 	person = "dave"
 	form, ok := submittedForm(page(pull, dave), pull+"/merge", "Reserve merge")
@@ -320,7 +325,7 @@ func TestReviewWorkflow(t *testing.T) {
 		t.Fatalf("sign-in to merge: %d with the cookie: %t", callback.status, c != nil)
 	}
 
-	// Only the check is missing, so its success is what brings the form.
+	// Storage checks CI before counting approvals.
 	unmerged := h.read()
 	refused := h.get(h.srv.URL+callback.location, c)
 	const noCheck = `"refs/heads/main" requires the check "ci/build", and "serviceaccount:ci" has reported no success for the source commit`
@@ -358,8 +363,18 @@ func TestReviewWorkflow(t *testing.T) {
 		return send(t, h.srv, req)
 	}
 
-	// CI restarts while dave is reading the confirmation page.
 	success := report("01ARYZ6S41TSV4RRFFQ69G5FC1", storageapiv1.CheckStateSuccess, 0)
+	const oneReviewer = `"refs/heads/main" requires 2 approvals, and 1 count`
+	refused = h.get(h.srv.URL+callback.location, c)
+	if refused.status != http.StatusOK || strings.Contains(refused.body, "<form") || !strings.Contains(html.UnescapeString(refused.body), oneReviewer) {
+		t.Fatalf("after CI passed with two logins of alice: %d, want no form because %s", refused.status, oneReviewer)
+	}
+
+	if r := h.submit(api, approval, approvalFields(bobPage)); r.status != http.StatusOK {
+		t.Fatalf("bob's approval: %d", r.status)
+	}
+
+	// CI restarts while dave is reading the confirmation page.
 	confirm := mergeForm()
 	pending := report("01ARYZ6S41TSV4RRFFQ69G5FC2", storageapiv1.CheckStatePending, success)
 	before = h.read().Version
