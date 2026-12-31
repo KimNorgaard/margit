@@ -1,13 +1,13 @@
 # Traceability matrix
 
-The matrix maps every MUST and MUST NOT in [docs/spec](../spec/) and every [storage invariant](../architecture.md#storage-invariants) to the code that implements it and a test that fails when it breaks.
+The matrix maps every MUST and MUST NOT in [docs/spec](../spec/) and every [storage invariant](../concepts/storage.md#storage-invariants) to the code that implements it and a test that fails when it breaks.
 It is step 1 of the [storage audit](../storage-audit.md#documentation-and-traceability).
 
 ## Files
 
 | File | Source | ID prefix |
 |---|---|---|
-| [invariants.md](invariants.md) | [Storage invariants](../architecture.md#storage-invariants) | `INV` |
+| [invariants.md](invariants.md) | [Storage invariants](../concepts/storage.md#storage-invariants) | `INV` |
 | [01-overview.md](01-overview.md) | [Spec 1, Overview and terminology](../spec/01-overview.md) | `OVR` |
 | [02-object-store.md](02-object-store.md) | [Spec 2, The object store contract](../spec/02-object-store.md) | `STORE` |
 | [03-bucket-layout.md](03-bucket-layout.md) | [Spec 3, Bucket layout](../spec/03-bucket-layout.md) | `LAYOUT` |
@@ -36,7 +36,7 @@ Each row is one requirement.
   The section number in the spec, or the invariant's bullet number.
 - **Requirement.**
   The source line verbatim, without its list marker, with `|` escaped as `\|`.
-  Specs and `architecture.md` put one sentence on each line, so a changed sentence no longer matches its row.
+  Specs and `concepts/storage.md` put one sentence on each line, so a changed sentence no longer matches its row.
   Relative links are rewritten to resolve from `docs/traceability/`.
   An invariant bullet with several claims gets one row per sentence that states a claim.
   A sentence that only gives the reason for another claim gets no row.

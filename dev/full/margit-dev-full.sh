@@ -1,6 +1,6 @@
 #!/bin/sh
 # Sets up and runs the full development stack of compose.yaml, which
-# docs/quickstart.md describes. Never use it for data you want to keep.
+# docs/tutorials/full-stack.md describes. Never use it for data you want to keep.
 #
 #   margit-dev-full init       create the certificates and secrets in /config
 #   margit-dev-full database   migrate the forge database and grant its role
@@ -28,7 +28,7 @@ init() {
     # assignment also stops the script if a directory can't be read.
     used=$(ls -A /keys && ls -A /postgres)
     if [ -n "$used" ]; then
-        echo "margit-dev-full: the certificates and secrets are missing, but keys or a database exist. Not replacing them. See the troubleshooting section of docs/quickstart.md." >&2
+        echo "margit-dev-full: the certificates and secrets are missing, but keys or a database exist. Not replacing them. See the troubleshooting section of docs/tutorials/full-stack.md." >&2
         exit 1
     fi
 
@@ -167,14 +167,14 @@ bucket_status() {
 bootstrap() {
     # The marker is outside the keys' volume, so it survives the loss of the keys.
     if [ -f /config/store/started ]; then
-        echo "margit-dev-full: an earlier first start failed, or the keys are lost. Not starting over. See the troubleshooting section of docs/quickstart.md." >&2
+        echo "margit-dev-full: an earlier first start failed, or the keys are lost. Not starting over. See the troubleshooting section of docs/tutorials/full-stack.md." >&2
         exit 1
     fi
 
     # The bucket's volume can outlive both the marker and the keys.
     status=$(bucket_status)
     if [ "$status" != 404 ]; then
-        echo "margit-dev-full: an earlier first start failed, or the keys are lost. The bucket $MARGIT_BUCKET must not exist yet, but its check returned HTTP $status, not 404. Not writing to it. See the troubleshooting section of docs/quickstart.md." >&2
+        echo "margit-dev-full: an earlier first start failed, or the keys are lost. The bucket $MARGIT_BUCKET must not exist yet, but its check returned HTTP $status, not 404. Not writing to it. See the troubleshooting section of docs/tutorials/full-stack.md." >&2
         exit 1
     fi
     touch /config/store/started
@@ -236,13 +236,13 @@ END
 require_data() {
     for key in signing/ml-dsa-87.pem signing/ecdsa-p384.pem token/key; do
         if [ ! -s "/keys/$key" ]; then
-            echo "margit-dev-full: the key /keys/$key is missing. Not replacing it. See the troubleshooting section of docs/quickstart.md." >&2
+            echo "margit-dev-full: the key /keys/$key is missing. Not replacing it. See the troubleshooting section of docs/tutorials/full-stack.md." >&2
             exit 1
         fi
     done
     status=$(bucket_status)
     if [ "$status" != 200 ]; then
-        echo "margit-dev-full: the bucket $MARGIT_BUCKET is not available (HTTP $status). Not creating it. See the troubleshooting section of docs/quickstart.md." >&2
+        echo "margit-dev-full: the bucket $MARGIT_BUCKET is not available (HTTP $status). Not creating it. See the troubleshooting section of docs/tutorials/full-stack.md." >&2
         exit 1
     fi
 }

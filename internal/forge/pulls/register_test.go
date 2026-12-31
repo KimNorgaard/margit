@@ -893,7 +893,7 @@ func grantDocumented(t *testing.T, db, serve *sql.DB, start string) {
 	exec(t, db, documentedFor(t, serve, "BEGIN;\n"+start))
 }
 
-// documentedFor returns the SQL block in docs/deployment.md that begins with start,
+// documentedFor returns the SQL block in docs/how-to/deploy-forge.md that begins with start,
 // for the role of serve. A block in a list is indented there.
 func documentedFor(t *testing.T, serve *sql.DB, start string) string {
 	t.Helper()
@@ -901,7 +901,7 @@ func documentedFor(t *testing.T, serve *sql.DB, start string) string {
 	if err := serve.QueryRowContext(t.Context(), `SELECT current_user`).Scan(&role); err != nil {
 		t.Fatal(err)
 	}
-	doc, err := os.ReadFile("../../../docs/deployment.md")
+	doc, err := os.ReadFile("../../../docs/how-to/deploy-forge.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -911,7 +911,7 @@ func documentedFor(t *testing.T, serve *sql.DB, start string) string {
 			return strings.ReplaceAll(start+block, "forge_serve", role)
 		}
 	}
-	t.Fatalf("docs/deployment.md has no block that begins with %q", start)
+	t.Fatalf("docs/how-to/deploy-forge.md has no block that begins with %q", start)
 	return ""
 }
 

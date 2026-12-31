@@ -1,6 +1,6 @@
 # Storage invariants traceability
 
-This matrix maps each claim in the [storage invariants](../architecture.md#storage-invariants) to its code and to a test that fails when the claim breaks.
+This matrix maps each claim in the [storage invariants](../concepts/storage.md#storage-invariants) to its code and to a test that fails when the claim breaks.
 
 | ID | § | Requirement | Code | Test | Status |
 |---|---|---|---|---|---|

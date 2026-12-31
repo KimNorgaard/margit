@@ -211,10 +211,10 @@ func TestServeReviewersWithoutDatabase(t *testing.T) {
 	wantCleanLog(t, stop())
 }
 
-// documentedSQL returns the SQL block of docs/deployment.md that holds text.
+// documentedSQL returns the SQL block of docs/how-to/deploy-forge.md that holds text.
 func documentedSQL(t *testing.T, text string) string {
 	t.Helper()
-	doc, err := os.ReadFile("../../docs/deployment.md")
+	doc, err := os.ReadFile("../../docs/how-to/deploy-forge.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func documentedSQL(t *testing.T, text string) string {
 			return block
 		}
 	}
-	t.Fatalf("docs/deployment.md has no SQL block with %q", text)
+	t.Fatalf("docs/how-to/deploy-forge.md has no SQL block with %q", text)
 	return ""
 }
 
@@ -566,7 +566,7 @@ END $$`)
 		t.Fatalf("a deletion with the role default: got %v, want an asynchronous commit", err)
 	}
 
-	doc, err := os.ReadFile("../../docs/deployment.md")
+	doc, err := os.ReadFile("../../docs/how-to/deploy-forge.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -574,7 +574,7 @@ END $$`)
 	_, section, _ = strings.Cut(section, "<<'SQL'\n")
 	block, _, ok := strings.Cut(section, "\n   SQL\n")
 	if !ok {
-		t.Fatal("docs/deployment.md has no SQL to remove a reviewer by hand")
+		t.Fatal("docs/how-to/deploy-forge.md has no SQL to remove a reviewer by hand")
 	}
 	// The statements before the operator's answer change nothing, and the others
 	// run only after a yes. The rest is for psql.

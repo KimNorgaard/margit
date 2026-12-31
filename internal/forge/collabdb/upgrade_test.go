@@ -18,11 +18,11 @@ import (
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 )
 
-// documentedSQL returns the first SQL block in docs/deployment.md that contains
+// documentedSQL returns the first SQL block in docs/how-to/deploy-forge.md that contains
 // text, for role.
 func documentedSQL(t *testing.T, role, text string) string {
 	t.Helper()
-	doc, err := os.ReadFile("../../../docs/deployment.md")
+	doc, err := os.ReadFile("../../../docs/how-to/deploy-forge.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func documentedSQL(t *testing.T, role, text string) string {
 			return strings.ReplaceAll(block, "forge_serve", role)
 		}
 	}
-	t.Fatalf("docs/deployment.md has no SQL block with %q", text)
+	t.Fatalf("docs/how-to/deploy-forge.md has no SQL block with %q", text)
 	return ""
 }
 

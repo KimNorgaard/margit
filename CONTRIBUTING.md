@@ -1,8 +1,8 @@
 # Contributing
 
 margit is under development.
-Read [docs/principles.md](docs/principles.md) and [docs/architecture.md](docs/architecture.md) before starting on anything.
-The [quick start](docs/quickstart.md) runs a development server from your checkout.
+Read [docs/principles.md](docs/principles.md) and [docs/concepts/architecture.md](docs/concepts/architecture.md) before starting on anything.
+The [quick start](docs/tutorials/quickstart.md) runs a development server from your checkout.
 
 ## Scope
 

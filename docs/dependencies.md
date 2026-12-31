@@ -101,7 +101,7 @@ They fill lookup tables, register types and set default values.
 - **Modules:** margit keeps all of them.
   `sts` serves EKS IRSA.
   `config` pulls in `sso`, `ssooidc`, `signin` and `imds`, which margit doesn't need.
-  Dropping them means replacing `config` with a credential chain written in margit, and it removes the shared config files that [deployment.md](deployment.md#credentials) supports.
+  Dropping them means replacing `config` with a credential chain written in margit, and it removes the shared config files that [deploy-storage.md](how-to/deploy-storage.md#credentials-and-bucket-policy) supports.
   A trial build without them shrank `margit-store` from 22.4 MB to 20.5 MB.
   They come from the same repository as `s3`, so dropping them doesn't remove a party margit trusts.
 
@@ -292,6 +292,7 @@ Their licences are MIT, BSD or Apache-2.0.
 | `just` | Runs the recipes | `.github/actions/setup-just`, by checksum |
 | `syft` | SBOMs of the archives | `.github/tools/Dockerfile`, and by checksum in `.github/actions/setup-syft` |
 | GoReleaser | Builds the release | `.github/tools/Dockerfile` |
+| `zensical` | Builds the documentation site | `.github/requirements-docs.txt`, by checksum |
 
 `.github/tools/Dockerfile` lists tools as images because Dependabot updates image references but not versions in scripts.
 It also pins the `markdownlint-cli2`, `binfmt` and `buildkit` images.
@@ -303,6 +304,7 @@ Dependabot can't update these, so a person checks them at least once a month:
 - The PostgreSQL major version in `compose.yaml`, because a new one can't read the data of the old one
 - TLC, which publishes no image
 - the checksum of `syft`, so its update pull request fails until someone adds the new one
+- `zensical` and its Python dependencies in `.github/requirements-docs.txt`
 
 ### GitHub Actions
 
@@ -381,6 +383,7 @@ These jobs have more than read access:
 | `release.yml`, `attest-image` | `id-token`, `attestations`, `packages` | Signs the provenance of the image, stores it on GitHub and pushes it to GHCR |
 | `release.yml`, `publish` | `contents` | Adds the provenance and the image's sources to the draft and publishes it |
 | `scorecard.yml`, `scorecard` | `id-token`, `security-events` | Publishes the Scorecard result |
+| `website.yml`, `deploy` | `pages`, `id-token` | Publishes the website and documentation site to GitHub Pages |
 
 Three Scorecard alerts are open:
 

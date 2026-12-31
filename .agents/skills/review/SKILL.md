@@ -38,7 +38,7 @@ To review whole packages line by line, use [docs/review-checklist.md](../../../d
 | Class | Paths |
 |---|---|
 | Critical | `internal/{wal,manifest,checkpoint,compact,maintenance,objectstore,cache,eventbridge,gc,authn,authz,admission,signing}/`, `internal/transport/hook/`, `pkg/api/`, `.github/`, `.golangci.yaml`, `go.mod`, `go.sum` |
-| Design | `docs/adr/`, `docs/architecture.md`, `docs/planned-design.md`, `docs/principles.md`, `docs/features.md`, `AGENTS.md`, `CONTRIBUTING.md`, `.agents/skills/` |
+| Design | `docs/adr/`, `docs/concepts/`, `docs/planned-design.md`, `docs/principles.md`, `docs/features.md`, `AGENTS.md`, `CONTRIBUTING.md`, `.agents/skills/` |
 | Standard | Everything else |
 | Trivial | Only typos, formatting or comments, outside the paths above. A linter or scanner suppression is never trivial |
 
@@ -96,7 +96,7 @@ Input means anything from a client, the bucket, `git`, the identity provider or 
 
 ### Critical
 
-From `docs/architecture.md` and `docs/prior-art.md`:
+From `docs/concepts/storage.md` and `docs/prior-art.md`:
 
 - Every write to a contended object (manifest, lease, cursor, name claim) is conditional.
 - Contended objects are never deleted.
@@ -121,12 +121,12 @@ From `docs/architecture.md` and `docs/prior-art.md`:
 
 ### Spec or invariant change
 
-Add this checklist to any class when the diff touches `docs/spec/` or the storage invariants in `docs/architecture.md`.
+Add this checklist to any class when the diff touches `docs/spec/` or the storage invariants in `docs/concepts/storage.md`.
 
 - Every MUST or MUST NOT line added, removed or rewritten in `docs/spec/`, and every changed claim in the storage invariants, has its row updated in `docs/traceability/`.
 
 ### Design
 
 - The change agrees with `docs/principles.md` and the accepted ADRs, or says which one it supersedes.
-- A changed storage invariant is updated in `docs/architecture.md`.
+- A changed storage invariant is updated in `docs/concepts/storage.md`.
 - An ADR follows the `adr` skill.

@@ -26,12 +26,12 @@ Relationship-based authorization, protected branches, required reviews and CI ch
 margit is under development and not ready for production.
 Core storage is complete and ready for testing.
 Test it with repositories you can afford to lose, such as copies of repositories hosted elsewhere.
-The [quick start](docs/quickstart.md) runs a server on your own machine.
+The [quick start](docs/tutorials/quickstart.md) runs a server on your own machine.
 Any release before `v0.1.0` may change formats and APIs, and rolling upgrades are not supported.
 Report what breaks in an [issue](https://github.com/KimNorgaard/margit/issues), and report vulnerabilities as [SECURITY.md](SECURITY.md) describes.
 
 The next goal is to use margit for its own development.
-An optional [web UI](docs/deployment.md#web-ui) browses public repositories, and private ones after OIDC sign-in.
+An optional [web UI](docs/how-to/deploy-forge.md) browses public repositories, and private ones after OIDC sign-in.
 Reviewing and merging changes with required CI checks comes next.
 Work on metrics starts alongside it, so that measurements guide any further performance tuning.
 Policy and forge design can proceed during the [initial storage audit](docs/storage-audit.md#entry-and-exit).
@@ -85,7 +85,7 @@ Teams looking for a full GitHub replacement should also check [what margit leave
 I needed a Git server for an air-gapped Kubernetes environment where public Git providers are out of reach.
 Tekton pipelines build and update artifacts from source repositories.
 Several pipelines can then write artifact references to the same GitOps repository, where Flux picks up the changes.
-Pipelines that share a branch need to handle rejected pushes and [backend write limits](docs/performance.md#limits-for-operators).
+Pipelines that share a branch need to handle rejected pushes and [backend write limits](docs/concepts/limitations.md#write-throughput-and-contention).
 Git needs to stay available throughout that process without a shared filesystem or block-level replication.
 
 I also wanted Git to use the same relationship-based authorization (ReBAC) model as the other services in the environment.
@@ -109,8 +109,8 @@ Existing projects didn't fit, or I couldn't contribute what was missing:
 - The [planned design](docs/planned-design.md) stores approvals and status checks as signed WAL entries.
   The Git server will enforce ref rules independently of the optional pull request and review UI.
 
-Details are in [docs/architecture.md](docs/architecture.md), and the design of unbuilt features is in [docs/planned-design.md](docs/planned-design.md).
-How to deploy it is in [docs/deployment.md](docs/deployment.md).
+Details are in [docs/concepts/architecture.md](docs/concepts/architecture.md), and the design of unbuilt features is in [docs/planned-design.md](docs/planned-design.md).
+How to deploy it is in [docs/how-to/deploy-storage.md](docs/how-to/deploy-storage.md).
 The feature list and phases are in [docs/features.md](docs/features.md).
 
 ## Not included
@@ -129,7 +129,7 @@ It doesn't suit:
 - a single small server, where Gitea on one machine is simpler
 
 It doesn't support SSH, Git LFS or removing pushed data yet, and many concurrent writers on one repository cause frequent conflicts.
-Details and plans are in [docs/limitations.md](docs/limitations.md).
+Details and plans are in [docs/concepts/limitations.md](docs/concepts/limitations.md).
 
 ## Contributing
 
