@@ -1,0 +1,53 @@
+syntax = "proto3";
+
+package margit.v1;
+
+import "google/protobuf/timestamp.proto";
+import "margit/v1/wal.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// SignedSSHLoginKeys holds the login registry, separate from commit signer
+// keys. See docs/adr/0135-ssh-login-grants.md.
+message SignedSSHLoginKeys {
+  // An encoded SSHLoginKeys. Signatures cover these exact bytes.
+  bytes ssh_login_keys = 1;
+  repeated Signature signatures = 2;
+}
+
+message SSHLoginKeys {
+  // 1 in this release.
+  uint64 schema_version = 1;
+  // 16 random bytes, new on every write.
+  bytes writer_token = 2;
+  // The account directory's ULID.
+  string directory_id = 3;
+  // A fresh ULID on initialization and restore.
+  string epoch = 4;
+  uint64 generation = 5;
+  repeated SSHLoginKey keys = 6;
+}
+
+message SSHLoginKey {
+  // SHA-256 of the public key in SSH wire format.
+  bytes fingerprint = 1;
+  string algorithm = 2;
+  // The permanent owner.
+  string account_id = 3;
+  // The audit event of the last change.
+  string event_id = 4;
+  bool revoked = 5;
+  // Exclude this tombstone from its owner's total.
+  bool exempt = 6;
+  // Absent after revocation or restore.
+  SSHGrant grant = 7;
+}
+
+message SSHGrant {
+  string subject = 1;
+  string token_id = 2;
+  // The earlier of auth_time and the callback.
+  google.protobuf.Timestamp signed_in_at = 3;
+  google.protobuf.Timestamp expires_at = 4;
+  repeated string scopes = 5;
+}

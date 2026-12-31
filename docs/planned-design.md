@@ -68,9 +68,9 @@ For SSH:
 
 | Client | Credential | Milestone |
 |---|---|---|
-| git over SSH | SSH public key registered to a principal through the API | Git compatibility |
+| git over SSH | SSH login key registered to an account on the storage page ([ADR 0135](adr/0135-ssh-login-grants.md)) | Git compatibility |
 
-- SSH keys are stored in the bucket per principal, so SSH needs no database either.
+Storage will keep the [login registry](architecture.md#ssh-login-key-proofs) in one signed bucket object, independent of PostgreSQL.
 
 ## Trusted-proxy authentication
 
