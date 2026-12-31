@@ -1,6 +1,6 @@
 # 0136. Git sessions over SSH
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-31
 - Feature: [SSH transport #45](https://github.com/KimNorgaard/margit/issues/45)
 
