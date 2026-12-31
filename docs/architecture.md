@@ -1285,6 +1285,14 @@ The [web UI](#web-ui) shows it as a label.
 - Results use a copy of the keys that a pod revalidates after 10 seconds.
   When the keys can't be read, signatures are `unavailable` and the rest of the answer is the same.
 
+### SSH login key proofs
+
+`internal/sshlogin.VerifyProof` checks an SSHSIG proof against the submitted key using `internal/sshsig`.
+The namespace is `margit-ssh-login` and the signed lines are `margit-ssh-login-v1`, the storage HTTPS origin and the account ID, each ending in LF ([ADR 0135](adr/0135-ssh-login-grants.md)).
+A signer key proof cannot serve as a login key proof.
+The key type must be enabled for login, with either RSA SHA-2 proof accepted for an enabled 3072-bit or 4096-bit RSA key ([ADR 0136](adr/0136-ssh-git-sessions.md)).
+No route calls the verifier yet.
+
 ### Signing keys
 
 NSA's December 2026 advisory lists EdDSA and every elliptic curve except P-384 and P-521 as dependencies to inventory and replace.

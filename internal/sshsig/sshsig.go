@@ -68,6 +68,9 @@ type Key struct {
 
 	// Algorithm is the type of the key, such as ssh-ed25519.
 	Algorithm string
+
+	// RSABits is the modulus size for RSA keys, zero otherwise.
+	RSABits int
 }
 
 // ParseKey reads a public key as in a .pub file, which is the algorithm, the key
@@ -118,6 +121,7 @@ func parseBlob(blob []byte) (Key, ssh.PublicKey, error) {
 	if !bytes.Equal(pub.Marshal(), blob) {
 		return Key{}, nil, fmt.Errorf("%w: public key isn't in its canonical encoding", ErrInvalid)
 	}
+	k := Key{Fingerprint: sha256.Sum256(blob), Algorithm: head.Type}
 	if head.Type == ssh.KeyAlgoRSA {
 		bits, err := rsaBits(pub)
 		if err != nil {
@@ -126,8 +130,9 @@ func parseBlob(blob []byte) (Key, ssh.PublicKey, error) {
 		if bits < minRSABits || bits > maxRSABits {
 			return Key{}, nil, fmt.Errorf("%w: RSA key with %d bits", ErrUnsupported, bits)
 		}
+		k.RSABits = bits
 	}
-	return Key{Fingerprint: sha256.Sum256(blob), Algorithm: head.Type}, pub, nil
+	return k, pub, nil
 }
 
 // envelope is the SSHSIG blob after its magic.
