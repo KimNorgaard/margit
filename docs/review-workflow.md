@@ -830,14 +830,15 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
   [#51], [#721], ADRs [0076] and [0084].
     - Needs B2, B3, B6, B9, C2, C3, C5, P3 and S9.
     - Built so far: `TestReviewWorkflow` in `cmd/margit-store` takes one pull request through the whole workflow, on PostgreSQL and the real handlers.
-        - A third account pushes the initial commits of `main` and `dev` with `git`, then pushes a file to `dev` after the admin protects `main`.
-        - A rule on `main` requires one approval and a check, and the opener's direct `git push` to `main` is refused.
+        - An account other than the opener and both reviewers pushes the initial commits of `main` and `dev` with `git`, then pushes a file to `dev` after the admin protects `main`.
+        - A rule on `main` requires two approvals and a check, and the opener's direct `git push` to `main` is refused.
         - The opener opens the pull request with the form, at the pushed commit, and can approve it neither on storage's page nor through the Storage API.
         - The first sign-in assigns the reviewer's handle.
         - The opener's search finds that handle only after the reviewer has listed themselves.
         - The reviewer assigns themselves and approves in two logins, which leaves one assignment and one counted reviewer.
         - Without the check, storage's page shows the reason and no form to merge.
-          After a success for the source commit, the page has the form.
+          After CI succeeds for the source commit, storage reports one of two required approvals and still withholds the form.
+          A second reviewer approves the same version and the form appears.
           CI starts another run before the user submits it, and storage refuses the merge with 409 and leaves the manifest unchanged.
           Once the new run succeeds, the merge commits and the forge's recovery loop finds the pending operation and settles it from storage's receipt.
         - After that, a new `git clone` of `main` from the same Git server has the pushed commit and its file.
@@ -845,8 +846,6 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       Its limits are:
         - The fixture serves Git separately and keeps objects in memory.
         - It sends the requests of a browser but runs none, so nothing enforces the policy headers.
-        - It calls the functions that count approvals for a merge directly.
-          The merge itself shows only that at least one counts.
     - On 2026-12-31 a [single browser trial](https://github.com/KimNorgaard/margit/pull/1439) ran both commands with their merge flags on.
       Both binaries came from local revision `2c716d3c` with the form fix in `96018d1c`.
       The isolated Compose stack used PostgreSQL 19, VersityGW and Dex.
