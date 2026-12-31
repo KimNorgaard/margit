@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authn/oidc"
@@ -52,6 +53,29 @@ func checkReviewForgeURL(fs *flag.FlagSet, c *config) string {
 	}
 	c.reviewForgeURL = forge.String()
 	return ""
+}
+
+// checkBrowserMerge returns what is wrong with -browser-merge, or "". forgeClients is the
+// value of -forge-clients-file. checkReviewForgeURL requires OIDC and accounts.
+func checkBrowserMerge(c *config, forgeClients string) string {
+	switch {
+	case !c.browserMerge:
+		return ""
+	case c.reviewForgeURL == "":
+		return "-browser-merge needs -review-forge-url"
+	case forgeClients == "":
+		return "-browser-merge needs -forge-clients-file"
+	}
+	return ""
+}
+
+// Browser merges require the same enforcing checker as Storage API merges.
+// Check the configuration passed to both before reporting readiness (ADR 0092).
+func checkMergeRules(c storageapi.Config) error {
+	if _, ok := c.Refs.(policy.RefChecker); !ok || c.Admit == nil {
+		return errors.New("-browser-merge needs admission and ref policy enforcement")
+	}
+	return nil
 }
 
 // useRepos gives the session routes and the approval page the repositories of a.
@@ -99,6 +123,66 @@ func (f authSetup) addApprovals(hc *oidc.HandlerConfig, aw *audit.Writer) {
 			}
 			return cookie, id, err
 		},
+	}
+}
+
+// merges reports whether a person can merge in the browser. Tickets, sign-ins and the page
+// all depend on it, so a pod serves all of them or none.
+func (f authSetup) merges() bool { return f.mergeClients != nil && f.approvals != nil }
+
+// sealMergeTicket is storageapi.Config.SealMergeTicket with the pod's token key and clock.
+func (f authSetup) sealMergeTicket(mt *margitv1.MergeTicket) (string, error) {
+	s, err := token.SealMergeTicket(f.key, mt, time.Now())
+	if errors.Is(err, token.ErrInvalid) {
+		err = fmt.Errorf("%w: %w", storageapi.ErrInvalid, err)
+	}
+	return s, err
+}
+
+// addMerges adds the sign-in for a merge to hc, if browser merges are on.
+func (f authSetup) addMerges(hc *oidc.HandlerConfig, aw *audit.Writer) {
+	if !f.merges() {
+		return
+	}
+	access, keys := *f.approvals, f.keys
+	hc.SealMergeLogin = func(ls *margitv1.LoginState) (string, error) { return token.SealMergeLogin(f.key, ls, time.Now()) }
+	hc.Merges = &oidc.MergeConfig{
+		OpenLogin: func(s string) (*margitv1.LoginState, error) { return token.OpenMergeLogin(keys, s, time.Now()) },
+		CheckAccess: func(ctx context.Context, cl oidc.Claims, issued time.Time, mt *margitv1.MergeTicket) error {
+			return checkBrowserAccess(ctx, func(ctx context.Context) error {
+				return access.CheckSignIn(ctx, authn.Principal{Subject: cl.Subject, Groups: cl.Groups, Scopes: cl.Scopes}, issued, decide.BrowserVersion{
+					Org: mt.GetOrg(), Repo: mt.GetRepo(), RepositoryID: mt.GetRepoId(), PullRequestID: mt.GetPullRequestId(), VersionID: mt.GetVersionId(),
+				})
+			})
+		},
+		Covers: f.mergeClients.Covers,
+		Issue: func(ctx context.Context, mt *margitv1.MergeTicket, subject string) (string, string, error) {
+			cookie, id, err := token.IssueMergeConfirmation(ctx, aw, f.key, mt, subject, time.Now())
+			if errors.Is(err, token.ErrInvalid) {
+				err = fmt.Errorf("%w: %w", oidc.ErrInvalid, err)
+			}
+			return cookie, id, err
+		},
+	}
+}
+
+// mergePage returns the part of reviewHandler for merges, or nil when browser merges are
+// off. hc starts the sign-ins. The page applies the admission and the ref policy that c
+// gives the Storage API's merges, and refuses every merge without either.
+func (f authSetup) mergePage(hc oidc.HandlerConfig, c storageapi.Config) *reviewpage.MergeConfig {
+	if !f.merges() {
+		return nil
+	}
+	return &reviewpage.MergeConfig{
+		Open: func(s string) (*margitv1.MergeTicket, error) { return token.OpenMergeTicket(f.keys, s, time.Now()) },
+		Start: func(w http.ResponseWriter, r *http.Request, mt *margitv1.MergeTicket) error {
+			return oidc.StartMerge(hc, w, r, mt)
+		},
+		OpenConfirmation: func(s string) (*margitv1.MergeConfirmation, error) {
+			return token.OpenMergeConfirmation(f.keys, s, time.Now())
+		},
+		Covers: f.mergeClients.Covers,
+		Merger: decide.Merger{Admit: c.Admit, Refs: c.Refs, CountApprovals: f.checker.CountApprovals},
 	}
 }
 
@@ -161,6 +245,7 @@ func (f authSetup) reviewHandler(p *oidc.Provider, c storageapi.Config) http.Han
 		Origin:    self.String(),
 		ForgeURL:  f.reviewForgeURL,
 		Log:       c.Log,
+		Merge:     f.mergePage(hc, c),
 	})
 }
 

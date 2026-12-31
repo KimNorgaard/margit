@@ -21,7 +21,8 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   The flag is off by default and needs `-recover-merges`, with which every forge pod settles pending merges.
   It must stay off until every storage pod enforces required checks, which `v0.1.0-rc.2` is the first release to do (R8), and it can merge only in a repository with review enabled.
 - The forge can reserve a merge from the browser with `-browser-merge`.
-  Leave it off until every storage pod can issue tickets and confirm merges (B6).
+  Storage has its own `-browser-merge` to issue tickets and confirm merges (B6).
+  Both flags default to off and production browser rollout still needs B13.
 - Storage can serve a page on which a person approves a version in the browser, and the forge can link to it.
   Each has its own flag, `-review-forge-url` and `-storage-public-url`, and both are off by default.
   They need review enabled too.
@@ -673,24 +674,26 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestMergeLogin`, `TestMergeLoginDeadline`, `TestMergeLoginLifetime`, `TestMergeLoginFields`, `TestLoginWithMergeTicket`, `TestLoginFormat` and `TestLoginKindsNotInterchangeable` there cover it, and `TestMergeCallbackOff` in `internal/authn/oidc` checks that the callback refuses it while merges are off.
       The message `MergeConfirmation`, and the code that seals and opens the value of its cookie, are built too ([Spec 9](spec/09-auth.md#appendix-c-mergeconfirmation)).
       `TestMergeConfirmation`, `TestMergeConfirmationTime`, `TestMergeConfirmationDeadline`, `TestMergeConfirmationFormat`, `TestMergeConfirmationFields`, `TestOpenMergeConfirmationRefused` and `TestMergeConfirmationNotInterchangeable` in `internal/authn/token` cover them.
-      `GET /-/review/merge` checks a ticket and starts the sign-in ([Spec 9](spec/09-auth.md#89-starting-a-sign-in-for-a-merge)), but only tests turn it on.
+      `GET /-/review/merge` checks a ticket and starts the sign-in ([Spec 9](spec/09-auth.md#89-starting-a-sign-in-for-a-merge)).
       `TestMerge`, `TestMergeDeadline`, `TestMergeRefused`, `TestMergeMethod`, `TestMergeOff` and `FuzzParseTicket` in `internal/transport/reviewpage`, `TestStartMerge` and `TestStartMergeRefused` in `internal/authn/oidc`, and `TestReviewMergeOff` in `cmd/margit-store` cover it.
-      The callback checks access, the forge client and the deadline, writes the `ReviewGrant` and sets the confirmation cookie ([Spec 9](spec/09-auth.md#742-callback-of-a-sign-in-for-a-merge)), but only tests turn it on.
+      The callback checks access, the forge client and the deadline, writes the `ReviewGrant` and sets the confirmation cookie ([Spec 9](spec/09-auth.md#742-callback-of-a-sign-in-for-a-merge)).
       `TestMergeCallback`, `TestMergeCallbackRefused`, `TestMergeCallbackDeadline`, `TestMergeCallbackAuditReplyLost` and `TestOtherLoginsBesideMerges` in `internal/authn/oidc`, `TestIssueMergeConfirmation` and `TestIssueMergeConfirmationFails` in `internal/authn/token`, `TestCheckSignIn` in `internal/usecases/decide`, `TestCovers` in `internal/authn/forgeclient`, and `TestReviewMergeSignIn` in `cmd/margit-store` cover it.
       `Merger.MergePage` in `internal/usecases/decide` decides whether the page may have a form ([Spec 9](spec/09-auth.md#810-data-of-the-merge-page)).
       It checks the forge client, the person, the deadline, the request digest, the receipt and every merge rule, and reads the patch.
       `TestMergePage`, `TestMergePageAnyone`, `TestMergePageRefused`, `TestMergePageOtherMerge`, `TestMergePageCanceled`, `TestMergePageOperationReused`, `TestMergePageAdmission`, `TestMergePagePatchNotShown`, `TestMergePageAccess`, `TestMergePageDeadline` and `TestMergePageUnknown` there cover it.
       `WriteMerge` in `internal/transport/reviewpage` renders the page with its form, or with the reason for a refusal ([Spec 9](spec/09-auth.md#811-the-merge-page)).
       `TestWriteMerge`, `TestWriteMergeRefused` and `TestWriteMergeFails` there cover it.
-      `GET /-/review/merge/confirm` reads the confirmation and serves that page ([Spec 9](spec/09-auth.md#812-route-of-the-merge-page)), but only tests turn it on.
+      `GET /-/review/merge/confirm` reads the confirmation and serves that page ([Spec 9](spec/09-auth.md#812-route-of-the-merge-page)).
       `TestConfirmMerge`, `TestConfirmMergeNoForm`, `TestConfirmMergeCookie`, `TestConfirmMergeRefused`, `TestConfirmMergeSame`, `TestConfirmMergeBusy` and `TestConfirmMergeMethod` there, and `TestReviewMergeConfirm` and `TestReviewMergeOff` in `cmd/margit-store` cover it.
       `Merger.ConfirmMerge` in `internal/usecases/decide` commits the confirmed merge, and repeats every check of the page in each attempt ([Spec 9](spec/09-auth.md#813-committing-a-confirmed-merge)).
       `TestConfirmMerge`, `TestConfirmMergeRefused`, `TestConfirmMergePatch`, `TestConfirmMergeAccess`, `TestConfirmMergeLostCAS`, `TestConfirmMergeEndedWithoutReceipt`, `TestConfirmMergeFrozen`, `TestConfirmMergeUnknownOutcome` and `TestConfirmMergeReadsNodesOnce` there cover it.
-      `POST /-/review/merge/confirm` checks the origin, the confirmation and the form, calls `ConfirmMerge`, and tells a committed merge, a cancelled one and an unknown outcome apart ([Spec 9](spec/09-auth.md#8121-submitting-the-merge-form)), but only tests turn it on.
+      `POST /-/review/merge/confirm` checks the origin, the confirmation and the form, calls `ConfirmMerge`, and tells a committed merge, a cancelled one and an unknown outcome apart ([Spec 9](spec/09-auth.md#8121-submitting-the-merge-form)).
       `TestSubmitMerge`, `TestSubmitMergeCanceled`, `TestSubmitMergeUnknownOutcome`, `TestSubmitMergeRequest`, `TestSubmitMergeForm`, `TestSubmitMergeAccess`, `TestSubmitMergeRefused`, `TestSubmitMergePatchNotShown` and `FuzzParseMergeForm` in `internal/transport/reviewpage`, and `TestReviewMergeFlow` in `cmd/margit-store` cover it.
       Storage's route that issues a ticket to a forge client is built too, with the credential and the errors of ADR 0110 ([Spec 13](spec/13-storage-api.md#472-merge-tickets)).
       `TestMergeTicketRoute`, `TestMergeTicketDisabled`, `TestMergeTicketPermissions`, `TestMergeTicketDeadline`, `TestMergeTicketRefused`, `TestMergeTicketReviewUnavailable`, `TestMergeTicketLookupFails` and `FuzzMergeTicketBody` in `internal/transport/storageapi`, and `TestReviewMergeTicketDeadline` and `TestReviewMergeFlow` in `cmd/margit-store` cover it.
-      `serve` turns on neither this route nor the one that accepts a ticket.
+      Storage's `-browser-merge` turns on both routes and the confirmation page.
+      `TestBrowserMergeFlag`, `TestServeBrowserMerge` and `TestReviewMergeOff` cover the prerequisites and the default.
+      `TestReviewMergeRequiredCheck` and `TestBrowserMergeRequiredCheck` cover a policy change while the page is open.
       `IssueMergeTicket` in `pkg/client` asks for a ticket once with only the forge credential.
       `TestIssueMergeTicket`, `TestIssueMergeTicketNotSent`, `TestIssueMergeTicketMalformed`, `TestIssueMergeTicketRefused` and `FuzzIssueMergeTicket` in `pkg/client` cover it, with the tests of the receipt methods for credentials, transports and errors.
       `TestClientIssueMergeTicket` in `internal/transport/storageapi` runs it against the real route, with a lost reply, after a restore and with browser merges off.
@@ -727,7 +730,11 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Built so far: the forge's `-browser-merge` turns on the form, the continuation link and the request for a ticket.
       The flag is off by default.
       `TestBrowserMergeFlag`, `TestServeMergeRoute` and `TestServeBrowserMerge` in `cmd/margit-forge` cover the prerequisites and both routes.
-      Repeat the handoff on the deployed servers when both binaries can enable it.
+    - In an isolated Compose deployment with both flags enabled, Chrome and PostgreSQL 17, Alice pushed a branch and opened a pull request.
+      Bob approved it and Alice reserved the merge and opened storage's confirmation page.
+      Git reported different source and target commits before Alice submitted the form and the same commit afterwards.
+      The forge showed the pull request as merging until recovery read the receipt and marked it merged.
+      This trial covers the normal handoff only.
     - Done when the tests of ADR 0092 pass, and storage refuses to start with `-browser-merge` unless it enforces ref policy on every merge.
 - [x] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.
   [#721], ADRs [0084], [0097] and [0099].
@@ -809,12 +816,24 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
           CI starts another run before the user submits it, and storage refuses the merge with 409 and leaves the manifest unchanged.
           Once the new run succeeds, the merge commits and the forge's recovery loop finds the pending operation and settles it from storage's receipt.
         - After that, a new `git clone` of `main` from the same Git server has the pushed commit and its file.
-    - The test doesn't meet the criterion below, because it doesn't use the merge flags of both servers (B6).
+    - The test wires the handlers directly. It doesn't start both commands with their merge flags.
       Its limits are:
-        - The fixture wires the handlers, with Git and the merge page on servers of their own, and keeps objects in memory.
+        - The fixture serves Git separately and keeps objects in memory.
         - It sends the requests of a browser but runs none, so nothing enforces the policy headers.
         - It calls the functions that count approvals for a merge directly.
           The merge itself shows only that at least one counts.
+    - A separate trial with Chrome 159.0.8154.113 ran both servers with their merge flags enabled on an isolated Compose stack with PostgreSQL 19 and VersityGW.
+      It used the local storage build from `2c716d3c` with the form deadline fix from [#1436](https://github.com/KimNorgaard/margit/pull/1436).
+      The rule on `main` required one approval and `ci/build` from `serviceaccount:ci`.
+      Git refused Alice's direct push.
+      She pushed a topic branch and opened a pull request, and storage refused her own approval.
+      Alice found Bob in the reviewer search after he listed himself.
+      Bob assigned himself and approved.
+      In a second login he saw one assignment and storage told him his approval already counted.
+      Storage showed Alice no merge form until the reporter sent a success for that commit.
+      She confirmed the merge, the forge settled it and a fresh clone of `main` had the source commit and its file.
+    - No single test yet runs the deployed browser workflow and checks both the refusal of a submitted merge without the check and the exact assignment and approval counts across two logins.
+      The trial observed the pages, while `TestReviewWorkflow` checks the refusal and the counts directly.
     - Done when an end-to-end test protects a branch, opens a pull request as one account, finds and assigns a listed reviewer in the browser, approves as that reviewer, reports the required check and merges it in the browser.
       The same test must see a direct push, a self-approval and a merge without the check refused.
       It also assigns and approves through two logins of one account, and expects one assignment and one counted reviewer.

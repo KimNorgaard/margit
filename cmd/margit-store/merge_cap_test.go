@@ -40,12 +40,13 @@ const (
 	spareBytes = 300
 )
 
+// mergeRules gives c the checks that serve gives every merge.
+func mergeRules(c *storageapi.Config) { c.Admit, c.Refs = policy.New(c.Authz), policy.RefChecker{} }
+
 // newMergePod is newRegisterPod with what serve gives the merge route.
 func newMergePod(t *testing.T) *registerPod {
 	t.Helper()
-	return newRegisterPod(t, func(o *podOptions) {
-		o.change = append(o.change, func(c *storageapi.Config) { c.Admit, c.Refs = policy.New(c.Authz), policy.RefChecker{} })
-	})
+	return newRegisterPod(t, func(o *podOptions) { o.change = append(o.change, mergeRules) })
 }
 
 // moveTag creates or deletes a tag at main, as a push on another pod does. It returns

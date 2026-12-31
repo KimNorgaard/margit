@@ -131,19 +131,15 @@ func (h *reviewHost) checkDirectPush(remote, tok string) {
 // counts once. Storage refuses dave's merge until CI reports a success, then commits it, and
 // the forge settles it. A new clone of main then has carol's commit.
 //
-// The test sends requests to the handlers and runs no browser. serve and margit-forge can't
-// turn on browser merges yet, so the fixture wires them. See docs/review-workflow.md, B7.
+// The test wires the handlers directly and runs no browser. See docs/review-workflow.md, B7.
 func TestReviewWorkflow(t *testing.T) {
 	db := newForgeDatabase(t)
 	h := emptyReviewHost(t)
 	person := "carol"
 	h.idp.subject = func(string) string { return person }
-
-	// This pod has every route but those of the merge page, which serveMerges adds later.
-	var f *authSetup
 	var cfg storageapi.Config
-	o := h.options(h.b, h.st, func(c *storageapi.Config) { c.SealMergeTicket = sealMergeTicket(f.key) })
-	o.keep(&f, &cfg)
+	o := h.mergeOptions(h.b)
+	o.keep(new(*authSetup), &cfg)
 	setup := o.setup
 	o.setup = func(s *authSetup) {
 		setup(s)
@@ -318,7 +314,6 @@ func TestReviewWorkflow(t *testing.T) {
 	if handoff.Code != http.StatusSeeOther || !ok {
 		t.Fatalf("link to confirm: %d to %q, want storage's page", handoff.Code, withoutQuery(handoff.Header().Get("Location")))
 	}
-	h.serveMerges(f, cfg, "forge")
 	callback := h.followApproval(h.srv.URL+target, h.srv)
 	c := replyCookie(callback, mergeCookie)
 	if callback.status != http.StatusSeeOther || c == nil {

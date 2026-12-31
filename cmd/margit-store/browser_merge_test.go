@@ -108,16 +108,12 @@ func testBrowserMerge(t *testing.T, requireCheck bool) {
 	db := newForgeDatabase(t)
 	h := newReviewHost(t, "alice")
 	h.idp.subject = func(string) string { return "alice" }
-
-	// serve can't turn on browser merges yet, so mergeSetup adds the ticket route to one pod
-	// and serveMerges the sign-in and the page to another.
-	f, cfg := h.mergeSetup(h.b)
+	h.mergeSetup(h.b)
 	credential := "forge:" + forgeSecret(7)
 	api, storage := h.srv, client.New(h.srv.URL, nil, h.srv.Client())
 	pr := h.openRegistered(db)
 	pull := "/acme/app/pulls/" + pr.ID
 	forge, sent := mergingForge(t, h.registerPod, db, [32]byte{2})
-	h.serveMerges(f, cfg, "forge")
 	session := signIn(t, forge, forge)
 	before := h.read()
 
