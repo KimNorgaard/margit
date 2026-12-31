@@ -1298,7 +1298,10 @@ Revocation frees an active slot and keeps the fingerprint and its owner in a tom
 The tombstone counts toward the registry's 8,192 keys and, unless exempt, the owner's 50.
 Even without a grant, an active key reserves 4 KiB for renewal.
 At the limit, 512 active entries and 7,680 tombstones of at most 192 bytes each leave 608 KiB of the 4 MiB budget for the header, framing and signatures.
-Storage does not yet read or write this registry.
+
+`internal/sshlogin.Encode` signs the validated payload and checks its own signatures.
+`Decode` limits the envelope to 4 MiB and checks both signatures with `signing.Verifier.VerifyTrusted` before decoding the payload one key at a time ([Spec 7](spec/07-signatures.md#33-ssh-login-keys)).
+Storage does not yet read or write this registry in the bucket.
 
 ### Signing keys
 

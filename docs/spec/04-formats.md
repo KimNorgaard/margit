@@ -2444,8 +2444,8 @@ Without evidence that the writer lost the race, another attempt on a new version
 
 `SignedSSHLoginKeys` wraps an encoded `SSHLoginKeys` and its signatures (Appendix A.17).
 The 4 MiB limit covers the entire signed registry, including the envelope and signatures.
-This section defines the payload only.
-The rules for checking that limit on encode and decode, verifying signatures and publishing the registry are not specified yet.
+[Spec 7, Signatures](07-signatures.md#33-ssh-login-keys) defines the signed bytes, size checks and verification.
+Publication is not specified yet.
 
 The registry has its own epoch ULID, new on initialization and restore.
 Each fingerprint belongs to one account for good, even after revocation.
