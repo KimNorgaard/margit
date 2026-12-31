@@ -112,8 +112,9 @@ Any restore of a manifest, the whole bucket, or the forge PostgreSQL database (i
 1. **Reset reviewer consent** if the Pull Request API was ever enabled, even after restoring only one manifest or the bucket.
    Follow the [database procedure](#back-up-and-restore-the-forge-database) to delete all reviewer listings in the target database and give every forge pod the same new, never-used CSRF key.
    For a storage-only restore, use the existing database and skip the database restore itself.
-   Keep collaboration writes off until all pods with the old key have stopped and the forge records have been reconciled with storage.
+   Keep collaboration writes off until all pods with the old key have stopped and reconciliation is complete.
 1. **Start storage closed** (with the updated `-review-markers-file` mounted on every pod), port-forward `8080` as admin, run `margit admin verify --git`, and **renew the ref policy** on every restored repository before reopening network access.
+1. If the Pull Request API was ever enabled, [reconcile pull requests with storage](#reconcile-pull-requests-with-storage) through the port-forward before reopening collaboration.
 
 ### Restore a manifest
 
@@ -234,8 +235,37 @@ To restore (following the [order of a restore](#order-of-a-manifest-bucket-or-da
 1. Reapply the exact [PostgreSQL grants and audit queries](deploy-forge.md#pull-request-api) for `forge_serve` matching the flags you will enable after recovery.
 1. **Delete all reviewer listings** in the target database (`DELETE FROM margit_collaboration.reviewer_listings` inside a `SET LOCAL synchronous_commit = on` transaction after verifying `\conninfo`), because a backup may contain a listing the user later withdrew.
 1. **Restore missing handles** in `margit_collaboration.profiles` from your synchronous standby or continuous WAL archive before ever re-enabling `-profile-assign-handles` (if your profile history has a gap, keep `-profile-assign-handles` permanently off so no new user can claim a lost handle).
-1. **Generate a brand-new `-csrf-key-file`** (never reused from backup), cut `margit-forge` over to the new database and new CSRF key with Pull Request API flags (`-reviewer-secret-file`, `-forge-credential-file`, `-automatic-versions`, `-recover-merges`, `-api-merges`, `-browser-merge`, `-browser-pull-requests`, `-storage-public-url`) still off, reconcile records against storage, and only then re-enable them (restoring `-browser-merge` last).
-   Clients with pending CLI pull request writes retry via `margit pr retry <key> --host https://git.example.com`.
+1. **Generate a brand-new `-csrf-key-file`** (never reused from backup), cut `margit-forge` over to the new database and new CSRF key with Pull Request API flags (`-reviewer-secret-file`, `-forge-credential-file`, `-automatic-versions`, `-recover-merges`, `-api-merges`, `-browser-merge`, `-browser-pull-requests`, `-storage-public-url`) still off.
+   Wait for all old pods to stop, then resume the [restore sequence](#order-of-a-manifest-bucket-or-database-restore) at **Start storage closed**.
+
+## Reconcile pull requests with storage
+
+A database backup and a bucket snapshot can represent different points in time.
+A database restore can reopen a closed pull request, make an earlier version current or lose a merge reservation and its idempotency key.
+Even a single manifest restore can remove commits that the forge still references.
+
+1. Check account and repository IDs against storage, then verify the commits of each affected version.
+   Preserve unmatched discussions and withhold them if ownership or access is uncertain.
+   Check registrations against verified WAL entries in the bucket.
+   With a restored marker the registration lookup returns 409 whether or not the registration existed.
+   Treat any registration you cannot verify as disputed.
+1. For each forge client, read every page of `GET /-/api/v1/repos/{org}/{repo}/review/merges?repository_id=<id>`.
+   Use that client's `Margit-Forge-Client` credential alone, without the admin token.
+   Compare the client's receipts with its forge operations in both directions.
+   Report receipts without a corresponding operation.
+   Only a receipt matching the entire reservation, including its **original** review marker, proves the outcome.
+   If a settled operation lacks a matching receipt or the outcomes disagree, keep the affected records offline.
+   The recovery worker skips settled operations.
+1. Leave a pending merge without a matching receipt in `merging`, even past its deadline.
+   Storage refuses cancellation under the new marker.
+   Never change the marker to retry a request or edit rows to release a reservation.
+
+margit has no automated reconciliation tool or [projection rebuild](https://github.com/KimNorgaard/margit/issues/49) yet.
+Keep collaboration writes off wherever you cannot verify the records or isolate disputed ones.
+Restoring a repository disables review there even after Git access resumes.
+For pending operations with matching receipts, enable `-recover-merges` when reopening to record `merged` for a commit or `open` for a cancellation.
+When reopening the Pull Request API, verify every pod requires `Margit-Write-Intent` on routes that use it and restore `-browser-merge` last.
+Clients with pending CLI pull request writes use `margit pr retry <key> --host https://git.example.com` after reopening.
 
 ## Finish a merge at the manifest cap
 
