@@ -74,11 +74,27 @@ If `PUT` returns HTTP `409` with `manifest_too_large`, follow [Make room for a r
 
 ## Native CI check results
 
-When review storage is enabled on a repository, CI systems report enforceable check states (`pending`, `success`, `failure`, `error`) to `POST /-/api/v1/repos/<org>/<repo>/commits/<oid>/checks` using a service-account token with `<org>/<repo>:check` (or `<org>/*:check`) scope ([Spec 13, §4.9](../spec/13-storage-api.md#49-check-results)).
+Enable review on the repository and give the CI service account `<org>/<repo>:check` scope.
+For a private repository, also grant `<org>/<repo>:read` to list results.
 
-- Each report names the repository's review `marker`, a fresh operation `id` (ULID), the `context` name, the `state`, and `after` (the WAL `seq` of the previous check result from the same reporter and context on that commit, or `0` for the first report) so delayed reports from older CI runs cannot overwrite newer failures.
-- Start CI test execution only after the initial `pending` report commits to storage.
-- Users inspect current check results on a commit with `margit status <org>/<repo> <commit-oid>`.
+1. List results with `GET /-/api/v1/repos/<org>/<repo>/review/checks/<commit>?repository_id=<id>`.
+   Restart the listing without a cursor on 409 `list_changed`.
+   Use the returned `marker` and set `after` to the current `seq` for this reporter and context on this commit, or `0` if absent across all pages.
+1. Send `pending` to `POST /-/api/v1/repos/<org>/<repo>/review/checks`.
+   Save every report before sending it, including `repository_id`, the full `commit` ID, `marker`, a fresh ULID as `id`, `context`, `state` and `after`.
+   Start CI only after storage confirms the report.
+   If confirmation fails, alert the operator because an earlier success may still count.
+1. Report `success`, `failure`, `error` or `skipped` with a new `id` and the pending result's `seq` as `after`.
+   Inspect results with `margit status <org>/<repo> <commit-oid>`.
+
+Retry a lost reply with the same reporter and identical report.
+A later 409 cannot settle an earlier lost reply.
+For 409 `check_busy`, allow at most two such resends with increasing randomized backoff within the original deadline.
+To resume after restart, persist the deadline before the first send and count each contention retry durably before sending it.
+For `manifest_too_large`, [make room](recovery.md#make-room-for-a-ref-policy) before retrying.
+Stop reporting on every other POST 409, including `check_conflict` on older servers.
+Never advance `after` to retry an old result.
+See [Spec 13, §4.9](../spec/13-storage-api.md#49-check-results) for the full retry rules.
 
 ## Optional Gitea-compatible commit statuses
 

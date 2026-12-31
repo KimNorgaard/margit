@@ -387,7 +387,7 @@ Add these rows after `schema_migrations` in the excess-privilege audit query:
     ('idempotency_keys', 'SELECT', '{merge_operation_id}'),
 ```
 
-If a forge will run **only `-recover-merges`** without `-api-merges`, grant only `SELECT` and `UPDATE (state)` on `merge_operations`:
+If a forge will run **only `-recover-merges`** without `-api-merges` or `-browser-merge`, grant only `SELECT` and `UPDATE (state)` on `merge_operations`:
 
 ```sql
 BEGIN;
@@ -419,13 +419,24 @@ WHERE NOT has_column_privilege('forge_serve', 'margit_collaboration.' || tab, co
 ORDER BY missing, privilege;
 ```
 
-Enable `-recover-merges` across all forge pods first, and then add `-api-merges`.
+Enable `-recover-merges` across all forge pods first, and then add `-api-merges` for API merges.
+
+Browser merges are independent of `-api-merges`.
+Keep them off in production pending [independent verification](https://github.com/KimNorgaard/margit/issues/1427).
+For testing, enable `-browser-merge` on every storage pod after configuring browser approval.
+Wait until all storage pods support confirmation and all forge pods run recovery before enabling `-browser-merge` on the forge with `-browser-pull-requests` and `-storage-public-url`.
+Otherwise reservations can block the pull request until recovery cancels them.
 
 #### Taking back merge grants
 
+Both `-api-merges` and `-browser-merge` reserve merges using the same grants.
+Keep the grants while either flag is enabled.
+Remove `-browser-merge` from the forge before removing it from storage.
+Keep recovery, the forge client ID, its credential and repository access until all pending operations settle.
+
 To take back all merge and recovery grants cleanly:
 
-1. Remove `-api-merges` from every forge pod and wait for old pods to stop, then block new reservations while `-recover-merges` settles any in-flight merges:
+1. Remove both merge flags from every forge pod and wait for old pods to stop, then block new reservations while `-recover-merges` settles any in-flight merges:
 
    ```sql
    REVOKE INSERT ON margit_collaboration.merge_operations FROM forge_serve;
@@ -451,7 +462,7 @@ To take back all merge and recovery grants cleanly:
    COMMIT;
    ```
 
-To disable `-api-merges` while **keeping `-recover-merges` running**, remove `-api-merges` from every forge pod first and run:
+To stop new merges while **keeping `-recover-merges` running**, remove both merge flags from every forge pod, wait for old pods to stop and run:
 
 ```sql
 BEGIN;
