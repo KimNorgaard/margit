@@ -421,11 +421,8 @@ ORDER BY missing, privilege;
 
 Enable `-recover-merges` across all forge pods first, and then add `-api-merges` for API merges.
 
-Browser merges are independent of `-api-merges`.
-Keep them off in production pending [independent verification](https://github.com/KimNorgaard/margit/issues/1427).
-For testing, enable `-browser-merge` on every storage pod after configuring browser approval.
-Wait until all storage pods support confirmation and all forge pods run recovery before enabling `-browser-merge` on the forge with `-browser-pull-requests` and `-storage-public-url`.
-Otherwise reservations can block the pull request until recovery cancels them.
+For browser merges, follow the [browser rollout order](#browser-forms-approval-links-and-reviewers).
+They work independently of `-api-merges`.
 
 #### Taking back merge grants
 
@@ -473,11 +470,37 @@ COMMIT;
 
 ## Browser forms, approval links, and reviewers
 
-- **`-browser-pull-requests`:** turns on HTML forms in `margit-forge` for commenting, replying, editing descriptions, closing pull requests, opting into or out of reviewer listings, and assigning reviewers, plus opening and refreshing pull requests when `-forge-credential-file` is also set.
-  Set ingress response timeouts and pod `terminationGracePeriodSeconds` to at least `120` seconds for open/refresh forms.
-- **`-review-forge-url` (on `margit-store`) and `-storage-public-url` (on `margit-forge`):** turn on `margit-store`'s `/-/review/` browser approval confirmation page and link open registered pull requests to it.
-  The two services must run on different hostnames, and ingress access logs on `margit-store` must omit query strings for `/-/review/approve`, `/-/review/merge`, and `/-/auth/callback`.
-  Keep browser approval links off in production until [#1427](https://github.com/KimNorgaard/margit/issues/1427) is closed (use `-clone-url` alone to show repository clone URLs).
+Use this sequence for an isolated test.
+Keep browser approvals and merges off in production until the [browser rollout requirements](https://github.com/KimNorgaard/margit/blob/main/docs/review-workflow.md#production-rollout) are met, including [#1427](https://github.com/KimNorgaard/margit/issues/1427).
+For clone links alone, set `-clone-url` on the forge.
+
+1. Upgrade every storage pod before the forge.
+   Configure [browser sign-in](#browser-oidc-sign-in), accounts and the [pull request API](#pull-request-api), including the matching reviewer secret on every storage pod before enabling the API on the forge.
+   The reviewer routes come with the API.
+   Configure [registration](#register-pull-requests-in-storage) and [enable review](webhooks-and-checks.md#review-markers-and-enabling-review) for the test repository.
+1. Route the forge's HTTPS hostname to `margit-forge`, including `/-/callback`, `/-/forge/v1/` and all paths under `/{org}/{repo}/pulls` and `/{org}/{repo}/reviewers`.
+   On storage's separate HTTPS hostname, route `/-/review/` and `/-/auth/callback` to `margit-store` on `-listen`.
+   Changing only the port cannot separate cookies.
+   Preserve `Cookie`, `Origin` and `Sec-Fetch-Site`.
+   Omit query strings on `/-/callback`, `/-/auth/callback`, `/-/review/approve` and `/-/review/merge` from access logs.
+   Keep ticket URLs and `Location` response headers out of logs too.
+1. Enable `-browser-pull-requests` on the forge for comments, replies, description edits, closing, reviewer listings and assignments.
+   Opening and refreshing also require `-forge-credential-file`.
+   Allow at least 120 seconds for ingress responses and pod termination when using those forms.
+   Sign in again to get a session that can submit forms.
+1. On every storage pod set `-review-forge-url` to the forge's `-public-url`.
+   Once storage serves the approval page, set `-storage-public-url` on the forge to storage's `-public-url`.
+   Keep `-storage-url` for the forge's own requests.
+   Verify that a reviewer can follow **Approve** and confirm on storage before enabling merges.
+1. Enable `-browser-merge` on every storage pod with `-review-forge-url` and `-forge-clients-file` in place.
+   Apply the [merge grants](#merge-recovery-and-api-merges) and enable `-recover-merges` on every forge pod.
+   Only then enable `-browser-merge` on the forge.
+   Otherwise a reservation can block the pull request until recovery cancels it.
+
+To stop browser merges, remove `-browser-merge` from all forge pods before disabling it on storage.
+Keep `-recover-merges`, the forge client ID, its credential, repository access and recovery grants until pending operations settle.
+If `-api-merges` stays on, keep all merge grants.
+Only [take back merge grants](#taking-back-merge-grants) when both merge entry points are off.
 
 ### Reviewers
 
