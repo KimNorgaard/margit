@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/KimNorgaard/margit/internal/forge/pulls"
 )
 
 // Browser merges never start without what ends or confirms a merge, and never turn it on
@@ -74,11 +76,11 @@ func TestServeBrowserMerge(t *testing.T) {
 	})}
 	srv := httptest.NewTLSServer(storage)
 	defer srv.Close()
-	args := append(flags(authArgs(t, p.URL)), "-storage-url="+srv.URL, "-storage-public-url=https://git.example.com", "-database-dsn-file="+file,
+	args := append(flags(authArgs(t, p.URL)), "-storage-public-url=https://git.example.com", "-database-dsn-file="+file,
 		"-reviewer-secret-file="+writeFile(t, keyText(4)), "-forge-credential-file="+writeFile(t, "forge:"+keyText(5)),
 		"-browser-pull-requests", "-recover-merges")
 
-	base, stop := startForge(t, append(slices.Clone(args), "-api-merges"))
+	base, stop := startForge(t, append(slices.Clone(args), "-storage-url="+srv.URL, "-api-merges"))
 	session := wantSignIn(t, p, base, "login-1", "kn@netic.dk")
 	fill := func(page, path string) url.Values {
 		t.Helper()
@@ -101,8 +103,9 @@ func TestServeBrowserMerge(t *testing.T) {
 	}
 	wantNoSecrets(t, stop())
 
-	base, stop = startForge(t, append(slices.Clone(args), "-browser-merge"))
+	base, stop = startForge(t, append(slices.Clone(args), "-storage-url="+srv.URL, "-browser-merge"))
 	first, second := fill(pull, merge), fill(pull, merge)
+	beforeRollback := fill(pull, merge)
 	for range 2 {
 		if status, location, body := sendForm(t, base, merge, session, first); status != http.StatusSeeOther || location != pull {
 			t.Fatalf("reserve: status %d to %q, want 303 to %q:\n%s", status, location, pull, body)
@@ -141,14 +144,32 @@ func TestServeBrowserMerge(t *testing.T) {
 	if strings.Contains(log, ticket) {
 		t.Errorf("the ticket is in the log:\n%s", log)
 	}
-	if got := queryStrings(t, db, `
-SELECT m.state || ' ' || p.state FROM margit_collaboration.merge_operations m
-JOIN margit_collaboration.pull_requests p ON p.repository_id = m.repository_id AND p.id = m.pull_request_id`); !slices.Equal(got, []string{"pending merging"}) {
+	if got := mergeStates(t, db); got != "pending merging" {
 		t.Errorf("the rows are %q, want one pending merge", got)
 	}
 	storage.mu.Lock()
-	defer storage.mu.Unlock()
-	if len(storage.sends) != 0 {
-		t.Errorf("the forge sent %d merges, want none", len(storage.sends))
+	sends := len(storage.sends)
+	storage.mu.Unlock()
+	if sends != 0 {
+		t.Errorf("the forge sent %d merges, want none", sends)
+	}
+
+	// Storage canceled the reservation while the forge was down. Restart with
+	// recovery only, then submit a form opened before the rollback.
+	ops, _, err := pulls.PendingMerges(t.Context(), db, pulls.MergeCursor{}, 2)
+	if err != nil || len(ops) != 1 {
+		t.Fatalf("pending merges: %d, %v, want one", len(ops), err)
+	}
+	receipts := &receiptStorage{t: t, op: ops[0], held: true}
+	recovered := httptest.NewTLSServer(receipts)
+	defer recovered.Close()
+	base, stop = startForge(t, append(args, "-storage-url="+recovered.URL))
+	defer func() { wantNoSecrets(t, stop()) }()
+	waitMergeStates(t, db, canceledMergeStates)
+	if status, _, _ := sendForm(t, base, merge, session, beforeRollback); status != http.StatusMethodNotAllowed {
+		t.Errorf("form after rollback: status %d, want 405", status)
+	}
+	if got := mergeStates(t, db); got != canceledMergeStates {
+		t.Errorf("after old form: rows %q, want only %q", got, canceledMergeStates)
 	}
 }

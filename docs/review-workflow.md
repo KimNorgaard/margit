@@ -735,6 +735,9 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Built so far: the forge's `-browser-merge` turns on the form, the continuation link and the request for a ticket.
       The flag is off by default.
       `TestBrowserMergeFlag`, `TestServeMergeRoute` and `TestServeBrowserMerge` in `cmd/margit-forge` cover the prerequisites and both routes.
+      `TestServeBrowserMerge` also restarts the forge with recovery on and both merge flags off.
+      The forge settles the earlier reservation from a cancellation receipt and refuses a form opened before the restart with 405.
+      The database still holds just the canceled operation and an open pull request.
     - In an isolated Compose deployment with both flags enabled, Chrome and PostgreSQL 17, Alice pushed a branch and opened a pull request.
       Bob approved it and Alice reserved the merge and opened storage's confirmation page.
       Git reported different source and target commits before Alice submitted the form and the same commit afterwards.
