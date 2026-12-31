@@ -1,6 +1,6 @@
 # 0135. SSH login keys and eight-hour grants
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-31
 - Feature: [SSH transport #45](https://github.com/KimNorgaard/margit/issues/45)
 - Supersedes only the action lists in [0021](0021-visibility-and-builtin-authorizer.md), [0033](0033-storage-api-foundation.md) and [0081](0081-caller-identity.md) for `ManageSSHKeys`, and the [0023 login state and callback result](0023-oidc-login.md#endpoints) for this sign-in.
