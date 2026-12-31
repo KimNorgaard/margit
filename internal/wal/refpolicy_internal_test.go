@@ -2,6 +2,7 @@ package wal
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
@@ -20,6 +21,56 @@ import (
 	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
+
+// These hashes were computed outside Go from Spec 4, section 3.6. A second
+// rule follows the optional lists so its ref length is part of every vector.
+func TestRefPolicyHashPins(t *testing.T) {
+	checks := []*margitv1.RequiredCheck{{Context: "ci/test", Reporter: "serviceaccount:ci"}}
+	fp := make([]byte, 32)
+	for i := range fp {
+		fp[i] = byte(i)
+	}
+	pins := []*margitv1.RequiredSSHSigner{
+		{AccountId: "01ARYZ6S41TSV4RRFFQ69G5FAW", Fingerprint: bytes.Repeat([]byte{0xff}, 32)},
+		{AccountId: "01ARYZ6S41TSV4RRFFQ69G5FAX", Fingerprint: fp},
+	}
+
+	for name, tc := range map[string]struct {
+		checks []*margitv1.RequiredCheck
+		pins   []*margitv1.RequiredSSHSigner
+		want   string
+	}{
+		"neither": {nil, nil, "8d7256af3f17300715a57a17a86c2d1dd02d18522ed758b6dce44c44610df942f18432b2854084bf88f377381a98091a"},
+		"checks":  {checks, nil, "1fc6595a74325be007a7bbe091e89d01f6cb94d739df55551db5ca7eef6366c2dffaa63e9d5bba4ed5cf46ffbda12347"},
+		"pins":    {nil, pins, "8ab479575b81b2cb0d21f32d337f38327f1fac4150af2d7ebe2f3548c1582e3c0caa869cfc0e950be7cd0db00ed8a9f0"},
+		"both":    {checks, pins, "8e52aba4494f9c728caf33ce759320f141c22ab461dde75889ec2e11c9e261a8fb1b70e388b04a3bf3107bc225884e38"},
+	} {
+		p := &margitv1.RefPolicy{Revision: "01ARYZ6S41TSV4RRFFQ69G5FAV", Rules: []*margitv1.RefPolicyRule{
+			{Ref: []byte("refs/heads/main"), RequiredApprovals: 2, RequiredChecks: tc.checks, RequiredSshSigners: tc.pins},
+			{Ref: []byte("refs/heads/next")},
+		}}
+		if err := manifest.CheckRefPolicyRules(p); err != nil {
+			t.Fatal(err)
+		}
+		hash, err := hashValidatedPolicy(p)
+		if err != nil || hex.EncodeToString(hash) != tc.want {
+			t.Errorf("%s: hash = %x, %v, want %s", name, hash, err, tc.want)
+		}
+
+		// A matching hash still cannot make pins valid in storage.
+		var want error
+		if len(tc.pins) != 0 {
+			want = manifest.ErrRefPolicy
+		}
+		e := &margitv1.Entry{RefPolicySha384: hash, Body: &margitv1.Entry_SetRefPolicy{SetRefPolicy: &margitv1.SetRefPolicy{New: p}}}
+		if err := checkSetRefPolicy(e); !errors.Is(err, want) {
+			t.Errorf("%s: SetRefPolicy: got %v, want %v", name, err, want)
+		}
+		if err := CheckRefPolicyHash(&margitv1.Manifest{RefPolicy: p}, e); !errors.Is(err, want) {
+			t.Errorf("%s: CheckRefPolicyHash: got %v, want %v", name, err, want)
+		}
+	}
+}
 
 // The writer's exported methods refuse a manifest before any upload if its schema
 // version can't hold its ref policy, or isn't known, or if the policy is invalid.

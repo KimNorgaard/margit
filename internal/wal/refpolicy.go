@@ -34,7 +34,12 @@ func RefPolicyHash(p *margitv1.RefPolicy) ([]byte, error) {
 	if err := manifest.CheckRefPolicy(p); err != nil {
 		return nil, err
 	}
+	return hashValidatedPolicy(p)
+}
 
+// hashValidatedPolicy relies on canonical order and fixed pin field sizes.
+// Storage callers go through RefPolicyHash, which still refuses pins.
+func hashValidatedPolicy(p *margitv1.RefPolicy) ([]byte, error) {
 	h := sha512.New384()
 	h.Write([]byte(refPolicyPrefix))
 	if err := writeField(h, []byte(p.GetRevision()), math.MaxUint32); err != nil {
@@ -46,24 +51,33 @@ func RefPolicyHash(p *margitv1.RefPolicy) ([]byte, error) {
 		}
 		h.Write(binary.BigEndian.AppendUint64(nil, r.GetRequiredApprovals()))
 
-		// Signed hashes depend on a rule without checks adding nothing here.
-		checks := r.GetRequiredChecks()
-		if len(checks) == 0 {
-			continue
-		}
-
-		// The next rule would start with the length of its ref, which is never 0.
-		h.Write(make([]byte, 4))
-		n, err := fieldLength(uint64(len(checks)), math.MaxUint32)
-		if err != nil {
-			return nil, fmt.Errorf("rule %d: required checks: %w", i, err)
-		}
-		h.Write(n)
-		for _, c := range checks {
-			for _, s := range []string{c.GetContext(), c.GetReporter()} {
-				if err := writeField(h, []byte(s), math.MaxUint32); err != nil {
-					return nil, fmt.Errorf("rule %d: required check: %w", i, err)
+		// Neither marker can be the next ref's length. Omit empty lists so
+		// policies signed before these fields existed keep their hashes.
+		if checks := r.GetRequiredChecks(); len(checks) != 0 {
+			h.Write(make([]byte, 4))
+			n, err := fieldLength(uint64(len(checks)), math.MaxUint32)
+			if err != nil {
+				return nil, fmt.Errorf("rule %d: required checks: %w", i, err)
+			}
+			h.Write(n)
+			for _, c := range checks {
+				for _, s := range []string{c.GetContext(), c.GetReporter()} {
+					if err := writeField(h, []byte(s), math.MaxUint32); err != nil {
+						return nil, fmt.Errorf("rule %d: required check: %w", i, err)
+					}
 				}
+			}
+		}
+		if pins := r.GetRequiredSshSigners(); len(pins) != 0 {
+			h.Write(binary.BigEndian.AppendUint32(nil, math.MaxUint32))
+			n, err := fieldLength(uint64(len(pins)), math.MaxUint32)
+			if err != nil {
+				return nil, fmt.Errorf("rule %d: required SSH signers: %w", i, err)
+			}
+			h.Write(n)
+			for _, pin := range pins {
+				h.Write([]byte(pin.GetAccountId()))
+				h.Write(pin.GetFingerprint())
 			}
 		}
 	}
