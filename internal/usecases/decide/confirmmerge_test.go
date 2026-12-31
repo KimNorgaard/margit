@@ -300,6 +300,57 @@ func TestConfirmMergeLostCAS(t *testing.T) {
 	}
 }
 
+// A merge sent before the deadline can land after it. Recovery must use the
+// receipt even when cancellation overtakes the in-flight CAS (ADR 0092).
+func TestConfirmMergeInFlightAtDeadline(t *testing.T) {
+	for name, want := range map[string]margitv1.ReviewOutcome{"merge first": committed, "cancel first": canceled} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := newMergeBrowser(t)
+			binding := b.bobsBinding(nil)
+			r := b.confirmation(binding)
+			deadline := r.Ticket.GetDeadline().AsTime()
+			now := deadline.Add(-time.Nanosecond)
+			b.Now = func() time.Time { return now }
+			seq := b.snapshot().Manifest.GetSeq()
+			cancel := func() wal.ReviewReceipt {
+				return b.must(b.pod(nil).CancelMerge(t.Context(), forge(), requestID, repoID, binding))
+			}
+
+			var first wal.ReviewReceipt
+			attempts := 0
+			m := b.confirmer(func() {
+				attempts++
+				now = deadline.Add(time.Nanosecond)
+				if want == canceled {
+					first = cancel()
+				}
+			}, nil)
+			got, err := b.confirm(m, r)
+			if want == canceled {
+				// The failed CAS needs a fresh attempt, which the expired ticket rules out.
+				if !errors.Is(err, authn.ErrUnauthenticated) || got.Operation != nil {
+					t.Fatalf("ConfirmMerge = %v, %v, want expiry without a receipt", got, err)
+				}
+			} else {
+				first = b.must(got, err)
+			}
+			if attempts != 1 || first.Seq != seq+1 || first.Operation.GetOutcome() != want || !proto.Equal(first.Operation.GetMerge(), binding) {
+				t.Fatalf("after %d merge CASes got %v, want one attempt and %v at seq %d", attempts, first, want, seq+1)
+			}
+			if again := cancel(); !equal(again, first) {
+				t.Errorf("recovery got %v, want %v", again, first)
+			}
+			if got := b.snapshot().Manifest.GetSeq(); got != seq+1 {
+				t.Errorf("manifest at seq %d, want %d", got, seq+1)
+			}
+			if side := b.side(); side != b.sideAfter(want) {
+				t.Errorf("side at %s with outcome %v", side, want)
+			}
+		})
+	}
+}
+
 // A check that fails with ErrMergeEnded is not a receipt, so nothing commits and the page
 // doesn't say that the merge has ended.
 func TestConfirmMergeEndedWithoutReceipt(t *testing.T) {
