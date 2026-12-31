@@ -93,7 +93,7 @@ func refsOf(m *margitv1.Manifest) map[string]string {
 	return refs
 }
 
-func noRecheck(_, _ *margitv1.Manifest) error { return nil }
+func noRecheck(context.Context, *margitv1.Manifest, *margitv1.Manifest) error { return nil }
 
 func TestPushRetry(t *testing.T) {
 	const account = "01JF0000000000000000000004"
@@ -127,7 +127,7 @@ func TestPushRetry(t *testing.T) {
 		},
 		"same ref": {write: pushRef("refs/heads/main", oidA), recheck: noRecheck},
 		"recheck refuses": {
-			write: rewrite, recheck: func(_, _ *margitv1.Manifest) error { return errRecheck },
+			write: rewrite, recheck: func(context.Context, *margitv1.Manifest, *margitv1.Manifest) error { return errRecheck },
 		},
 		"no recheck": {write: rewrite},
 		"directory/file": {
@@ -244,7 +244,11 @@ func TestPushRetrySlowRecheck(t *testing.T) {
 				r := &rival{writerStore: s, s: s, t: t, times: math.MaxInt, write: rewrite}
 				ctx, cancel := context.WithTimeout(t.Context(), tc.deadline)
 				defer cancel()
-				slow := func(_, _ *margitv1.Manifest) error {
+				want := time.Now().Add(min(tc.deadline, 10*time.Second))
+				slow := func(rctx context.Context, _, _ *margitv1.Manifest) error {
+					if got, ok := rctx.Deadline(); !ok || !got.Equal(want) {
+						t.Errorf("recheck deadline = %v, want %v", got, want)
+					}
 					time.Sleep(tc.recheck)
 					synctest.Wait()
 					return nil
@@ -373,7 +377,7 @@ func TestPushRetryUnknownOutcome(t *testing.T) {
 		s.Add(fake.Rule{Op: fake.OpPut, Key: "repos/*/manifest", Times: 4, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
 		called := false
 		_, err := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock).Push(t.Context(), wal.Actor{}, repo, snap, move(oidA, oidB), nil,
-			func(_, _ *margitv1.Manifest) error { called = true; return nil })
+			func(context.Context, *margitv1.Manifest, *margitv1.Manifest) error { called = true; return nil })
 		if !errors.Is(err, wal.ErrUnknownOutcome) || called {
 			t.Fatalf("got %v, recheck called %v, want ErrUnknownOutcome without a recheck", err, called)
 		}

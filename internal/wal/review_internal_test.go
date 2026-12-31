@@ -1507,7 +1507,7 @@ func TestPushPrepareOverrun(t *testing.T) {
 	}
 }
 
-func noRecheck(_, _ *margitv1.Manifest) error { return nil }
+func noRecheck(context.Context, *margitv1.Manifest, *margitv1.Manifest) error { return nil }
 
 // The search for a retry's commits, which can download packs, ends ten seconds
 // after the first entry upload. The push is then a conflict and signs no second entry.
@@ -1593,7 +1593,7 @@ func TestPushRetryPreparesReview(t *testing.T) {
 				s.puts = map[string]int{}
 
 				var back *margitv1.Manifest
-				recheck := func(_, newer *margitv1.Manifest) error {
+				recheck := func(_ context.Context, _, newer *margitv1.Manifest) error {
 					back = newer
 					return nil
 				}
@@ -1676,7 +1676,7 @@ func TestPushRetryAfterEnable(t *testing.T) {
 				s.puts = map[string]int{}
 
 				var back *margitv1.Manifest
-				recheck := func(_, newer *margitv1.Manifest) error {
+				recheck := func(_ context.Context, _, newer *margitv1.Manifest) error {
 					back = newer
 					return nil
 				}

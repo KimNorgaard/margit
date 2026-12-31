@@ -152,7 +152,7 @@ func review(req Request) wal.Review {
 // one. See docs/adr/0043-disjoint-cas-retry.md and docs/adr/0093-ref-policy.md.
 func recheck(req Request, updates, dropped []*margitv1.RefUpdate) wal.Recheck {
 	visibility, policy := req.Snapshot.Manifest.GetVisibility(), req.Snapshot.Manifest.GetRefPolicy()
-	return func(_, newer *margitv1.Manifest) error {
+	return func(_ context.Context, _, newer *margitv1.Manifest) error {
 		if req.Retried != nil {
 			req.Retried()
 		}

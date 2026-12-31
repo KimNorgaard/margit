@@ -750,7 +750,7 @@ func TestTracePush(t *testing.T) {
 	snap := setup(t, s)
 	r := &rival{writerStore: s, s: s, t: t, times: 5, write: rewrite}
 	w := wal.NewWriter(r, guard(t, r), signingtest.Signer(), clock)
-	recheck := func(_, _ *margitv1.Manifest) error {
+	recheck := func(context.Context, *margitv1.Manifest, *margitv1.Manifest) error {
 		if r.cas == 5 {
 			s.Add(fake.Rule{Op: fake.OpPut, Key: manifest.Key(repo), Times: 1, Fault: fake.Fail(objectstore.ErrUnknownOutcome)})
 		}

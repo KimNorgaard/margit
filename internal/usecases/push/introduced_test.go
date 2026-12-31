@@ -176,7 +176,7 @@ func (e *env) loseTo(other string, updates []*margitv1.RefUpdate) (first, retry 
 		if _, derr := e.w.Push(e.ctx, wal.Actor{}, e.id, snap, del, nil, nil); derr != nil {
 			e.t.Fatal(derr)
 		}
-		_, err = e.w.Push(e.ctx, wal.Actor{}, e.id, snap, updates, nil, func(_, newer *margitv1.Manifest) error {
+		_, err = e.w.Push(e.ctx, wal.Actor{}, e.id, snap, updates, nil, func(_ context.Context, _, newer *margitv1.Manifest) error {
 			var rerr error
 			retry, rerr = e.lookUp(gitDir, newer, updates, nil)
 			return rerr

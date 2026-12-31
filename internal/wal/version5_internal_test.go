@@ -173,7 +173,7 @@ func TestPushRetryAcrossVersion5(t *testing.T) {
 
 				w := newPod(t, s)
 				rechecked := 0
-				recheck := func(_, newer *margitv1.Manifest) error {
+				recheck := func(_ context.Context, _, newer *margitv1.Manifest) error {
 					rechecked++
 					if !proto.Equal(newer, raised.Manifest) {
 						t.Errorf("recheck got %v, want %v", newer, raised.Manifest)

@@ -343,7 +343,7 @@ func TestRecheckRefPolicy(t *testing.T) {
 		"gone":        {with, without, "ref policy changed"},
 		"no revision": {without, &margitv1.Manifest{RefPolicy: &margitv1.RefPolicy{}}, "ref policy changed"},
 	} {
-		err := push.Recheck(push.Request{Snapshot: manifest.Snapshot{Manifest: tc.older}}, updates, nil)(tc.older, tc.newer)
+		err := push.Recheck(push.Request{Snapshot: manifest.Snapshot{Manifest: tc.older}}, updates, nil)(t.Context(), tc.older, tc.newer)
 		if got := fmt.Sprint(err); tc.want == "" && err != nil || tc.want != "" && got != tc.want {
 			t.Errorf("%s: Recheck = %v, want %q", name, err, tc.want)
 		}
