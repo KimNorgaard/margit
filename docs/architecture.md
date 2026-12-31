@@ -1293,6 +1293,13 @@ A signer key proof cannot serve as a login key proof.
 The key type must be enabled for login, with either RSA SHA-2 proof accepted for an enabled 3072-bit or 4096-bit RSA key ([ADR 0136](adr/0136-ssh-git-sessions.md)).
 No route calls the verifier yet.
 
+`internal/sshlogin.Validate` checks the [login registry format](spec/04-formats.md#513-ssh-login-keys) against the configured account directory ID.
+Revocation frees an active slot and keeps the fingerprint and its owner in a tombstone.
+The tombstone counts toward the registry's 8,192 keys and, unless exempt, the owner's 50.
+Even without a grant, an active key reserves 4 KiB for renewal.
+At the limit, 512 active entries and 7,680 tombstones of at most 192 bytes each leave 608 KiB of the 4 MiB budget for the header, framing and signatures.
+Storage does not yet read or write this registry.
+
 ### Signing keys
 
 NSA's December 2026 advisory lists EdDSA and every elliptic curve except P-384 and P-521 as dependencies to inventory and replace.

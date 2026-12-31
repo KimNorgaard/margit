@@ -49,7 +49,7 @@ Contended objects share `schema_version` and `writer_token`, and every pointer t
 ### 2.1. Schema version
 
 `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` each carry `uint32 schema_version` as field `1`.
-`CommitStatuses` carries `uint64 schema_version` as field `1` so that a version above 32 bits cannot narrow to `1`.
+`CommitStatuses` and `SSHLoginKeys` carry `uint64 schema_version` as field `1` so that a version above 32 bits cannot narrow to `1`.
 The non-bucket wire messages `AccessToken`, `LoginState`, `ReviewConfirmation`, `MergeTicket`, `MergeConfirmation`, and `AdmissionRequest` also carry `uint32 schema_version` as field `1` ([Spec 9, Authentication and authorization](09-auth.md)).
 In this specification, `schema_version` is `2`, `3`, `4` or `5` for `Manifest` (Sections 3.4 to 3.7), `1`, `2` or `3` for `LoginState`, and `1` for every other message.
 Version `2` of `LoginState` is for a sign-in that ends in an approval ([Spec 9, Authentication and authorization](09-auth.md), section 7.4).
@@ -67,7 +67,7 @@ Write-once WAL entries do not carry `schema_version`, because they are typed thr
 
 ### 2.2. Writer token
 
-`Manifest`, `NameClaim`, `Organization`, `KeySet`, `Revocations`, and `CommitStatuses` each carry `bytes writer_token` as field `2`.
+`Manifest`, `NameClaim`, `Organization`, `KeySet`, `Revocations`, `SSHLoginKeys`, and `CommitStatuses` each carry `bytes writer_token` as field `2`.
 A writer MUST fill `writer_token` with 16 fresh random bytes on every write.
 
 Object-store versions are opaque strings, and on S3 and S3-compatible stores the version is the ETag ([Spec 2, The object store contract](02-object-store.md)).
@@ -2440,6 +2440,38 @@ Two rows match only if all fields agree, including the exact bytes of unknown fi
 A later write would evict the former first row before it could evict the new one.
 Without evidence that the writer lost the race, another attempt on a new version could publish the same report twice.
 
+### 5.13. SSH login keys
+
+`SignedSSHLoginKeys` wraps an encoded `SSHLoginKeys` and its signatures (Appendix A.17).
+The 4 MiB limit covers the entire signed registry, including the envelope and signatures.
+This section defines the payload only.
+The rules for checking that limit on encode and decode, verifying signatures and publishing the registry are not specified yet.
+
+The registry has its own epoch ULID, new on initialization and restore.
+Each fingerprint belongs to one account for good, even after revocation.
+A revoked key stays as a tombstone so nobody can add it again.
+An active key can lack a grant after a restore.
+
+- The registry MUST name the configured account directory ULID and carry an epoch ULID, a positive generation and a 16-byte writer token.
+- A reader MUST reject unknown fields anywhere in the version 1 payload, including in timestamps.
+- Each key MUST have a distinct 32-byte SHA-256 fingerprint of the SSH wire key, an algorithm of `ssh-ed25519`, `ssh-rsa` or `ssh-mldsa44-ed25519`, and ULIDs for the owner and last audit event.
+- A reader MUST apply the following limits and reject a grant on a tombstone or an exemption on an active key.
+
+| Keys | Registry | Per owner |
+| --- | --- | --- |
+| Active, with or without a grant | 512 | 5 |
+| Total | 8,192 | 50, excluding exempt tombstones |
+
+Including each entry's tag and length, 4 KiB per active key and 192 bytes per tombstone leave room for every active key to hold a full grant.
+Adding a field to this closed format takes a new schema version.
+
+An `SSHGrant` names a human subject as in [Spec 9, Authentication and authorization](09-auth.md#3-principals), with a `sub` of 1 to 255 bytes.
+`signed_in_at` is the earlier of the identity provider's `auth_time` and the callback time.
+The ULID in `token_id` gives the credential's issue time for revocation.
+
+- A reader MUST reject a grant unless the subject and token ID have these forms, the two timestamps are valid, expiry is exactly eight hours after sign-in and the issue time falls between the sign-in millisecond inclusive and expiry exclusive.
+- The grant MUST carry a nonempty, strictly increasing list of [repository scopes](09-auth.md#82-scopes) with action `read` or `write`, taking at most 2 KiB including field tags and lengths.
+
 ## 6. Evolution rules
 
 During a rolling upgrade, pods running two releases read and write the same bucket at the same time.
@@ -2456,7 +2488,7 @@ Every change to a `margit.v1` message MUST obey these rules:
    Preserving unknown fields stops an older pod performing a compare-and-swap on `Manifest` or `KeySet` from erasing fields written by a newer release.
 1. New features MUST add new message types or new `Entry.body` `oneof` cases instead of redefining existing ones.
    Readers MUST skip an `Entry` whose `body` case they do not recognize rather than failing to read the log.
-1. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, `KeySet`, `SignerKeys`, `Revocations`, `Lease`, `Cursor`, `CommitStatuses`, or `Endorsement` whose `schema_version` is `0` or any value they do not support.
+1. Readers MUST refuse any `Manifest`, `NameClaim`, `Organization`, `KeySet`, `SignerKeys`, `SSHLoginKeys`, `Revocations`, `Lease`, `Cursor`, `CommitStatuses`, or `Endorsement` whose `schema_version` is `0` or any value they do not support.
    Any format change that an older reader cannot handle safely by preserving unknown fields MUST raise `schema_version`, so older pods fail closed.
 
 ### 6.2. Release compatibility policy
@@ -2480,7 +2512,7 @@ Every pod has to run N before the first one runs N+1.
 
 ### 6.3. Formats not specified yet
 
-Post-push events and SSH keys for logging in are not specified yet.
+Post-push events are not specified yet.
 Audit events are specified in [Spec 11, Audit log](11-audit-log.md), and their protobuf definitions are in appendix A.8.
 When defined, they will be added as new `margit.v1` messages following the evolution rules in this section.
 Access tokens (`AccessToken`, `SignedToken`), OIDC login state (`LoginState`), approval confirmations (`ReviewConfirmation`), merge tickets (`MergeTicket`), merge confirmations (`MergeConfirmation`), admission requests (`AdmissionRequest`), and token revocations (`Revocations`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
@@ -3771,5 +3803,63 @@ message CommitStatus {
   string state = 5;
   string description = 6;
   string target_url = 7;
+}
+```
+
+### A.17. sshlogin.proto
+
+```proto
+syntax = "proto3";
+
+package margit.v1;
+
+import "google/protobuf/timestamp.proto";
+import "margit/v1/wal.proto";
+
+option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
+
+// SignedSSHLoginKeys holds the login registry, separate from commit signer
+// keys. See docs/adr/0135-ssh-login-grants.md.
+message SignedSSHLoginKeys {
+  // An encoded SSHLoginKeys. Signatures cover these exact bytes.
+  bytes ssh_login_keys = 1;
+  repeated Signature signatures = 2;
+}
+
+message SSHLoginKeys {
+  // 1 in this release.
+  uint64 schema_version = 1;
+  // 16 random bytes, new on every write.
+  bytes writer_token = 2;
+  // The account directory's ULID.
+  string directory_id = 3;
+  // A fresh ULID on initialization and restore.
+  string epoch = 4;
+  uint64 generation = 5;
+  repeated SSHLoginKey keys = 6;
+}
+
+message SSHLoginKey {
+  // SHA-256 of the public key in SSH wire format.
+  bytes fingerprint = 1;
+  string algorithm = 2;
+  // The permanent owner.
+  string account_id = 3;
+  // The audit event of the last change.
+  string event_id = 4;
+  bool revoked = 5;
+  // Exclude this tombstone from its owner's total.
+  bool exempt = 6;
+  // Absent after revocation or restore.
+  SSHGrant grant = 7;
+}
+
+message SSHGrant {
+  string subject = 1;
+  string token_id = 2;
+  // The earlier of auth_time and the callback.
+  google.protobuf.Timestamp signed_in_at = 3;
+  google.protobuf.Timestamp expires_at = 4;
+  repeated string scopes = 5;
 }
 ```

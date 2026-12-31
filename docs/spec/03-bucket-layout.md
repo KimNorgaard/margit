@@ -1,7 +1,7 @@
 # 3. Bucket layout
 
 - Status: draft
-- Updated: 2026-12-30
+- Updated: 2026-12-31
 
 ## Abstract
 
@@ -67,7 +67,9 @@ All protobuf messages belong to package `margit.v1` and are defined in [Spec 4, 
 
 Implementations MUST NOT use the reserved keys in the table above for unrelated data.
 
-- Additional keys under `auth/` are reserved for the SSH public keys that people will log in with, which are not specified yet.
+The SSH login registry has a reserved place under `auth/`.
+[Spec 4, Data formats](04-formats.md#513-ssh-login-keys) defines its payload.
+The object key and publication rules are not specified yet.
 
 ## 3. Identifiers
 
