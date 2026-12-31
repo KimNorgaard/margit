@@ -482,7 +482,7 @@
 
 {{define "merge-form"}}{{with .MergeForm}}<form class="merge" action="{{.URL}}" method="post">
   <input type="hidden" name="csrf" value="{{$.CSRF}}">
-{{template "handle" .}}  <button type="submit">Reserve merge</button> <span class="muted">This only reserves the merge. You then have to confirm it on a page of the storage server.</span>
+{{template "handle" .}}  <button type="submit">Reserve merge</button> <span class="muted">Reserving before you have the required approvals can hide the Approve link for 15 minutes or more. You confirm the merge on the storage server.</span>
 </form>
 {{end}}{{end}}
 
