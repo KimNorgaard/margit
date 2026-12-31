@@ -164,9 +164,14 @@ Use a private window or another profile for the second person, because approving
 1. As Bob, list yourself on <https://forge.localhost:8443/demo/hello/reviewers>.
 1. As Alice, assign `bob` from the page of the pull request.
 1. As Bob, comment on the pull request, follow its approval link and approve.
-1. Merge [through the API](deployment.md#merge-through-the-api), with the token that <https://store.localhost:8443/-/auth/login> shows.
-   Merge only after the approval.
-   If storage refuses a merge, the pull request can stay `merging` for over 15 minutes.
+1. As Alice, wait for Bob's approval before choosing **Reserve merge**.
+   Reserving hides the approval link until the merge finishes or the reservation is cancelled, which can take over 15 minutes.
+1. Follow **Confirm merge** in the same browser profile.
+   On the storage server, check the account and the commits, then choose **Merge this version**.
+   Reload the pull request until the forge shows **Merged**.
+
+The full development stack enables [browser merges](deployment.md#merge-in-the-browser) on both servers.
+You can also [merge through the API](deployment.md#merge-through-the-api) with the token that <https://store.localhost:8443/-/auth/login> shows.
 
 ### Data and changes to the code
 
@@ -213,7 +218,6 @@ If you imported the CA of the full stack into a browser profile, delete that pro
 
 The full stack leaves these out:
 
-- **Merging in the browser:** the stack leaves the [merge flag](deployment.md#merge-in-the-browser) off, so the web UI has no merge button.
 - **Automatic pull request versions:** storage refuses the setting ([ADR 0112](adr/0112-automatic-pull-request-versions.md)).
   Refresh the pull request after a push.
 - **Review in other repositories:** storage reads the repositories with review from files at startup, and the stack writes them once.

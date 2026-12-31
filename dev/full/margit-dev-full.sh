@@ -266,7 +266,8 @@ store() {
         -account-provisioning=automatic \
         -review-markers-file=/keys/review-markers.json \
         -forge-clients-file=/keys/forge-clients.json \
-        -review-forge-url=https://forge.localhost:8443
+        -review-forge-url=https://forge.localhost:8443 \
+        -browser-merge
 }
 
 case "${1:-}" in

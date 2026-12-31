@@ -230,6 +230,7 @@ services:
       - -browser-pull-requests
       - -recover-merges
       - -api-merges
+      - -browser-merge
     user: "65533:65533"
     environment:
       SSL_CERT_FILE: /config/ca.crt
