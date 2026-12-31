@@ -283,6 +283,24 @@ func (s *receiptStorage) want(name, requests string) {
 	s.requests = nil
 }
 
+const canceledMergeStates = "cancelled open" //nolint:misspell // The receipt's spelling.
+
+func mergeStates(t *testing.T, db querier) string {
+	t.Helper()
+	return strings.Join(queryStrings(t, db, `
+SELECT m.state || ' ' || p.state FROM margit_collaboration.merge_operations m
+JOIN margit_collaboration.pull_requests p ON p.repository_id = m.repository_id AND p.id = m.pull_request_id`), ", ")
+}
+
+func waitMergeStates(t *testing.T, db querier, settled string) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); mergeStates(t, db) != settled; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the rows are %q, want %q", mergeStates(t, db), settled)
+		}
+	}
+}
+
 // A forge stops during a cancellation, and the next one settles the merge. Both have
 // only the documented grants, which don't let them reserve a merge. In between, the
 // role gets the grants to merge, as on a promoted standby, and loses them again.
@@ -408,12 +426,6 @@ FROM margit_collaboration.pull_request_versions`, "initial-"+testAccount)
 		t.Fatal(err)
 	}
 	exec(`UPDATE margit_collaboration.merge_operations SET deadline = now() - interval '1 second'`)
-	states := func() string {
-		t.Helper()
-		return strings.Join(queryStrings(t, db, `
-SELECT m.state || ' ' || p.state FROM margit_collaboration.merge_operations m
-JOIN margit_collaboration.pull_requests p ON p.repository_id = m.repository_id AND p.id = m.pull_request_id`), ", ")
-	}
 
 	dsn, err := os.ReadFile(file)
 	if err != nil {
@@ -443,7 +455,7 @@ JOIN margit_collaboration.pull_requests p ON p.repository_id = m.repository_id A
 		t.Errorf("serve took %s to stop during a cancellation", took)
 	}
 	storage.want("first forge", "get cancel")
-	if got := states(); got != "pending merging" {
+	if got := mergeStates(t, db); got != "pending merging" {
 		t.Errorf("after the first forge: %q, want the merge pending", got)
 	}
 
@@ -461,12 +473,7 @@ JOIN margit_collaboration.pull_requests p ON p.repository_id = m.repository_id A
 	wantNoExcess("only the grants to recover merges kept")
 
 	_, stop = startForge(t, args)
-	const settled = "cancelled open" //nolint:misspell // The receipt's spelling.
-	for deadline := time.Now().Add(30 * time.Second); states() != settled; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the rows are %q, want %q", states(), settled)
-		}
-	}
+	waitMergeStates(t, db, canceledMergeStates)
 	second := stop()
 	storage.want("second forge", "get")
 
@@ -570,16 +577,8 @@ func TestServeAPIMergeLostReply(t *testing.T) {
 	post(path, "merge", body, http.StatusServiceUnavailable)
 
 	const settled = "committed merged"
-	states := func() string {
-		return strings.Join(queryStrings(t, db, `
-SELECT m.state || ' ' || p.state FROM margit_collaboration.merge_operations m
-JOIN margit_collaboration.pull_requests p ON p.repository_id = m.repository_id AND p.id = m.pull_request_id`), ", ")
-	}
-	for deadline := time.Now().Add(30 * time.Second); states() != settled; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the rows are %q, want %q", states(), settled)
-		}
-	}
+
+	waitMergeStates(t, db, settled)
 
 	if got := post(path, "merge", body, http.StatusOK); got.ID != pr.ID || got.State != "merged" {
 		t.Errorf("retry: got %+v, want %s merged", got, pr.ID)
