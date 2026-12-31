@@ -66,7 +66,7 @@ func TestCheckRefs(t *testing.T) {
 		"refused before allowed":           {[]*margitv1.RefUpdate{ref("old", "new", "refs/heads/reviewed"), ref("old", "new", "refs/heads/open")}, "only through a merge"},
 		"refused after one without a rule": {[]*margitv1.RefUpdate{ref("new", "old", "refs/heads/other"), ref("new", "old", "refs/heads/open")}, "only a fast-forward"},
 	} {
-		err := policy.RefChecker{}.CheckRefs(t.Context(), refPolicy(), tc.updates, ancestry)
+		err := policy.RefChecker{}.CheckRefs(t.Context(), refPolicy(), tc.updates, admission.GitChecks{IsAncestor: ancestry})
 		if tc.want == "" {
 			if err != nil {
 				t.Errorf("%s: CheckRefs = %v, want nil", name, err)
@@ -83,7 +83,7 @@ func TestCheckRefsNoRules(t *testing.T) {
 	emptied := refPolicy()
 	emptied.Rules = nil
 	for name, p := range map[string]*margitv1.RefPolicy{"no policy": nil, "emptied policy": emptied} {
-		if err := (policy.RefChecker{}).CheckRefs(t.Context(), p, []*margitv1.RefUpdate{ref("old", "", "refs/heads/open")}, ancestry); err != nil {
+		if err := (policy.RefChecker{}).CheckRefs(t.Context(), p, []*margitv1.RefUpdate{ref("old", "", "refs/heads/open")}, admission.GitChecks{IsAncestor: ancestry}); err != nil {
 			t.Errorf("%s: CheckRefs = %v, want nil", name, err)
 		}
 	}
@@ -95,15 +95,15 @@ func TestCheckRefsNoAncestry(t *testing.T) {
 	boom := errors.New("git broke")
 	for _, answer := range []bool{false, true} {
 		err := policy.RefChecker{}.CheckRefs(t.Context(), refPolicy(), []*margitv1.RefUpdate{ref("old", "new", "refs/heads/open")},
-			func(context.Context, string, string) (bool, error) { return answer, boom })
+			admission.GitChecks{IsAncestor: func(context.Context, string, string) (bool, error) { return answer, boom }})
 		if !errors.Is(err, boom) || errors.Is(err, admission.ErrDenied) {
 			t.Errorf("answer %t: CheckRefs = %v, want only %v", answer, err, boom)
 		}
 	}
 }
 
-func pinOpenBranch(p *margitv1.RefPolicy) {
-	p.Rules[1].RequiredSshSigners = []*margitv1.RequiredSSHSigner{{AccountId: p.GetRevision(), Fingerprint: make([]byte, 32)}}
+func invalidPin(p *margitv1.RefPolicy) {
+	p.Rules[1].RequiredSshSigners = []*margitv1.RequiredSSHSigner{{AccountId: p.GetRevision(), Fingerprint: make([]byte, 31)}}
 }
 
 // An invalid policy refuses every push, also one to a branch without a rule.
@@ -111,14 +111,14 @@ func TestCheckRefsInvalidPolicy(t *testing.T) {
 	unknown := []byte{0x28, 1} // Field 5, which a later release can define.
 	for name, edit := range map[string]func(p *margitv1.RefPolicy){
 		"empty":                   func(p *margitv1.RefPolicy) { p.Reset() },
-		"signer pin":              pinOpenBranch,
+		"malformed signer pin":    invalidPin,
 		"invalid rule":            func(p *margitv1.RefPolicy) { p.Rules[1].Ref = []byte("refs/heads/*") },
 		"unknown field":           func(p *margitv1.RefPolicy) { p.ProtoReflect().SetUnknown(unknown) },
 		"unknown field in a rule": func(p *margitv1.RefPolicy) { p.GetRules()[0].ProtoReflect().SetUnknown(unknown) },
 	} {
 		p := refPolicy()
 		edit(p)
-		err := policy.RefChecker{}.CheckRefs(t.Context(), p, []*margitv1.RefUpdate{ref("old", "new", "refs/heads/other")}, ancestry)
+		err := policy.RefChecker{}.CheckRefs(t.Context(), p, []*margitv1.RefUpdate{ref("old", "new", "refs/heads/other")}, admission.GitChecks{IsAncestor: ancestry})
 		if !errors.Is(err, manifest.ErrRefPolicy) || errors.Is(err, admission.ErrDenied) {
 			t.Errorf("%s: CheckRefs = %v, want only ErrRefPolicy", name, err)
 		}
@@ -130,7 +130,7 @@ func TestCheckRefsInvalidPolicy(t *testing.T) {
 func TestCheckMerge(t *testing.T) {
 	boom := errors.New("boom")
 	emptied, invalid, pinned := refPolicy(), refPolicy(), refPolicy()
-	pinOpenBranch(pinned)
+	invalidPin(pinned)
 	emptied.Rules = nil
 	invalid.Rules[1].Ref = []byte("refs/heads/*")
 	both := refPolicy()
@@ -170,10 +170,10 @@ func TestCheckMerge(t *testing.T) {
 		"1 of 2 checks":                   {p: both, u: ref("old", "new", "refs/heads/checked"), passed: []string{build}, n: 1, denied: `requires the check "lint"`},
 		"2 checks, no approval":           {p: both, u: ref("old", "new", "refs/heads/checked"), passed: []string{build, lint}, denied: "requires 1 approvals"},
 		"2 checks and 1 approval":         {p: both, u: ref("old", "new", "refs/heads/checked"), passed: []string{build, lint}, n: 1},
-		"signer pin":                      {p: pinned, u: ref("old", "new", "refs/heads/open"), want: manifest.ErrRefPolicy},
+		"malformed signer pin":            {p: pinned, u: ref("old", "new", "refs/heads/open"), want: manifest.ErrRefPolicy},
 		"invalid policy":                  {p: invalid, u: ref("old", "new", "refs/heads/other"), n: 1, want: manifest.ErrRefPolicy},
 	} {
-		err := policy.RefChecker{}.CheckMerge(t.Context(), tc.p, tc.u, ancestry, func(_ context.Context, oid string, c *margitv1.RequiredCheck) (bool, error) {
+		err := policy.RefChecker{}.CheckMerge(t.Context(), tc.p, tc.u, admission.GitChecks{IsAncestor: ancestry}, func(_ context.Context, oid string, c *margitv1.RequiredCheck) (bool, error) {
 			return slices.Contains(tc.passed, c.GetContext()+" "+c.GetReporter()+" "+oid), nil
 		}, func(context.Context) (int, error) { return tc.n, tc.err })
 		switch {
@@ -188,11 +188,11 @@ func TestCheckMerge(t *testing.T) {
 
 	for _, answer := range []bool{false, true} {
 		err := policy.RefChecker{}.CheckMerge(t.Context(), refPolicy(), ref("old", "new", "refs/heads/open"),
-			func(context.Context, string, string) (bool, error) { return answer, boom }, nil, nil)
+			admission.GitChecks{IsAncestor: func(context.Context, string, string) (bool, error) { return answer, boom }}, nil, nil)
 		if !errors.Is(err, boom) || errors.Is(err, admission.ErrDenied) {
 			t.Errorf("unknown ancestry, answer %t: CheckMerge = %v, want only %v", answer, err, boom)
 		}
-		err = policy.RefChecker{}.CheckMerge(t.Context(), refPolicy(), ref("old", "new", "refs/heads/checked"), ancestry,
+		err = policy.RefChecker{}.CheckMerge(t.Context(), refPolicy(), ref("old", "new", "refs/heads/checked"), admission.GitChecks{IsAncestor: ancestry},
 			func(context.Context, string, *margitv1.RequiredCheck) (bool, error) { return answer, boom }, nil)
 		if !errors.Is(err, boom) || errors.Is(err, admission.ErrDenied) {
 			t.Errorf("unknown check result, answer %t: CheckMerge = %v, want only %v", answer, err, boom)

@@ -15,10 +15,12 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/KimNorgaard/margit/internal/admission"
+	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
+	"github.com/KimNorgaard/margit/internal/signerkeys/signerkeystest"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/usecases/push"
@@ -348,4 +350,42 @@ func TestRecheckRefPolicy(t *testing.T) {
 			t.Errorf("%s: Recheck = %v, want %q", name, err, tc.want)
 		}
 	}
+}
+
+// The signed tip is only in quarantine. The first attempt passes admission
+// and reaches the WAL, where pins are still refused. The same revision can
+// retry while the signer is active, but not after suspension.
+func TestRecheckSignatures(t *testing.T) {
+	path, key := signerkeystest.GenerateKey(t)
+	s := signerkeystest.Register(t, fake.New(nil), fake.New(nil), key)
+	e := newEnv(t)
+	const main = "refs/heads/main"
+	base := e.commit()
+	tip := git(t, e.src, "signed", "-c", "gpg.format=ssh", "-c", "user.signingkey="+path, "commit-tree", "-S", base+"^{tree}", "-p", base)
+	e.mustPush(line(zero, base, main), []string{base})
+	snap := e.protect(0, main)
+	snap.Manifest = proto.CloneOf(snap.Manifest)
+	snap.Manifest.RefPolicy.Rules[0].RequiredSshSigners = []*margitv1.RequiredSSHSigner{
+		{AccountId: s.AccountID, Fingerprint: key.Fingerprint[:]},
+	}
+	e.inCache(func(dir string, _ manifest.Snapshot) {
+		req := push.Request{
+			Refs: policy.RefChecker{Signers: policy.NewSignerChecker(s.Reader, s.Directory, []string{"rsa-sha2-512"})},
+			WAL:  e.w, Admit: e.admit, RepoID: e.id, Snapshot: snap, Git: e.runner(), GitDir: dir,
+			Quarantine: e.quarantine(dir, []string{tip, "^" + base}), Lines: []byte(line(base, tip, main)),
+		}
+		if err := push.Commit(t.Context(), req); !errors.Is(err, manifest.ErrRefPolicy) {
+			t.Fatalf("signed push: %v, want the storage refusal", err)
+		}
+		retry := push.Recheck(req, []*margitv1.RefUpdate{update(base, tip, main)}, nil)
+		newer := proto.CloneOf(snap.Manifest)
+		newer.Seq++
+		if err := retry(t.Context(), snap.Manifest, newer); err != nil {
+			t.Fatalf("active signer: %v", err)
+		}
+		s.Suspend(t)
+		if err := retry(t.Context(), snap.Manifest, newer); !errors.Is(err, admission.ErrDenied) {
+			t.Errorf("suspended signer: %v, want denial", err)
+		}
+	})
 }

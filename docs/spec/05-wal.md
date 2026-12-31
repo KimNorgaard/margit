@@ -618,7 +618,8 @@ A merge checks the credentials of the person and of the forge, and a cancellatio
 
 - The writer MUST check every credential of a merge or a cancellation in every attempt, first before it reads the manifest and again before it calls for the commit, and MUST end the request if a check fails or finds another account, subject, token or forge client than the request started with.
 - After a lost compare-and-swap, the writer MUST repeat admission, the ref policy check and the count of approvals on the newer manifest before it commits a merge there, or report conflict.
-  A push can keep its answer while the policy has the same revision (Section 6.1), but a withdrawal or a new check result changes the answer for a merge and leaves the revision alone.
+  A push can keep its answer for a policy without signer pins at the same revision (Section 6.1).
+  A withdrawal or a new check result can change the answer for a merge without changing the revision.
 - It MUST NOT retry a merge or a cancellation more than 5 times, and MUST NOT start a retry once 10 seconds have passed since the request's first attempt began.
 - It MUST stop an attempt whose preparation isn't done 60 seconds after it began.
   The preparation is everything before the writer calls for the commit.
@@ -909,7 +910,9 @@ Before a retry, the writer checks the push again on the read-back manifest:
   Admission saw the visibility, so a change would mean admission judged a different request.
   Its other inputs, the principal, the repository, and the ref updates, can't change.
 - The ref policy has the same `revision`, or both manifests have no `ref_policy` ([Spec 4, Data formats](04-formats.md), section 3.6).
-  Every policy write takes a new `revision`, so the same one means the same rules, and the answer of [Spec 9, Authentication and authorization](09-auth.md), section 9.1, still holds.
+  Every policy write takes a new `revision`, so the same one means the same rules.
+  For the policies Spec 4 accepts, which have no SSH signer pins, the push decision in [Spec 9, Authentication and authorization](09-auth.md), section 9.1, still holds.
+  With pins supplied in memory, admission repeats the check within the remaining retry window because a key can be removed or an account suspended without a policy change ([ADR 0134](../adr/0134-required-ssh-signatures.md)).
   A policy with equal rules under a new `revision` also stops the retry.
 - The ref names pass the checks of [Spec 8, Git over HTTP](08-git-http.md) against the newer refs, including directory/file conflicts.
 - No ref that the push deleted while it was absent exists now.

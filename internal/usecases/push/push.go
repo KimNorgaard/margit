@@ -98,7 +98,7 @@ func Commit(ctx context.Context, req Request) error {
 
 	// This runs before the no-op deletes are dropped, because a rule also
 	// refuses to delete a missing branch.
-	if err := checkPolicy(ctx, req, env, updates); err != nil {
+	if err := checkPolicy(ctx, req, snap.Manifest.GetRefPolicy(), env, updates); err != nil {
 		return err
 	}
 
@@ -145,14 +145,12 @@ func review(req Request) wal.Review {
 }
 
 // recheck refuses a retry on a newer manifest that the checks above could
-// judge differently. Admission isn't run again, because its input holds no
-// part of the manifest but the visibility. The objects aren't checked again,
-// because a newer manifest keeps every object. The ref policy isn't either,
-// because every policy write changes the revision, and the retry needs the same
-// one. See docs/adr/0043-disjoint-cas-retry.md and docs/adr/0093-ref-policy.md.
+// judge differently. The visibility, policy revision and objects of the
+// push must stay the same, but trust in a signing key can change even then
+// (ADRs 0043, 0093 and 0134).
 func recheck(req Request, updates, dropped []*margitv1.RefUpdate) wal.Recheck {
 	visibility, policy := req.Snapshot.Manifest.GetVisibility(), req.Snapshot.Manifest.GetRefPolicy()
-	return func(_ context.Context, _, newer *margitv1.Manifest) error {
+	return func(ctx context.Context, _, newer *margitv1.Manifest) error {
 		if req.Retried != nil {
 			req.Retried()
 		}
@@ -169,6 +167,13 @@ func recheck(req Request, updates, dropped []*margitv1.RefUpdate) wal.Recheck {
 		for _, u := range dropped {
 			if exists[string(u.GetRef())] {
 				return fmt.Errorf("%q was created", u.GetRef())
+			}
+		}
+		// Check the newer policy against the same tips, locked packs and
+		// quarantine. A retry that changes an old tip fails in wal.apply.
+		for _, rule := range newer.GetRefPolicy().GetRules() {
+			if len(rule.GetRequiredSshSigners()) != 0 {
+				return checkPolicy(ctx, req, newer.GetRefPolicy(), objectEnv(req.GitDir, req.Quarantine), updates)
 			}
 		}
 		return nil
@@ -425,11 +430,17 @@ func checkConnected(ctx context.Context, git *gitexec.Runner, gitDir string, env
 
 // checkPolicy refuses updates that the ref policy of the manifest that the push
 // replaces doesn't allow.
-func checkPolicy(ctx context.Context, req Request, env []string, updates []*margitv1.RefUpdate) error {
+func checkPolicy(ctx context.Context, req Request, p *margitv1.RefPolicy, env []string, updates []*margitv1.RefUpdate) error {
 	if req.Refs == nil {
 		return errors.New("push: no ref checker")
 	}
-	if err := req.Refs.CheckRefs(ctx, req.Snapshot.Manifest.GetRefPolicy(), updates, Ancestry(req.Git, req.GitDir, env)); err != nil {
+	git := admission.GitChecks{
+		IsAncestor: Ancestry(req.Git, req.GitDir, env),
+		Signatures: func(ctx context.Context, moves []*margitv1.RefUpdate) ([]admission.CommitSignature, error) {
+			return CommitSignatures(ctx, req, moves)
+		},
+	}
+	if err := req.Refs.CheckRefs(ctx, p, updates, git); err != nil {
 		return fmt.Errorf("push: %w", err)
 	}
 	return nil

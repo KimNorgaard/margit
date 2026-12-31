@@ -70,8 +70,9 @@ message RefPolicyRule {
   // only a merge moves the branch, also at 0 approvals. A policy has at most 100
   // distinct pairs. See docs/adr/0098-required-status-checks.md.
   repeated RequiredCheck required_checks = 3;
-  // Sorted by account ID, then fingerprint. Reject any pins until pushes and
-  // merges enforce them. See docs/adr/0134-required-ssh-signatures.md.
+  // Sorted by account ID, then fingerprint. Reject pins until the policy
+  // hash covers them and the API protects and preserves them.
+  // See docs/adr/0134-required-ssh-signatures.md.
   repeated RequiredSSHSigner required_ssh_signers = 4;
 }
 

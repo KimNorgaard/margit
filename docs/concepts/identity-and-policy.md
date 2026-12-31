@@ -49,6 +49,33 @@ It can also set two change-control requirements:
 Note that Gitea-compatible commit statuses (`-gitea-status`, reported with the `status` scope) are unsigned display records capped at 30 per commit.
 They never satisfy `required_checks`.
 
+### Required SSH signatures
+
+A signer pin pairs a human account ID with an SSH key fingerprint for one branch ([ADR 0134](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0134-required-ssh-signatures.md)).
+The policy hash and Storage API do not yet support pins.
+Until they do, `manifest.CheckRefPolicy` refuses every policy with pins, even on a branch the write leaves alone.
+
+[Spec 4, section 3.6](../spec/04-formats.md#36-ref-policy) reserves the wire format.
+Before decoding, manifest and WAL readers count at most 2,000 pins per policy, separately for the old and new policies in a WAL entry.
+`manifest.CheckRefPolicyRules` checks up to 100 pins per rule and 100 distinct pins per policy, sorted by account ID then raw fingerprint.
+One fingerprint can name only one account.
+The 60 KiB JSON limit includes the pins with `SHA256:` and unpadded standard base64 fingerprints.
+
+Admission can check pins supplied in memory.
+No stored policy can reach this path yet, and the pod's signer checker has an empty allowlist.
+
+- `policy.RefChecker` refuses creation of a pinned branch and checks all pinned fast-forwards together after the other branch rules.
+- `push.CommitSignatures` verifies each commit newly reachable on each selected branch, including side histories and commits already on another branch.
+  It limits the whole batch to 1,000 pairs of branch and commit and 8 MiB of `git cat-file` output.
+- Pushes and merges share one `policy.SignerChecker` per pod.
+  It checks the actual signature format and requires each signing key to be pinned and still registered to the listed active account.
+  It reads `auth/signer-keys` afresh and requires its version to stay the same across a confirmed read of `auth/accounts`.
+  Four slots bound concurrent trust reads.
+
+Each attempt allows at most 10 seconds for signature verification and trust reads together, including waits and within the caller's deadline.
+After a lost compare-and-swap, a push can keep its decision for a policy without pins if the policy revision is unchanged.
+With pins, admission repeats the check within the remaining retry window because a key can be removed or an account suspended without changing the policy ([Spec 5, section 6.1](../spec/05-wal.md#61-retrying-on-the-newer-manifest)).
+
 ## How storage enforces independent review
 
 When review storage is enabled on a repository, `margit-store` maintains a persistent content-addressed **review index** alongside the manifest and signs its root hash into every WAL entry:

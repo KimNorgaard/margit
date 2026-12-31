@@ -52,6 +52,22 @@ var ErrRefPolicy = errors.New("manifest: invalid ref policy")
 // isn't. See docs/adr/0093-ref-policy.md and
 // docs/adr/0098-required-status-checks.md.
 func CheckRefPolicy(p *margitv1.RefPolicy) error {
+	if err := CheckRefPolicyRules(p); err != nil {
+		return err
+	}
+	// Keep the storage refusal until the policy hash covers pins and the
+	// API can protect and preserve them.
+	for _, r := range p.GetRules() {
+		if len(r.GetRequiredSshSigners()) != 0 {
+			return fmt.Errorf("%w: required SSH signers aren't supported yet", ErrRefPolicy)
+		}
+	}
+	return nil
+}
+
+// CheckRefPolicyRules validates all the rules for admission, including SSH
+// signer pins. Storage must still use CheckRefPolicy.
+func CheckRefPolicyRules(p *margitv1.RefPolicy) error {
 	switch {
 	case p == nil:
 		return fmt.Errorf("%w: missing", ErrRefPolicy)
@@ -120,12 +136,6 @@ func CheckRefPolicy(p *margitv1.RefPolicy) error {
 	}
 	if n > MaxRefPolicyJSON {
 		return fmt.Errorf("%w: rules are over %d bytes as JSON", ErrRefPolicy, MaxRefPolicyJSON)
-	}
-
-	// Keep the refusal that field 4 got as an unknown field until pushes
-	// and merges enforce pins and the API can protect and preserve them.
-	if len(owners) != 0 {
-		return fmt.Errorf("%w: required SSH signers aren't supported yet", ErrRefPolicy)
 	}
 	return nil
 }

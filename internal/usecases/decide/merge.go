@@ -171,14 +171,6 @@ func (m Merger) checkRules(ctx context.Context, r MergeRequest, snap manifest.Sn
 	if err := checkTips(snap.Manifest, c, reviewindex.ErrMergeRefused); err != nil {
 		return err
 	}
-	isAncestor := func(ctx context.Context, old, next string) (ok bool, err error) {
-		err = d.withGit(ctx, r.RepoID, snap, func(ctx context.Context, gitDir string, _ *margitv1.Manifest) error {
-			var err error
-			ok, err = push.Ancestry(d.Git, gitDir, nil)(ctx, old, next)
-			return err
-		})
-		return ok, err
-	}
 	tree := reviewindex.Tree{RepoID: r.RepoID, ManifestVersion: snap.Manifest.GetSchemaVersion(), Review: snap.Manifest.GetReview()}
 	succeeded := func(ctx context.Context, oid string, c *margitv1.RequiredCheck) (bool, error) {
 		key, err := reviewindex.CheckResultKey(oid, c.GetContext(), c.GetReporter())
@@ -209,10 +201,33 @@ func (m Merger) checkRules(ctx context.Context, r MergeRequest, snap manifest.Sn
 		}
 		return m.CountApprovals(ctx, review)
 	}
-	if err := m.Refs.CheckMerge(ctx, snap.Manifest.GetRefPolicy(), update(), isAncestor, succeeded, approvals); err != nil {
+	if err := m.Refs.CheckMerge(ctx, snap.Manifest.GetRefPolicy(), update(), d.gitChecks(r.RepoID, snap), succeeded, approvals); err != nil {
 		return fmt.Errorf("decide: %w", err)
 	}
 	return nil
+}
+
+func (d Decider) gitChecks(repoID string, snap manifest.Snapshot) admission.GitChecks {
+	isAncestor := func(ctx context.Context, old, next string) (ok bool, err error) {
+		err = d.withGit(ctx, repoID, snap, func(ctx context.Context, gitDir string, _ *margitv1.Manifest) error {
+			var err error
+			ok, err = push.Ancestry(d.Git, gitDir, nil)(ctx, old, next)
+			return err
+		})
+		return ok, err
+	}
+	signatures := func(ctx context.Context, moves []*margitv1.RefUpdate) (batch []admission.CommitSignature, err error) {
+		err = d.withGit(ctx, repoID, snap, func(ctx context.Context, gitDir string, cached *margitv1.Manifest) error {
+			// A newer cache may have repacked the same commits. Check the
+			// packs held under the lock, keeping the reviewed ref update.
+			req := push.Request{Git: d.Git, GitDir: gitDir, Snapshot: manifest.Snapshot{Manifest: cached}}
+			var err error
+			batch, err = push.CommitSignatures(ctx, req, moves)
+			return err
+		})
+		return batch, err
+	}
+	return admission.GitChecks{IsAncestor: isAncestor, Signatures: signatures}
 }
 
 // CancelMerge cancels the merge that b describes, for the forge client alone. No person

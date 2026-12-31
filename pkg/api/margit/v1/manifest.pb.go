@@ -358,8 +358,9 @@ type RefPolicyRule struct {
 	// only a merge moves the branch, also at 0 approvals. A policy has at most 100
 	// distinct pairs. See docs/adr/0098-required-status-checks.md.
 	RequiredChecks []*RequiredCheck `protobuf:"bytes,3,rep,name=required_checks,json=requiredChecks,proto3" json:"required_checks,omitempty"`
-	// Sorted by account ID, then fingerprint. Reject any pins until pushes and
-	// merges enforce them. See docs/adr/0134-required-ssh-signatures.md.
+	// Sorted by account ID, then fingerprint. Reject pins until the policy
+	// hash covers them and the API protects and preserves them.
+	// See docs/adr/0134-required-ssh-signatures.md.
 	RequiredSshSigners []*RequiredSSHSigner `protobuf:"bytes,4,rep,name=required_ssh_signers,json=requiredSshSigners,proto3" json:"required_ssh_signers,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
