@@ -117,7 +117,7 @@ services:
       POSTGRES_PASSWORD_FILE: /config/postgres/admin-password
     volumes:
       - full-config:/config:ro
-      - full-postgres-data:/var/lib/postgresql/data
+      - full-postgres-data:/var/lib/postgresql
       - ./dev/full/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     networks:
       default:

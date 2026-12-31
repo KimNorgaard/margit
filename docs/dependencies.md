@@ -300,6 +300,7 @@ Dependabot can't update these, so a person checks them at least once a month:
 
 - `just`, which publishes no image
 - The PostgreSQL service digest in `.github/workflows/ci.yml`
+- The PostgreSQL major version in `compose.yaml`, because a new one can't read the data of the old one
 - TLC, which publishes no image
 - the checksum of `syft`, so its update pull request fails until someone adds the new one
 
