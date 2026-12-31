@@ -11,7 +11,7 @@ Sources reviewed (December 2026):
 - [tigrisdata/objgit](https://github.com/tigrisdata/objgit): README, storage backend reference, issues and PRs
 - Cursor's [Git at any scale](https://cursor.com/blog/git-at-any-scale), which both implementations follow
 - [go-gitea/gitea](https://github.com/go-gitea/gitea): merged bug and security fix PRs that change git, authentication, webhook or raw-serving code, and its security advisories
-- [gogs/gogs](https://github.com/gogs/gogs): security advisories
+- Merged SSH fixes and security advisories from [gogs/gogs](https://github.com/gogs/gogs) and [Forgejo security announcements](https://codeberg.org/forgejo/security-announcements)
 - [gitlab-org/gitaly](https://gitlab.com/gitlab-org/gitaly), including Praefect: the 573 of 1,856 commits to housekeeping, object pool, repository removal, Praefect cleanup and storage manager code whose messages read as bug fixes
 - [eclipse-jgit/jgit](https://github.com/eclipse-jgit/jgit): the 269 of 657 commits to the DFS backend and file GC whose messages read as bug fixes. Neither project has a GitHub advisory that concerns GC
 - [cli/cli](https://github.com/cli/cli) (`gh`), [gitlab-org/cli](https://gitlab.com/gitlab-org/cli) (`glab`) and [gitea/tea](https://gitea.com/gitea/tea): fixes to authentication, configuration, host and HTTP client code, and `gh`'s security advisories
@@ -998,6 +998,91 @@ An environment variable could make the Go OTLP trace exporter send plain HTTP to
 **Not covered.**
 The deployment guide covers proxy settings for storage pods (`docs/deployment.md:533-554`) and lists the forge's HTTPS destinations without describing its proxy behavior (`docs/deployment.md:2416`).
 
+## Lessons for SSH transport
+
+These lessons inform [#45](https://github.com/KimNorgaard/margit/issues/45).
+The verdicts describe margit on 2026-12-31 at `2f82d5f0`, before the SSH transport decision (`docs/spec/08-git-http.md:587-588`).
+
+### Login key ownership
+
+Gitea's [case-insensitive lookup](https://github.com/go-gitea/gitea/security/advisories/GHSA-8pwg-hcgm-54cp) could match the wrong key.
+The fix looks up the fingerprint ([#39423](https://github.com/go-gitea/gitea/pull/39423)).
+Gitea's API also [exposed other users' keys](https://github.com/go-gitea/gitea/security/advisories/GHSA-wwmh-7r9x-fg49).
+Forgejo's standard Docker image [disables password authentication](https://codeberg.org/forgejo/security-announcements/issues/63).
+
+- Require public key authentication and match the canonical key exactly to one account.
+  Keep login and commit signing registrations separate.
+- Let people list, add and revoke only their own login keys on the web.
+  Show the fingerprint and require the owner's confirmation for changes.
+
+**Partly covered.**
+Signer keys use exact fingerprints (`internal/signerkeys/signerkeys.go:210-217`).
+Login keys need separate storage and the forge's browser token only grants reads (`docs/adr/0104-ssh-commit-signatures.md:82`, `docs/adr/0104-ssh-commit-signatures.md:114`).
+
+### Revocation on an open connection
+
+Gogs left deleted deploy keys in `authorized_keys` ([#8648](https://github.com/gogs/gogs/pull/8648)) and [deactivated accounts retained Git access](https://github.com/gogs/gogs/security/advisories/GHSA-f9cv-gfvg-3464).
+
+- Check key revocation and account suspension on every command.
+  After the cutoff defined for each change in SSH, test refusal on an open connection and on a new connection to another pod.
+
+**Partly covered.**
+With accounts enabled, HTTP checks human tokens for account suspension (`internal/authn/token/authenticator.go:72-95`).
+Every pod must refuse the account's tokens within 10 seconds of confirmed suspension (`docs/adr/0083-account-suspension.md:62`).
+A suspended account can still have a verified commit signature (`docs/adr/0104-ssh-commit-signatures.md:38`).
+
+### Git commands and permissions
+
+Gitea missed access checks for restricted users over SSH ([#17370](https://github.com/go-gitea/gitea/pull/17370)) and panicked on malformed commands ([#32076](https://github.com/go-gitea/gitea/pull/32076)).
+
+- Accept only `git-upload-pack` and `git-receive-pack` with one valid repository name.
+  Run without a shell and reuse HTTP's repository authorization, hooks and ref admission.
+
+**Partly covered.**
+HTTP checks the service, name and action (`internal/transport/smarthttp/smarthttp.go:381-392`, `internal/transport/smarthttp/smarthttp.go:223-230`).
+The SSH decision needs a source of permissions for the built-in authorizer, which checks scopes (`internal/authz/builtin/builtin.go:60-64`).
+
+### Slow clients
+
+Gogs added a deadline for stalled handshakes ([#8335](https://github.com/gogs/gogs/pull/8335)).
+Gitea reported [excessive work parsing SSH keys](https://github.com/go-gitea/gitea/security/advisories/GHSA-4xjf-493q-98p3).
+
+- Bound unauthenticated connections, handshake time and key input before parsing.
+  Test that a slow upload leaves the repository lock free for readers.
+
+**Partly covered.**
+SSH must share the push limit (`docs/adr/0030-push-concurrency-limit.md:65`).
+HTTP spools the upload before taking the exclusive lock (`docs/spec/08-git-http.md:350-355`).
+
+### Protocol output and disconnects
+
+Gogs wrote startup warnings to stdout and clones hung ([#8135](https://github.com/gogs/gogs/pull/8135)).
+An early client disconnect interrupted Gitea's post-receive work ([#40105](https://github.com/go-gitea/gitea/pull/40105)).
+
+- Reserve stdout for Git protocol bytes from startup.
+  Test disconnects during and after the manifest write.
+
+**Partly covered.**
+Git diagnostics use a separate stream (`internal/gitexec/gitexec.go:163-174`).
+Losing a reply can leave the outcome unknown (`internal/wal/push.go:759-763`).
+A push stays committed once the manifest compare-and-swap succeeds, even if Git then fails (`docs/spec/08-git-http.md:389`, `docs/spec/08-git-http.md:444`).
+
+### Host identity and signature algorithms
+
+Gitea added RSA SHA-2 signatures ([#17281](https://github.com/go-gitea/gitea/pull/17281)) and removed SHA-1 from its SSH server defaults ([#41086](https://github.com/go-gitea/gitea/pull/41086)).
+
+- Check that clients see the same host key across pods.
+  Test clone and push with real clients using Ed25519, 3072-bit RSA and 4096-bit RSA.
+  Require SHA-2 for RSA.
+  Reject SHA-1 signatures.
+- Test `ssh-mldsa44-ed25519` and `ssh-mldsa87-p384` with interoperable implementations.
+  Require both halves to verify and refuse classical fallback when policy requires a composite.
+
+**Not covered for transport.**
+The plan calls for a shared host key (`docs/planned-design.md:66`).
+At `2f82d5f0` the signer algorithm list includes `ssh-mldsa44-ed25519` and lacks `ssh-mldsa87-p384` (`internal/sshsig/sshsig.go:46-55`).
+It covers signer key registration, proofs of possession and signatures on commits and tags (`internal/transport/storageapi/signerkeys.go:121`, `internal/transport/storageapi/signerkeys.go:138`).
+
 ## Adding lessons
 
 Collect lessons for one subsystem just before its ADR is written.
@@ -1007,7 +1092,7 @@ The table lists the subsystems whose lessons are still to be collected.
 | Subsystem | Sources |
 |---|---|
 | Repository rename and transfer (#33) | Gitea |
-| SSH transport (#45), Git LFS (#48) | Gitea, Gogs and Forgejo security advisories |
+| Git LFS (#48) | Gitea, Gogs and Forgejo security advisories |
 
 Forgejo's tracker mostly repeats Gitea's, so use only its advisories.
 
