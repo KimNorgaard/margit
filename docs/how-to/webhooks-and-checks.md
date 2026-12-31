@@ -36,32 +36,44 @@ For end-to-end Kubernetes examples with Flux and Tekton Triggers, see [GitOps wi
 
 Repository administrators read and replace a repository's branch protection rules at `/-/api/v1/repos/<org>/<repo>/ref-policy` ([Spec 13, Storage API](../spec/13-storage-api.md#63-ref-policy)).
 
-First read the current policy and note its `revision` string (empty when no policy has been set yet):
+Save the current policy and inspect `policy.json` before editing it.
 
 ```sh
-curl --fail-with-body -H "Authorization: Bearer $MARGIT_TOKEN" \
-  https://git.example.com/-/api/v1/repos/acme/app/ref-policy > policy.json
+url=https://git.example.com/-/api/v1/repos/acme/app/ref-policy
+curl --fail-with-body -H "Authorization: Bearer $MARGIT_TOKEN" "$url" > policy.json
 ```
 
-Each rule in `rules` targets an exact branch under `refs/heads/` and immediately blocks branch deletion and non-fast-forward force pushes.
-Send the complete rule set back with `PUT`, keeping `revision` so concurrent edits fail with HTTP `409` instead of overwriting each other:
+Each rule protects one exact branch under `refs/heads/` against deletion and non-fast-forward pushes.
+The required `ref_raw` field holds the full branch name encoded in base64.
+If you include `ref`, it must match `ref_raw`.
+
+For the first `PUT` only, when `revision` is empty, use this `policy.json` to protect `main`.
+
+```json
+{
+  "revision": "",
+  "rules": [
+    {
+      "ref": "refs/heads/main",
+      "ref_raw": "cmVmcy9oZWFkcy9tYWlu",
+      "required_approvals": 0,
+      "required_checks": []
+    }
+  ]
+}
+```
+
+For an existing policy, edit the file you downloaded, keeping its `revision` and every rule you want to retain.
+`PUT` replaces the entire policy.
 
 ```sh
 curl --fail-with-body -X PUT \
   -H "Authorization: Bearer $MARGIT_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{
-    "revision": "",
-    "rules": [
-      {
-        "ref": "refs/heads/main",
-        "required_approvals": 0,
-        "required_checks": []
-      }
-    ]
-  }' \
-  https://git.example.com/-/api/v1/repos/acme/app/ref-policy
+  --data-binary @policy.json "$url"
 ```
+
+If a concurrent change such as a push causes HTTP `409`, fetch the latest policy and reapply your changes.
 
 !!! warning "Approvals and required checks freeze direct pushes"
 
