@@ -111,7 +111,7 @@ services:
 
   full-postgres:
     profiles: [full]
-    image: postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0
+    image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     command: ["-c", "ssl=on", "-c", "ssl_cert_file=/config/postgres/tls.crt", "-c", "ssl_key_file=/config/postgres/tls.key"]
     environment:
       POSTGRES_PASSWORD_FILE: /config/postgres/admin-password
