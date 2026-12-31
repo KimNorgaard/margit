@@ -103,9 +103,10 @@ var (
 	ErrManifestTooLarge = errors.New("wal: manifest would grow past MaxManifestSize")
 )
 
-// Recheck checks a push again on a newer manifest before Push retries it. An
-// error refuses the retry, and Push returns ErrConflict with the error's text.
-type Recheck func(older, newer *margitv1.Manifest) error
+// Recheck checks a push again on a newer manifest before Push retries it.
+// The context bounds the check to the remaining retry window.
+// An error refuses the retry, and Push returns ErrConflict with the error's text.
+type Recheck func(ctx context.Context, older, newer *margitv1.Manifest) error
 
 // Actor is who caused an entry. Every field may be empty, such as for a
 // command, which has no request or token.
@@ -290,7 +291,7 @@ func checkEntrySize(cur, next *margitv1.Manifest, key string, eb []byte) error {
 // rebase checks the push in e again on newer. It returns the manifest to commit
 // on newer, with the pack that was already uploaded, and its new review nodes.
 func (w *Writer) rebase(ctx context.Context, a Actor, repoID string, older, newer *margitv1.Manifest, e *margitv1.Entry, recheck Recheck, review Review, reads *reviewReads) (*margitv1.Manifest, []reviewindex.NewNode, error) { //nolint:revive // argument-limit: as prepareAttempt, with the recheck.
-	if err := recheck(older, newer); err != nil {
+	if err := recheck(ctx, older, newer); err != nil {
 		return nil, nil, err
 	}
 	next, err := apply(newer, e.GetPush().GetUpdates())
