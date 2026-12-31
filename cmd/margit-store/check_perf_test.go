@@ -60,6 +60,7 @@ var refusalCodes = []string{"check_busy", "check_conflict", "check_refused", "ma
 type checkReporter struct {
 	t             *testing.T
 	token, repoID string
+	retryBusy     bool
 
 	// latency runs from the first request of a recorded report to its 200. written has
 	// the requests that certainly wrote their report, which are those of the reports
@@ -101,8 +102,8 @@ func (c *checkReporter) pair(addr, commit, name string) {
 
 // report sends one report to the pod at addr, and returns the seq of the result if it is
 // recorded. It resends the identical request with the backoff of a bot, up to maxAttempts
-// requests in all. A 409 ends it, except for manifest_too_large. See
-// docs/adr/0119-check-and-policy-manifest-cap.md.
+// requests in all. Only the contention trial also resends on check_busy (ADR 0137).
+// Every other 409 ends the report except for manifest_too_large (ADR 0119).
 func (c *checkReporter) report(addr, commit, name string, state storageapiv1.CheckState, after uint64) (uint64, bool) {
 	id := ulid.New(time.Now())
 	body, err := json.Marshal(storageapiv1.CheckReport{
@@ -111,9 +112,17 @@ func (c *checkReporter) report(addr, commit, name string, state storageapiv1.Che
 	if err != nil {
 		c.t.Error(err)
 	}
+	ctx := c.t.Context()
+	if c.retryBusy {
+		// All attempts share the original report deadline.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+	}
+	busyRetries := 0
 	start, unsure := time.Now(), false
 	for a := 1; ; a++ {
-		status, b, err := c.send(http.MethodPost, addr, "", body)
+		status, b, err := c.send(ctx, http.MethodPost, addr, "", body)
 		var got storageapiv1.CheckResult
 		if err == nil && status == http.StatusOK && json.Unmarshal(b, &got) == nil && got.Id == id && got.State == state {
 			now := time.Now()
@@ -145,28 +154,38 @@ func (c *checkReporter) report(addr, commit, name string, state storageapiv1.Che
 		// Only a 409 with a code of the route proves that its request recorded nothing,
 		// and it settles no earlier request.
 		unsure = unsure || err != nil || status != http.StatusConflict || !slices.Contains(refusalCodes, code)
-		last := a == maxAttempts || err == nil && status == http.StatusConflict && code != "manifest_too_large"
 		c.answers[answer]++
-		switch {
-		case !last:
-			c.resent++
-		case unsure:
+		delay := rand.N(min(backoffCap, backoffBase<<(a-1)))
+		retry := err != nil || status != http.StatusConflict || code == "manifest_too_large"
+		if c.retryBusy && err == nil && status == http.StatusConflict && code == "check_busy" && busyRetries < 2 {
+			// Count only contention resends, even when a reply is lost between them.
+			base := backoffBase << busyRetries
+			delay = base + rand.N(base)
+			busyRetries++
+			retry = true
+		}
+		if retry && a < maxAttempts {
+			select {
+			case <-time.After(delay):
+				c.resent++
+				continue
+			case <-ctx.Done():
+			}
+		}
+		if unsure {
 			c.unknown++
 			delete(c.current, [2]string{commit, name})
-		default:
+		} else {
 			c.refused++
 		}
-		if last {
-			return 0, false
-		}
-		time.Sleep(rand.N(min(backoffCap, backoffBase<<(a-1))))
+		return 0, false
 	}
 }
 
 // send sends a request to the routes for check results of the pod at addr.
-func (c *checkReporter) send(method, addr, path string, body []byte) (int, []byte, error) {
+func (c *checkReporter) send(ctx context.Context, method, addr, path string, body []byte) (int, []byte, error) {
 	// The server's own limits are shorter, so an answer after this doesn't come.
-	ctx, cancel := context.WithTimeout(c.t.Context(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, "http://"+addr+"/-/api/v1/repos/acme/widgets/review/checks"+path, bytes.NewReader(body))
 	if err != nil {
@@ -186,7 +205,7 @@ func (c *checkReporter) verify(addr string) {
 	for key, want := range c.current {
 		commit, name := key[0], key[1]
 		if listed[commit] == nil {
-			status, b, err := c.send(http.MethodGet, addr, "/"+commit+"?limit=100&repository_id="+c.repoID, nil)
+			status, b, err := c.send(c.t.Context(), http.MethodGet, addr, "/"+commit+"?limit=100&repository_id="+c.repoID, nil)
 			var list storageapiv1.CheckResultList
 			if err != nil || status != http.StatusOK || json.Unmarshal(b, &list) != nil {
 				c.t.Fatalf("list the checks of %s: %d %s, %v", commit, status, b, err)
@@ -502,22 +521,27 @@ func TestCheckReporter(t *testing.T) {
 	unknown := answer{http.StatusServiceUnavailable, refusal("outcome_unknown")}
 	busy := answer{http.StatusTooManyRequests, `{"message": "m", "request_id": "r"}`}
 	for name, tc := range map[string]struct {
+		retryBusy                                   bool
 		answers                                     []answer
 		recorded, written, refused, unknown, unsent int
 	}{
-		"both recorded":                {[]answer{ok, ok}, 2, 2, 0, 0, 0},
-		"resent until recorded":        {[]answer{unknown, tooLarge, busy, ok, ok}, 2, 1, 0, 0, 0},
-		"baseline stops on contention": {[]answer{contention}, 0, 0, 1, 0, 1},
-		"busy after no reply":          {[]answer{noReply, contention}, 0, 0, 0, 1, 1},
-		"pending refused":              {[]answer{conflict}, 0, 0, 1, 0, 1},
-		"success refused":              {[]answer{ok, tooLarge, conflict}, 1, 1, 1, 0, 0},
-		"refused after a 503":          {[]answer{ok, unknown, conflict}, 1, 1, 0, 1, 0},
-		"a 409 without a code":         {[]answer{{http.StatusConflict, "proxy"}}, 0, 0, 0, 1, 1},
-		"pending refused as busy":      {[]answer{busy, conflict}, 0, 0, 0, 1, 1},
-		"check_refused":                {[]answer{refused}, 0, 0, 1, 0, 1},
-		"a 409 with another code":      {[]answer{ok, proxy}, 1, 1, 0, 1, 0},
-		"a lost reply":                 {[]answer{noReply, ok, noReply, ok}, 2, 0, 0, 0, 0},
-		"refused after no reply":       {[]answer{noReply, conflict}, 0, 0, 0, 1, 1},
+		"both recorded":                {false, []answer{ok, ok}, 2, 2, 0, 0, 0},
+		"resent until recorded":        {false, []answer{unknown, tooLarge, busy, ok, ok}, 2, 1, 0, 0, 0},
+		"baseline stops on contention": {false, []answer{contention}, 0, 0, 1, 0, 1},
+		"busy after no reply":          {false, []answer{noReply, contention}, 0, 0, 0, 1, 1},
+		"pending refused":              {false, []answer{conflict}, 0, 0, 1, 0, 1},
+		"success refused":              {false, []answer{ok, tooLarge, conflict}, 1, 1, 1, 0, 0},
+		"refused after a 503":          {false, []answer{ok, unknown, conflict}, 1, 1, 0, 1, 0},
+		"a 409 without a code":         {false, []answer{{http.StatusConflict, "proxy"}}, 0, 0, 0, 1, 1},
+		"pending refused as busy":      {false, []answer{busy, conflict}, 0, 0, 0, 1, 1},
+		"check_refused":                {false, []answer{refused}, 0, 0, 1, 0, 1},
+		"a 409 with another code":      {false, []answer{ok, proxy}, 1, 1, 0, 1, 0},
+		"a lost reply":                 {false, []answer{noReply, ok, noReply, ok}, 2, 0, 0, 0, 0},
+		"refused after no reply":       {false, []answer{noReply, conflict}, 0, 0, 0, 1, 1},
+		"retry each report":            {true, []answer{contention, contention, ok, contention, ok}, 2, 0, 0, 0, 0},
+		"busy then stale":              {true, []answer{ok, contention, conflict}, 1, 1, 1, 0, 0},
+		"exhausted":                    {true, []answer{contention, contention, contention}, 0, 0, 1, 0, 1},
+		"lost between retries":         {true, []answer{contention, noReply, contention, contention}, 0, 0, 0, 1, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var bodies []string
@@ -550,6 +574,7 @@ func TestCheckReporter(t *testing.T) {
 			defer srv.Close()
 
 			c := newCheckReporter(t, markerRepo)
+			c.retryBusy = tc.retryBusy
 			c.pair(srv.Listener.Addr().String(), "c", "ci/0")
 			if len(c.latency) != tc.recorded || len(c.written) != tc.written || c.refused != tc.refused || c.unknown != tc.unknown || c.unsent != tc.unsent {
 				t.Errorf("recorded %d, written %d, refused %d, unknown %d, unsent %d, want %+v", len(c.latency), len(c.written), c.refused, c.unknown, c.unsent, tc)
