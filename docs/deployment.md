@@ -2112,7 +2112,7 @@ Only a forge that [registers](#register-pull-requests-in-storage) writes them, b
 Existing pull requests stay unregistered.
 Version 12 adds the `merge_operations` table, the column `merge_operation_id` to `idempotency_keys`, and the states `merging` and `merged` for pull requests.
 The column is null on every existing key, and existing pull requests keep their state.
-Only a forge that [merges](#merge-through-the-api) or [recovers merges](#recover-merges) writes them, and its role needs the grants described there.
+Only a forge that merges through the [API](#merge-through-the-api) or [browser](#merge-in-the-browser), or [recovers merges](#recover-merges) writes them, and its role needs the grants described there.
 No other role needs a new grant for them.
 Version 13 adds the `automatic_version_requests` table, the columns `org` and `repo` to `pull_requests`, and the column `automatic_source_seq` to `pull_request_versions`, for versions that the forge will register by itself.
 The columns are null on every existing row, and existing versions keep their author.
@@ -2490,7 +2490,7 @@ Start with the forge.
 1. In one rollout of the forge, remove the sign-in flags together with all of these that are set:
     - `-database-dsn-file` and every `-profile-*` flag
     - `-reviewer-secret-file`, `-forge-credential-file`, `-recover-merges` and `-api-merges`
-    - `-browser-pull-requests` and `-storage-public-url`
+    - `-browser-pull-requests`, `-storage-public-url` and `-browser-merge`
 1. If the forge registered pull requests, take back the grants to register as in [Register pull requests in storage](#register-pull-requests-in-storage).
    A request whose registration is still pending can't finish until the flags are back.
 1. Remove `-oidc-forge-client-id` and the session secret flags from storage only if its pods have no account pin.
@@ -2660,7 +2660,7 @@ The API is off by default, and turning it on also turns on the web UI's [pull re
 A pull request is eligible for independent review only if the forge [registered it in storage](#register-pull-requests-in-storage) when it was opened, which is off by default.
 One that was opened without registration never becomes eligible.
 The [approval route](#approve-through-the-forge) is on whenever the pull request API is on.
-It merges only with [`-api-merges`](#merge-through-the-api), which is off by default, and storage decides about every merge.
+The API merges only with [`-api-merges`](#merge-through-the-api), which is off by default, and storage decides about every merge.
 Any person with an account and write access can close a pull request, and nothing opens it again.
 Only the person who opened it can edit its description.
 The same people can refresh one after a push, which adds a version with the new commits and keeps the earlier ones.
@@ -2681,6 +2681,7 @@ With a lower limit it can refuse diffs between branches with long names.
 | `-forge-credential-file` | none | File with the forge's own credential, which [registers pull requests in storage](#register-pull-requests-in-storage). Needs `-reviewer-secret-file` |
 | `-automatic-versions` | `false` | [Polls for source moves](#automatic-pull-request-versions). Needs `-forge-credential-file`, storage permission and database grants |
 | `-recover-merges` | `false` | [Settles pending merges](#recover-merges) in the background. Needs `-forge-credential-file` and grants of its own |
+| `-browser-merge` | `false` | [Reserve a merge in the browser](#merge-in-the-browser). Needs `-browser-pull-requests`, `-storage-public-url` and `-recover-merges` |
 | `-api-merges` | `false` | Lets people [merge through the API](#merge-through-the-api). Needs `-recover-merges`, grants of its own, and storage pods that all enforce required checks |
 
 The API needs all of these:
@@ -2739,7 +2740,7 @@ The API needs all of these:
   Refreshing needs it on `current_version_id`, and editing a description on the three description columns.
   The grant can't limit it to open pull requests, so whoever has the role's credentials can replace the recorded closer of a closed one with another account and subject, or open it again.
   They can also set the states `merging` and `merged`, which stop closing, refreshing, merging and changing the reviewers.
-  Only a forge that [merges](#merge-through-the-api) or [recovers merges](#recover-merges) sets them itself.
+  Only a forge that merges through the [API](#merge-through-the-api) or [browser](#merge-in-the-browser), or [recovers merges](#recover-merges) sets them itself.
   They can also make another version of the same pull request the current one, and replace anyone's description.
   The role can't read the closer columns, and the API never returns them.
   The five columns of `pull_request_registrations` tell whether a person registered a version, and every route that returns a pull request reads them.
@@ -3303,7 +3304,7 @@ COMMIT;
 #### Grants to merge
 
 A forge that merges records each merge in `merge_operations` before it asks storage for it, and settles it with storage's receipt ([ADR 0092](adr/0092-browser-merge.md#reservation)).
-Only a forge with [`-api-merges`](#merge-through-the-api) reserves merges, so no other role needs all of these grants.
+Only a forge with [`-api-merges`](#merge-through-the-api) or [`-browser-merge`](#merge-in-the-browser) reserves merges, so no other role needs all of these grants.
 A role that only [recovers merges](#recover-merges) needs fewer.
 You can give them before you turn that flag on, but only to the role of a forge that will merge and that already has the [grants to register](#register-pull-requests-in-storage).
 Reserving a merge reads the registration of the version and that of the first version, which those grants cover.
@@ -3443,7 +3444,7 @@ Turn recovery on in this order, before any forge pod can reserve a merge:
 
 If the log names the code `manifest_too_large`, the merge stays pending until someone [makes room in the manifest](recovery.md#finish-a-merge-at-the-manifest-cap).
 
-Keep the flag on every pod while a merge is pending, and as long as any pod has `-api-merges`.
+Keep the flag on every pod while a merge is pending, and as long as any pod has `-api-merges` or `-browser-merge`.
 [Take back the grants to merge](#take-back-the-grants-to-merge) says when to remove it.
 
 #### Merge through the API
@@ -3501,7 +3502,34 @@ To turn it off:
 1. Remove `-api-merges` from every forge pod, keep `-recover-merges`, and wait until the old pods have stopped.
    Recovery finishes the merges that are still pending.
    A client that retries one gets 404 and has to read the state of the pull request instead.
-1. [Keep only the grants to recover merges](#keep-only-the-grants-to-recover-merges), or [take back all the grants to merge](#take-back-the-grants-to-merge).
+1. If browser merges are still on, keep all the grants to merge.
+   Otherwise [keep only the grants to recover merges](#keep-only-the-grants-to-recover-merges), or [take back all the grants to merge](#take-back-the-grants-to-merge).
+
+#### Merge in the browser
+
+The forge's `-browser-merge` lets a writer reserve a fast-forward merge and follow a link to storage to confirm it ([ADR 0113](adr/0113-browser-merge-handoff.md)).
+It is independent of `-api-merges` and off by default.
+Keep it off in production pending [independent verification of browser approval](https://github.com/KimNorgaard/margit/issues/1427).
+
+Storage has no flag to enable confirmation in this build.
+Leave the forge flag off even for testing until a storage build supports it.
+The following steps apply only once both servers have the flag.
+
+For testing, first meet the [merge prerequisites](#merge-through-the-api), including the database grants, recovery on every forge pod and review enabled in the repository.
+Finish the [approval page](#approval-page) rollout and turn on storage's `-browser-merge` on every pod before enabling the forge flag.
+The forge cannot check storage's configuration at startup.
+Without ticket and confirmation support on storage a reservation can block the pull request until recovery cancels it.
+
+Upgrade every forge pod before adding the flag.
+The forge refuses to start with it unless `-browser-pull-requests`, `-storage-public-url` and `-recover-merges` are set.
+After reserving a merge, use the same login to follow **Confirm merge**.
+Checking whether to show the link for a pending merge adds up to four storage calls for the caller, repository, write access and final read check.
+Only confirmation on storage moves the branch.
+An abandoned reservation blocks close, refresh and other merges until recovery cancels it after 15 minutes or later if a service is unavailable.
+
+To stop browser merges, remove `-browser-merge` from every forge pod before removing it from storage.
+Keep recovery, the forge client ID, its credential and repository access until all pending operations settle.
+Keep the grants to merge while either merge flag is on.
 
 #### Roll back a forge that merges
 
@@ -3521,6 +3549,7 @@ Having the flag therefore doesn't show that a build can finish a merge.
    A build that knows only an earlier version needs a [backup from before the migration](recovery.md#restore-the-database), which loses everything written since, including the records of merges.
    Before such a restore, take back all the grants to merge as in the last step, so that no merge is pending, and follow [Restore with the pull request API](recovery.md#restore-with-the-pull-request-api).
 1. If the build lacks `-automatic-versions`, [stop polling](#automatic-pull-request-versions) and take back its grants before starting that build.
+1. If the build lacks `-browser-merge`, [stop browser merges](#merge-in-the-browser) first.
 1. If the build lacks `-api-merges`, [turn merging off](#merge-through-the-api) first, because it exits on the flag.
 1. If the build lacks `-recover-merges` too, [take back all the grants to merge](#take-back-the-grants-to-merge), which waits until no merge is pending and removes that flag.
 
@@ -3543,7 +3572,9 @@ Release `v0.1.0-rc.2` can't enable review or register an automatic version.
 
 If the table allows the rollback, do these before you roll storage back:
 
-1. If the older build is from before release M, [turn merging off](#merge-through-the-api) and wait until [no merge is pending](#take-back-the-grants-to-merge), because a storage pod can still receive one until then.
+1. If the older build lacks `-browser-merge`, [stop browser merges](#merge-in-the-browser) on every forge pod and then on storage.
+   Keep recovery on while any merge is pending.
+1. If the older build is from before release M, stop both [browser merges](#merge-in-the-browser) and [API merges](#merge-through-the-api) and wait until [no merge is pending](#take-back-the-grants-to-merge), because a storage pod can still receive one until then.
    This also applies when the table allows the rollback.
    Keep merging off until every storage pod enforces required checks again.
 1. If the older build doesn't register automatic versions, remove every `automatic_versions` list from the file of [`-forge-clients-file`](#forge-clients), because such a build refuses to start with one ([ADR 0114](adr/0114-version-five-review-hash.md#consequences)).
@@ -3559,7 +3590,7 @@ Until the last step, keep all of these, because the forge needs them to settle a
 - The [forge client](#forge-clients) on storage, with every repository that has a pending merge.
 - The grants of the pull request API, and the grants to register, which a forge with that flag needs for its other requests.
 
-1. Remove [`-api-merges`](#merge-through-the-api) from every forge pod, and wait until the old pods have stopped.
+1. Remove [`-api-merges`](#merge-through-the-api) and [`-browser-merge`](#merge-in-the-browser) from every forge pod, and wait until the old pods have stopped.
    With the flag but without the grants, a merge is 503.
 1. Stop new merges, as the owner of the tables:
 
@@ -3616,7 +3647,7 @@ A retry of an earlier merge request can't read its result without these grants.
 
 Do this to stop merging while every forge pod keeps `-recover-merges`.
 It is safe while a merge is pending, because recovery needs neither of the two grants that it takes back.
-First remove [`-api-merges`](#merge-through-the-api) from every forge pod, and wait until the old pods have stopped.
+First remove [`-api-merges`](#merge-through-the-api) and [`-browser-merge`](#merge-in-the-browser) from every forge pod, and wait until the old pods have stopped.
 Then run this as the owner of the tables:
 
 ```sql
@@ -3839,6 +3870,7 @@ With one more flag, they [link to storage's approval page](#approval-links).
   The list of changes includes a second one when it tries to show the diff of a single file with few changed lines.
 - With the session's call included, the page of a pull request makes up to ten Storage API calls, or eleven when it needs the extra comparison.
   A merge that is cancelled while the page is read adds up to two more.
+  The [forms](#pull-request-forms) and the [merge link](#merge-in-the-browser) can add further calls.
   The list of changes makes five, or nine when it tries to show a diff itself, even if the diff turns out to be too large to show.
   The diff of a file makes five.
   The list of versions makes four, and the page of a version up to nine, with a comparison and a patch of its own.
@@ -3863,7 +3895,7 @@ For testing, set the flag last, when every storage pod serves the [approval page
 A storage pod without the page answers 404 to the link.
 No release can enable review yet, so no version is registered and no pull request has the link.
 
-- The flag changes only the links.
+- The flag sets the target of approval links and, with `-browser-merge`, of the redirect to storage for confirmation.
   The forge sends its own requests to `-storage-url`, which can be an internal origin or the same one.
   The forge's sign-in and its registered callback URL stay as they are.
 - The flag doesn't need `-browser-pull-requests`.
@@ -3876,7 +3908,8 @@ No release can enable review yet, so no version is registered and no pull reques
   Storage can still accept an approval from a person who opened the link before, or who has its URL.
 - Everyone who can read the pull request sees the link, because the sign-in at storage can select another account.
   Storage decides who may approve, and can refuse a version that has a link.
-- To turn the links off, remove the flag from every forge pod.
+- To turn the links off, [stop browser merges](#merge-in-the-browser) first and keep recovery running.
+  Then remove the flag from every forge pod.
   Storage's page still works for anyone who has its URL.
 
 #### Pull request forms
@@ -3894,7 +3927,7 @@ They approve on the [approval page](#approval-page) of storage, which the forge 
 
 Before you turn the flag on, upgrade every storage pod to a build with `/-/sessions/write-access` and `/-/sessions/active-accounts`, and wait until no older pod runs.
 With the flag on, a sign-in, the reviewer listing page, the reviewers page or a form that reaches an older pod is 503.
-To go back to an older storage build, remove the flag from every forge pod first.
+To go back to an older storage build, [stop browser merges](#merge-in-the-browser) first, keep recovery running and remove `-browser-pull-requests` from every forge pod.
 
 - Users who signed in before the flag was on have to sign in again to comment, close or use either reviewer page.
 - After you remove the flag, the forms and their routes are gone.
@@ -3919,7 +3952,6 @@ If the user enters the ID of another comment, the retry is refused and the form 
 After the same answers to a close, the pull request may be closed, and the page has a button that sends the same close again.
 A 409 means that this form closed nothing.
 If the page says that a merge is pending, it keeps the button, which works if the merge is cancelled.
-Only the [API](#merge-through-the-api) can start a merge.
 Otherwise the pull request was closed by another request, merged or refreshed after the page was loaded, or the form's key was already used for another request, such as one through the API.
 
 After the same answers to an edit of the description, the text may be stored, and the page links to the pull request, which shows it.
@@ -3992,7 +4024,8 @@ The page has a form that repeats the same request, which opens or adds at most o
 A retry can go to any forge pod with both flags.
 A pod without them answers 405 and changes nothing, which can happen during a rollout.
 
-To turn the forms off, remove `-browser-pull-requests` and keep `-forge-credential-file`.
+To turn the forms off, [stop browser merges](#merge-in-the-browser) first and keep recovery running.
+Then remove `-browser-pull-requests` and keep `-forge-credential-file`.
 This also turns off the other [pull request forms](#pull-request-forms), the reviewer listing page and the reviewers page.
 Don't remove `-forge-credential-file` for this, because the API then stops registering too.
 Where review is enabled, it would open pull requests that can never get independent review.
@@ -4069,7 +4102,6 @@ The page of the pull request links to it for writers.
   The page asks for the reviewer's handle again, and sending the same one makes the change at most once, unless a restored database lacks the record of the first attempt.
   Another handle is refused and the form is gone, so the user starts again from the reviewers page.
 - While a merge is pending, both are a 409 that changes nothing, and the page keeps the form, which works if the merge is cancelled.
-  Only the [API](#merge-through-the-api) can start a merge.
 - After a new sign-in or a new CSRF key, a form from before is 403 and changes nothing.
   Its page asks for the handle again, and sending it is a new decision.
   After a restore it can repeat a change that was undone, so the page tells the user to look at who is assigned first.
@@ -4336,7 +4368,8 @@ Each sign-in writes a `review_grant` event to the audit log.
 Its token ID is what [`margit-store token revoke`](#commands-in-a-pod) takes to end one confirmation, which otherwise lasts 30 minutes.
 Suspending the account ends it too.
 
-To turn the page off, remove `-storage-public-url` from every forge pod first, and then `-review-forge-url` from every storage pod.
+Before turning the page off, [stop browser merges](#merge-in-the-browser).
+Remove `-storage-public-url` from every forge pod first, and then `-review-forge-url` from every storage pod.
 A confirmation from before then works only on a pod that still has the flag.
 Recorded approvals stay.
 

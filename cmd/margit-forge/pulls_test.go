@@ -173,8 +173,11 @@ func TestStoragePublicURL(t *testing.T) {
 }
 
 // approvalLink returns the target of the page's link to storage's approval page, or "".
-func approvalLink(body string) string {
-	before, _, ok := strings.Cut(body, `">Approve</a>`)
+func approvalLink(body string) string { return pageLink(body, "Approve") }
+
+// pageLink returns the target of the page's first link with the given text, or "".
+func pageLink(body, text string) string {
+	before, _, ok := strings.Cut(body, `">`+text+`</a>`)
 	if !ok {
 		return ""
 	}

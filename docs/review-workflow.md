@@ -20,6 +20,8 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - The Forge API has a merge route, which `margit-forge` serves only with `-api-merges`.
   The flag is off by default and needs `-recover-merges`, with which every forge pod settles pending merges.
   It must stay off until every storage pod enforces required checks, which `v0.1.0-rc.2` is the first release to do (R8), and it can merge only in a repository with review enabled.
+- The forge can reserve a merge from the browser with `-browser-merge`.
+  Leave it off until every storage pod can issue tickets and confirm merges (B6).
 - Storage can serve a page on which a person approves a version in the browser, and the forge can link to it.
   Each has its own flag, `-review-forge-url` and `-storage-public-url`, and both are off by default.
   They need review enabled too.
@@ -635,7 +637,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestServeRecoversMerges` there runs it with only the documented grants, and stops it during a cancellation.
       It also checks that the documented query lists each missing grant and that the blocks named for it restore the grant.
       While the merge is pending, it gives the role all the grants to merge and follows the steps that leave only those to recover, and the documented queries then find none missing and none in excess.
-      It runs without the forge's `-browser-merge`, which isn't built, and the code that builds that flag has to require it, as `-api-merges` does.
+      Both `-browser-merge` and `-api-merges` require recovery, which runs even when both flags are off.
     - [recovery.md](recovery.md#finish-a-merge-at-the-manifest-cap) says how to make room at the manifest cap and confirm the receipt.
       `TestMergeRecoveryAtManifestCap` in `cmd/margit-store` runs the forge's recovery on PostgreSQL against storage's real routes.
       Storage refuses a merge and its cancellation at the cap, recovery restarts, and after one push makes room, the receipt of the cancellation or of a late merge ends the operation.
@@ -698,13 +700,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestPostMerge`, `TestPostMergeOtherKind`, `TestPostMergeRecovered`, `TestPostMergeNotReserved`, `TestPostMergeNotFastForward`, `TestPostMergeReplayNotFastForward`, `TestPostMergeRefused`, `TestPendingBrowserMergeScope` and `TestPendingBrowserMergeWaitsPastDeadline` cover them, and `TestMergeWithDocumentedGrants` runs the lookup with only the documented grants.
     - Built so far: POST `/{org}/{repo}/pulls/{id}/merge` in `internal/transport/webui`, which checks the form, reserves the merge through `Auth.MergePull` and redirects to the pull request ([Spec 14](spec/14-forge-api.md#6241-the-merge-form)).
       `TestMerge`, `TestMergeConflict`, `TestMergeRetry`, `TestMergeStaleToken`, `TestMergeRefused`, `TestMergeOrigin`, `TestMergeMalformedPath` and `TestMergeOff` there cover it.
-      `margit-forge` sets no `Auth.MergePull`, so no build serves the route or calls `PostMerge`.
     - Built so far: GET `/{org}/{repo}/pulls/{id}/merge/{continuation}` in `internal/transport/webui`, which redirects to storage with a ticket from `MergeTicket` in `internal/forge/pulls` ([Spec 14](spec/14-forge-api.md#6242-continuing-to-storage)).
       `TestContinueMerge`, `TestContinueMergeSite`, `TestContinueMergeMalformed`, `TestContinueMergeRefused` and `TestContinueMergeOff` in `internal/transport/webui`, and `TestMergeTicket`, `TestMergeTicketOtherLink`, `TestMergeTicketEnded`, `TestMergeTicketAPIMerge`, `TestMergeTicketAccess`, `TestMergeTicketNotIssued` and `TestMergeTicketWaitsPastDeadline` in `internal/forge/pulls` cover it.
-      `margit-forge` sets no `Auth.MergeTicket`, so no build serves the route.
     - Built so far: the form and the "Confirm merge" link on the page of the pull request, in `internal/transport/webui`, with the continuation from `MergeLink` in `internal/forge/pulls` ([Spec 14](spec/14-forge-api.md#6242-continuing-to-storage)).
       `TestMergeForm`, `TestMergeOrRefresh`, `TestConfirmMergeLink`, `TestConfirmMergeLinkLosesAccess`, `TestConfirmMergeLinkLeavesTime`, `TestConfirmMergeLinkCheckFails`, `TestMergeControlsOff` and `TestMergeVersionPage` in `internal/transport/webui`, and `TestMergeLink`, `TestMergeLinkAPIMerge` and `TestMergeTicketAccess` in `internal/forge/pulls` cover them.
-      `margit-forge` sets no `Auth.MergeLink`, so no build shows either.
     - Built so far: `TestBrowserMergeRoundTrip` in `cmd/margit-store` covers the whole flow on PostgreSQL, from the merge form and the link on the forge through the ticket, storage's sign-in and its page to the entry in the log.
       Nothing before the last form moves the target branch, and one attempt of recovery then settles the merge from storage's receipt.
       It runs the handlers of both servers in one process with the merge routes turned on by the test, and storage has an object store in memory.
@@ -725,7 +724,9 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       In each browser, the opener pressed "Reserve merge", followed "Confirm merge", signed in to storage and reached "Merge this version".
       The trial stopped before submitting that form.
       The target branch and manifest version were unchanged on arrival and ten seconds later.
-    - The forge's `-browser-merge` isn't built yet.
+    - Built so far: the forge's `-browser-merge` turns on the form, the continuation link and the request for a ticket.
+      The flag is off by default.
+      `TestBrowserMergeFlag`, `TestServeMergeRoute` and `TestServeBrowserMerge` in `cmd/margit-forge` cover the prerequisites and both routes.
       Repeat the handoff on the deployed servers when both binaries can enable it.
     - Done when the tests of ADR 0092 pass, and storage refuses to start with `-browser-merge` unless it enforces ref policy on every merge.
 - [x] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.
@@ -808,7 +809,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
           CI starts another run before the user submits it, and storage refuses the merge with 409 and leaves the manifest unchanged.
           Once the new run succeeds, the merge commits and the forge's recovery loop finds the pending operation and settles it from storage's receipt.
         - After that, a new `git clone` of `main` from the same Git server has the pushed commit and its file.
-    - The test doesn't meet the criterion below, because `serve` and `margit-forge` can't turn on browser merges yet (B6).
+    - The test doesn't meet the criterion below, because it doesn't use the merge flags of both servers (B6).
       Its limits are:
         - The fixture wires the handlers, with Git and the merge page on servers of their own, and keeps objects in memory.
         - It sends the requests of a browser but runs none, so nothing enforces the policy headers.

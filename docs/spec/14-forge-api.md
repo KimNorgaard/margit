@@ -1,7 +1,7 @@
 # 14. Forge API
 
 - Status: draft
-- Updated: 2026-12-30
+- Updated: 2026-12-31
 
 ## Abstract
 
@@ -645,7 +645,8 @@ In the API, the refusal of each says whether the pull request is closed or merge
 Only an open pull request can have the approval link (section 6.22).
 Comments and edits of the description work in every state.
 A merge moves the target branch, so a merged pull request is normally `outdated` (section 6.2), and that says nothing about whether the merge worked.
-Only the optional route of section 6.23 starts a merge, so on a forge that never had it every pull request is `open` or `closed`.
+Both the optional API route of section 6.23 and the optional browser form of section 6.24 can reserve a merge.
+A client can therefore see `merging` and `merged` even if the API merge route has never been enabled.
 
 The web UI shows the state on the list and on the page of a pull request as Open, Merging, Merged or Closed.
 The page marks an outdated version in every state, also after a merge, but only an open pull request can be refreshed.

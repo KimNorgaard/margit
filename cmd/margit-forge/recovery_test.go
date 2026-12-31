@@ -167,27 +167,38 @@ func TestServeRecoveryLifecycle(t *testing.T) {
 	}
 }
 
-// Only -api-merges turns the merge route on, and no other flag does, not even recovery
-// with the forge credential. The close route shows that the API is on.
+// Only -api-merges turns the API's merge route on, and only -browser-merge those of the
+// web UI. No other flag does, not even recovery with the forge credential and storage's
+// public origin. The close route shows that the API is on.
 func TestServeMergeRoute(t *testing.T) {
 	t.Setenv("PGSERVICE", "")
 	idp := newIdP(t).URL
 	for name, tt := range map[string]struct {
 		extra []string
-		merge int // the status without a token
+
+		// The statuses without a token, a session and Sec-Fetch-Site.
+		api, form, link int
 	}{
-		"default":    {nil, http.StatusNotFound},
-		"off":        {[]string{"-api-merges=false"}, http.StatusNotFound},
-		"api merges": {[]string{"-api-merges"}, http.StatusUnauthorized},
+		"default":        {nil, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotFound},
+		"off":            {[]string{"-api-merges=false", "-browser-merge=false"}, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotFound},
+		"api merges":     {[]string{"-api-merges"}, http.StatusUnauthorized, http.StatusMethodNotAllowed, http.StatusNotFound},
+		"browser merges": {[]string{"-browser-merge"}, http.StatusNotFound, http.StatusForbidden, http.StatusForbidden},
 	} {
 		t.Run(name, func(t *testing.T) {
 			base, _ := startForge(t, slices.Concat(flags(authArgs(t, idp)), []string{
-				"-storage-url=https://git.example.com", "-database-dsn-file=" + listenDatabase(t, refuseSignIn),
+				"-storage-url=https://git.example.com", "-storage-public-url=https://git.example.com", "-database-dsn-file=" + listenDatabase(t, refuseSignIn),
 				"-reviewer-secret-file=" + writeFile(t, keyText(4)), "-forge-credential-file=" + writeFile(t, "forge:"+keyText(5)),
 				"-browser-pull-requests", "-recover-merges",
 			}, tt.extra))
-			for action, want := range map[string]int{"close": http.StatusUnauthorized, "merge": tt.merge} {
-				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+pulls.PathPrefix+"repos/acme/app/pulls/"+testAccount+"/"+action, http.NoBody)
+			api, ui := pulls.PathPrefix+"repos/acme/app/pulls/"+testAccount, openPath+"/"+testAccount
+			for action, want := range map[string]int{
+				"POST " + api + "/close":                          http.StatusUnauthorized,
+				"POST " + api + "/merge":                          tt.api,
+				"POST " + ui + "/merge":                           tt.form,
+				"GET " + ui + "/merge/" + strings.Repeat("A", 64): tt.link,
+			} {
+				method, path, _ := strings.Cut(action, " ")
+				req, err := http.NewRequestWithContext(t.Context(), method, base+path, http.NoBody)
 				if err != nil {
 					t.Fatal(err)
 				}
