@@ -10,8 +10,12 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 ### Browser approvals
 
 The browser approval page is available for testing.
-Independent verification that the forge cannot approve on a reviewer's behalf remains on the [roadmap](https://github.com/KimNorgaard/margit/issues/1427).
-Keep browser approvals off in production until verification is complete.
+The maintainer signed off on the [independent assessment](https://github.com/KimNorgaard/margit/issues/1427#issuecomment-8250722137) of browser approval.
+A refused form could disrupt later requests on the same connection.
+[#1436](https://github.com/KimNorgaard/margit/pull/1436) fixes this on the approval and merge pages.
+Keep browser approvals off in production while the assessment test remains outside the repository ([#1427](https://github.com/KimNorgaard/margit/issues/1427)).
+Browser merge needs separate verification under B6.
+Leave `-browser-merge` off on both servers until the [browser rollout requirements](https://github.com/KimNorgaard/margit/blob/main/docs/review-workflow.md#production-rollout) are met.
 Leave `-storage-public-url` on the forge and `-review-forge-url` on storage unset.
 If you used `-storage-public-url` for the Clone button, set `-clone-url` to the same URL instead.
 
