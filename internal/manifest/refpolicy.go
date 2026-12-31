@@ -3,6 +3,8 @@ package manifest
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,11 +31,16 @@ const MaxRefPolicyJSON = 60 << 10
 // check it in the stored bytes, as they do MaxRefPolicyRules.
 const MaxRefPolicyChecks = MaxRefPolicyRules * maxRuleChecks
 
+// MaxRefPolicySigners bounds allocations before decoding, separately from
+// the limits on distinct pins and on the JSON size (ADR 0134).
+const MaxRefPolicySigners = 2000
+
 const (
 	maxRequiredApprovals = 100
 
-	maxRuleChecks    = 20
-	maxDistinctPairs = 100
+	maxDistinctSigners = 100
+	maxRuleChecks      = 20
+	maxDistinctPairs   = 100
 )
 
 // ErrRefPolicy means a ref policy is missing or invalid. Its errors give the
@@ -60,6 +67,7 @@ func CheckRefPolicy(p *margitv1.RefPolicy) error {
 	var prev []byte
 	nameBytes := 0
 	pairs := map[checkPair]bool{}
+	owners := map[string]string{}
 	for i, r := range p.GetRules() {
 		var reason string
 		switch {
@@ -73,6 +81,9 @@ func CheckRefPolicy(p *margitv1.RefPolicy) error {
 			reason = "ref isn't after the one before it"
 		default:
 			reason = checkRequiredChecks(r.GetRequiredChecks())
+		}
+		if reason == "" {
+			reason = checkRequiredSigners(r.GetRequiredSshSigners(), owners)
 		}
 		if reason != "" {
 			return fmt.Errorf("%w: rule %d: %s", ErrRefPolicy, i, reason)
@@ -92,6 +103,9 @@ func CheckRefPolicy(p *margitv1.RefPolicy) error {
 			nameBytes += len(c.GetContext()) + len(c.GetReporter())
 			pairs[checkPair{c.GetContext(), c.GetReporter()}] = true
 		}
+		for _, pin := range r.GetRequiredSshSigners() {
+			nameBytes += len(pin.GetAccountId()) + len(pin.GetFingerprint())
+		}
 		if nameBytes > MaxRefPolicyJSON {
 			return fmt.Errorf("%w: rules are over %d bytes as JSON", ErrRefPolicy, MaxRefPolicyJSON)
 		}
@@ -106,6 +120,12 @@ func CheckRefPolicy(p *margitv1.RefPolicy) error {
 	}
 	if n > MaxRefPolicyJSON {
 		return fmt.Errorf("%w: rules are over %d bytes as JSON", ErrRefPolicy, MaxRefPolicyJSON)
+	}
+
+	// Keep the refusal that field 4 got as an unknown field until pushes
+	// and merges enforce pins and the API can protect and preserve them.
+	if len(owners) != 0 {
+		return fmt.Errorf("%w: required SSH signers aren't supported yet", ErrRefPolicy)
 	}
 	return nil
 }
@@ -137,6 +157,34 @@ func checkRequiredChecks(checks []*margitv1.RequiredCheck) string {
 	return ""
 }
 
+// Each fingerprint can belong to only one account across the policy, so
+// counting fingerprints also counts distinct pairs.
+func checkRequiredSigners(pins []*margitv1.RequiredSSHSigner, owners map[string]string) string {
+	if len(pins) > maxDistinctSigners {
+		return fmt.Sprintf("more than %d required SSH signers", maxDistinctSigners)
+	}
+	var prev *margitv1.RequiredSSHSigner
+	for _, pin := range pins {
+		id, fp := pin.GetAccountId(), pin.GetFingerprint()
+		switch {
+		case len(pin.ProtoReflect().GetUnknown()) != 0:
+			return "unknown field in required SSH signer"
+		case !ulid.Valid(id) || len(fp) != sha256.Size:
+			return "invalid required SSH signer"
+		case prev != nil && cmp.Or(cmp.Compare(prev.GetAccountId(), id), bytes.Compare(prev.GetFingerprint(), fp)) >= 0:
+			return "required SSH signer isn't after the one before it"
+		case owners[string(fp)] != "" && owners[string(fp)] != id:
+			return "conflicting owners of an SSH key"
+		}
+		prev = pin
+		owners[string(fp)] = id
+		if len(owners) > maxDistinctSigners {
+			return fmt.Sprintf("more than %d distinct required SSH signers", maxDistinctSigners)
+		}
+	}
+	return ""
+}
+
 // rulesJSONSize returns the size of rules as compact JSON, with ref names in the
 // form of docs/adr/0034-storage-api-git-read.md. Stored policies depend on the
 // result, so a new rule field must not change it for rules that don't use it.
@@ -145,17 +193,26 @@ func rulesJSONSize(rules []*margitv1.RefPolicyRule) (int, error) {
 		Context  string `json:"context"`
 		Reporter string `json:"reporter"`
 	}
+	type signer struct {
+		AccountID   string `json:"account_id"`
+		Fingerprint string `json:"fingerprint"`
+	}
 	type rule struct {
-		Ref               string  `json:"ref"`
-		RefRaw            []byte  `json:"ref_raw"`
-		RequiredApprovals uint64  `json:"required_approvals"`
-		RequiredChecks    []check `json:"required_checks,omitempty"`
+		Ref                string   `json:"ref"`
+		RefRaw             []byte   `json:"ref_raw"`
+		RequiredApprovals  uint64   `json:"required_approvals"`
+		RequiredChecks     []check  `json:"required_checks,omitempty"`
+		RequiredSSHSigners []signer `json:"required_ssh_signers,omitempty"`
 	}
 	out := make([]rule, len(rules))
 	for i, r := range rules {
-		out[i] = rule{strings.ToValidUTF8(string(r.GetRef()), "\uFFFD"), r.GetRef(), r.GetRequiredApprovals(), nil}
+		out[i] = rule{strings.ToValidUTF8(string(r.GetRef()), "\uFFFD"), r.GetRef(), r.GetRequiredApprovals(), nil, nil}
 		for _, c := range r.GetRequiredChecks() {
 			out[i].RequiredChecks = append(out[i].RequiredChecks, check{c.GetContext(), c.GetReporter()})
+		}
+		for _, pin := range r.GetRequiredSshSigners() {
+			fp := "SHA256:" + base64.RawStdEncoding.EncodeToString(pin.GetFingerprint())
+			out[i].RequiredSSHSigners = append(out[i].RequiredSSHSigners, signer{pin.GetAccountId(), fp})
 		}
 	}
 

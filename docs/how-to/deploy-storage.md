@@ -1,0 +1,242 @@
+# Deploy storage on Kubernetes
+
+A `margit-store` deployment consists of one object store bucket and two or more identical, stateless `margit-store serve` pods behind an HTTPS ingress.
+Pods share no volumes and open no connections to each other; every pod can serve any repository from the bucket, while bucket leases (`events/lease` and `maintenance/lease`) select one pod at a time to run webhook sweeps and background compaction.
+
+Before deploying, review [Limitations and scale](../concepts/limitations.md) to confirm your repository sizes and write rates fit margit's architecture.
+For a complete flag table, see [Server flags and config files](../reference/server-configuration.md).
+
+## Container image and verification
+
+Tagged releases publish `ghcr.io/kimnorgaard/margit-store:<tag>` for `linux/amd64` and `linux/arm64` on [GitHub Releases](https://github.com/KimNorgaard/margit/releases).
+
+- The image is based on Alpine Linux and ships only `margit-store`, `git`, and `tini`.
+- It runs as non-root UID and GID `65532`.
+- Keep the default entrypoint (`/sbin/tini -- /usr/local/bin/margit-store`) so `tini` runs as PID 1 and reaps orphaned `git` child processes when request process groups are terminated; container `args` begin with the subcommand (`serve`).
+
+Verify the build provenance attestation before deploying, pinning both `--signer-workflow` and `--source-ref` so attestations from other workflows cannot pass, then reference the image by digest in your Kubernetes manifest:
+
+```sh
+tag=<tag>
+gh attestation verify "oci://ghcr.io/kimnorgaard/margit-store:$tag" -R KimNorgaard/margit \
+  --signer-workflow KimNorgaard/margit/.github/workflows/release.yml \
+  --source-ref "refs/tags/$tag"
+```
+
+## Pod security context and Git sandbox
+
+`margit-store` writes only inside `-cache-dir`, so run the container with a read-only root filesystem, all capabilities dropped, and the container runtime's default seccomp profile:
+
+```yaml
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: margit
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+```
+
+### Git sandbox requirements
+
+Every `git` subprocess starts through `margit-store git-sandbox`, which applies `RLIMIT_CPU` (`-git-max-cpu`, default `1h`), `RLIMIT_DATA` (`-git-max-memory`, default `4294967296`), a seccomp filter, and a Landlock filesystem ruleset before `exec`ing `git`.
+Read operations get read-only access to their single cached repository directory and no access to hooks; only `receive-pack`, compaction, and `margit admin verify --git` get write access to their working directories, and no `git` process can open network sockets or escape its process group.
+
+Node and pod requirements for the sandbox:
+
+- **Linux 5.19 or newer** with Landlock enabled in the kernel LSM list (Landlock ABI 2+) and a runtime seccomp profile that permits `landlock_create_ruleset`, `landlock_add_rule`, and `landlock_restrict_self` (permitted by default in recent containerd and Docker releases).
+- At startup, `margit-store` runs `git --version` inside the sandbox and exits immediately if any layer fails; no flag disables the sandbox.
+- Mount key and secret volumes **outside** `/usr`, `/bin`, `/lib`, and `/lib64`, because sandboxed `git` processes must read system binaries and libraries under those paths.
+- Configure pod memory limits and kubelet `podPidsLimit` (`RLIMIT_NPROC` cannot be set inside the sandbox because it counts all threads of UID `65532`).
+- Avoid running sidecars that expose pathname Unix sockets writable by UID `65532` in the same pod.
+
+## Object store backend
+
+`margit-store` supports S3-compatible object stores (`-store=s3`) and Google Cloud Storage (`-store=gcs`):
+
+```sh
+margit-store serve \
+  -store=s3 \
+  -bucket=margit-prod \
+  -s3-endpoint=https://s3.example.internal \
+  -s3-path-style \
+  -signing-key-dir=/run/secrets/signing \
+  -trusted-key-ids="$TRUSTED_KEY_IDS" \
+  -token-key-dir=/run/secrets/tokens
+```
+
+### Conditional writes and tested stores
+
+Every manifest update relies on atomic conditional writes (`If-None-Match: *` and `If-Match` on S3, or generation preconditions on GCS).
+At startup, each pod runs 28 conditional-write checks, including concurrent four-writer races, against temporary `probe/<id>` objects and exits if any check fails.
+
+| Store | Status and operator notes |
+|---|---|
+| AWS S3 | Reference implementation for S3 conditional writes (verify IAM permissions below) |
+| Google Cloud Storage | Supported; throttles single-object overwrites above ~1 write/s, limiting each repository to ~1 push/s across all branches |
+| SeaweedFS, RustFS | Tested in CI backend contract suites when storage code changes |
+| VersityGW | Tested on every pull request; keep POSIX storage off `btrfs`, where `LIST` can miss an object during replacement |
+| Ceph RGW | Tested without versioning; **never enable versioning or Object Lock on Ceph RGW**, which loses concurrent pushes ([#543](https://github.com/KimNorgaard/margit/issues/543)) |
+
+### Credentials and bucket policy
+
+- **S3:** uses the standard AWS SDK v2 credential chain (EKS Pod Identity, IRSA web identity, or `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` plus `AWS_REGION`).
+  Grant `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, and `s3:ListBucket` on the bucket.
+- **GCS:** uses Application Default Credentials (such as GKE Workload Identity Federation) with `roles/storage.objectUser` (`devstorage.read_write`).
+
+Dedicate the bucket exclusively to margit.
+Do **not** configure lifecycle rules that expire current objects.
+On stores other than Ceph RGW, enable bucket versioning for disaster recovery and configure a lifecycle rule that expires *noncurrent* versions after 7+ days so garbage-collected packs do not accumulate indefinitely; see [Back up and restore](recovery.md#versioning-and-object-lock).
+
+## Local cache volume and sizing
+
+Mount a per-pod `emptyDir` (with `sizeLimit`) or a StatefulSet `ReadWriteOnce` PVC at `-cache-dir` (default `/var/lib/margit/repos`).
+
+- **Never share a cache volume (`ReadWriteMany`) across pods:** pods wipe `-cache-dir` on startup and coordinate `git` access with in-memory per-pod locks.
+- **Keep `exec` mount permissions:** Git executes margit's `pre-receive` hook from the cache volume; on a `noexec` filesystem (such as Docker `--tmpfs` without `:exec`), `margit-store` refuses to start because Git would silently skip `pre-receive`.
+
+Always set `-cache-max-bytes` in production so LRU eviction frees inactive repositories before the kubelet evicts the pod.
+Because spooled push bodies, active compactions, and `margit admin verify --git` runs also use disk space outside `-cache-max-bytes`, size the volume as:
+
+```text
+sizeLimit >= -cache-max-bytes + (-max-pushes * 4 GiB) + ((-max-compactions * 2 + 1) * largest_repo_size)
+```
+
+For example, with a 20 GiB cache budget (`-cache-max-bytes=21474836480`), default `-max-pushes=4`, default `-max-compactions=2`, and a 1 GiB largest repository, set `sizeLimit: 41Gi`:
+
+```yaml
+containers:
+  - name: margit
+    args:
+      - serve
+      - -cache-max-bytes=21474836480
+      # ... store and key flags
+    volumeMounts:
+      - name: cache
+        mountPath: /var/lib/margit/repos
+volumes:
+  - name: cache
+    emptyDir:
+      sizeLimit: 41Gi
+```
+
+## Networking, ingress, and consistent hashing
+
+`margit-store` serves plain HTTP on two ports; terminate TLS at your ingress or gateway:
+
+- **`:8080` (`-listen`):** expose through the ingress for Git Smart HTTP, the Storage API (`/-/api/v1/`), OIDC callbacks (`/-/auth/`), and the optional browser approval page (`/-/review/`).
+  Configure the ingress to accept request bodies up to `2 GiB` (`git push` sends one `POST`) and response timeouts long enough for your largest clone.
+  If `margit-forge` reaches `margit-store` over an internal cluster Service, block `/-/sessions` at the public ingress.
+- **`:8081` (`-admin-listen`):** unauthenticated `/livez`, `/readyz`, and `/metrics`; keep off the public ingress and restrict to kubelet probes and Prometheus via `NetworkPolicy`.
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: margit-store
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: margit-store
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - port: 8080
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 8081
+```
+
+If you restrict pod egress as well, allow DNS (`53`), your object store endpoint (`443`), cloud metadata/STS endpoints if using workload identity, your OIDC issuer and JWKS hosts (`443`), configured webhook receivers, and your mutual-TLS trace collector if tracing is enabled.
+
+### Optional repository-affinity routing
+
+Any pod serves any request accurately, so round-robin load balancing is always safe.
+In larger clusters, consistent-hashing requests by `<org>/<repo>` (the first two path segments, stripping `.git`) raises local cache hit rates and sends both requests of a `git fetch` (`GET .../info/refs` and `POST .../git-upload-pack`) to the same pod.
+For Envoy (`RING_HASH` or `MAGLEV`), rewrite `:path` in `hash_policy`:
+
+```yaml
+hash_policy:
+  - header:
+      header_name: ":path"
+      regex_rewrite:
+        pattern:
+          regex: '^/([^/]+)/([^/?]+?)(?:\.git)?(?:[/?].*)?$'
+        substitution: '\1/\2'
+```
+
+## Health probes, shutdown, and resource sizing
+
+- `/livez` always returns `200` once the admin listener opens (even while startup probes the object store), so no separate `startupProbe` is required.
+- `/readyz` returns `200` after startup verifies keys, wipes the local cache, passes the conditional-write store probe, publishes signing keys, and discovers the OIDC provider.
+  Neither probe queries the object store afterwards, preventing a transient S3 blip from dropping every pod out of the Service at once.
+- On `SIGTERM`, the pod releases any held bucket lease, stops accepting new connections, and drains active Git streams.
+  Add a `preStop` sleep so load balancers stop sending traffic before the listener closes, and set `terminationGracePeriodSeconds` long enough for active clones and pushes:
+
+```yaml
+    ports:
+      - name: http
+        containerPort: 8080
+      - name: admin
+        containerPort: 8081
+    livenessProbe:
+      httpGet:
+        path: /livez
+        port: admin
+    readinessProbe:
+      httpGet:
+        path: /readyz
+        port: admin
+    lifecycle:
+      preStop:
+        sleep:
+          seconds: 10
+terminationGracePeriodSeconds: 300
+```
+
+Start with `0.5` CPU and `512Mi` memory requests and a `2Gi` memory limit per pod (setting `GOMEMLIMIT` below the container limit so sandboxed `git` processes have headroom), scaling up for repositories larger than 50 MiB or higher `-max-pushes` / `-max-reads` concurrency.
+
+## Bootstrap the first organization and repository
+
+A fresh bucket has no organizations, and the HTTP Storage API never issues `host:admin` tokens.
+Exec into a running `margit-store` pod once to mint an initial `host:admin` service-account token (see [Manage keys and secrets](keys-and-secrets.md) for obtaining `<token-key-id>`):
+
+```sh
+kubectl exec deploy/margit-store -- margit-store token issue \
+  -store=s3 -bucket=margit-prod -s3-endpoint=https://s3.example.internal -s3-path-style \
+  -signing-key-dir=/run/secrets/signing \
+  -token-key-dir=/run/secrets/tokens \
+  -key-id=<token-key-id> \
+  -name=bootstrap-admin \
+  -scope=host:admin \
+  -ttl=24h
+```
+
+Use that token from your workstation to create your first organization, mint an organization-scoped admin token, and create a repository:
+
+```sh
+export MARGIT_HOST=https://git.example.com
+export MARGIT_TOKEN=<bootstrap-admin-token>
+
+margit org create acme
+
+ORG_TOKEN=$(margit admin token issue --name acme-admin --scope 'acme/*:admin' --ttl 720h)
+MARGIT_TOKEN="$ORG_TOKEN" margit repo create acme/cluster-config
+
+unset MARGIT_TOKEN
+```

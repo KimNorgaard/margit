@@ -36,7 +36,7 @@ import (
 const (
 	spareTag = "refs/tags/spare-"
 
-	// spareBytes is what docs/recovery.md says that one push has to free at the cap.
+	// spareBytes is what docs/how-to/recovery.md says that one push has to free at the cap.
 	spareBytes = 300
 )
 
@@ -177,17 +177,17 @@ func (p *registerPod) recoverMerges(db *sql.DB) (log recoveryLog, stop func()) {
 	return log, stop
 }
 
-// recoveryGuide returns the section of docs/recovery.md for a merge at the cap.
+// recoveryGuide returns the section of docs/how-to/recovery.md for a merge at the cap.
 func recoveryGuide(t *testing.T) string {
 	t.Helper()
-	doc, err := os.ReadFile("../../docs/recovery.md")
+	doc, err := os.ReadFile("../../docs/how-to/recovery.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, rest, _ := strings.Cut(string(doc), "\n## Finish a merge at the manifest cap\n")
 	section, _, ok := strings.Cut(rest, "\n## ")
 	if !ok {
-		t.Fatal("docs/recovery.md has no section for a merge at the manifest cap")
+		t.Fatal("docs/how-to/recovery.md has no section for a merge at the manifest cap")
 	}
 	return section
 }
@@ -199,7 +199,7 @@ func recoveryGuideSQL(t *testing.T) string {
 	_, rest, _ := strings.Cut(recoveryGuide(t), "<<'SQL'\n")
 	query, _, ok := strings.Cut(rest, "SQL\n")
 	if !ok || !strings.Contains(query, ":'repository'") || !strings.Contains(query, ":'operation'") {
-		t.Fatal("docs/recovery.md has no query for the outcome of a merge")
+		t.Fatal("docs/how-to/recovery.md has no query for the outcome of a merge")
 	}
 	return strings.NewReplacer(":'repository'", "$1", ":'operation'", "$2").Replace(query)
 }
@@ -210,7 +210,7 @@ func TestManifestCapGuideRemote(t *testing.T) {
 	_, rest, _ := strings.Cut(recoveryGuide(t), "   git remote get-url")
 	block, _, ok := strings.Cut(rest, "```")
 	if !ok {
-		t.Fatal("docs/recovery.md has no check of the remote")
+		t.Fatal("docs/how-to/recovery.md has no check of the remote")
 	}
 	const margit, fork = "https://git.example.com/acme/app", "https://fork.example.com/acme/app"
 	for name, tt := range map[string]struct {

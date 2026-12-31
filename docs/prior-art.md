@@ -752,7 +752,7 @@ Recreating a table also left PostgreSQL sequences out of step with existing IDs 
 
 **Partly covered.**
 `docs/recovery.md:265-285` covers bucket recovery.
-[Forge database](recovery.md#forge-database) covers a restore into an empty database and compares the migration ledger.
+[Back up and restore the forge database](how-to/recovery.md#back-up-and-restore-the-forge-database) covers a restore into an empty database and compares the migration ledger.
 It also checks new inserts into `profiles` and into the linked pull request tables, none of which use a PostgreSQL sequence.
 `pg_restore` checks existing links when it adds the foreign keys.
 

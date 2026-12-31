@@ -162,6 +162,8 @@ func open(b []byte) (*margitv1.Manifest, error) {
 		return nil, fmt.Errorf("%w: %w: more than %d rules", ErrCorrupt, ErrRefPolicy, MaxRefPolicyRules)
 	case h.checks > MaxRefPolicyChecks:
 		return nil, fmt.Errorf("%w: %w: more than %d required checks", ErrCorrupt, ErrRefPolicy, MaxRefPolicyChecks)
+	case h.signers > MaxRefPolicySigners:
+		return nil, fmt.Errorf("%w: %w: more than %d required SSH signers", ErrCorrupt, ErrRefPolicy, MaxRefPolicySigners)
 	case h.policyBytes > MaxRefPolicyJSON:
 		return nil, fmt.Errorf("%w: %w: over %d stored bytes", ErrCorrupt, ErrRefPolicy, MaxRefPolicyJSON)
 	}

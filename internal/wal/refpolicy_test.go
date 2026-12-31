@@ -123,6 +123,12 @@ func TestRefPolicyHashChecksDiffer(t *testing.T) {
 	}
 }
 
+func pinnedRules() *margitv1.RefPolicy {
+	p := threeRules()
+	p.Rules[0].RequiredSshSigners = []*margitv1.RequiredSSHSigner{{AccountId: p.GetRevision(), Fingerprint: make([]byte, 32)}}
+	return p
+}
+
 func TestRefPolicyHashInvalid(t *testing.T) {
 	unknown := protowire.AppendVarint(protowire.AppendTag(nil, 99, protowire.VarintType), 1)
 	inPolicy, inRule, unsorted := threeRules(), threeRules(), threeRules()
@@ -140,6 +146,7 @@ func TestRefPolicyHashInvalid(t *testing.T) {
 		"unknown field in rule": inRule,
 		"unsorted":              unsorted,
 		"unsorted checks":       unsortedChecks,
+		"signer pin":            pinnedRules(),
 		"over 60 KiB":           large,
 	} {
 		if got, err := wal.RefPolicyHash(p); got != nil || !errors.Is(err, manifest.ErrRefPolicy) {
@@ -162,6 +169,7 @@ func FuzzRefPolicy(f *testing.F) {
 	f.Add(checked)
 
 	// The rest are invalid.
+	f.Add(marshal(f, pinnedRules()))
 	f.Add([]byte{})
 	f.Add([]byte{0xff})
 	f.Add(append(bytes.Clone(three), three[28:]...))
@@ -283,11 +291,11 @@ func setPolicy(tb testing.TB) *margitv1.Entry {
 
 // signedBytes returns a stored entry with the given encoded Entry. Decode checks
 // no signature.
-func signedBytes(t *testing.T, entry []byte) []byte {
-	t.Helper()
+func signedBytes(tb testing.TB, entry []byte) []byte {
+	tb.Helper()
 	b, err := proto.Marshal(&margitv1.SignedEntry{Entry: entry})
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	return b
 }
@@ -386,6 +394,10 @@ func TestSetRefPolicyInvalid(t *testing.T) {
 		"unknown field in check": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) {
 			set.Old = checkedRules()
 			set.GetOld().GetRules()[0].GetRequiredChecks()[0].ProtoReflect().SetUnknown(varintField(99))
+		},
+		"pin in old": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) { set.Old = pinnedRules() },
+		"pin in new": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) {
+			set.New.Rules[0].RequiredSshSigners = pinnedRules().GetRules()[0].GetRequiredSshSigners()
 		},
 		"invalid check": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) {
 			set.New.Rules[0].RequiredChecks = []*margitv1.RequiredCheck{{Context: "ci", Reporter: "ci"}}
@@ -545,6 +557,7 @@ func TestSetRefPolicyWireType(t *testing.T) {
 		"new policy": bytesField(26, varintField(2)),
 		"rules":      bytesField(26, bytesField(2, varintField(2))),
 		"checks":     bytesField(26, bytesField(2, bytesField(2, varintField(3)))),
+		"signers":    bytesField(26, bytesField(2, bytesField(2, varintField(4)))),
 	} {
 		if _, got, err := wal.Decode(signedBytes(t, slices.Concat(eb, extra))); got != nil || !errors.Is(err, wal.ErrCorrupt) {
 			t.Errorf("%s: Decode = %v, %v, want ErrCorrupt", name, got, err)
@@ -586,9 +599,14 @@ func TestSetRefPolicyRuleLimit(t *testing.T) {
 }
 
 // The limit on required checks applies to the stored bytes too.
-func TestSetRefPolicyCheckLimit(t *testing.T) {
-	set := func(policy protowire.Number, rules, checks int) []byte {
-		rule := bytesField(2, bytes.Repeat(bytesField(3, nil), checks))
+func TestSetRefPolicyCheckLimit(t *testing.T) { testStoredRuleLimit(t, 3) }
+
+func TestSetRefPolicySignerLimit(t *testing.T) { testStoredRuleLimit(t, 4) }
+
+func testStoredRuleLimit(t *testing.T, field protowire.Number) {
+	t.Helper()
+	set := func(policy protowire.Number, rules, count int) []byte {
+		rule := bytesField(2, bytes.Repeat(bytesField(field, nil), count))
 		return bytesField(26, bytesField(policy, bytes.Repeat(rule, rules)))
 	}
 	pushed, err := proto.Marshal(push())
@@ -613,7 +631,7 @@ func TestSetRefPolicyCheckLimit(t *testing.T) {
 	// These fit within the size limit, and decoding them takes an allocation each.
 	many := signedBytes(t, set(2, 1, 30_000))
 	if n := testing.AllocsPerRun(1, func() { _, _, err = wal.Decode(many) }); n > 1000 || !errors.Is(err, manifest.ErrRefPolicy) {
-		t.Errorf("Decode of 30,000 checks = %v after %v allocations, want ErrRefPolicy after few", err, n)
+		t.Errorf("Decode of 30,000 repeated fields = %v after %v allocations, want ErrRefPolicy after few", err, n)
 	}
 }
 

@@ -20,7 +20,7 @@ margit doesn't reinvent how Git works.
   margit parses only the framing it has to handle itself, such as HTTP and pkt-lines.
 - For behavior Git clients see (protocol, refs, hooks, fetch and push semantics), git's documented behavior comes first.
   Where git leaves it to the server, margit does what most of the major Git servers do (GitHub, GitLab, Gitea, Gerrit).
-- margit deviates only when another principle here or a [storage invariant](architecture.md#storage-invariants) requires it.
+- margit deviates only when another principle here or a [storage invariant](concepts/storage.md#storage-invariants) requires it.
 - The ADR, or the pull request for a change without one, cites the sources, names any deviation and its reason, and says where the servers disagree.
   Behavior that can't be checked in source or documentation is marked unverified.
 

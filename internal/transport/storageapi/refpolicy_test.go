@@ -507,6 +507,8 @@ func TestRefPolicyRefused(t *testing.T) {
 		"check twice":         {policyBody("", ruleWithChecks(main, 0, "ci", "a", "lint", "a", "ci", "a")), http.StatusUnprocessableEntity},
 		"21 checks":           {policyBody("", ruleWithChecks(main, 0, pairs(0, 21)...)), http.StatusUnprocessableEntity},
 		"101 distinct checks": {policyBody("", distinct...), http.StatusUnprocessableEntity},
+		"signer pin":          {policyBody("", `{"ref_raw":"`+raw+`","required_approvals":0,"required_ssh_signers":[{"account_id":"01ARYZ6S41TSV4RRFFQ69G5FAV","fingerprint":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}`), http.StatusBadRequest},
+		"signer version":      {`{"revision":"","rules":[],"ssh_signers_version":1}`, http.StatusBadRequest},
 		"unknown field":       {policyBody("", `{"ref_raw":"`+raw+`","required_approvals":1,"force":true}`), http.StatusBadRequest},
 		"negative approvals":  {policyBody("", rule(main, -1)), http.StatusBadRequest},
 		"array":               {`[]`, http.StatusBadRequest},

@@ -1,0 +1,73 @@
+# Identity, access, and change control
+
+Every request to `margit-store` resolves to an authenticated principal before any authorization or repository lookup runs, and fails closed whenever a check cannot reach a decision.
+
+## Principals, tokens, and visibility
+
+Unauthenticated requests resolve to an anonymous principal, which may only read and list `public` repositories.
+New repositories start as `private`, and unauthorized requests against private repositories receive the same response as missing ones so callers cannot probe which private repositories exist.
+
+Authenticated callers present an HMAC-SHA-384 access token (`mgt_...`) issued by `margit-store`:
+
+- **Service accounts** have subjects of the form `serviceaccount:<name>` and hold tokens valid for up to 366 days, scoped to explicit actions on an organization or single repository (for example, `acme/*:read`, `acme/deploy:write`, `acme/app:check`, or `acme/app:status`).
+- **Human users** sign in through OpenID Connect (via the browser callback or the CLI's OIDC device flow) and receive 8-hour tokens.
+  Their subjects include a 128-bit hash of the exact issuer URL (`oidc-<issuer-key>:<sub>`) so two identity providers can never collide on the same `sub` claim, and their scopes come from mapping OIDC group claims through `-oidc-scope-map`.
+- **Token revocations** live in `auth/revocations` in the bucket, either by individual token ULID or by subject cutoff timestamp.
+  Pods revalidate their revocation cache every 10 seconds and deny all token requests if `auth/revocations` cannot be read.
+
+## Canonical storage accounts
+
+An OIDC subject alone is not enough for code review or emergency offboarding: an identity provider might issue per-client `sub` values, or an administrator might need to suspend a person immediately across CLI tokens, browser sessions, and active pods.
+
+When enabled with `-account-pin-file`, `margit-store` maintains a signed **account directory** at `auth/accounts` that permanently binds `(issuer, sub)` pairs to canonical ULID account IDs and tracks per-account suspension states:
+
+- **Provisioning modes:** in `restricted` mode (the default), only accounts pre-bound by an operator (`margit-store account add`) may sign in; `automatic` mode binds new accounts on first sign-in; `disabled` mode blocks new bindings during recovery.
+- **Anti-rollback archive:** rolling `auth/accounts` back to an older bucket version could silently lift a suspension or erase a binding, which would let a reviewer approve their own commits under a reassigned identity.
+  Every generation of `auth/accounts` is therefore paired with an immutable record in a separate S3 recovery bucket protected by Object Lock in `COMPLIANCE` mode.
+  Pods verify that the live directory's generation chain connects unbroken back to the operator's pinned epoch start before trusting any human credential.
+
+## SSH commit and tag signatures
+
+Users with active accounts can register their public SSH signing keys (`margit signer-key add`), proving key possession by signing the server's URL and their account ID with `ssh-keygen`.
+`margit-store` stores registered keys in `auth/signer-keys` and verifies SSH signatures on commits and annotated tags independently of author name or email headers, which anyone can forge in Git.
+
+In the Storage API and web UI, a signature by a registered key shows as **Verified** (alongside the owner's forge handle for signed-in viewers) or **Signed**, while unknown or malformed signatures show as **Unverified**.
+Commit signatures are currently informational; branch policies do not yet reject unsigned commits.
+
+## Branch protection and change control
+
+Each repository manifest can carry a **ref policy** (`PUT /-/api/v1/repos/<org>/<repo>/ref-policy`) with rules targeting exact branch names such as `refs/heads/main`.
+
+A rule always forbids deletion and non-fast-forward force pushes on its branch.
+It can also set two change-control requirements:
+
+- **`required_approvals`:** when set to `1` or higher, all direct `git push` updates to the branch are refused.
+  The branch can advance only through a fast-forward merge in `margit-store` backed by at least that many valid, independent approvals.
+- **`required_checks`:** lists `(reporter, context)` pairs.
+  Direct pushes are refused, and a merge succeeds only when every required service account (authorized with the `check` scope) has recorded a `success` check result for the exact source commit OID.
+
+Note that Gitea-compatible commit statuses (`-gitea-status`, reported with the `status` scope) are unsigned display records capped at 30 per commit.
+They never satisfy `required_checks`.
+
+## How storage enforces independent review
+
+When review storage is enabled on a repository, `margit-store` maintains a persistent content-addressed **review index** alongside the manifest and signs its root hash into every WAL entry:
+
+1. **Introducer tracking:** every push by a human account records which account first introduced each new commit OID into the repository (capped at 1,000 new commits per push).
+   Commits pushed by a service account have no human introducer, so branches containing them cannot satisfy independent human approval rules.
+1. **Pull request registration:** when a user opens or refreshes a pull request in `margit-forge`, the forge registers the pull request ID, version ID, source and target refs, tip OIDs, and merge base in `margit-store`.
+1. **Approval eligibility:** when a reviewer submits an approval for a registered version, `margit-store` verifies from its own review index and account directory that the reviewer is active, did not open the pull request, and did not introduce any commit between the merge base and source tip.
+1. **Fast-forward merge:** when a merge runs, `margit-store` re-verifies on the exact manifest snapshot being replaced by CAS that neither branch has moved since the version was registered, that enough non-withdrawn approvals from active independent accounts exist, and that all `required_checks` are `success`.
+1. **Restore safety (`review-markers-file`):** restoring a repository manifest from backup could rewind a withdrawn approval or an updated ref policy.
+   Every repository with review uses an operator-managed marker (`initial-<ulid>`), and every restore requires replacing it with a fresh `restored-<ulid>` marker after stopping storage pods, which permanently fences off old review state so stale approvals can never be replayed.
+
+## Cryptographic signing and audit logs
+
+Every WAL entry, host audit event (`audit/<ulid>`), account directory generation, SSH signer-key list, and key endorsement carries a hybrid post-quantum signature combining **ML-DSA-87** and **ECDSA P-384** ([Spec 7, Signatures](../spec/07-signatures.md)).
+Readers verify both signatures against operator-configured `-trusted-key-ids` before decoding the protobuf payload.
+
+Repository-level actions (pushes, visibility and default-branch edits, ref-policy updates, registrations, approvals, check reports, and merges) commit atomically as WAL entries, so a repository's audit trail can never diverge from the change itself.
+Host-level actions (creating organizations, issuing or revoking tokens, publishing keys, and changing account state) write a signed event under `audit/` *before* performing the action, aborting if the audit write fails.
+
+Signing proves authenticity against tampering, not completeness against a privileged bucket administrator who deletes objects directly in S3 or GCS.
+Deployments that must prevent deletion of host audit records apply S3 Object Lock per object under `audit/`, as described in [Back up and restore](../how-to/recovery.md#versioning-and-object-lock).

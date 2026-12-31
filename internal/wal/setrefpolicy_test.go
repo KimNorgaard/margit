@@ -120,6 +120,7 @@ func TestSetRefPolicyRaisesVersion(t *testing.T) {
 func TestSetRefPolicyRefused(t *testing.T) {
 	for name, rules := range map[string][]*margitv1.RefPolicyRule{
 		"tag":                ruleFor("refs/tags/v1", 1),
+		"signer pin":         pinnedRules().GetRules(),
 		"too many approvals": ruleFor("refs/heads/main", 101),
 		"duplicate":          append(ruleFor("refs/heads/main", 1), ruleFor("refs/heads/main", 1)...),
 		"unsorted":           append(ruleFor("refs/heads/b", 1), ruleFor("refs/heads/a", 1)...),

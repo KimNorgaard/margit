@@ -1295,6 +1295,7 @@ Every other commit and a compaction keep the policy as it is.
 | 1 | `ref` | `bytes` | Full ref name under `refs/heads/`, matched byte for byte. |
 | 2 | `required_approvals` | `uint64` | Number of approvals that a merge needs, `0` to `100`. |
 | 3 | `required_checks` | `repeated RequiredCheck` | Checks that must succeed before a merge, in ascending order. |
+| 4 | `required_ssh_signers` | `repeated RequiredSSHSigner` | SSH signer pins. This field must stay empty. |
 
 `RequiredCheck` is one check that a rule requires ([ADR 0098](../adr/0098-required-status-checks.md#rule)).
 
@@ -1305,6 +1306,14 @@ Every other commit and a compaction keep the policy as it is.
 
 The rule names the reporter because a check name doesn't show who reported it.
 A branch with a required check moves only through a merge, also if `required_approvals` is `0`.
+
+`RequiredSSHSigner` pairs a human account with a signing key ([ADR 0134](../adr/0134-required-ssh-signatures.md)).
+The wire format exists, but pushes and merges cannot enforce the requirement yet.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `account_id` | `string` | Account ULID. |
+| 2 | `fingerprint` | `bytes` | The 32 bytes of the SHA-256 digest of the SSH public key in SSH wire format. |
 
 `required_approvals` is a `uint64` because protobuf decoders cut a varint that is too large for a `uint32` down to its low 32 bits.
 The value 4,294,967,296 would then read as `0` and leave the branch open to direct pushes.
@@ -1348,12 +1357,17 @@ It is an array with one object per rule, in order and without whitespace, such a
 Skipping one invalid rule would unprotect its branch without a sign that anything is wrong.
 
 - A reader MUST refuse a `RefPolicy` that breaks any of these rules as a whole, and MUST NOT apply the rules in it that are valid.
+- A reader MUST refuse the whole `RefPolicy` if any rule has a nonempty `required_ssh_signers` list.
+  Even a well-formed pin has no hash in this version of the format.
 - A reader MUST refuse a manifest whose stored bytes hold more than 100 `rules` in `ref_policy`, before it decodes the policy.
   An empty rule takes two stored bytes and far more memory once decoded.
   If `ref_policy` occurs more than once, the limit applies to all occurrences together, because decoders join them.
 - A reader MUST refuse a manifest whose stored bytes hold more than 2,000 `required_checks` in `ref_policy`, before it decodes the policy.
   An empty check takes two stored bytes too, and 100 rules with 20 checks each have 2,000.
   The limit applies to all rules and all occurrences of `ref_policy` together.
+- A reader MUST refuse a manifest whose stored bytes hold more than 2,000 `required_ssh_signers` in `ref_policy`, before it decodes the policy.
+  An empty pin takes only two bytes before decoding, so the byte limit alone would allow over 30,000 allocations.
+  The count covers all rules in all occurrences of `ref_policy`.
 - A reader MUST refuse a manifest whose stored `ref_policy` takes more than 61,440 bytes, before it decodes the policy.
   Decoders copy every name, even one that is far too long to be valid.
   The size is that of the encoded `RefPolicy` without the tag and length of `ref_policy`, and all occurrences count together here too.
@@ -1844,6 +1858,8 @@ An entry that breaks a rule can't say which policy applied, so nothing may use t
   The reader also rejects the entry if any of these fields has another wire type than in the tables.
 - A reader MUST reject an entry as corrupt if its stored bytes hold more than 2,000 `required_checks` in `old` or more than 2,000 in `new`, before it decodes the entry.
   The checks are counted as in Section 3.6, for `old` and `new` separately, and another wire type is refused here too.
+- A reader MUST reject an entry as corrupt if its stored bytes hold more than 2,000 `required_ssh_signers` in `old` or more than 2,000 in `new`, before it decodes the entry.
+  Count all occurrences as in Section 3.6, separately for `old` and `new`, and reject any other wire type.
 - A reader MUST reject an entry as corrupt if `old` or `new` takes more than 61,440 stored bytes, before it decodes the entry.
   The size is counted as in Section 3.6, for `old` and `new` separately, and all occurrences of each count together here too.
 - A writer MUST NOT sign an entry that a reader rejects under these rules.
@@ -2548,6 +2564,7 @@ This document relies on the BCP 14 requirement keywords and references the compa
 - [ADR 0112, Automatic pull request versions](../adr/0112-automatic-pull-request-versions.md).
 - [ADR 0114, Review hash of manifest version 5](../adr/0114-version-five-review-hash.md).
 - [ADR 0131, Gitea commit statuses for display](../adr/0131-gitea-commit-statuses.md).
+- [ADR 0134, Required SSH signatures on protected branches](../adr/0134-required-ssh-signatures.md).
 
 ## Appendix A. Protobuf definitions
 
@@ -2629,6 +2646,9 @@ message RefPolicyRule {
   // only a merge moves the branch, also at 0 approvals. A policy has at most 100
   // distinct pairs. See docs/adr/0098-required-status-checks.md.
   repeated RequiredCheck required_checks = 3;
+  // Sorted by account ID, then fingerprint. Reject any pins until pushes and
+  // merges enforce them. See docs/adr/0134-required-ssh-signatures.md.
+  repeated RequiredSSHSigner required_ssh_signers = 4;
 }
 
 // RequiredCheck names a check that must succeed before a merge.
@@ -2665,6 +2685,14 @@ message ObjectRef {
 message Pack {
   ObjectRef data = 1;
   ObjectRef index = 2;
+}
+
+// RequiredSSHSigner pins one signing key of a human account.
+message RequiredSSHSigner {
+  // Account ULID.
+  string account_id = 1;
+  // The 32 bytes of the SHA-256 digest of the SSH public key.
+  bytes fingerprint = 2;
 }
 ```
 

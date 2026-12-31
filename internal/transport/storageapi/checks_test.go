@@ -451,7 +451,8 @@ func TestReportCheckConflict(t *testing.T) {
 		})
 	})
 	rival = r.commit
-	checkCode(t, "every race lost", sendJSON(e, checksPath, "ci", r.report(1, 0, "success")), http.StatusConflict, "check_conflict")
+	body := r.report(1, 0, "pending")
+	checkCode(t, "every race lost", sendJSON(e, checksPath, "ci", body), http.StatusConflict, "check_busy")
 	if cas != 6 {
 		t.Errorf("%d CASes, want 6", cas)
 	}
@@ -462,15 +463,20 @@ func TestReportCheckConflict(t *testing.T) {
 			r.commit()
 		}
 	}
-	body := r.report(1, 0, "pending")
-	seq := r.recorded("one race lost", sendJSON(e, checksPath, "ci", body), body)
+	seq := r.recorded("one race lost on resend", sendJSON(e, checksPath, "ci", body), body)
+
+	// Even after a busy reply the same success can lose to a newer run.
+	success := r.report(3, seq, "success")
+	rival = r.commit
+	checkCode(t, "busy success", sendJSON(e, checksPath, "ci", success), http.StatusConflict, "check_busy")
 
 	cas = 0
 	rival = func() {
 		newer := r.report(2, seq, "pending")
 		r.recorded("newer run", sendJSON(other, checksPath, "ci", newer), newer)
 	}
-	checkCode(t, "newer run wins", sendJSON(e, checksPath, "ci", r.report(3, seq, "success")), http.StatusConflict, "check_conflict")
+	checkCode(t, "newer run wins", sendJSON(e, checksPath, "ci", success), http.StatusConflict, "check_conflict")
+	checkCode(t, "already superseded", sendJSON(e, checksPath, "ci", success), http.StatusConflict, "check_conflict")
 	if got := r.results(e, "ci"); cas != 1 || len(got) != 1 || got[0].Id != operation(2) {
 		t.Errorf("results %v after %d CASes, want the newer run's after 1", got, cas)
 	}

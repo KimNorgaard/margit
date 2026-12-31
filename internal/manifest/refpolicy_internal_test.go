@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 
@@ -290,6 +291,7 @@ func FuzzDecodeRefPolicy(f *testing.F) {
 		func(m *margitv1.Manifest) { m.SchemaVersion = 3 },
 		func(m *margitv1.Manifest) { m.RefPolicy = nil },
 		func(m *margitv1.Manifest) { m.RefPolicy.Revision = "" },
+		func(m *margitv1.Manifest) { m.RefPolicy.Rules[0].RequiredSshSigners = pins(1) },
 		func(m *margitv1.Manifest) { m.GetRefPolicy().GetRules()[1].ProtoReflect().SetUnknown(unknownField()) },
 		func(m *margitv1.Manifest) { m.Review.Root = nil },
 		func(m *margitv1.Manifest) { m.DefaultBranch = nil },
@@ -306,4 +308,86 @@ func FuzzDecodeRefPolicy(f *testing.F) {
 		// As in FuzzDecodeReview, the fuzzer can't find a checksum.
 		checkDecode(t, withChecksum(b))
 	})
+}
+
+func pins(n int) []*margitv1.RequiredSSHSigner {
+	out := make([]*margitv1.RequiredSSHSigner, n)
+	for i := range out {
+		out[i] = &margitv1.RequiredSSHSigner{AccountId: "01ARYZ6S41TSV4RRFFQ69G5FAV", Fingerprint: bytes.Repeat([]byte{byte(i)}, 32)}
+	}
+	return out
+}
+
+func TestRequiredSSHSigners(t *testing.T) {
+	const other = "01ARYZ6S41TSV4RRFFQ69G5FAW"
+	all := pins(100)
+	owners := map[string]string{}
+	for range 2 {
+		if reason := checkRequiredSigners(all, owners); reason != "" {
+			t.Fatalf("same 100 pins on two branches: %s", reason)
+		}
+	}
+	for name, extra := range map[string]*margitv1.RequiredSSHSigner{
+		"101 distinct": pins(101)[100],
+		"other owner":  {AccountId: other, Fingerprint: all[0].GetFingerprint()},
+	} {
+		if checkRequiredSigners([]*margitv1.RequiredSSHSigner{extra}, maps.Clone(owners)) == "" {
+			t.Errorf("accepted %s", name)
+		}
+	}
+
+	// Zero sorts before 0xff in raw bytes, but after it in base64.
+	valid := pins(3)
+	valid[1].Fingerprint = bytes.Repeat([]byte{0xff}, 32)
+	valid[2].AccountId = other
+	if reason := checkRequiredSigners(valid, map[string]string{}); reason != "" {
+		t.Fatal(reason)
+	}
+	unknown := pins(1)[0]
+	unknown.ProtoReflect().SetUnknown(unknownField())
+	for name, list := range map[string][]*margitv1.RequiredSSHSigner{
+		"bad account":       {{AccountId: "not a ULID", Fingerprint: all[0].GetFingerprint()}},
+		"short":             {{AccountId: other, Fingerprint: make([]byte, 31)}},
+		"long":              {{AccountId: other, Fingerprint: make([]byte, 33)}},
+		"unknown":           {unknown},
+		"duplicate":         {all[1], all[1]},
+		"fingerprint order": {all[2], all[1]},
+		"account order":     {{AccountId: other, Fingerprint: all[0].GetFingerprint()}, all[1]},
+	} {
+		if checkRequiredSigners(list, map[string]string{}) == "" {
+			t.Errorf("accepted %s", name)
+		}
+	}
+	if reason := checkRequiredSigners(pins(101), map[string]string{}); reason != "more than 100 required SSH signers" {
+		t.Errorf("101 pins on one branch: %q", reason)
+	}
+}
+
+func TestRequiredSSHSignerSize(t *testing.T) {
+	p := protectedChecked().GetRefPolicy()
+	r := p.GetRules()[0]
+	r.Ref = []byte("refs/heads/" + strings.Repeat("a", 26164))
+	r.RequiredApprovals = 9
+	r.RequiredChecks[0].Context = "cccc"
+	r.RequiredSshSigners = pins(2)
+	// The ref takes 26,175 bytes and ref_raw 34,900. The two pins, check,
+	// JSON field names, quotes and separators take the remaining 365.
+	if n, err := rulesJSONSize(p.GetRules()); err != nil || n != 61440 {
+		t.Fatalf("rulesJSONSize = %d, %v", n, err)
+	}
+	if err := CheckRefPolicy(p); err == nil || !strings.HasSuffix(err.Error(), "required SSH signers aren't supported yet") {
+		t.Errorf("at limit: %v", err)
+	}
+	r.RequiredApprovals = 10
+	if err := CheckRefPolicy(p); err == nil || !strings.HasSuffix(err.Error(), "over 61440 bytes as JSON") {
+		t.Errorf("one byte over: %v", err)
+	}
+}
+
+// Even a well-formed pin refuses the entire policy until every path enforces it.
+func TestRefPolicyPinsRefused(t *testing.T) {
+	for _, m := range []*margitv1.Manifest{protected(), automaticProtected()} {
+		m.RefPolicy.Rules[1].RequiredSshSigners = pins(1)
+		checkRefused(t, "signer pin", m, ErrRefPolicy)
+	}
 }

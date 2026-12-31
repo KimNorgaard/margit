@@ -1,0 +1,35 @@
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #152544;
+  --md-accent-fg-color: #2BA89C;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #2BA89C;
+  --md-accent-fg-color: #2BA89C;
+  --md-default-bg-color: #0D1117;
+}
+
+.md-header__button.md-logo {
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+}
+
+.md-header__button.md-logo img {
+  height: 1.65rem;
+  width: auto;
+}
+
+/* Follow docs/brand/BRAND.md: show the wordmark SVG matching the active scheme,
+   and hide the plain-font site_name topic beside it while keeping the scrolled page topic. */
+[data-md-color-scheme="default"] .margit-logo-dark {
+  display: none;
+}
+
+[data-md-color-scheme="slate"] .margit-logo-light {
+  display: none;
+}
+
+.md-header__title .md-header__topic:first-child {
+  visibility: hidden;
+  width: 0;
+}
