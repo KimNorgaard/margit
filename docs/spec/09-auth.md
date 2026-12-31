@@ -1911,6 +1911,14 @@ Each commit newly reachable on that branch needs a signature in an allowed SSH f
 The account must still be active.
 A retry repeats the check even at the same revision because key registration and account status can change independently.
 
+`-required-ssh-algorithms` takes a comma-separated list of [SSH signature formats](../adr/0104-ssh-commit-signatures.md#algorithms).
+For example, `rsa-sha2-256` and `rsa-sha2-512` are distinct formats even though both use `ssh-rsa` keys.
+
+- The pod MUST refuse to start if `-required-ssh-algorithms` appears more than once or lists an empty, repeated or unsupported format.
+- For rules with pins, the pod MUST use exactly the listed signature formats on pushes and merges, allowing none if the flag is absent.
+- Operators MUST record each change to this list and use `Recreate` with identical settings on every storage pod.
+  During a rolling change, the same push could pass on one pod and fail on another.
+
 An admin sets the policy through the Storage API ([Spec 13, Storage API](13-storage-api.md), section 6.3), and a new policy applies from the next commit.
 It doesn't judge what a branch already holds.
 

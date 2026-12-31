@@ -62,7 +62,10 @@ One fingerprint can name only one account.
 The 60 KiB JSON limit includes the pins with `SHA256:` and unpadded standard base64 fingerprints.
 
 Admission can check pins supplied in memory.
-No stored policy can reach this path yet, and the pod's signer checker has an empty allowlist.
+No stored policy can reach this path yet.
+[`-required-ssh-algorithms`](../reference/server-configuration.md#required-ssh-signatures) sets the allowed signature formats for these checks at startup.
+Without the flag, no format qualifies.
+The flag leaves signature labels and SSH login unchanged.
 
 - `policy.RefChecker` refuses creation of a pinned branch and checks all pinned fast-forwards together after the other branch rules.
 - `push.CommitSignatures` verifies each commit newly reachable on each selected branch, including side histories and commits already on another branch.

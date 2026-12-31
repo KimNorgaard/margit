@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,9 +20,12 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/KimNorgaard/margit/internal/accounts"
+	"github.com/KimNorgaard/margit/internal/admission"
+	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signerkeys"
+	"github.com/KimNorgaard/margit/internal/signerkeys/signerkeystest"
 	"github.com/KimNorgaard/margit/internal/sshsig"
 	"github.com/KimNorgaard/margit/internal/wal"
 	"github.com/KimNorgaard/margit/pkg/api/signerproof"
@@ -233,5 +237,65 @@ func TestServeSignerKeys(t *testing.T) {
 	}
 	if _, err := (closedAccounts{}).ActorAccount(t.Context(), wal.Actor{}); !errors.Is(err, errPinMismatch) {
 		t.Errorf("closed: %v", err)
+	}
+}
+
+func TestRequiredSSHAlgorithms(t *testing.T) {
+	base := []string{"-store=s3", "-bucket=b", "-signing-key-dir=" + keyDir, "-token-key-dir=" + tokenKeyDir, "-trusted-key-ids=" + strings.Join(trustedIDs(t), ",")}
+	const flag = "-required-ssh-algorithms="
+	for _, args := range [][]string{
+		{flag},
+		{flag + ",ssh-ed25519"},
+		{flag + "ssh-ed25519,"},
+		{flag + "rsa-sha2-256,,ssh-ed25519"},
+		{flag + "ssh-rsa"},
+		{flag + "ssh-mldsa87-p384"},
+		{flag + "ssh-ed25519,unknown"},
+		{flag + "ssh-ed25519, rsa-sha2-256"},
+		{flag + "ssh-ed25519,ssh-ed25519"},
+		{flag + "ssh-ed25519", flag + "rsa-sha2-512"},
+	} {
+		if _, err := parseFlags(append(base, args...), io.Discard); !errors.Is(err, errUsage) {
+			t.Errorf("%q: got %v, want usage error", args, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		commit          string
+		allowed, denied string
+	}{
+		{"rsa2048", "ssh-ed25519,rsa-sha2-512", "rsa-sha2-256"},
+		{"mldsa44-ed25519", "ssh-mldsa44-ed25519", "ssh-ed25519"},
+		{"ed25519", "ssh-ed25519", "ssh-mldsa44-ed25519"},
+	} {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "sshsig", "testdata", tc.commit+".commit"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, format, err := sshsig.VerifyCommit(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := signerkeystest.Register(t, fake.New(nil), fake.New(nil), key)
+		setup := authSetup{repo: s.Directory, signerKeys: s.Reader}
+		const ref = "refs/heads/main"
+		pins := policy.SignerPins{ref: {key.Fingerprint: s.AccountID}}
+		batch := []admission.CommitSignature{{Ref: ref, OID: tc.commit, Key: key, Format: format}}
+		for _, list := range []string{"", tc.denied, tc.allowed} {
+			args := base
+			if list != "" {
+				args = append(args, flag+list)
+			}
+			c, err := parseFlags(args, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			err = c.refChecker(&setup).Signers.Check(ctx, pins, batch)
+			cancel()
+			if list == tc.allowed && err != nil || list != tc.allowed && !errors.Is(err, admission.ErrDenied) {
+				t.Errorf("format %q with list %q: got %v, want allowed only for %q", format, list, err, tc.allowed)
+			}
+		}
 	}
 }

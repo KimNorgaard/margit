@@ -42,6 +42,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore/s3"
 	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/sshsig"
 	"github.com/KimNorgaard/margit/internal/tracing"
 	"github.com/KimNorgaard/margit/internal/transport/hook"
 	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
@@ -86,6 +87,7 @@ type config struct {
 	accounts     accountServeConfig
 	webhooks     []eventbridge.Webhook
 	giteaStatus  bool
+	requiredSSH  []string
 
 	// reviewForgeURL is the forge's origin. Empty turns the approval page off.
 	reviewForgeURL string
@@ -127,6 +129,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.IntVar(&c.compactions, "max-compactions", 2, "`number` of compactions that may run at once on the maintenance lease holder")
 	fs.StringVar(&trusted, "trusted-key-ids", "", "comma-separated trusted signing key `IDs` (required)")
 	fs.StringVar(&revoked, "revoked-key-ids", "", "comma-separated revoked signing key `IDs`, trusted only for endorsed messages")
+	fs.Func("required-ssh-algorithms", "comma-separated SSH signature `formats` allowed for branch rules (default none)", c.setRequiredSSHAlgorithms)
 	addOIDCFlags(fs, &c.oidc)
 	addAccountServeFlags(fs, &c.accounts)
 	fs.BoolVar(&c.giteaStatus, "gitea-status", false, "serve the Gitea version probe and accept and list commit statuses for display")
@@ -188,6 +191,27 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	// An error in a file isn't a usage error.
 	err = c.loadFiles(webhooks, reviewMarkers, forgeClients)
 	return c, err
+}
+
+func (c *config) setRequiredSSHAlgorithms(value string) error {
+	if c.requiredSSH != nil {
+		return errors.New("specify the flag only once")
+	}
+	for format := range strings.SplitSeq(value, ",") {
+		if !sshsig.SupportsFormat(format) {
+			return fmt.Errorf("unsupported SSH signature format %q", format)
+		}
+		if slices.Contains(c.requiredSSH, format) {
+			return fmt.Errorf("duplicate SSH signature format %q", format)
+		}
+		c.requiredSSH = append(c.requiredSSH, format)
+	}
+	return nil
+}
+
+// Pushes and merges share the checker's four slots for live trust reads.
+func (c *config) refChecker(setup *authSetup) policy.RefChecker {
+	return policy.RefChecker{Signers: policy.NewSignerChecker(setup.signerKeys, setup.repo, c.requiredSSH)}
 }
 
 // loadFiles reads the optional files at the given paths into c and skips empty
@@ -322,7 +346,7 @@ func servePod(ctx context.Context, c config, reg *metrics.Registry, ready *atomi
 	if err := setup.openAccounts(ctx, c, signer, log); err != nil {
 		return err
 	}
-	refs := policy.RefChecker{Signers: policy.NewSignerChecker(setup.signerKeys, setup.repo, nil)}
+	refs := c.refChecker(&setup)
 	revs := token.NewRevocationCache(st, time.Now)
 	aw := audit.NewWriter(st, signer, time.Now)
 	guard, walWriter := newWAL(st, signer, c, reg, log)
