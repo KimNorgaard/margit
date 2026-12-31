@@ -1,7 +1,7 @@
 # 5. The write-ahead log and commit protocol
 
 - Status: draft
-- Updated: 2026-12-30
+- Updated: 2026-12-31
 
 ## Abstract
 
@@ -710,10 +710,11 @@ A report that was committed and then replaced by a newer one is refused when it 
 
 A reporter that got no answer, an unknown outcome or a manifest too large sends the same report again, with the same ID and `after`.
 If the first one never landed, the writer judges the second as a new report, which can commit or be refused for any reason above.
+If other writes won every attempt, the reporter can resend the same report within the [contention limits](13-storage-api.md#491-reporting).
 After any other conflict the reporter stops, because a newer run may have reported.
 Sending an old result with a newer `after` would undo the order.
 
-A pending that was refused for the size leaves an earlier success current, and the commit can still merge.
+A pending refused for size or contention leaves an earlier success current, and the commit can still merge.
 A CI system therefore starts its work only after its pending has committed, or fails visibly ([ADR 0119](../adr/0119-check-and-policy-manifest-cap.md#earlier-success)).
 
 #### 3.9.1. Attempts of a report

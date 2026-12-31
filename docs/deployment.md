@@ -2017,6 +2017,16 @@ Storage accepts the rule without a warning, because an admin must be able to set
 With review, a merge also needs a `success` for its source commit from every service account that the rule names, [reported](spec/13-storage-api.md#49-check-results) with the scope `check`.
 How much reports slow down pushes to the same repository isn't measured yet.
 
+Start CI work only after storage acknowledges its `pending` report.
+A refused report can leave the previous run's success current.
+If the pipeline cannot confirm the report, fail the job visibly.
+
+- On 409 `check_busy`, the reporter can resend the identical report at most twice for contention, with increasing randomized backoff within its original deadline.
+  Keep the original `id`, `after`, marker, reporter and other values.
+  Follow the [restart and lost reply rules](spec/13-storage-api.md#491-reporting).
+- Stop on `check_conflict`, even if an older server mentions contention in its message.
+  Never advance `after` to publish a stale result.
+
 To unfreeze a branch, an admin of the repository reads the policy, takes `required_checks` out of the rule, and sends the policy back with the revision it had.
 Send the other rules along, because a `PUT` replaces all of them.
 

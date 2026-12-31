@@ -22,6 +22,7 @@ import (
 const (
 	checkRefused  = "check_refused"
 	checkConflict = "check_conflict"
+	checkBusy     = "check_busy"
 
 	// listChanged tells a client to start the list again, and no other 409 of the route
 	// has a code.
@@ -131,7 +132,7 @@ func (h *handler) reported(w http.ResponseWriter, r *http.Request, c *call, got 
 	case errors.Is(err, wal.ErrManifestTooLarge):
 		h.errorCode(w, r, http.StatusConflict, manifestTooLarge, "the report would grow the repository's manifest past 2 MiB, make room and send the same request again")
 	case errors.Is(err, wal.ErrConflict):
-		h.errorCode(w, r, http.StatusConflict, checkConflict, "other writes kept changing the repository during the request")
+		h.errorCode(w, r, http.StatusConflict, checkBusy, "other writes kept changing the repository during the request")
 	case errors.Is(err, errBusy):
 		h.Log.WarnContext(r.Context(), "storage api: check report refused, no free read slot", "route", r.Pattern, "repo", c.repoID)
 		h.busy(w, r, "too many reads on this server, try again later")

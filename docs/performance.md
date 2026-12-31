@@ -278,7 +278,9 @@ With reports, the commits that the round before pushed get theirs while the bots
 - The round ends when every report has ended.
   The pushes of a round can finish long before its reports, so many reports compete with no push.
 - After a 429, a 503, `manifest_too_large` or no answer, the client sends the identical report again, up to 10 requests in all, with the backoff of a bot.
-  It stops after any other 409, also one with an unknown code or one that only means that other writes won every attempt ([ADR 0119](adr/0119-check-and-policy-manifest-cap.md)).
+  The baseline stops on all other 409s, including `check_busy` and unknown codes.
+  For comparison, [ADR 0137](adr/0137-check-report-contention.md) allows a reporter to resend the identical report up to twice for `check_busy`, with increasing randomized backoff within the original deadline.
+  Both stop on `check_conflict`, even with an older server that uses it for contention.
 
 A run is complete only if:
 
