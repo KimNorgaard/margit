@@ -1,6 +1,6 @@
 # 0134. Required SSH signatures on protected branches
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-31
 - Feature: [In-repo ref policy #36](https://github.com/KimNorgaard/margit/issues/36) and [Commit signature verification (SSH) #37](https://github.com/KimNorgaard/margit/issues/37)
 - Supersedes only
