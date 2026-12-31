@@ -888,8 +888,7 @@ The Storage API has a route for each, `getMerge` and `listMerges` in `internal/t
 
 - `admitForge` checks the forge credential and then reads the manifest, all before the body, with the challenge, the time limit and the 500 of the routes for receipts.
 - Without `storageapi.Config.SealMergeTicket` the route is off and answers 501 after these checks.
-  `serve` doesn't set it.
-  The code that sets it has to pass a token key and the pod's clock to `token.SealMergeTicket`, and has to wrap `token.ErrInvalid` in `storageapi.ErrInvalid`.
+  With `-browser-merge`, `serve` sets it to `authSetup.sealMergeTicket`, which passes the token key and the pod's clock to `token.SealMergeTicket` and wraps `token.ErrInvalid` in `storageapi.ErrInvalid`.
 - The request has the whole binding.
   `decide.CheckBinding` checks it as for a cancellation, and `(*wal.Writer).CheckReview` compares the marker with that manifest.
 - A 400 or 422 has a fixed message, and no error or log line holds a value of the request except the repository ID.
@@ -1063,7 +1062,10 @@ The flag enables review nowhere, so the page and its form refuse a repository wi
 `GET /-/review/merge` starts the sign-in for a merge in the browser ([Spec 9](spec/09-auth.md#89-starting-a-sign-in-for-a-merge), [ADR 0092](adr/0092-browser-merge.md#confirmation)).
 
 - `NewHandler` serves it only with `Config.Merge`.
-  `serve` leaves that nil, because the `-browser-merge` flag isn't built.
+  Storage's `-browser-merge` enables the ticket issuer, sign-in and confirmation together.
+  It is off by default and requires `-review-forge-url` and `-forge-clients-file`.
+  Before reporting readiness, `checkMergeRules` requires admission and the concrete `policy.RefChecker` in the configuration shared by the browser and the Storage API.
+  Both apply these checks on every merge attempt.
 - `MergeConfig.Open` is `token.OpenMergeTicket` and `MergeConfig.Start` is `oidc.StartMerge`, which needs `HandlerConfig.SealMergeLogin`.
   The code that sets them has to pass the pod's token keys and clock.
 - The handler checks the method itself, because a `GET` pattern of `ServeMux` also matches HEAD.
@@ -1088,7 +1090,7 @@ The flag enables review nowhere, so the page and its form refuse a repository wi
 The same callback completes the sign-in for a merge ([Spec 9](spec/09-auth.md#742-callback-of-a-sign-in-for-a-merge)).
 
 - `HandlerConfig.Merges` turns this on.
-  `serve` leaves it nil, and only tests set it.
+  `serve` sets it only with `-browser-merge`.
 - The callback calls `CheckAccess`, `Covers` and `Issue`, and then the account policy.
   `CheckAccess` is `BrowserAccess.CheckSignIn`, which makes the checks of `LatestWithdrawal` and reads no review index.
   `Covers` is `forgeclient.Clients.Covers`, and `Issue` is `token.IssueMergeConfirmation`.
@@ -1591,7 +1593,7 @@ The formats of its two review index records, of its WAL entry and of manifest ve
 - A `ReviewGrant` event names the token ID, subject, scope, expiry and purpose of a sign-in to confirm one approval or merge ([ADR 0109](adr/0109-review-grant-event.md)).
   The Storage API can return it.
   `token.IssueConfirmation` writes it for an approval, only on a pod with `-review-forge-url`.
-  `token.IssueMergeConfirmation` writes it for a merge, which `serve` doesn't turn on yet.
+  `token.IssueMergeConfirmation` writes it for a merge with `-browser-merge`.
 - A bucket attacker can't forge an event, but can delete one undetected.
   A deployment that needs more stores `audit/` with versioning or S3 Object Lock.
   Object Lock needs a retention on each object, not a default one on the bucket ([recovery.md](recovery.md#versioning)).

@@ -100,8 +100,8 @@ type Config struct {
 }
 
 // MergeConfig starts the sign-in for a merge in the browser, shows the page after it and
-// commits the merge. Every field is required. serve doesn't set it, because the
-// -browser-merge flag isn't built. See docs/adr/0092-browser-merge.md.
+// commits the merge. Every field is required. serve sets it only with
+// -browser-merge. See docs/adr/0092-browser-merge.md.
 type MergeConfig struct {
 	// Open is token.OpenMergeTicket with the pod's token keys and clock.
 	Open func(ticket string) (*margitv1.MergeTicket, error)

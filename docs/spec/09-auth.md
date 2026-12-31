@@ -1,7 +1,7 @@
 # 9. Authentication and authorization
 
 - Status: draft
-- Updated: 2026-12-30
+- Updated: 2026-12-31
 
 ## Abstract
 
@@ -636,7 +636,7 @@ Field 11 holds the values of the merge ticket that a sign-in for a merge starts 
 It belongs to schema version 3, and the other versions leave it out.
 A pod that knows only versions 1 and 2 refuses such a sign-in, for the same reason as above.
 Section 8.9 specifies the route that starts such a sign-in, and Section 7.4.2 the callback that completes it.
-Both are off, and no setting turns them on.
+Both are off by default and turn on together (Section 8.9).
 
 The cookie value is the unpadded base64url encoding of `SignedToken` with no `mgt_` prefix, where `SignedToken.token` is the serialized `LoginState`, `mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.LoginState" || 0x00 || SignedToken.token`.
 Because the domain prefixes `"margit.v1.AccessToken"` and `"margit.v1.LoginState"` differ, an access token never verifies as login state and a login cookie never verifies as an access token.
@@ -786,7 +786,7 @@ The confirmation cookie uses the attributes below.
 #### 7.4.2. Callback of a sign-in for a merge
 
 A sign-in for a merge ends in a cookie that can confirm that one merge, and in no access token or session ([ADR 0092](../adr/0092-browser-merge.md#confirmation), [ADR 0109](../adr/0109-review-grant-event.md)).
-It is off, and no setting turns it on yet.
+The callback accepts this sign-in only when browser merges are on (Section 8.9).
 A pod that has it off refuses a version 3 login state as Section 7.4.1 describes for version 2.
 
 The forge starts to cancel the merge at the ticket's deadline, so the callback compares the deadline with the current time three times, each time with a new reading of the clock.
@@ -1605,7 +1605,11 @@ A merge in the browser begins with a ticket that the forge got from storage (App
 The forge sends the person to storage with it, and storage has them sign in for that one merge ([ADR 0092](../adr/0092-browser-merge.md#confirmation)).
 This route only starts the sign-in.
 The callback of Section 7.4.2 completes it, and Section 8.12 specifies the route of the page that asks the person to confirm the merge.
-No setting turns this route on yet, so a pod answers 404.
+Browser merges are off by default, and the pod then answers 404 on this route.
+The storage setting `-browser-merge` enables the ticket issuer, sign-in, callback and confirmation page together.
+
+- A pod MUST refuse to start with `-browser-merge` unless both `-review-forge-url` and `-forge-clients-file` are set.
+- A pod MUST refuse to start with `-browser-merge` unless it enforces ref policy on every merge.
 
 `GET /-/review/merge` takes one parameter, `ticket`, which holds the ticket as Appendix B.2 encodes it.
 The pod checks the ticket and starts a sign-in with a version 3 login state (Section 7.4), which holds the ticket's values.
@@ -2004,8 +2008,8 @@ Every error page there has the callback's security headers.
 | `POST /-/review/confirm` with no decision | 500 | HTML error page |
 | `POST /-/review/confirm` that approved the version, now or earlier | 200 | HTML page with the sequence of the approval and the link to the pull request |
 
-The routes of Sections 8.9 and 8.12 are off, so a pod answers 404.
-The callback of Section 7.4.2 is off too, so a pod answers 400 as for an invalid cookie.
+When browser merges are off, a pod answers 404 on the routes of Sections 8.9 and 8.12.
+The callback of Section 7.4.2 then answers 400 as for an invalid cookie.
 These are their replies once they are on.
 
 | Situation | Status | Headers and body |
@@ -2183,8 +2187,7 @@ A ticket merges nothing.
 A person has to sign in to storage and confirm the merge there.
 
 [Spec 13, Storage API](13-storage-api.md), section 4.7.2, specifies the route that issues tickets.
-It is off, and so is the route that accepts a ticket (Section 8.9).
-No release can turn either on yet.
+The same setting enables both the issuer and the route that accepts a ticket (Section 8.9).
 
 ### B.1. Message
 

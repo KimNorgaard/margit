@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2026-12-30
+- Updated: 2026-12-31
 
 ## Abstract
 
@@ -55,7 +55,7 @@ In this specification, `schema_version` is `2`, `3`, `4` or `5` for `Manifest` (
 Version `2` of `LoginState` is for a sign-in that ends in an approval ([Spec 9, Authentication and authorization](09-auth.md), section 7.4).
 The routes that write and accept it are off by default.
 Version `3` is for a sign-in that ends in a merge.
-The routes that write and accept it are off, and no setting turns them on.
+The routes that write and accept it require browser merges on storage ([Spec 9](09-auth.md), Section 8.9).
 
 A writer MUST set `schema_version` to `5` when registering an automatic version or replacing a `Manifest` of version `5` (Section 3.7), to `4` when encoding any other `Manifest` with `ref_policy`, to `3` when encoding any other one with only `review` or the `LoginState` of a sign-in that ends in a merge, to `2` when encoding any other `Manifest` or the `LoginState` of a sign-in that ends in an approval, and to `1` when encoding any other of these messages.
 A reader MUST refuse a message whose `schema_version` is `0` or any value it does not recognize.

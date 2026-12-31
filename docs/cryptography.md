@@ -24,12 +24,12 @@ It relies on TLS in transit and on the object store and the cache volume at rest
 | WAL entries, audit events, endorsements, the account directory and the signer keys | ML-DSA-87 and ECDSA P-384 with SHA-384, and both must verify ([Spec 7](spec/07-signatures.md)) | `internal/signing` |
 | Signatures of commits and tags, and proofs that a person holds an SSH signer key, verified only ([ADR 0104](adr/0104-ssh-commit-signatures.md)) | Ed25519, ECDSA with P-256, P-384 and P-521, RSA PKCS #1 v1.5 with 2048 to 8192 bits and SHA-256 or SHA-512, Ed25519 and ECDSA P-256 on a hardware key, and ML-DSA-44 with Ed25519, where both must verify. The signed text is hashed with SHA-256 or SHA-512. | `internal/sshsig`, with `golang.org/x/crypto/ssh` |
 | Access tokens | HMAC-SHA-384 ([Spec 9](spec/09-auth.md)) | `internal/authn/token/token.go` |
-| Browser login cookie, also for a sign-in for an approval, and for a merge, which no release can turn on yet ([Spec 9](spec/09-auth.md#74-browser-login-and-loginstate-cookie)) | HMAC-SHA-384 with the token key | `internal/authn/token/login.go` |
+| Browser login cookie, also for a sign-in for an approval, and for a merge ([Spec 9](spec/09-auth.md#74-browser-login-and-loginstate-cookie)) | HMAC-SHA-384 with the token key | `internal/authn/token/login.go` |
 | Browser session records ([Spec 4](spec/04-formats.md#58-browsersession)) | HMAC-SHA-384 with the token key | `internal/authn/token/session.go` |
 | Review observations, only for repositories with review enabled, which no release can do yet ([Spec 4](spec/04-formats.md#357-observations)) | HMAC-SHA-384 with the token key | `internal/authn/token/observation.go` |
 | Approval confirmation cookie, only with `-review-forge-url` ([Spec 9](spec/09-auth.md#appendix-a-reviewconfirmation)) | HMAC-SHA-384 with the token key | `internal/authn/token/confirmation.go` |
-| Merge tickets, which no release can turn on yet ([Spec 9](spec/09-auth.md#appendix-b-mergeticket)) | HMAC-SHA-384 with the token key | `internal/authn/token/mergeticket.go` |
-| Merge confirmation cookie, which no release can turn on yet ([Spec 9](spec/09-auth.md#appendix-c-mergeconfirmation)) | HMAC-SHA-384 with the token key | `internal/authn/token/mergeconfirmation.go` |
+| Merge tickets ([Spec 9](spec/09-auth.md#appendix-b-mergeticket)) | HMAC-SHA-384 with the token key | `internal/authn/token/mergeticket.go` |
+| Merge confirmation cookie ([Spec 9](spec/09-auth.md#appendix-c-mergeconfirmation)) | HMAC-SHA-384 with the token key | `internal/authn/token/mergeconfirmation.go` |
 | Webhook deliveries | HMAC-SHA-256 ([Spec 10](spec/10-webhooks.md)) | `internal/eventbridge/event.go` |
 | ID tokens, verified only | RS256, RS384, RS512, PS256, PS384, PS512, ES384 and ES512. `-oidc-algorithms` can add ES256 and EdDSA. | `internal/authn/oidc`, with go-oidc and go-jose |
 | S3 requests | AWS Signature Version 4, which is HMAC-SHA-256 | AWS SDK |

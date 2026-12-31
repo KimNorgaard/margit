@@ -137,7 +137,10 @@ func policyPod(t *testing.T, idp *forgeIdP, st *fake.Store, o podOptions) *httpt
 		f(&cfg)
 	}
 	f.useRepos(repoAccess{cfg.Names, cfg.Guard, cfg.Authz}, o.forgeURL, revs, cfg.WAL)
-	api, sessions, review := f.apiHandlers(p, st, revs, cfg)
+	api, sessions, review, err := f.apiHandlers(p, st, revs, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	srv := httptest.NewTLSServer(requestid.Middleware(withAPI(withReview(withSessions(withAuth(http.NotFoundHandler(), f.authHandler(p, aw, o.log)), sessions), review), api)))
 	t.Cleanup(srv.Close)
 	return srv

@@ -17,6 +17,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authn/forgeclient"
 	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/authz"
@@ -180,6 +181,10 @@ type authSetup struct {
 	approvals      *decide.BrowserAccess
 	reviewForgeURL string
 
+	// mergeClients are the forge clients whose merges a person can confirm in the
+	// browser. While it or approvals is nil, browser merges are off.
+	mergeClients *forgeclient.Clients
+
 	// registrar answers the session routes that register.
 	registrar *storageapi.SessionRegistrar
 
@@ -292,9 +297,17 @@ func (f authSetup) provider(ctx context.Context, revs *token.RevocationCache, cl
 
 // apiHandlers returns the Storage API, and the /-/sessions and /-/review/ endpoints,
 // which are nil when they are off. All of them write to repositories through c.
-func (f authSetup) apiHandlers(p *oidc.Provider, st store, revs *token.RevocationCache, c storageapi.Config) (api, sessions, review http.Handler) {
+func (f authSetup) apiHandlers(p *oidc.Provider, st store, revs *token.RevocationCache, c storageapi.Config) (api, sessions, review http.Handler, err error) {
+	if f.merges() {
+		if err := checkMergeRules(c); err != nil {
+			return nil, nil, nil, err
+		}
+	}
 	f.registrar = storageapi.NewSessionRegistrar(c)
-	return storageapi.New(c), f.sessionsHandler(p, st, revs, c.Audit, c.Log), f.reviewHandler(p, c)
+	if f.merges() {
+		c.SealMergeTicket = f.sealMergeTicket
+	}
+	return storageapi.New(c), f.sessionsHandler(p, st, revs, c.Audit, c.Log), f.reviewHandler(p, c), nil
 }
 
 // sessionsHandler returns the /-/sessions endpoints, or nil when they are off. Only
@@ -450,6 +463,7 @@ func (f authSetup) handlerConfig(p *oidc.Provider, aw *audit.Writer, log *slog.L
 		Log:       log,
 	}
 	f.addApprovals(&hc, aw)
+	f.addMerges(&hc, aw)
 	return hc
 }
 

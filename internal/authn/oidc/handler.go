@@ -66,12 +66,12 @@ type HandlerConfig struct {
 	// StartApproval calls it.
 	SealApprovalLogin func(*margitv1.LoginState) (string, error)
 	// SealMergeLogin MACs the state of a sign-in for a merge. Only StartMerge calls
-	// it, and serve doesn't set it yet.
+	// it, and serve sets it only with -browser-merge.
 	SealMergeLogin func(*margitv1.LoginState) (string, error)
 	// Approvals lets the callback complete a sign-in for an approval, which also
 	// needs Config.Accounts. If it is nil, the callback refuses every one.
 	Approvals *ApprovalConfig
-	// Merges is Approvals for a sign-in for a merge. serve doesn't set it yet.
+	// Merges is Approvals for a sign-in for a merge. A nil value disables it.
 	Merges *MergeConfig
 	Now    func() time.Time
 	Log    *slog.Logger

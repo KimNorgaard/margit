@@ -90,6 +90,9 @@ type config struct {
 	// reviewForgeURL is the forge's origin. Empty turns the approval page off.
 	reviewForgeURL string
 
+	// browserMerge lets a person merge on a page of the pod, for forgeClients.
+	browserMerge bool
+
 	// reviewMarkers maps repository IDs to markers, nil without the flag.
 	reviewMarkers map[string]string
 
@@ -131,6 +134,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&reviewMarkers, "review-markers-file", "", "JSON `file` that maps repository IDs to review markers; doesn't enable review")
 	fs.StringVar(&forgeClients, "forge-clients-file", "", "JSON `file` with the ID, secret digests and repository IDs of each forge client")
 	fs.StringVar(&c.reviewForgeURL, "review-forge-url", "", "the forge's external `URL`, https://host[:port]; turns on the page where a person approves in the browser, needs -oidc-issuer and -account-pin-file, and doesn't enable review")
+	fs.BoolVar(&c.browserMerge, "browser-merge", false, "issue merge tickets and serve the page where a person confirms a merge in the browser; needs -review-forge-url and -forge-clients-file, and doesn't enable review")
 	if err := fs.Parse(args); err != nil {
 		return c, errUsage
 	}
@@ -177,7 +181,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 		}
 	}
 	needsURL := c.oidc.issuer != "" || webhooks != ""
-	if msg := cmp.Or(checkOIDCFlags(fs, &c.oidc), checkPublicURL(fs, &c.oidc.publicURL, needsURL), c.accounts.check(fs, c.bucket, c.oidc.issuer), checkFileFlag(fs, "review-markers-file", reviewMarkers), checkFileFlag(fs, "forge-clients-file", forgeClients), checkReviewForgeURL(fs, &c)); msg != "" {
+	if msg := cmp.Or(checkOIDCFlags(fs, &c.oidc), checkPublicURL(fs, &c.oidc.publicURL, needsURL), c.accounts.check(fs, c.bucket, c.oidc.issuer), checkFileFlag(fs, "review-markers-file", reviewMarkers), checkFileFlag(fs, "forge-clients-file", forgeClients), checkReviewForgeURL(fs, &c), checkBrowserMerge(&c, forgeClients)); msg != "" {
 		return fail("%s", msg)
 	}
 
@@ -308,6 +312,7 @@ func servePod(ctx context.Context, c config, reg *metrics.Registry, ready *atomi
 	if err != nil {
 		return err
 	}
+	refs := policy.RefChecker{}
 
 	bucket, err := newStore(ctx, c.storeConfig, reg.Histogram("margit_store_request_duration_seconds", "Duration of object store HTTP requests up to the response headers, by method and status code.", metrics.DefBuckets, "method", "code"))
 	if err != nil {
@@ -354,7 +359,7 @@ func servePod(ctx context.Context, c config, reg *metrics.Registry, ready *atomi
 	defer startCacheChecks(ctx, repos, log)()
 	reads := make(chan struct{}, c.maxReads)
 	h := smarthttp.New(m.gitHTTP(smarthttp.Config{
-		Guard: guard, Names: setup.repos.names, Refs: policy.RefChecker{},
+		Guard: guard, Names: setup.repos.names, Refs: refs,
 		Cache: repos, WAL: walWriter, Hooks: hooks,
 		Git:       git,
 		Tracing:   traces,
@@ -366,10 +371,13 @@ func servePod(ctx context.Context, c config, reg *metrics.Registry, ready *atomi
 		Committed: nudge,
 		MaxPushes: c.maxPushes, ReadSlots: reads,
 	}))
-	ready.Store(true)
-	apiConfig := storageapi.Config{GiteaStatus: c.giteaStatus, Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, Admit: policy.New(setup.repos.authz), Refs: policy.RefChecker{}, AccountAdmin: setup.admin, ActorAccounts: setup.actors, SignerKeys: setup.signerKeys, PublicURL: c.oidc.publicURL, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, ReadQueue: m.reads, DecisionSeconds: m.decisions, Tracing: traces, RunDir: run}
+	apiConfig := storageapi.Config{GiteaStatus: c.giteaStatus, Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, Admit: policy.New(setup.repos.authz), Refs: refs, AccountAdmin: setup.admin, ActorAccounts: setup.actors, SignerKeys: setup.signerKeys, PublicURL: c.oidc.publicURL, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, ReadQueue: m.reads, DecisionSeconds: m.decisions, Tracing: traces, RunDir: run}
 	setForgeClients(&apiConfig, c.forgeClients)
-	api, sessions, review := setup.apiHandlers(provider, st, revs, apiConfig)
+	api, sessions, review, err := setup.apiHandlers(provider, st, revs, apiConfig)
+	if err != nil {
+		return err
+	}
+	ready.Store(true)
 	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withReview(withSessions(withAuth(h, auth), sessions), review), api)), writeIdle))
 }
 
@@ -406,6 +414,9 @@ func loadLocal(c config) (signer *signing.Signer, tokenKeys token.Keys, setup au
 		}
 		if err = setup.checkForgeClients(c.forgeClients); err != nil {
 			return
+		}
+		if c.browserMerge {
+			setup.mergeClients = c.forgeClients
 		}
 	}
 	for _, k := range signer.PublicKeys() {

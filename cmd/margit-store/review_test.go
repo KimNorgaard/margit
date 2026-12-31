@@ -16,9 +16,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authn/forgeclient"
 	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/authz"
@@ -470,34 +469,56 @@ func TestReviewOff(t *testing.T) {
 	}
 }
 
-// No flag turns on merges in the browser yet, so a valid ticket starts no sign-in and the
-// page doesn't exist, with the approval page on or off.
+// Unless a pod has both the approval page and the forge clients for merges, it issues no
+// ticket, starts no sign-in for one, has no page to merge, and refuses the login state of a
+// pod that has all of them.
 func TestReviewMergeOff(t *testing.T) {
-	for _, forgeURL := range []string{reviewForge, ""} {
-		var f *authSetup
+	ticketFor := func(p *registerPod) string {
+		return "/-/review/merge?" + url.Values{"ticket": {p.sealTicket(p.repo, "web-1", time.Now().Add(15*time.Minute), make([]byte, 48))}}.Encode()
+	}
+	on := mergePod(t)
+	start := on.get(on.srv.URL + ticketFor(on))
+	login := replyCookie(start, loginCookie)
+	to, err := url.Parse(start.location)
+	if err != nil || start.status != http.StatusFound || login == nil {
+		t.Fatalf("start: %d with a login cookie: %t, want 302 with one", start.status, login != nil)
+	}
+	callback := "/-/auth/callback?" + url.Values{"state": {to.Query().Get("state")}, "code": {to.Query().Get("nonce")}}.Encode()
+
+	for name, tc := range map[string]struct {
+		forgeURL string
+		clients  *forgeclient.Clients
+	}{
+		"neither":            {"", nil},
+		"only approvals":     {reviewForge, nil},
+		"only forge clients": {"", &forgeclient.Clients{}},
+	} {
 		p := newRegisterPod(t, func(o *podOptions) {
-			o.accounts, o.forgeURL = admitAll{}, forgeURL
-			o.keep(&f, new(storageapi.Config))
+			o.accounts, o.forgeURL = admitAll{}, tc.forgeURL
+			setup := o.setup
+			o.setup = func(f *authSetup) {
+				setup(f)
+				f.mergeClients = tc.clients
+			}
 		})
-		now := time.Now()
-		ticket, err := token.SealMergeTicket(f.key, &margitv1.MergeTicket{
-			SchemaVersion: token.MergeTicketSchemaVersion, Org: "acme", Repo: "app", RepoId: p.repo,
-			PullRequestId: "01ARYZ6S41TSV4RRFFQ69G5FA1", VersionId: "01ARYZ6S41TSV4RRFFQ69G5FA2", OperationId: "01ARYZ6S41TSV4RRFFQ69G5FA3",
-			ForgeClientId: "web-1", Deadline: timestamppb.New(now.Add(15 * time.Minute)), RequestDigest: make([]byte, 48),
-		}, now)
-		if err != nil {
-			t.Fatal(err)
+		ask := newRequest(t, http.MethodPost, p.srv.URL+mergeTicketRoute, nil)
+		ask.Header.Set(forgeclient.Header, "forge:"+forgeSecret(7))
+		if r := send(t, p.srv, ask); r.status != http.StatusNotImplemented {
+			t.Errorf("%s: ticket route %d, want 501", name, r.status)
 		}
-		if r := p.get(p.srv.URL + "/-/review/merge?ticket=" + ticket); r.status != http.StatusNotFound || r.location != "" || len(r.cookies) != 0 {
-			t.Errorf("forge URL %q: %d to %q with %v, want 404", forgeURL, r.status, r.location, r.cookies)
+		if r := p.get(p.srv.URL + ticketFor(p)); r.status != http.StatusNotFound || r.location != "" || len(r.cookies) != 0 {
+			t.Errorf("%s: %d with a redirect: %t and %d cookies, want 404", name, r.status, r.location != "", len(r.cookies))
+		}
+		if r := p.get(p.srv.URL+callback, login); r.status != http.StatusBadRequest || len(r.cookies) != 0 || len(p.grants()) != 0 {
+			t.Errorf("%s: callback %d with %d cookies, want 400, no cookie and no grant", name, r.status, len(r.cookies))
 		}
 		if r := p.get(p.srv.URL + "/-/review/merge/confirm"); r.status != http.StatusNotFound || len(r.cookies) != 0 {
-			t.Errorf("forge URL %q: page %d with %v, want 404", forgeURL, r.status, r.cookies)
+			t.Errorf("%s: page %d with %v, want 404", name, r.status, r.cookies)
 		}
 		req := newRequest(t, http.MethodPost, p.srv.URL+"/-/review/merge/confirm", url.Values{"form_token": {"x"}})
 		req.Header.Set("Origin", p.srv.URL)
 		if r := send(t, p.srv, req); r.status != http.StatusNotFound || len(r.cookies) != 0 {
-			t.Errorf("forge URL %q: form %d with %v, want 404", forgeURL, r.status, r.cookies)
+			t.Errorf("%s: form %d with %v, want 404", name, r.status, r.cookies)
 		}
 	}
 }

@@ -453,6 +453,7 @@ volumes:
 | `-gitea-status` | off | [Gitea commit statuses](#gitea-commit-statuses) under `/api/v1/` |
 | `-public-url` | empty | margit's external URL, `https://host[:port]`, required with `-oidc-issuer` or `-webhooks` and refused otherwise |
 | `-review-forge-url` | empty | The forge's external URL, which turns on the [approval page](#approval-page) |
+| `-browser-merge` | `false` | Turns on [merge confirmation](#merge-confirmation). Needs `-review-forge-url` and `-forge-clients-file` |
 
 - Pods serve plain HTTP.
   Terminate TLS at the ingress or gateway.
@@ -3511,17 +3512,15 @@ The forge's `-browser-merge` lets a writer reserve a fast-forward merge and foll
 It is independent of `-api-merges` and off by default.
 Keep it off in production pending [independent verification of browser approval](https://github.com/KimNorgaard/margit/issues/1427).
 
-Storage has no flag to enable confirmation in this build.
-Leave the forge flag off even for testing until a storage build supports it.
-The following steps apply only once both servers have the flag.
-
 For testing, first meet the [merge prerequisites](#merge-through-the-api), including the database grants, recovery on every forge pod and review enabled in the repository.
-Finish the [approval page](#approval-page) rollout and turn on storage's `-browser-merge` on every pod before enabling the forge flag.
+Finish the [approval page](#approval-page) rollout and turn on [storage's `-browser-merge`](#merge-confirmation) on every pod before enabling the forge flag.
 The forge cannot check storage's configuration at startup.
 Without ticket and confirmation support on storage a reservation can block the pull request until recovery cancels it.
 
 Upgrade every forge pod before adding the flag.
 The forge refuses to start with it unless `-browser-pull-requests`, `-storage-public-url` and `-recover-merges` are set.
+Wait for the required approvals before choosing **Reserve merge**.
+The forge hides **Approve** while the merge is pending, even if storage still requires another approval.
 After reserving a merge, use the same login to follow **Confirm merge**.
 Checking whether to show the link for a pending merge adds up to four storage calls for the caller, repository, write access and final read check.
 Only confirmation on storage moves the branch.
@@ -4357,7 +4356,6 @@ To turn the page on:
 1. Leave the query strings of `/-/review/approve`, `/-/review/merge` and `/-/auth/callback` out of the ingress's access log.
    The first holds the pull request and version IDs, also of a sign-in that the person abandons.
    The second holds a merge ticket, which anybody can decode to the repository's name and the same IDs.
-   No release can turn on that route yet, but the ingress would log a request to it anyway.
    The third holds the login code.
 1. Set the flag on every pod.
    During the rollout, a sign-in that reaches a pod without the flag fails and gives no credential, and the person opens the link again.
@@ -4368,10 +4366,25 @@ Each sign-in writes a `review_grant` event to the audit log.
 Its token ID is what [`margit-store token revoke`](#commands-in-a-pod) takes to end one confirmation, which otherwise lasts 30 minutes.
 Suspending the account ends it too.
 
-Before turning the page off, [stop browser merges](#merge-in-the-browser).
+Before turning the page off, remove `-browser-merge` from every forge pod and then from every storage pod.
+Keep [merge recovery](#recover-merges) running.
 Remove `-storage-public-url` from every forge pod first, and then `-review-forge-url` from every storage pod.
 A confirmation from before then works only on a pod that still has the flag.
 Recorded approvals stay.
+
+## Merge confirmation
+
+Storage's `-browser-merge` turns on merge tickets, sign-in for one merge and the page that confirms it ([ADR 0092](adr/0092-browser-merge.md)).
+Leave it off in production pending [independent verification of browser approval](https://github.com/KimNorgaard/margit/issues/1427).
+
+For an isolated test, first upgrade every storage pod and finish the [approval page](#approval-page) rollout.
+Configure [forge clients](#forge-clients) and enable review in the test repository.
+Storage refuses to start with `-browser-merge` without `-review-forge-url` and `-forge-clients-file`.
+Storage also checks at startup that browser merges use admission and enforce ref policy.
+Keep ticket URLs and redirect headers out of logs.
+Enable the flag on every storage pod before [enabling browser merges on the forge](#merge-in-the-browser).
+Stop browser merges on every forge pod before disabling confirmation on storage.
+Keep the client and its access until recovery settles pending operations.
 
 ## Forge clients
 
@@ -4384,7 +4397,7 @@ After that they answer 403 with the code `invalid_forge_client` to a request wit
 The routes that cancel a merge, read merge receipts, issue merge tickets, report moved versions and register automatic versions take only this credential.
 They answer 401 to a request without a valid one or with an `Authorization` header, and 403 if the client may not act on the repository ([ADR 0101](adr/0101-forge-cancellation-actor.md), [ADR 0108](adr/0108-merge-receipt-credentials.md), [ADR 0110](adr/0110-merge-ticket-credential.md)).
 A proxy that adds an `Authorization` header therefore breaks them.
-If it can read the repository's manifest, the route for merge tickets then answers 501, because no release can turn on browser merges yet ([ADR 0092](adr/0092-browser-merge.md#rollout)).
+If it can read the repository's manifest, the route for merge tickets then answers 501 unless [merge confirmation](#merge-confirmation) is on ([ADR 0092](adr/0092-browser-merge.md#rollout)).
 The routes for moved and automatic versions also require an explicit grant for the client and repository.
 Without it, even a valid client for that repository gets 403.
 

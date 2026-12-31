@@ -1,7 +1,7 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2026-12-30
+- Updated: 2026-12-31
 
 ## Abstract
 
@@ -881,7 +881,7 @@ A pod of an older version answers 404 without the code, so the code marks an ans
 A browser session can't merge, because a compromised forge could then merge as any visitor.
 For a merge in the browser, the forge reserves the merge in its own database and asks storage for a ticket, and a person later confirms the merge on a page that storage serves ([ADR 0092](../adr/0092-browser-merge.md), [ADR 0110](../adr/0110-merge-ticket-credential.md)).
 [Spec 9, Authentication and authorization](09-auth.md), sections 8.11 to 8.13, specifies that page, its routes and the commit.
-No release can turn browser merges on yet.
+Storage issues tickets only with browser merges enabled ([Spec 9](09-auth.md), Section 8.9).
 
 | Method and path | Action | Success |
 | --- | --- | --- |
