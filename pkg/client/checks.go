@@ -25,8 +25,12 @@ const (
 	CodeCheckRefused = "check_refused"
 
 	// CodeCheckConflict means that the current result isn't the one that After names, or
-	// has the ID of the report and other values, or that other writes won every attempt.
+	// has the ID of the report and other values. Older servers also use it when
+	// other writes won every attempt.
 	CodeCheckConflict = "check_conflict"
+
+	// CodeCheckBusy means that other writes won every attempt of this request.
+	CodeCheckBusy = "check_busy"
 )
 
 // CodeListChanged is the Code of the 409 *Error from ListChecks when the repository
@@ -48,6 +52,7 @@ var (
 	checkStatus = map[string]int{
 		CodeCheckRefused:     http.StatusConflict,
 		CodeCheckConflict:    http.StatusConflict,
+		CodeCheckBusy:        http.StatusConflict,
 		CodeManifestTooLarge: http.StatusConflict,
 		CodeOutcomeUnknown:   http.StatusServiceUnavailable,
 	}
@@ -98,6 +103,9 @@ const (
 // same report may still have committed or can still commit.
 //   - After CodeManifestTooLarge, the caller can send the same report again once the
 //     repository has room (docs/adr/0119-check-and-policy-manifest-cap.md).
+//   - After CodeCheckBusy, the caller may resend the identical report at most twice
+//     for contention, with increasing randomized backoff within the original deadline.
+//     Other replies and restarts never reset this limit (Spec 13, section 4.9.1).
 //   - After CodeCheckConflict or CodeCheckRefused it must stop. It must not send its result
 //     with a newer After, because that could replace the result of a newer run.
 //

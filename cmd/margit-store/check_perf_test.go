@@ -53,7 +53,7 @@ func perfToken(t *testing.T, subject string, scopes ...string) string {
 }
 
 // refusalCodes has every code of a 409 to a report in Spec 13, section 4.9.1.
-var refusalCodes = []string{"check_conflict", "check_refused", "manifest_too_large"}
+var refusalCodes = []string{"check_busy", "check_conflict", "check_refused", "manifest_too_large"}
 
 // checkReporter sends check reports as a CI system does, one at a time, and counts how
 // each ended.
@@ -495,6 +495,7 @@ func TestCheckReporter(t *testing.T) {
 	ok := answer{http.StatusOK, recorded}
 	noReply := answer{http.StatusOK, lost}
 	conflict := answer{http.StatusConflict, refusal("check_conflict")}
+	contention := answer{http.StatusConflict, refusal("check_busy")}
 	refused := answer{http.StatusConflict, refusal("check_refused")}
 	proxy := answer{http.StatusConflict, refusal("proxy_conflict")}
 	tooLarge := answer{http.StatusConflict, refusal("manifest_too_large")}
@@ -504,17 +505,19 @@ func TestCheckReporter(t *testing.T) {
 		answers                                     []answer
 		recorded, written, refused, unknown, unsent int
 	}{
-		"both recorded":           {[]answer{ok, ok}, 2, 2, 0, 0, 0},
-		"resent until recorded":   {[]answer{unknown, tooLarge, busy, ok, ok}, 2, 1, 0, 0, 0},
-		"pending refused":         {[]answer{conflict}, 0, 0, 1, 0, 1},
-		"success refused":         {[]answer{ok, tooLarge, conflict}, 1, 1, 1, 0, 0},
-		"refused after a 503":     {[]answer{ok, unknown, conflict}, 1, 1, 0, 1, 0},
-		"a 409 without a code":    {[]answer{{http.StatusConflict, "proxy"}}, 0, 0, 0, 1, 1},
-		"pending refused as busy": {[]answer{busy, conflict}, 0, 0, 0, 1, 1},
-		"check_refused":           {[]answer{refused}, 0, 0, 1, 0, 1},
-		"a 409 with another code": {[]answer{ok, proxy}, 1, 1, 0, 1, 0},
-		"a lost reply":            {[]answer{noReply, ok, noReply, ok}, 2, 0, 0, 0, 0},
-		"refused after no reply":  {[]answer{noReply, conflict}, 0, 0, 0, 1, 1},
+		"both recorded":                {[]answer{ok, ok}, 2, 2, 0, 0, 0},
+		"resent until recorded":        {[]answer{unknown, tooLarge, busy, ok, ok}, 2, 1, 0, 0, 0},
+		"baseline stops on contention": {[]answer{contention}, 0, 0, 1, 0, 1},
+		"busy after no reply":          {[]answer{noReply, contention}, 0, 0, 0, 1, 1},
+		"pending refused":              {[]answer{conflict}, 0, 0, 1, 0, 1},
+		"success refused":              {[]answer{ok, tooLarge, conflict}, 1, 1, 1, 0, 0},
+		"refused after a 503":          {[]answer{ok, unknown, conflict}, 1, 1, 0, 1, 0},
+		"a 409 without a code":         {[]answer{{http.StatusConflict, "proxy"}}, 0, 0, 0, 1, 1},
+		"pending refused as busy":      {[]answer{busy, conflict}, 0, 0, 0, 1, 1},
+		"check_refused":                {[]answer{refused}, 0, 0, 1, 0, 1},
+		"a 409 with another code":      {[]answer{ok, proxy}, 1, 1, 0, 1, 0},
+		"a lost reply":                 {[]answer{noReply, ok, noReply, ok}, 2, 0, 0, 0, 0},
+		"refused after no reply":       {[]answer{noReply, conflict}, 0, 0, 0, 1, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var bodies []string

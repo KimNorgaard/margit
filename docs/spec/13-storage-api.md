@@ -70,7 +70,7 @@ Every error response has this body:
 `request_id` is the ULID the server assigned to the request and returned in `X-Request-Id` ([Spec 11, Audit log](11-audit-log.md)).
 A server MUST NOT copy a client's `X-Request-Id` into it.
 Where a client has to tell apart two errors with the same status, the body also has a `code`, a fixed string.
-The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2), `invalid_forge_client` and `not_registered` (section 4.5), `registration_refused`, `registration_mismatch`, `registration_conflict`, `manifest_too_large` (sections 4.5.1, 4.5.3, 4.6, 4.7, 4.9.1 and 6.3) and `outcome_unknown` (sections 4.5.1, 4.5.3, 4.9.1 and 4.10.1), `source_seq_ahead` and `superseded` (section 4.5.3), `decision_refused`, `decision_conflict` and `operation_reused` (section 4.6), `merge_refused` (sections 4.7 and 4.7.2), `merge_conflict` (section 4.7), `receipt_not_found` (section 4.7.1), `check_refused` and `check_conflict` (section 4.9.1), `list_changed` (section 4.9.2), and `write_denied` (sections 14.1, 14.2 and 14.3), and every other error leaves the field out.
+The only codes are `invalid_reviewer_client` (sections 4.2 and 14.2), `invalid_forge_client` and `not_registered` (section 4.5), `registration_refused`, `registration_mismatch`, `registration_conflict`, `manifest_too_large` (sections 4.5.1, 4.5.3, 4.6, 4.7, 4.9.1 and 6.3) and `outcome_unknown` (sections 4.5.1, 4.5.3, 4.9.1 and 4.10.1), `source_seq_ahead` and `superseded` (section 4.5.3), `decision_refused`, `decision_conflict` and `operation_reused` (section 4.6), `merge_refused` (sections 4.7 and 4.7.2), `merge_conflict` (section 4.7), `receipt_not_found` (section 4.7.1), `check_refused`, `check_conflict` and `check_busy` (section 4.9.1), `list_changed` (section 4.9.2), and `write_denied` (sections 14.1, 14.2 and 14.3), and every other error leaves the field out.
 A 409 from the routes of section 4.3 also has `account`, the current state of the account.
 A failed check of a name or value in a body is 422.
 A 500 response carries no detail, and the server logs the cause with the request ID.
@@ -1043,7 +1043,7 @@ Git looks for the commit, and a commit can lose its compare-and-swap and be trie
 | This request, or an earlier one with the same values, is the current result | 200 | |
 | A value fails its check, or the repository has no such commit | 422 | |
 | The current result isn't the one that `after` names, or has the `id` of the report and other values | 409 | `check_conflict` |
-| Other writes won every attempt | 409 | `check_conflict` |
+| Other writes won every attempt (Spec 5, section 3.9.1) | 409 | `check_busy` |
 | The repository has another ID, or takes no review request with this marker | 409 | `check_refused` |
 | The commit has 100 results that no rule requires, and the report would add another | 409 | `check_refused` |
 | The manifest has no room ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.3) | 409 | `manifest_too_large` |
@@ -1063,8 +1063,21 @@ margit sends those only when the request recorded nothing, but a proxy can repla
   A 409 to the second request doesn't settle the first, which can have committed and been replaced, or can still commit.
   A client that has to stop after a 409 therefore leaves the outcome unknown.
 - A client MUST store the `id` and the values of a report before it sends the request, because after a lost reply only the same request finds the result.
-- After any 409 without the code `manifest_too_large`, a client MUST stop, and MUST NOT send its result with a newer `after`.
+- A client MUST stop on any 409 except `manifest_too_large` or `check_busy`, and MUST NOT advance `after` to resend an old result.
   A newer run may have reported, and an old success would replace its result.
+
+After 409 `check_busy`, a client MAY resend the identical report ([ADR 0137](../adr/0137-check-report-contention.md)).
+Only resends prompted by that code count against the contention limit.
+Other answers never reset the count.
+
+- A client MUST limit resends for `check_busy` to two per report within its original deadline, with increasing randomized backoff and the same reporter and report values.
+- A client that resumes contention retries after restart MUST save the deadline before the first send and count each contention retry in durable state before it sends that retry.
+- Without that state a restarted client MUST stop on a recorded `check_busy`.
+  A send without a recorded reply still follows the lost reply rule.
+
+When the client stops on `check_busy`, it reports that it couldn't confirm the result.
+An earlier unknown outcome stays unknown.
+Older servers also use `check_conflict` for contention, so their clients stop even if only unrelated writes won.
 
 `CheckResult` has these fields, all of them present.
 

@@ -1532,6 +1532,8 @@ No command calls `ReportCheck` yet.
   A 409 without a known code makes it stop, and the outcome stays unknown ([Spec 13](spec/13-storage-api.md#491-reporting)).
 - A 409 doesn't settle an earlier request with the same report.
   After `manifest_too_large` the caller can send the report again, and after `check_conflict` or `check_refused` it stops.
+  If other writes won every attempt, storage returns 409 `check_busy`.
+  Only the caller decides whether to resend the identical report, at most twice for that code ([ADR 0137](adr/0137-check-report-contention.md)).
 - The errors of both hold no text from the answer, the transport or the token source, because a proxy or a transport can echo a token.
   Those of `ReportCheck` hold no value of the report either, because a link can hold a secret.
   They have no request ID, because a proxy can put the ID of the report there.

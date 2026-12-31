@@ -2800,7 +2800,7 @@
       "post": {
         "operationId": "reportCheck",
         "summary": "Report the result of a check for a commit. Needs a service account with the scope check.",
-        "description": "The reporter is the caller, and no field names one. The report replaces the result that after names. The same request returns the recorded result for as long as that is the current one, also with a renewed token. After a lost reply, outcome_unknown or manifest_too_large, send the same request again. After any other 409, stop, because a newer run may have reported. Never send an old result with a newer after.",
+        "description": "The reporter is the caller, and no field names one. The report replaces the result that after names. The same request returns the recorded result for as long as that is the current one, also with a renewed token. After a lost reply, outcome_unknown or manifest_too_large, send the same request again. On 409 check_busy, the caller may resend the identical report at most twice for contention, with increasing randomized backoff within the original deadline. Preserve that limit across restarts. Stop on any other 409, because a newer run may have reported. Never send an old result with a newer after.",
         "parameters": [
           {
             "$ref": "#/components/parameters/org"
@@ -2860,7 +2860,7 @@
             }
           },
           "409": {
-            "description": "With one of these codes, this request recorded nothing. The code is check_conflict if the current result isn't the one that after names, or has the id of the report and other values, or if other writes kept changing the repository. It is check_refused if the repository has another ID, review is unavailable or has another marker, or the commit has 100 results of checks that no rule requires. It is manifest_too_large if the repository's manifest has no room, and the same request can then be sent again. An earlier copy of the request can still commit.",
+            "description": "With one of these codes, this request recorded nothing. The code is check_conflict if the current result isn't the one that after names, or has the id of the report and other values. It is check_busy if other writes won every attempt. For check_busy the caller may resend the identical report up to twice with increasing randomized backoff within its original deadline. It is check_refused if the repository has another ID, review is unavailable or has another marker, or the commit has 100 results of checks that no rule requires. It is manifest_too_large if the repository's manifest has no room, and the same request can then be sent again. An earlier copy of the request can still commit.",
             "content": {
               "application/json": {
                 "schema": {

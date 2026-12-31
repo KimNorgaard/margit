@@ -159,6 +159,9 @@ func TestReportCheckOutcomes(t *testing.T) {
 	}{
 		{"refused", 409, body(CodeCheckRefused), CodeCheckRefused, false},
 		{"conflict", 409, body(CodeCheckConflict), CodeCheckConflict, false},
+		{"busy", 409, body(CodeCheckBusy), CodeCheckBusy, false},
+		{"busy with wrong status", 503, body(CodeCheckBusy), "", true},
+		{"busy without request ID", 409, `{"code":"check_busy","message":"m"}`, "", true},
 		{"no room", 409, body(CodeManifestTooLarge), CodeManifestTooLarge, false},
 		{"unknown", 503, body(CodeOutcomeUnknown), CodeOutcomeUnknown, true},
 		{"409 without a code", 409, codeless, "", true},
