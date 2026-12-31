@@ -37,6 +37,9 @@ const (
 	// ReportStatus posts a Gitea status for display. It cannot satisfy a
 	// required check. See docs/adr/0131-gitea-commit-statuses.md.
 	ReportStatus
+	// ManageSSHKeys applies to a human's own SSH login keys on the zero
+	// Resource. See docs/adr/0135-ssh-login-grants.md.
+	ManageSSHKeys
 )
 
 // Resource is a repository. An empty Repo makes it an organization, and the
