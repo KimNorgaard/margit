@@ -51,6 +51,23 @@ func read(tb testing.TB, name string) []byte {
 	return b
 }
 
+func TestSupportsFormat(t *testing.T) {
+	for _, format := range []string{
+		"ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+		"rsa-sha2-256", "rsa-sha2-512", "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
+		"ssh-mldsa44-ed25519",
+	} {
+		if !sshsig.SupportsFormat(format) {
+			t.Errorf("refused %q", format)
+		}
+	}
+	for _, format := range []string{"", "ssh-rsa", "ssh-dss", "ssh-mldsa87-p384"} {
+		if sshsig.SupportsFormat(format) {
+			t.Errorf("accepted %q", format)
+		}
+	}
+}
+
 func TestVerifyOpenSSH(t *testing.T) {
 	for name, algorithm := range algorithms {
 		want, err := sshsig.ParseKey(string(read(t, name+".pub")))

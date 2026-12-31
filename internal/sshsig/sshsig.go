@@ -54,6 +54,17 @@ var signatureFormats = map[string][]string{
 	ssh.KeyAlgoMLDSA44Ed25519: {ssh.KeyAlgoMLDSA44Ed25519},
 }
 
+// SupportsFormat reports whether the verifier accepts this signature format.
+// A key type such as ssh-rsa need not itself be a supported signature format.
+func SupportsFormat(format string) bool {
+	for _, formats := range signatureFormats {
+		if slices.Contains(formats, format) {
+			return true
+		}
+	}
+	return false
+}
+
 // Fingerprint is the SHA-256 digest of a public key in the SSH wire format.
 type Fingerprint [sha256.Size]byte
 

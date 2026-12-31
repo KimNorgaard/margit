@@ -29,6 +29,7 @@
 | `-max-reads` | `16` | Concurrent `git` read processes per pod (`>= 1`) |
 | `-sweep-workers` | `16` | Concurrent repositories per maintenance/webhook sweep and concurrent deliveries per webhook (`>= 1`) |
 | `-max-compactions` | `2` | Concurrent compactions on the `maintenance/lease` holder (`>= 1`) |
+| `-required-ssh-algorithms` | None | Comma-separated [signature formats for branch rules](#required-ssh-signatures) |
 | `-gitea-status` | `false` | Enable `/api/v1/version` and Gitea commit status endpoints under `/api/v1/repos/` |
 
 #### Public URL, OIDC, sessions, accounts, webhooks, reviews, and tracing
@@ -63,6 +64,22 @@
 | `-trace-collector` | `""` | `https://host[:port]` OTLP collector origin (setting **any** `-trace-*` flag requires `-trace-collector`, `-trace-ca-file`, `-trace-cert-file`, and `-trace-key-file`) |
 | `-trace-ca-file`, `-trace-cert-file`, `-trace-key-file` | `""` | PEM files for mutual-TLS OTLP trace export |
 | `-trace-percent` | `1` | Trace sampling percentage (`1` to `100`) |
+
+#### Required SSH signatures
+
+`-required-ssh-algorithms` configures the [branch signature checker](../concepts/identity-and-policy.md#required-ssh-signatures).
+Storage still refuses policies with signer pins, so setting the flag alone cannot require signed commits.
+
+Omit the flag to allow no formats, or supply it once with a comma-separated list such as `-required-ssh-algorithms=ssh-ed25519,rsa-sha2-512`.
+Use exact names without spaces, duplicates or empty entries.
+
+- `ssh-ed25519` and `ssh-mldsa44-ed25519` are separate formats.
+- `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384` and `ecdsa-sha2-nistp521` select individual curves.
+- `rsa-sha2-256` and `rsa-sha2-512` select individual signature formats for `ssh-rsa` keys.
+- `sk-ssh-ed25519@openssh.com` and `sk-ecdsa-sha2-nistp256@openssh.com` require a hardware key with touch.
+
+Keep a record of each change in your deployment configuration history.
+Use `Recreate` to replace all storage pods with identical settings so two pods cannot apply different lists during a rollout.
 
 ### Operator subcommands on `margit-store`
 
