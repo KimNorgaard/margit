@@ -17,12 +17,12 @@ const (
 
 	policyRulesField = 2
 
-	ruleChecksField = 3
+	ruleChecksField  = 3
+	ruleSignersField = 4
 )
 
 // header is what open checks in the stored bytes before it decodes them,
-// because decoding allocates every rule and check of a policy and copies their
-// names.
+// because decoding allocates every rule, check and pin in a policy.
 type header struct {
 	version     uint32
 	sha384      []byte
@@ -31,6 +31,7 @@ type header struct {
 	policyBytes int
 	rules       int
 	checks      int // in all rules
+	signers     int // in all rules
 }
 
 // readHeader reads b without allocating for its fields. Like a protobuf
@@ -61,8 +62,11 @@ func readHeader(b []byte) (header, error) {
 				h.rules++
 				rule, _ := protowire.ConsumeBytes(value)
 				return eachField(rule, func(num protowire.Number, typ protowire.Type, _ []byte) error {
-					if num == ruleChecksField && typ == protowire.BytesType {
+					switch {
+					case num == ruleChecksField && typ == protowire.BytesType:
 						h.checks++
+					case num == ruleSignersField && typ == protowire.BytesType:
+						h.signers++
 					}
 					return nil
 				})

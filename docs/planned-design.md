@@ -142,7 +142,8 @@ An admin sets such a rule through the Storage API.
 - A merge to a branch with required checks needs `success` from that account for the exact source commit.
 
 [ADR 0134](adr/0134-required-ssh-signatures.md) specifies required SSH signatures.
-The [verification and trust checks](architecture.md#ref-policy) exist, but storing pins, configuring allowed formats and enforcing them on pushes and merges remain to be built.
+The [wire format, verification and trust checks](architecture.md#ref-policy) exist.
+Storing and serving pins, configuring allowed formats and enforcing them on pushes and merges remain to be built.
 
 Rules for tags and the host baseline need their own decisions.
 

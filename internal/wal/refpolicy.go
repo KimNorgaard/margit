@@ -17,13 +17,14 @@ import (
 // refPolicyPrefix separates ref policy hashes from other SHA-384 digests.
 const refPolicyPrefix = "margit.v1.RefPolicy\x00"
 
-// Field numbers on the way from Entry to the required checks in its SetRefPolicy.
+// Field numbers on the way from Entry to the rules in its SetRefPolicy.
 const (
 	setRefPolicyField = 26
 	oldPolicyField    = 1
 	newPolicyField    = 2
 	policyRulesField  = 2
 	ruleChecksField   = 3
+	ruleSignersField  = 4
 )
 
 // RefPolicyHash returns the SHA-384 of p's revision and rules, or
@@ -130,11 +131,11 @@ func checkSetRefPolicy(e *margitv1.Entry) error {
 }
 
 // checkStoredPolicies returns an error if the old or the new policy in the encoded
-// entry b has too many rules, required checks or bytes. It allocates nothing for
-// them, and decoding allocates every rule and check and copies their names.
+// entry b has too many rules, checks, pins or bytes. It allocates nothing for
+// them, and decoding allocates every rule, check and pin.
 func checkStoredPolicies(b []byte) error {
 	for _, policy := range []protowire.Number{oldPolicyField, newPolicyField} {
-		rules, _, err := countFields(b, setRefPolicyField, policy, policyRulesField)
+		rules, _, err := countPolicyFields(b, policy, policyRulesField)
 		if err != nil {
 			return err
 		}
@@ -142,7 +143,7 @@ func checkStoredPolicies(b []byte) error {
 			return fmt.Errorf("%w: more than %d rules", manifest.ErrRefPolicy, manifest.MaxRefPolicyRules)
 		}
 
-		checks, _, err := countFields(b, setRefPolicyField, policy, policyRulesField, ruleChecksField)
+		checks, _, err := countPolicyFields(b, policy, policyRulesField, ruleChecksField)
 		if err != nil {
 			return err
 		}
@@ -150,7 +151,15 @@ func checkStoredPolicies(b []byte) error {
 			return fmt.Errorf("%w: more than %d required checks", manifest.ErrRefPolicy, manifest.MaxRefPolicyChecks)
 		}
 
-		_, size, err := countFields(b, setRefPolicyField, policy)
+		signers, _, err := countPolicyFields(b, policy, policyRulesField, ruleSignersField)
+		if err != nil {
+			return err
+		}
+		if signers > manifest.MaxRefPolicySigners {
+			return fmt.Errorf("%w: more than %d required SSH signers", manifest.ErrRefPolicy, manifest.MaxRefPolicySigners)
+		}
+
+		_, size, err := countPolicyFields(b, policy)
 		if err != nil {
 			return err
 		}
@@ -161,15 +170,14 @@ func checkStoredPolicies(b []byte) error {
 	return nil
 }
 
-// countFields returns how often field occurs in the encoded message b and the
-// bytes of its values without their tags and lengths, or, with path, those of the
-// last field of path inside it. It walks b as eachValue does.
-func countFields(b []byte, field protowire.Number, path ...protowire.Number) (count, size int, err error) {
+// countPolicyFields counts occurrences and value bytes at path in all
+// SetRefPolicy bodies in b, without tags and lengths.
+func countPolicyFields(b []byte, path ...protowire.Number) (count, size int, err error) {
 	err = eachValue(b, func(value []byte) error {
 		count++
 		size += len(value)
 		return nil
-	}, field, path...)
+	}, setRefPolicyField, path...)
 	return count, size, err
 }
 

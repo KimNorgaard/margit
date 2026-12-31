@@ -279,7 +279,8 @@ func TestCheckRefPolicyStored(t *testing.T) {
 		"approvals as bytes": protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), []byte{1}),
 		"checks as varint":   protowire.AppendVarint(protowire.AppendTag(nil, 3, protowire.VarintType), 1),
 		"empty check":        protowire.AppendBytes(protowire.AppendTag(nil, 3, protowire.BytesType), nil),
-		"later field":        protowire.AppendVarint(protowire.AppendTag(nil, 4, protowire.VarintType), 1),
+		"pins as varint":     protowire.AppendVarint(protowire.AppendTag(nil, 4, protowire.VarintType), 1),
+		"later field":        protowire.AppendVarint(protowire.AppendTag(nil, 5, protowire.VarintType), 1),
 	} {
 		b, err := proto.Marshal(policy())
 		if err != nil {

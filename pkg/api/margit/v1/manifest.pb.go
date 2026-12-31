@@ -358,8 +358,11 @@ type RefPolicyRule struct {
 	// only a merge moves the branch, also at 0 approvals. A policy has at most 100
 	// distinct pairs. See docs/adr/0098-required-status-checks.md.
 	RequiredChecks []*RequiredCheck `protobuf:"bytes,3,rep,name=required_checks,json=requiredChecks,proto3" json:"required_checks,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Sorted by account ID, then fingerprint. Reject any pins until pushes and
+	// merges enforce them. See docs/adr/0134-required-ssh-signatures.md.
+	RequiredSshSigners []*RequiredSSHSigner `protobuf:"bytes,4,rep,name=required_ssh_signers,json=requiredSshSigners,proto3" json:"required_ssh_signers,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *RefPolicyRule) Reset() {
@@ -409,6 +412,13 @@ func (x *RefPolicyRule) GetRequiredApprovals() uint64 {
 func (x *RefPolicyRule) GetRequiredChecks() []*RequiredCheck {
 	if x != nil {
 		return x.RequiredChecks
+	}
+	return nil
+}
+
+func (x *RefPolicyRule) GetRequiredSshSigners() []*RequiredSSHSigner {
+	if x != nil {
+		return x.RequiredSshSigners
 	}
 	return nil
 }
@@ -635,6 +645,61 @@ func (x *Pack) GetIndex() *ObjectRef {
 	return nil
 }
 
+// RequiredSSHSigner pins one signing key of a human account.
+type RequiredSSHSigner struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Account ULID.
+	AccountId string `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	// The 32 bytes of the SHA-256 digest of the SSH public key.
+	Fingerprint   []byte `protobuf:"bytes,2,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RequiredSSHSigner) Reset() {
+	*x = RequiredSSHSigner{}
+	mi := &file_margit_v1_manifest_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RequiredSSHSigner) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RequiredSSHSigner) ProtoMessage() {}
+
+func (x *RequiredSSHSigner) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_manifest_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RequiredSSHSigner.ProtoReflect.Descriptor instead.
+func (*RequiredSSHSigner) Descriptor() ([]byte, []int) {
+	return file_margit_v1_manifest_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *RequiredSSHSigner) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *RequiredSSHSigner) GetFingerprint() []byte {
+	if x != nil {
+		return x.Fingerprint
+	}
+	return nil
+}
+
 var File_margit_v1_manifest_proto protoreflect.FileDescriptor
 
 const file_margit_v1_manifest_proto_rawDesc = "" +
@@ -666,11 +731,12 @@ const file_margit_v1_manifest_proto_rawDesc = "" +
 	"\x04root\x18\x03 \x01(\v2\x14.margit.v1.ObjectRefR\x04root\"W\n" +
 	"\tRefPolicy\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\tR\brevision\x12.\n" +
-	"\x05rules\x18\x02 \x03(\v2\x18.margit.v1.RefPolicyRuleR\x05rules\"\x93\x01\n" +
+	"\x05rules\x18\x02 \x03(\v2\x18.margit.v1.RefPolicyRuleR\x05rules\"\xe3\x01\n" +
 	"\rRefPolicyRule\x12\x10\n" +
 	"\x03ref\x18\x01 \x01(\fR\x03ref\x12-\n" +
 	"\x12required_approvals\x18\x02 \x01(\x04R\x11requiredApprovals\x12A\n" +
-	"\x0frequired_checks\x18\x03 \x03(\v2\x18.margit.v1.RequiredCheckR\x0erequiredChecks\"E\n" +
+	"\x0frequired_checks\x18\x03 \x03(\v2\x18.margit.v1.RequiredCheckR\x0erequiredChecks\x12N\n" +
+	"\x14required_ssh_signers\x18\x04 \x03(\v2\x1c.margit.v1.RequiredSSHSignerR\x12requiredSshSigners\"E\n" +
 	"\rRequiredCheck\x12\x18\n" +
 	"\acontext\x18\x01 \x01(\tR\acontext\x12\x1a\n" +
 	"\breporter\x18\x02 \x01(\tR\breporter\"+\n" +
@@ -683,7 +749,11 @@ const file_margit_v1_manifest_proto_rawDesc = "" +
 	"\x06sha384\x18\x03 \x01(\fR\x06sha384\"\\\n" +
 	"\x04Pack\x12(\n" +
 	"\x04data\x18\x01 \x01(\v2\x14.margit.v1.ObjectRefR\x04data\x12*\n" +
-	"\x05index\x18\x02 \x01(\v2\x14.margit.v1.ObjectRefR\x05index*W\n" +
+	"\x05index\x18\x02 \x01(\v2\x14.margit.v1.ObjectRefR\x05index\"T\n" +
+	"\x11RequiredSSHSigner\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\x12 \n" +
+	"\vfingerprint\x18\x02 \x01(\fR\vfingerprint*W\n" +
 	"\n" +
 	"Visibility\x12\x1a\n" +
 	"\x16VISIBILITY_UNSPECIFIED\x10\x00\x12\x16\n" +
@@ -703,17 +773,18 @@ func file_margit_v1_manifest_proto_rawDescGZIP() []byte {
 }
 
 var file_margit_v1_manifest_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_margit_v1_manifest_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_margit_v1_manifest_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_margit_v1_manifest_proto_goTypes = []any{
-	(Visibility)(0),       // 0: margit.v1.Visibility
-	(*Manifest)(nil),      // 1: margit.v1.Manifest
-	(*ReviewState)(nil),   // 2: margit.v1.ReviewState
-	(*RefPolicy)(nil),     // 3: margit.v1.RefPolicy
-	(*RefPolicyRule)(nil), // 4: margit.v1.RefPolicyRule
-	(*RequiredCheck)(nil), // 5: margit.v1.RequiredCheck
-	(*Ref)(nil),           // 6: margit.v1.Ref
-	(*ObjectRef)(nil),     // 7: margit.v1.ObjectRef
-	(*Pack)(nil),          // 8: margit.v1.Pack
+	(Visibility)(0),           // 0: margit.v1.Visibility
+	(*Manifest)(nil),          // 1: margit.v1.Manifest
+	(*ReviewState)(nil),       // 2: margit.v1.ReviewState
+	(*RefPolicy)(nil),         // 3: margit.v1.RefPolicy
+	(*RefPolicyRule)(nil),     // 4: margit.v1.RefPolicyRule
+	(*RequiredCheck)(nil),     // 5: margit.v1.RequiredCheck
+	(*Ref)(nil),               // 6: margit.v1.Ref
+	(*ObjectRef)(nil),         // 7: margit.v1.ObjectRef
+	(*Pack)(nil),              // 8: margit.v1.Pack
+	(*RequiredSSHSigner)(nil), // 9: margit.v1.RequiredSSHSigner
 }
 var file_margit_v1_manifest_proto_depIdxs = []int32{
 	6,  // 0: margit.v1.Manifest.refs:type_name -> margit.v1.Ref
@@ -726,13 +797,14 @@ var file_margit_v1_manifest_proto_depIdxs = []int32{
 	7,  // 7: margit.v1.ReviewState.root:type_name -> margit.v1.ObjectRef
 	4,  // 8: margit.v1.RefPolicy.rules:type_name -> margit.v1.RefPolicyRule
 	5,  // 9: margit.v1.RefPolicyRule.required_checks:type_name -> margit.v1.RequiredCheck
-	7,  // 10: margit.v1.Pack.data:type_name -> margit.v1.ObjectRef
-	7,  // 11: margit.v1.Pack.index:type_name -> margit.v1.ObjectRef
-	12, // [12:12] is the sub-list for method output_type
-	12, // [12:12] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	9,  // 10: margit.v1.RefPolicyRule.required_ssh_signers:type_name -> margit.v1.RequiredSSHSigner
+	7,  // 11: margit.v1.Pack.data:type_name -> margit.v1.ObjectRef
+	7,  // 12: margit.v1.Pack.index:type_name -> margit.v1.ObjectRef
+	13, // [13:13] is the sub-list for method output_type
+	13, // [13:13] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_manifest_proto_init() }
@@ -746,7 +818,7 @@ func file_margit_v1_manifest_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_manifest_proto_rawDesc), len(file_margit_v1_manifest_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   8,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
