@@ -6,7 +6,7 @@
 // docs/adr/0082-forge-profiles.md, docs/adr/0084-reviewer-search-and-assignment.md,
 // docs/adr/0090-browser-review-actions.md, docs/adr/0091-browser-approval.md,
 // docs/adr/0092-browser-merge.md, docs/adr/0095-browser-reviewer-assignment.md,
-// docs/adr/0112-automatic-pull-request-versions.md,
+// docs/adr/0112-automatic-pull-request-versions.md, docs/adr/0113-browser-merge-handoff.md,
 // docs/adr/0129-forge-metrics-listener.md and docs/adr/0130-optional-request-tracing.md.
 package main
 
@@ -128,10 +128,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 			store.show(auth)
 		}
 		if reviewerSecret != "" {
-			showPulls(auth, store.db, prc.storagePublicURL, prc.askMoved(anonymous, forgeCredential))
-			if prc.forms {
-				allowForms(auth, store.db, reviewerSecret, forgeCredential, prc.askMoved(anonymous, forgeCredential))
-			}
+			prc.show(auth, store.db, reviewerSecret, forgeCredential, prc.askMoved(anonymous, forgeCredential))
 		}
 	}
 

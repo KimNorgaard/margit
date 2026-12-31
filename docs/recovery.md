@@ -1284,7 +1284,7 @@ The forge can't detect a restore or an old CSRF key, so don't skip a step.
 The steps follow the [order of a restore](#order-of-a-restore).
 Choose the manifest version, the backup or the dump before the first one.
 
-1. Remove `-reviewer-secret-file`, `-forge-credential-file`, `-automatic-versions`, `-recover-merges`, `-api-merges`, `-browser-pull-requests`, `-storage-public-url` and `-profile-assign-handles`, where set, from every forge pod, and wait until the old pods have stopped.
+1. Remove `-reviewer-secret-file`, `-forge-credential-file`, `-automatic-versions`, `-recover-merges`, `-api-merges`, `-browser-merge`, `-browser-pull-requests`, `-storage-public-url` and `-profile-assign-handles`, where set, from every forge pod, and wait until the old pods have stopped.
    Remove them in one rollout, because the forge refuses to start if it has one of the others, except `-profile-assign-handles`, but not `-reviewer-secret-file`.
    Sign-in and the repository browser keep working, but a sign-in creates no profile.
    With assignment on, a sign-in could give a handle that the restored database or the promoted server lacks to another account, for good ([ADR 0082](adr/0082-forge-profiles.md)).
@@ -1327,6 +1327,7 @@ Choose the manifest version, the backup or the dump before the first one.
    A changed storage marker prevents resending an old request successfully.
    Set `-api-merges` again only together with `-recover-merges`, and only if everything that [it needs](deployment.md#merge-through-the-api) still holds.
    Set `-storage-public-url` again if you want the [approval links](deployment.md#approval-links) on, but only together with `-reviewer-secret-file`.
+   Restore `-browser-merge` last and only if the [browser merge prerequisites](deployment.md#merge-in-the-browser) still hold.
    Set `-profile-assign-handles` again only when [no handle is missing](#restore-missing-handles) and, after a restore of the bucket, the [storage accounts are reconciled](#reconcile-with-storage).
 
 For a [Forge API approval](spec/14-forge-api.md#625-approving-a-version), storage checks the marker before looking up the receipt.

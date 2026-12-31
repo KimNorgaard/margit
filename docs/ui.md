@@ -155,7 +155,7 @@ Whoever opened it can edit the description there.
   If the pull request was closed, merged or refreshed meanwhile, or the form's key was used for another request, the page says that this form closed nothing and links to the current version.
 - While a merge is pending, a close or a refresh is refused, and the page keeps the form for the case that the merge is cancelled.
   The page of the pull request has neither form and no Approve link until then, but still takes comments.
-  Only the [Forge API](deployment.md#merge-through-the-api) can start a merge, if the operator turns that on.
+  The [Forge API](deployment.md#merge-through-the-api) and [browser](deployment.md#merge-in-the-browser) can each reserve merges under separate flags.
 
 With the same flag on, a writer can list themselves as a reviewer in the browser ([ADR 0095](adr/0095-browser-reviewer-assignment.md)).
 
@@ -234,10 +234,11 @@ Storage serves the page, and the forge links to it ([how the links work](deploym
 - The person signs in to storage for each approval, and confirms it on a page that shows the exact version and its whole patch.
 - Two flags, both unset by default, work independently.
     - `-review-forge-url` on storage turns on the approval routes, even if the forge shows no links to them.
-    - `-storage-public-url` on the forge turns on only the links, so set it after the storage flag.
+    - `-storage-public-url` on the forge turns on the links, so set it after the storage flag.
 
 [ADR 0092](adr/0092-browser-merge.md) is the accepted design for merging in the browser, with the handoff to storage from [ADR 0113](adr/0113-browser-merge-handoff.md).
-The form and the link below are built, but no build turns them on yet.
+The forge's [`-browser-merge`](deployment.md#merge-in-the-browser) turns on the form and link.
+Leave it off until all storage pods support merge confirmation.
 
 - The page of an open pull request has a Reserve merge button if its current version is registered in storage and no branch has moved, and only for a visitor who can write.
   There is no button if the target has commits that the source lacks, or if both branches are at the same commit, because storage merges only a fast-forward.

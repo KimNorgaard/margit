@@ -31,11 +31,12 @@ type pullConfig struct {
 	forms               bool
 	recoverMerges       bool
 	apiMerges           bool
+	browserMerge        bool
 	automaticVersions   bool
 
-	// storagePublicURL is only the target of links and the default of -clone-url.
-	// Requests go to -storage-url, which can be the same origin. check replaces it with
-	// the origin as a browser writes it.
+	// storagePublicURL is only the target of links and of the redirect with a merge
+	// ticket, and the default of -clone-url. Requests go to -storage-url, which can be
+	// the same origin. check replaces it with the origin as a browser writes it.
 	storagePublicURL string
 }
 
@@ -45,8 +46,9 @@ func addPullFlags(flags *flag.FlagSet, c *pullConfig) {
 	flags.BoolVar(&c.forms, "browser-pull-requests", false, "let signed-in users comment on and close pull requests, list themselves as reviewers, and find, assign and remove reviewers in the web UI, show them the pull requests that wait for their review, and with -forge-credential-file also open and refresh pull requests; needs sign-in, -reviewer-secret-file and storage pods with the session routes for each of these")
 	flags.BoolVar(&c.recoverMerges, "recover-merges", false, "settle pending merges in the background with the receipts from storage, and cancel those that have none after their deadline; needs -forge-credential-file and the database grants to recover merges")
 	flags.BoolVar(&c.apiMerges, "api-merges", false, "let people merge pull requests through the pull request API; needs -recover-merges on every forge pod, the database grants to merge, and storage pods that all enforce required checks")
+	flags.BoolVar(&c.browserMerge, "browser-merge", false, "let signed-in users reserve a merge in the web UI and confirm it on the store's page; needs -browser-pull-requests, -storage-public-url, -recover-merges on every forge pod, the database grants to merge, and storage pods that all serve browser merges and enforce required checks")
 	flags.BoolVar(&c.automaticVersions, "automatic-versions", false, "add a version to an open, registered pull request after its source branch has moved, and let the API and the web UI show a branch that moved and came back; needs -forge-credential-file, the automatic_versions permission of that client in storage and the database grants for automatic versions")
-	flags.StringVar(&c.storagePublicURL, "storage-public-url", "", "the store's -public-url, a `URL` https://host[:port] with another host than -public-url, which links registered pull requests to the store's approval page; needs -reviewer-secret-file and a store that serves the page")
+	flags.StringVar(&c.storagePublicURL, "storage-public-url", "", "the store's -public-url, a `URL` https://host[:port] with another host than -public-url, which links registered pull requests to the store's approval page and is where -browser-merge sends people to confirm a merge; needs -reviewer-secret-file and a store that serves the page")
 }
 
 // check returns what is wrong with the flags, or "".
@@ -71,6 +73,14 @@ func (c *pullConfig) check(flags *flag.FlagSet, dsnFile, publicURL string) strin
 	case c.apiMerges && !c.recoverMerges:
 		// Nothing else ends a merge whose reply was lost.
 		return "-api-merges needs -recover-merges"
+	case c.browserMerge && !c.recoverMerges:
+		// Nothing else ends a merge that nobody confirms.
+		return "-browser-merge needs -recover-merges"
+	case c.browserMerge && !c.forms:
+		// Without the forms, a session can't prove write access.
+		return "-browser-merge needs -browser-pull-requests"
+	case c.browserMerge && c.storagePublicURL == "":
+		return "-browser-merge needs -storage-public-url"
 	case c.reviewerSecretFile != "" && dsnFile == "":
 		return "-reviewer-secret-file needs -database-dsn-file"
 	case linksSet && c.reviewerSecretFile == "":
@@ -174,6 +184,18 @@ func readReviewerSecret(file string, s authSecrets) ([32]byte, error) {
 		return secret, errors.New("the reviewer secret must differ from the session secret, the login key and the csrf key")
 	}
 	return secret, nil
+}
+
+// show turns on the web UI's pull request pages, and the forms and merges that the flags
+// allow. The rest is as for showPulls, allowForms and allowMerges.
+func (c pullConfig) show(auth *webui.Auth, db *sql.DB, reviewerSecret, forgeCredential string, moved pulls.MovedFunc) {
+	showPulls(auth, db, c.storagePublicURL, moved)
+	if c.forms {
+		allowForms(auth, db, reviewerSecret, forgeCredential, moved)
+	}
+	if c.browserMerge {
+		allowMerges(auth, db, forgeCredential)
+	}
 }
 
 // showPulls turns on the web UI's pull request pages, which read from db. They
@@ -304,6 +326,21 @@ func allowForms(auth *webui.Auth, db *sql.DB, reviewerSecret, forgeCredential st
 			Org: p.Org, Repo: p.Repo, PullRequestID: p.PullRequestID, VersionID: p.VersionID, IdempotencyKey: p.IdempotencyKey,
 			Moved: moved, Confirm: p.Confirm, Sessions: p.Sessions, SessionID: p.SessionID, SessionDigest: p.SessionDigest,
 		}))
+	}
+}
+
+// allowMerges turns on the web UI's form to reserve a merge and the link to confirm it on
+// storage's page. It sends no merge to storage. pullConfig.check makes sure that the forms,
+// storage's public origin and recovery are on too.
+func allowMerges(auth *webui.Auth, db *sql.DB, forgeCredential string) {
+	auth.MergePull = func(ctx context.Context, c *client.Client, p webui.MergePost) error {
+		return formError(pulls.PostMerge(ctx, db, c, forgeCredential, pulls.MergePost(p)))
+	}
+	auth.MergeTicket = func(ctx context.Context, c *client.Client, p webui.MergeContinuation) (string, error) {
+		return pulls.MergeTicket(ctx, db, c, forgeCredential, pulls.MergeContinuation(p))
+	}
+	auth.MergeLink = func(ctx context.Context, c *client.Client, p webui.MergeContinuation) (string, error) {
+		return pulls.MergeLink(ctx, db, c, pulls.MergeContinuation(p))
 	}
 }
 

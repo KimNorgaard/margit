@@ -197,15 +197,28 @@ type sessionRegisterStorage struct {
 	next    http.Handler
 	subject string
 
-	mu         sync.Mutex
-	marker     any    // nil if review is off
-	refuse     bool   // the next registration
-	tip        string // of topic
-	committed  func() // runs once, after the next registration and before its answer
-	sends      []string
-	lookups    int
-	registered map[any]map[string]any // the first version, by pull request ID
-	versions   map[string]any         // every version, by the path of its lookup
+	mu          sync.Mutex
+	marker      any    // nil if review is off
+	refuse      bool   // the next registration
+	tip         string // of topic
+	fastForward bool   // topic contains main
+	committed   func() // runs once, after the next registration and before its answer
+	sends       []string
+	lookups     int
+	registered  map[any]map[string]any // the first version, by pull request ID
+	versions    map[string]any         // every version, by the path of its lookup
+}
+
+// newSessionRegisterStorage returns storage that registers for login-1 of p, with topic
+// at commit 1.
+func newSessionRegisterStorage(t *testing.T, p *fakeIdP) *sessionRegisterStorage {
+	t.Helper()
+	issuer := sha256.Sum256([]byte(p.URL))
+	return &sessionRegisterStorage{
+		t: t, next: commentStorage(t, p).Config.Handler, subject: fmt.Sprintf("oidc-%x:login-1", issuer[:16]),
+		marker: "initial-" + testAccount, tip: strings.Repeat("1", 40), registered: map[any]map[string]any{},
+		versions: map[string]any{},
+	}
 }
 
 func (s *sessionRegisterStorage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -223,8 +236,12 @@ func (s *sessionRegisterStorage) ServeHTTP(w http.ResponseWriter, r *http.Reques
 			map[string]any{"name": "refs/heads/topic", "name_raw": []byte("refs/heads/topic"), "oid": s.tip},
 		}})
 	case r.URL.Path == root+"/compare" && r.URL.Query().Get("head") == "refs/heads/topic":
+		mergeBase, behind := oid("3"), 1
+		if s.fastForward {
+			mergeBase, behind = oid("2"), 0
+		}
 		cmp := map[string]any{
-			"base_oid": oid("2"), "head_oid": s.tip, "merge_base": oid("3"), "ahead_by": 1, "behind_by": 1,
+			"base_oid": oid("2"), "head_oid": s.tip, "merge_base": mergeBase, "ahead_by": 1, "behind_by": behind,
 			"commits": []any{map[string]any{"oid": s.tip}}, "files": []any{}, "truncated": false,
 		}
 		if r.URL.Query().Has("review") {
@@ -327,12 +344,8 @@ func TestServeRegistrationForms(t *testing.T) {
 		t.Fatal(out)
 	}
 	p := newIdP(t)
-	issuer := sha256.Sum256([]byte(p.URL))
-	storage := &sessionRegisterStorage{
-		t: t, next: commentStorage(t, p).Config.Handler, subject: fmt.Sprintf("oidc-%x:login-1", issuer[:16]),
-		marker: "initial-" + testAccount, refuse: true, tip: strings.Repeat("1", 40), registered: map[any]map[string]any{},
-		versions: map[string]any{},
-	}
+	storage := newSessionRegisterStorage(t, p)
+	storage.refuse = true
 	srv := httptest.NewTLSServer(storage)
 	defer srv.Close()
 

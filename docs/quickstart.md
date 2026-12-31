@@ -210,7 +210,7 @@ If you imported the CA of the full stack into a browser profile, delete that pro
 
 The full stack leaves these out:
 
-- **Merging in the browser:** no build can turn it on yet ([ADR 0092](adr/0092-browser-merge.md#rollout)), so the web UI has no merge button.
+- **Merging in the browser:** the stack leaves the [merge flag](deployment.md#merge-in-the-browser) off, so the web UI has no merge button.
 - **Automatic pull request versions:** storage refuses the setting ([ADR 0112](adr/0112-automatic-pull-request-versions.md)).
   Refresh the pull request after a push.
 - **Review in other repositories:** storage reads the repositories with review from files at startup, and the stack writes them once.
