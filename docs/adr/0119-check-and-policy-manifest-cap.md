@@ -1,6 +1,6 @@
 # 0119. Manifest size cap for check reports and policy changes
 
-- Status: accepted
+- Status: accepted, the rule to stop after a 409 for a check report that lost every write attempt superseded by [0137](0137-check-report-contention.md)
 - Date: 2026-12-28
 - Feature: [Required status checks #40](https://github.com/KimNorgaard/margit/issues/40) and [In-repo ref policy #36](https://github.com/KimNorgaard/margit/issues/36)
 - Supersedes, only for this cap: [required pairs always have room](0098-required-status-checks.md#storage), [any other report becomes current, and clients stop after a 409](0098-required-status-checks.md#order-and-replay) (0098), and [a PUT with the current revision always writes](0093-ref-policy.md#setting-a-policy) (0093)

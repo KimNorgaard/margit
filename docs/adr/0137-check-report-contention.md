@@ -1,6 +1,6 @@
 # 0137. Distinguish check report contention from a stale result
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-31
 - Feature: [Required status checks #40](https://github.com/KimNorgaard/margit/issues/40), [concurrent reports #1249](https://github.com/KimNorgaard/margit/issues/1249)
 - Supersedes only the rule to stop on 409 for exhausted write contention in [0098](0098-required-status-checks.md#order-and-replay) and [0119](0119-check-and-policy-manifest-cap.md#decision)
