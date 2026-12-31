@@ -201,6 +201,9 @@ If you imported the CA of the full stack into a browser profile, delete that pro
   Stop it with `docker compose --profile full stop`, which deletes nothing, and start a new stack under an unused project name, for example `export COMPOSE_PROJECT_NAME=margit-full-2`.
   The new stack has a new CA and password.
   Once you don't need the old data, delete it with `just down` under the old name, but only if that project holds nothing else.
+- **PostgreSQL exits with `there appears to be PostgreSQL data in`:** an older major version created the database of the full stack, and the new one can't read it.
+  The data is still in the volume.
+  Start a new stack under an unused project name, as above.
 - **A name under `localhost` doesn't resolve:** browsers and curl resolve these names themselves, but Git and the CLI ask the operating system.
 - **Listings miss objects:** versitygw keeps its data in a Docker volume, which must not be on btrfs ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 
