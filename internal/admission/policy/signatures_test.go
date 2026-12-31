@@ -13,17 +13,14 @@ import (
 	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/admission"
 	"github.com/KimNorgaard/margit/internal/admission/policy"
-	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signerkeys"
-	"github.com/KimNorgaard/margit/internal/signing/signingtest"
+	"github.com/KimNorgaard/margit/internal/signerkeys/signerkeystest"
 	"github.com/KimNorgaard/margit/internal/sshsig"
-	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
-
-const signerIssuer = "https://idp.example"
 
 type signingBranch struct {
 	live     *fake.Store
@@ -38,44 +35,12 @@ type signingBranch struct {
 
 func newSigningBranch(t *testing.T) signingBranch {
 	t.Helper()
-	v := signingtest.Verifier(t, fake.New(nil))
-	live := fake.New(nil)
-	cfg := accounts.Config{
-		DirectoryID: ulid.New(time.Now()), Epoch: ulid.New(time.Now()), StartGeneration: 1,
-		Issuer: signerIssuer, BrowserClientID: "browser", CLIClientID: "cli",
-	}
-	archive, err := accounts.NewArchiveStoreV2(accounts.ArchiveOptions{Store: fake.New(nil), Verifier: v, Config: cfg})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir, err := accounts.NewV2(accounts.Options{Store: live, Signer: signingtest.Signer(), Verifier: v, Archive: archive, Config: cfg, Now: time.Now})
-	if err != nil {
-		t.Fatal(err)
-	}
-	op := wal.Actor{Subject: "serviceaccount:ops", TokenID: ulid.New(time.Now()), RequestID: ulid.New(time.Now())}
-	if _, err := dir.Initialize(t.Context(), op); err != nil {
-		t.Fatal(err)
-	}
-	alice, err := dir.GetOrBind(t.Context(), op, signerIssuer, "alice")
-	if err != nil {
-		t.Fatal(err)
-	}
-	o := signerkeys.Options{
-		Store: live, Signer: signingtest.Signer(), Verifier: v, DirectoryID: cfg.DirectoryID,
-		Audit: audit.NewWriter(live, signingtest.Signer(), time.Now), Now: time.Now,
-	}
-	keys := signerkeys.New(o)
-	if err := keys.Initialize(t.Context(), op); err != nil {
-		t.Fatal(err)
-	}
 	sig := signed(t, "rsa2048", "refs/heads/main")
-	if _, _, err := keys.Add(t.Context(), op, alice, sig.Key, "first"); err != nil {
-		t.Fatal(err)
-	}
-	pins := policy.SignerPins{sig.Ref: {sig.Key.Fingerprint: alice}}
-	// Use a different pod for changes so a local write cannot invalidate the reader's cache.
-	checker := policy.NewSignerChecker(signerkeys.New(o), dir, []string{"rsa-sha2-512", "ssh-ed25519"})
-	return signingBranch{live, keys, dir, op, alice, sig, pins, checker}
+	live := fake.New(nil)
+	s := signerkeystest.Register(t, live, fake.New(nil), sig.Key)
+	pins := policy.SignerPins{sig.Ref: {sig.Key.Fingerprint: s.AccountID}}
+	checker := policy.NewSignerChecker(s.Reader, s.Directory, []string{"rsa-sha2-512", "ssh-ed25519"})
+	return signingBranch{live, s.Keys, s.Directory, s.Operator, s.AccountID, sig, pins, checker}
 }
 
 func signed(t *testing.T, name, ref string) admission.CommitSignature {
@@ -114,7 +79,7 @@ func TestSignerChecker(t *testing.T) {
 	for _, formats := range [][]string{nil, {"ssh-rsa"}, {"rsa-sha2-256"}} {
 		wantRefusal(t, policy.NewSignerChecker(b.keys, b.dir, formats).Check(ctx, b.pins, batch))
 	}
-	bob, err := b.dir.GetOrBind(ctx, b.operator, signerIssuer, "bob")
+	bob, err := b.dir.GetOrBind(ctx, b.operator, signerkeystest.Issuer, "bob")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +130,7 @@ func TestSignerReads(t *testing.T) {
 	if err := check(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := accounts.NewAdministrator(b.dir).Suspend(ctx, b.operator, authn.HumanSubject(signerIssuer, "alice")); err != nil {
+	if _, err := accounts.NewAdministrator(b.dir).Suspend(ctx, b.operator, authn.HumanSubject(signerkeystest.Issuer, "alice")); err != nil {
 		t.Fatal(err)
 	}
 	wantRefusal(t, check())
@@ -202,5 +167,105 @@ func TestSignerSlots(t *testing.T) {
 		// The last GET cannot run past the caller's remaining second.
 		b.live.Add(fake.Rule{Op: fake.OpGet, Key: signerkeys.Key, Skip: 1, Fault: fake.Delay(2 * time.Second)})
 		wantRefusal(t, check(long))
+	})
+}
+
+// The same update needs the same signature on both paths, regardless of
+// which principal passed admission. An unrelated branch needs no evidence.
+func TestSignerAdmission(t *testing.T) {
+	b := newSigningBranch(t)
+	c := policy.RefChecker{Signers: b.checker}
+	move := ref("old", "new", b.sig.Ref)
+	open := ref("old", "new", "refs/heads/open")
+	p := refPolicy()
+	pin := &margitv1.RequiredSSHSigner{AccountId: b.alice, Fingerprint: b.sig.Key.Fingerprint[:]}
+	p.Rules[0] = &margitv1.RefPolicyRule{Ref: move.GetRef(), RequiredSshSigners: []*margitv1.RequiredSSHSigner{pin}}
+	check := func(git admission.GitChecks, allowed bool) {
+		t.Helper()
+		for _, err := range []error{
+			c.CheckRefs(t.Context(), p, []*margitv1.RefUpdate{open, move}, git),
+			c.CheckMerge(t.Context(), p, move, git, nil, nil),
+		} {
+			if !allowed {
+				wantRefusal(t, err)
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	git := admission.GitChecks{IsAncestor: ancestry}
+	check(git, false)
+	wantRefusal(t, c.CheckRefs(t.Context(), p, []*margitv1.RefUpdate{ref("", "new", b.sig.Ref)}, git))
+	if err := c.CheckRefs(t.Context(), p, []*margitv1.RefUpdate{open}, git); err != nil {
+		t.Fatal(err)
+	}
+	var sigs []admission.CommitSignature
+	var failure error
+	git.Signatures = func(_ context.Context, moves []*margitv1.RefUpdate) ([]admission.CommitSignature, error) {
+		if len(moves) != 1 || string(moves[0].GetRef()) != b.sig.Ref {
+			t.Fatalf("signed moves %v, want only %v", moves, move)
+		}
+		return sigs, failure
+	}
+	check(git, false)
+	b.sig.OID = "new"
+	sigs = []admission.CommitSignature{b.sig}
+	check(git, true)
+	c.Signers = nil
+	check(git, false)
+	c.Signers = policy.NewSignerChecker(b.keys, b.dir, nil)
+	check(git, false)
+	c.Signers = b.checker
+	failure = errors.New("private Git diagnostic")
+	check(git, false)
+	failure = nil
+	other := signed(t, "ed25519", b.sig.Ref)
+	if _, _, err := b.keys.Add(t.Context(), b.operator, b.alice, other.Key, "other"); err != nil {
+		t.Fatal(err)
+	}
+	other.OID = "new"
+	sigs[0] = other
+	check(git, false)
+	sigs[0] = b.sig
+	if _, err := accounts.NewAdministrator(b.dir).Suspend(t.Context(), b.operator, authn.HumanSubject(signerkeystest.Issuer, "alice")); err != nil {
+		t.Fatal(err)
+	}
+	check(git, false)
+}
+
+func TestSignerAdmissionBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newSigningBranch(t)
+		c := policy.RefChecker{Signers: b.checker}
+		b.sig.OID = "new"
+		second := b.sig
+		second.Ref = "refs/heads/next"
+		moves := []*margitv1.RefUpdate{ref("old", "new", b.sig.Ref), ref("old", "new", second.Ref)}
+		pins := []*margitv1.RequiredSSHSigner{{AccountId: b.alice, Fingerprint: b.sig.Key.Fingerprint[:]}}
+		p := &margitv1.RefPolicy{Revision: b.alice, Rules: []*margitv1.RefPolicyRule{
+			{Ref: moves[0].GetRef(), RequiredSshSigners: pins},
+			{Ref: moves[1].GetRef(), RequiredSshSigners: pins},
+		}}
+		for _, limit := range []time.Duration{30 * time.Second, 2 * time.Second} {
+			ctx, cancel := context.WithTimeout(t.Context(), limit)
+			budget := min(limit, 10*time.Second)
+			start := time.Now()
+			git := admission.GitChecks{IsAncestor: ancestry, Signatures: func(ctx context.Context, batch []*margitv1.RefUpdate) ([]admission.CommitSignature, error) {
+				if len(batch) != len(moves) {
+					t.Fatalf("got %d updates in batch, want both branches", len(batch))
+				}
+				if d, ok := ctx.Deadline(); !ok || d.Sub(start) != budget {
+					t.Fatalf("Git deadline %v, want %v", d, start.Add(budget))
+				}
+				time.Sleep(budget - time.Second)
+				return []admission.CommitSignature{b.sig, second}, nil
+			}}
+			b.live.Add(fake.Rule{Op: fake.OpGet, Key: accounts.Key, Times: 1, Fault: fake.Delay(2 * time.Second)})
+			wantRefusal(t, c.CheckRefs(ctx, p, moves, git))
+			cancel()
+			if got := time.Since(start); got != budget {
+				t.Fatalf("Git and trust took %s, want %s", got, budget)
+			}
+		}
 	})
 }

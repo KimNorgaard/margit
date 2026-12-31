@@ -1877,6 +1877,9 @@ An administrator has to change the policy, and that leaves an entry in the log.
   Updates include deletes of refs that don't exist.
 - A rule applies to the ref whose name equals its `ref` byte for byte, and a ref without a rule needs no check.
 
+This table covers policies without SSH signer pins.
+Spec 4 requires readers to refuse any stored policy with pins.
+
 | Update of a branch with a rule | `required_approvals` is `0` and `required_checks` is empty | `required_approvals` is `1` or more, or `required_checks` isn't empty |
 | --- | --- | --- |
 | Fast-forward | Allowed | Refused |
@@ -1901,7 +1904,12 @@ A refusal by a rule is a denial, and its text reaches the client.
 If this check finds an invalid policy or can't decide the ancestry, that is no decision, so the client sees only `margit: the push failed`.
 A policy that makes the manifest unreadable fails the request before this check runs, so a caller with write access gets HTTP 500 instead (Section 10).
 
-A push that loses its compare-and-swap keeps the answer only while the policy has the same `revision` ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 6.1).
+For a policy without pins, a push that loses its compare-and-swap keeps the answer only while the policy has the same `revision` ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 6.1).
+
+With pins supplied in memory, admission also refuses creation of a pinned branch ([ADR 0134](../adr/0134-required-ssh-signatures.md)).
+Each commit newly reachable on that branch needs a signature in an allowed SSH format by a pinned key still registered to the listed account.
+The account must still be active.
+A retry repeats the check even at the same revision because key registration and account status can change independently.
 
 An admin sets the policy through the Storage API ([Spec 13, Storage API](13-storage-api.md), section 6.3), and a new policy applies from the next commit.
 It doesn't judge what a branch already holds.
@@ -1915,6 +1923,10 @@ No role passes a rule here either.
 [Spec 13, Storage API](13-storage-api.md), section 4.7, has the route.
 
 - The pod MUST check a merge against the `ref_policy` of the manifest that the merge replaces, in every attempt and before it uploads anything.
+
+This table also covers policies without signer pins.
+With pins supplied in memory for the target branch, each new merge attempt also checks signatures as in Section 9.1.
+Replaying a receipt makes no new admission decision.
 
 | Merge into a branch with a rule | Result |
 | --- | --- |
@@ -2105,7 +2117,7 @@ The items below are left for later specifications.
 - An OpenFGA authorizer is not specified yet.
   Groups are carried on principals and passed to admission, while the built-in authorizer grants nothing from groups.
 - Additional admission steps are not specified yet.
-  Host baseline checks, commit signatures, and admission webhooks will run after repository write authorization.
+  Host baseline checks and admission webhooks will run after repository write authorization.
 
 ## Appendix A. ReviewConfirmation
 

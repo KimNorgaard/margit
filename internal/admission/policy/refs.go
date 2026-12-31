@@ -12,15 +12,17 @@ import (
 )
 
 // RefChecker is the admission.RefChecker that main wires in.
-type RefChecker struct{}
+type RefChecker struct {
+	Signers *SignerChecker
+}
 
 // CheckRefs refuses the whole push if a rule of p refuses one of updates, or if
 // p is invalid. It takes no principal, because no role bypasses a rule.
-func (RefChecker) CheckRefs(ctx context.Context, p *margitv1.RefPolicy, updates []*margitv1.RefUpdate, isAncestor admission.Ancestry) error {
+func (checker RefChecker) CheckRefs(ctx context.Context, p *margitv1.RefPolicy, updates []*margitv1.RefUpdate, git admission.GitChecks) error {
 	if p == nil {
 		return nil
 	}
-	if err := manifest.CheckRefPolicy(p); err != nil {
+	if err := manifest.CheckRefPolicyRules(p); err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}
 	rules := make(map[string]*margitv1.RefPolicyRule, len(p.GetRules()))
@@ -28,6 +30,7 @@ func (RefChecker) CheckRefs(ctx context.Context, p *margitv1.RefPolicy, updates 
 		rules[string(r.GetRef())] = r
 	}
 
+	var signed signedUpdates
 	for _, u := range updates {
 		rule, ok := rules[string(u.GetRef())]
 		switch {
@@ -38,26 +41,30 @@ func (RefChecker) CheckRefs(ctx context.Context, p *margitv1.RefPolicy, updates 
 		case u.GetNewOid() == "":
 			return denied("%q can't be deleted", u.GetRef())
 		case u.GetOldOid() == "":
+			if len(rule.GetRequiredSshSigners()) != 0 {
+				return errSignatures
+			}
 			continue
 		}
-		ok, err := isAncestor(ctx, u.GetOldOid(), u.GetNewOid())
+		ok, err := git.IsAncestor(ctx, u.GetOldOid(), u.GetNewOid())
 		if err != nil {
 			return fmt.Errorf("policy: ancestry of %q: %w", u.GetRef(), err)
 		}
 		if !ok {
 			return denied("%q accepts only a fast-forward", u.GetRef())
 		}
+		signed.add(u, rule)
 	}
-	return nil
+	return signed.check(ctx, checker.Signers, git)
 }
 
 // CheckMerge refuses the merge if the rule of p for its target refuses it, or if p is
 // invalid. As in CheckRefs, no role bypasses a rule.
-func (RefChecker) CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *margitv1.RefUpdate, isAncestor admission.Ancestry, succeeded admission.Succeeded, approvals admission.Approvals) error { //nolint:revive // argument-limit: the arguments of admission.RefChecker.
+func (checker RefChecker) CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *margitv1.RefUpdate, git admission.GitChecks, succeeded admission.Succeeded, approvals admission.Approvals) error { //nolint:revive // argument-limit: the arguments of admission.RefChecker.
 	if p == nil {
 		return nil
 	}
-	if err := manifest.CheckRefPolicy(p); err != nil {
+	if err := manifest.CheckRefPolicyRules(p); err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}
 	i := slices.IndexFunc(p.GetRules(), func(r *margitv1.RefPolicyRule) bool { return bytes.Equal(r.GetRef(), u.GetRef()) })
@@ -69,7 +76,7 @@ func (RefChecker) CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *marg
 	if u.GetOldOid() == "" || u.GetNewOid() == "" {
 		return mergeDenied("%q can only be moved", u.GetRef())
 	}
-	ok, err := isAncestor(ctx, u.GetOldOid(), u.GetNewOid())
+	ok, err := git.IsAncestor(ctx, u.GetOldOid(), u.GetNewOid())
 	if err != nil {
 		return fmt.Errorf("policy: ancestry of %q: %w", u.GetRef(), err)
 	}
@@ -85,17 +92,18 @@ func (RefChecker) CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *marg
 			return mergeDenied("%q requires the check %q, and %q has reported no success for the source commit", u.GetRef(), c.GetContext(), c.GetReporter())
 		}
 	}
-	if rule.GetRequiredApprovals() == 0 {
-		return nil
+	if rule.GetRequiredApprovals() != 0 {
+		n, err := approvals(ctx)
+		if err != nil {
+			return fmt.Errorf("policy: approvals for %q: %w", u.GetRef(), err)
+		}
+		if n < 0 || uint64(n) < rule.GetRequiredApprovals() {
+			return mergeDenied("%q requires %d approvals, and %d count", u.GetRef(), rule.GetRequiredApprovals(), n)
+		}
 	}
-	n, err := approvals(ctx)
-	if err != nil {
-		return fmt.Errorf("policy: approvals for %q: %w", u.GetRef(), err)
-	}
-	if n < 0 || uint64(n) < rule.GetRequiredApprovals() {
-		return mergeDenied("%q requires %d approvals, and %d count", u.GetRef(), rule.GetRequiredApprovals(), n)
-	}
-	return nil
+	var signed signedUpdates
+	signed.add(u, rule)
+	return signed.check(ctx, checker.Signers, git)
 }
 
 func mergeDenied(format string, a ...any) error {

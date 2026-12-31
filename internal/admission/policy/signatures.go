@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/accounts"
 	"github.com/KimNorgaard/margit/internal/admission"
@@ -11,6 +12,46 @@ import (
 	"github.com/KimNorgaard/margit/internal/sshsig"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
+
+var errSignatures = fmt.Errorf("%w: could not verify required SSH signatures", admission.ErrDenied)
+
+// signedUpdates collects every signer rule for one attempt so that the
+// branches share the limits on time, commits and bytes.
+type signedUpdates struct {
+	moves []*margitv1.RefUpdate
+	pins  SignerPins
+}
+
+func (s *signedUpdates) add(u *margitv1.RefUpdate, rule *margitv1.RefPolicyRule) {
+	if len(rule.GetRequiredSshSigners()) == 0 {
+		return
+	}
+	if s.pins == nil {
+		s.pins = make(SignerPins)
+	}
+	keys := make(map[sshsig.Fingerprint]string, len(rule.GetRequiredSshSigners()))
+	for _, p := range rule.GetRequiredSshSigners() {
+		keys[sshsig.Fingerprint(p.GetFingerprint())] = p.GetAccountId()
+	}
+	s.pins[string(rule.GetRef())] = keys
+	s.moves = append(s.moves, u)
+}
+
+func (s *signedUpdates) check(ctx context.Context, checker *SignerChecker, git admission.GitChecks) error {
+	if len(s.moves) == 0 {
+		return nil
+	}
+	if git.Signatures == nil {
+		return errSignatures
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	batch, err := git.Signatures(ctx, s.moves)
+	if err != nil {
+		return errSignatures
+	}
+	return checker.Check(ctx, s.pins, batch)
+}
 
 // SignerChecker checks the live trust behind verified commit signatures.
 // One checker serves all pushes and merges on a storage pod (ADR 0134).
@@ -38,9 +79,8 @@ type signer struct {
 // pins covers exactly the moving branches with signer rules. The caller passes
 // the complete verified batch and the deadline shared with verification.
 func (c *SignerChecker) Check(ctx context.Context, pins SignerPins, batch []admission.CommitSignature) error {
-	refusal := fmt.Errorf("%w: could not verify required SSH signatures", admission.ErrDenied)
 	if _, ok := ctx.Deadline(); !ok || c == nil || c.keys == nil || c.directory == nil || len(pins) == 0 || ctx.Err() != nil {
-		return refusal
+		return errSignatures
 	}
 	seen := make(map[string]bool)
 	want := make(map[sshsig.Fingerprint]signer)
@@ -48,23 +88,23 @@ func (c *SignerChecker) Check(ctx context.Context, pins SignerPins, batch []admi
 		fp := s.Key.Fingerprint
 		id := pins[s.Ref][fp]
 		if id == "" || s.OID == "" || s.Format == "" || !slices.Contains(c.formats, s.Format) {
-			return refusal
+			return errSignatures
 		}
 		who := signer{id, s.Key.Algorithm}
 		if prev, ok := want[fp]; ok && prev != who {
-			return refusal
+			return errSignatures
 		}
 		want[fp], seen[s.Ref] = who, true
 	}
 	if len(seen) != len(pins) {
-		return refusal
+		return errSignatures
 	}
 
 	select {
 	case c.slots <- struct{}{}:
 		defer func() { <-c.slots }()
 	case <-ctx.Done():
-		return refusal
+		return errSignatures
 	}
 	if !c.keys.Confirm(ctx, func(keys *margitv1.SignerKeys) bool {
 		ids := registeredSigners(keys, want)
@@ -74,7 +114,7 @@ func (c *SignerChecker) Check(ctx context.Context, pins SignerPins, batch []admi
 		s, err := c.directory.Load(ctx)
 		return err == nil && s.Directory().GetDirectoryId() == keys.GetDirectoryId() && s.AllActive(ids)
 	}) {
-		return refusal
+		return errSignatures
 	}
 	return nil
 }

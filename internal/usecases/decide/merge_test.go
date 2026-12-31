@@ -21,6 +21,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/signerkeys/signerkeystest"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/usecases/decide"
@@ -596,8 +597,8 @@ func (f admitFunc) Admit(_ context.Context, r *margitv1.AdmissionRequest) error 
 // changingRefs changes the update after the policy judged it.
 type changingRefs struct{ policy.RefChecker }
 
-func (c changingRefs) CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *margitv1.RefUpdate, isAncestor admission.Ancestry, succeeded admission.Succeeded, approvals admission.Approvals) error { //nolint:revive // argument-limit: the arguments of admission.RefChecker.
-	err := c.RefChecker.CheckMerge(ctx, p, u, isAncestor, succeeded, approvals)
+func (c changingRefs) CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *margitv1.RefUpdate, git admission.GitChecks, succeeded admission.Succeeded, approvals admission.Approvals) error { //nolint:revive // argument-limit: the arguments of admission.RefChecker.
+	err := c.RefChecker.CheckMerge(ctx, p, u, git, succeeded, approvals)
 	copy(u.GetRef(), devRef)
 	return err
 }
@@ -818,5 +819,36 @@ func TestMergeUnknownOutcome(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// Until storage accepts pins, check the real merge update with a rule
+// supplied in memory. The signer is neither the pusher nor the merger.
+func TestMergeSignatures(t *testing.T) {
+	path, key := signerkeystest.GenerateKey(t)
+	s := signerkeystest.Register(t, fake.New(nil), fake.New(nil), key)
+	e := newEnv(t)
+	tip := git(t, e.src, "signed", "-c", "user.name=t", "-c", "user.email=t@example.com",
+		"-c", "gpg.format=ssh", "-c", "user.signingkey="+path, "commit-tree", "-S", e.base+"^{tree}", "-p", e.base)
+	e.move(carol, []string{tip}, devRef, e.source, tip)
+	e.source = tip
+	e.openSide(alice)
+	e.protect(0)
+	snap := e.snapshot()
+	snap.Manifest = proto.CloneOf(snap.Manifest)
+	snap.Manifest.RefPolicy.Rules[0].RequiredSshSigners = []*margitv1.RequiredSSHSigner{
+		{AccountId: s.AccountID, Fingerprint: key.Fingerprint[:]},
+	}
+	m := merger(e.pod(nil))
+	m.Refs = policy.RefChecker{Signers: policy.NewSignerChecker(s.Reader, s.Directory, []string{"rsa-sha2-512"})}
+	check := func() error {
+		return decide.CheckRules(m, t.Context(), mergeBy(alice, e.binding(nil)), snap, m.Decider.WAL.ReviewReads())
+	}
+	if err := check(); err != nil {
+		t.Fatalf("active signer: %v", err)
+	}
+	s.Suspend(t)
+	if err := check(); !errors.Is(err, admission.ErrDenied) {
+		t.Errorf("suspended signer: %v, want denial", err)
 	}
 }

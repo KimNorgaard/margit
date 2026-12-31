@@ -312,7 +312,6 @@ func servePod(ctx context.Context, c config, reg *metrics.Registry, ready *atomi
 	if err != nil {
 		return err
 	}
-	refs := policy.RefChecker{}
 
 	bucket, err := newStore(ctx, c.storeConfig, reg.Histogram("margit_store_request_duration_seconds", "Duration of object store HTTP requests up to the response headers, by method and status code.", metrics.DefBuckets, "method", "code"))
 	if err != nil {
@@ -323,6 +322,7 @@ func servePod(ctx context.Context, c config, reg *metrics.Registry, ready *atomi
 	if err := setup.openAccounts(ctx, c, signer, log); err != nil {
 		return err
 	}
+	refs := policy.RefChecker{Signers: policy.NewSignerChecker(setup.signerKeys, setup.repo, nil)}
 	revs := token.NewRevocationCache(st, time.Now)
 	aw := audit.NewWriter(st, signer, time.Now)
 	guard, walWriter := newWAL(st, signer, c, reg, log)

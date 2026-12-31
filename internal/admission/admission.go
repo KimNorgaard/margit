@@ -28,12 +28,20 @@ type RefChecker interface {
 	// of the manifest that the push replaces, or nil if it has none. updates
 	// include deletions of missing refs. The caller has authorized the push and
 	// checked its objects. Errors are those of Admitter.
-	CheckRefs(ctx context.Context, p *margitv1.RefPolicy, updates []*margitv1.RefUpdate, isAncestor Ancestry) error
+	CheckRefs(ctx context.Context, p *margitv1.RefPolicy, updates []*margitv1.RefUpdate, git GitChecks) error
 
 	// CheckMerge decides whether a merge may make u, which moves an existing branch,
-	// under p, as for CheckRefs. It calls isAncestor, succeeded and approvals only if a
-	// rule needs them.
-	CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *margitv1.RefUpdate, isAncestor Ancestry, succeeded Succeeded, approvals Approvals) error
+	// under p, as for CheckRefs. It calls git, succeeded and approvals
+	// only if a rule needs them.
+	CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *margitv1.RefUpdate, git GitChecks, succeeded Succeeded, approvals Approvals) error
+}
+
+// GitChecks reads from the locked repository and any push quarantine.
+// Signatures returns complete evidence for just the selected fast-forwards
+// in one batch, within the supplied deadline (ADR 0134).
+type GitChecks struct {
+	IsAncestor Ancestry
+	Signatures func(context.Context, []*margitv1.RefUpdate) ([]CommitSignature, error)
 }
 
 // CommitSignature identifies the key and signature format of a commit that

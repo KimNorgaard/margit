@@ -3,36 +3,19 @@ package push_test
 import (
 	"context"
 	"errors"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/KimNorgaard/margit/internal/manifest"
-	"github.com/KimNorgaard/margit/internal/sshsig"
+	"github.com/KimNorgaard/margit/internal/signerkeys/signerkeystest"
 	"github.com/KimNorgaard/margit/internal/usecases/push"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 func TestCommitSignatures(t *testing.T) {
-	if _, err := exec.LookPath("ssh-keygen"); err != nil {
-		t.Skip("git needs ssh-keygen to sign commits")
-	}
+	path, key := signerkeystest.GenerateKey(t)
 	e := newEnv(t)
-	path := filepath.Join(t.TempDir(), "signer")
-	if out, err := exec.CommandContext(t.Context(), "ssh-keygen", "-q", "-t", "rsa", "-b", "2048", "-N", "", "-f", path).CombinedOutput(); err != nil {
-		t.Fatalf("ssh-keygen: %v: %s", err, out)
-	}
-	pub, err := os.ReadFile(path + ".pub")
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := sshsig.ParseKey(string(pub))
-	if err != nil {
-		t.Fatal(err)
-	}
 	base := e.commit()
 	unsigned := e.commit()
 	sign := func(msg string, parents ...string) string {

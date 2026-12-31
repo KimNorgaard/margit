@@ -1307,7 +1307,7 @@ The rule names the reporter because a check name doesn't show who reported it.
 A branch with a required check moves only through a merge, also if `required_approvals` is `0`.
 
 `RequiredSSHSigner` pairs a human account with a signing key ([ADR 0134](../adr/0134-required-ssh-signatures.md)).
-The wire format exists, but pushes and merges cannot enforce the requirement yet.
+Pins stay reserved until the policy hash covers them and the Storage API can restrict reads to authenticated callers and preserve pins across updates.
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -2644,8 +2644,9 @@ message RefPolicyRule {
   // only a merge moves the branch, also at 0 approvals. A policy has at most 100
   // distinct pairs. See docs/adr/0098-required-status-checks.md.
   repeated RequiredCheck required_checks = 3;
-  // Sorted by account ID, then fingerprint. Reject any pins until pushes and
-  // merges enforce them. See docs/adr/0134-required-ssh-signatures.md.
+  // Sorted by account ID, then fingerprint. Reject pins until the policy
+  // hash covers them and the API protects and preserves them.
+  // See docs/adr/0134-required-ssh-signatures.md.
   repeated RequiredSSHSigner required_ssh_signers = 4;
 }
 

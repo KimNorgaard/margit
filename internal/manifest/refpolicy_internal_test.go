@@ -375,6 +375,9 @@ func TestRequiredSSHSignerSize(t *testing.T) {
 	if n, err := rulesJSONSize(p.GetRules()); err != nil || n != 61440 {
 		t.Fatalf("rulesJSONSize = %d, %v", n, err)
 	}
+	if err := CheckRefPolicyRules(p); err != nil {
+		t.Fatal(err)
+	}
 	if err := CheckRefPolicy(p); err == nil || !strings.HasSuffix(err.Error(), "required SSH signers aren't supported yet") {
 		t.Errorf("at limit: %v", err)
 	}
@@ -384,7 +387,7 @@ func TestRequiredSSHSignerSize(t *testing.T) {
 	}
 }
 
-// Even a well-formed pin refuses the entire policy until every path enforces it.
+// Storage refuses even well-formed pins until the hash and API support them.
 func TestRefPolicyPinsRefused(t *testing.T) {
 	for _, m := range []*margitv1.Manifest{protected(), automaticProtected()} {
 		m.RefPolicy.Rules[1].RequiredSshSigners = pins(1)
