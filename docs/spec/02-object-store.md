@@ -1,7 +1,7 @@
 # 2. The object store contract
 
 - Status: draft
-- Updated: 2026-12-30
+- Updated: 2026-12-31
 
 ## Abstract
 
@@ -43,7 +43,7 @@ Making every write conditional catches accidental key reuse on write-once object
 ### 2.1. GET
 
 GET reads the object stored at a key and returns its bytes, its exact byte size, and its store-assigned version.
-margit uses unconditional GET to load `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/accounts`, `auth/revocations`, `events/lease`, `events/cursors/<repo-id>`, `compat/statuses/<repo-id>/<sha>`, signed WAL entries, packs, and pack indexes.
+margit uses unconditional GET to load `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/accounts`, `auth/signer-keys`, `auth/ssh-login-keys`, `auth/revocations`, `events/lease`, `events/cursors/<repo-id>`, `compat/statuses/<repo-id>/<sha>`, signed WAL entries, packs, and pack indexes.
 
 A store MUST return the exact bytes of the latest committed PUT together with that revision's version.
 If no object exists at the key, the store MUST return not found.

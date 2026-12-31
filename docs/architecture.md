@@ -354,7 +354,7 @@ See [prior art](prior-art.md#lessons-from-open-issues-and-prs).
   The probe rewrites each of its own `probe/<id>` objects once, the only exception to the rule that keys are never overwritten.
   Each pod start uses new random ids, and GC deletes old probe objects, although writers of one probe contend for some of them.
 - WAL entries, attestations and events are typed protobuf messages, and consumers skip types they don't know.
-  The manifest, checkpoints, endorsements, the signing key set, the token revocations, organizations, name claims, leases, cursors, Gitea commit statuses and the admission contract carry schema versions.
+  The manifest, checkpoints, endorsements, the signing key set, the SSH login registry, the token revocations, organizations, name claims, leases, cursors, Gitea commit statuses and the admission contract carry schema versions.
   The manifest also carries a SHA-384 of its own bytes, and every reader refuses one that doesn't match ([ADR 0060](adr/0060-corrupt-metadata.md)).
   Encoding and decoding refuse a manifest of schema version 1 or 2 that has review state, which needs version 3, 4 or 5 ([ADR 0087](adr/0087-review-storage.md)).
   They also refuse a version 3 manifest whose review state is missing or invalid, and a rewrite stays at version 3 unless the writer sets a ref policy or registers an automatic version.
@@ -1301,7 +1301,13 @@ At the limit, 512 active entries and 7,680 tombstones of at most 192 bytes each 
 
 `internal/sshlogin.Encode` signs the validated payload and checks its own signatures.
 `Decode` limits the envelope to 4 MiB and checks both signatures with `signing.Verifier.VerifyTrusted` before decoding the payload one key at a time ([Spec 7](spec/07-signatures.md#33-ssh-login-keys)).
-Storage does not yet read or write this registry in the bucket.
+
+`internal/sshlogin.Reader` reads [`auth/ssh-login-keys`](spec/03-bucket-layout.md#411-ssh-login-keys) afresh and pins the epoch and highest verified generation per pod.
+It compares each reply with the generation known before sending the read, since replies can arrive out of order.
+Missing, invalid or rolled back state or a changed epoch disables the reader until restart after repair.
+Authentication, commands, browser requests and revocation each have one slot.
+A caller waits at most 30 seconds in all, but the worker holds its slot through verification because another signing key read can block it past that deadline.
+No server starts the reader yet and no code writes the registry.
 
 ### Signing keys
 
