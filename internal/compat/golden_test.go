@@ -374,7 +374,7 @@ func (g *golden) checkSeen() {
 	g.checkAccounts()
 
 	unwritten := map[protoreflect.FullName]bool{
-		// No release writes it before the SSH login registry writer exists.
+		// No release writes it before the SSH login registry commands exist.
 		"margit.v1.SSHLoginKeysChanged": true,
 
 		// No release writes it before the browser review sign-in exists.

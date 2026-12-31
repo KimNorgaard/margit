@@ -746,7 +746,7 @@ The restore raises the copy's generation by one, signs it with the current keys,
 
 `auth/ssh-login-keys` holds one signed registry of SSH login keys and expiring grants for the deployment ([ADR 0135](../adr/0135-ssh-login-grants.md)).
 [Spec 4, Data formats](04-formats.md#513-ssh-login-keys) defines its contents and [Spec 7, Signatures](07-signatures.md#33-ssh-login-keys) defines verification.
-The publication procedure beyond the conditions in Section 4.2 is not specified yet.
+The check for absence before initialization is the only exception to the following read rules.
 
 - Each read MUST fetch the registry and its version by direct `GET` and verify the signed registry against the configured account directory.
   Reusing a cached grant could hide a revocation.
@@ -760,6 +760,25 @@ The publication procedure beyond the conditions in Section 4.2 is not specified 
   A rush of logins would otherwise delay revocation.
 - The reader MUST refuse the request after 30 seconds including the wait for a slot, the read and verification, and keep the slot until the work ends.
   Only a successful read within its deadline makes the epoch available to start a sign-in.
+
+A missing object can mean that the deployment lost its record of revoked keys.
+Each attempt records a new proposal in the audit log before the conditional write under Section 4.2 ([Spec 11, Audit log](11-audit-log.md#6-recorded-host-actions)).
+
+- Initialization MUST require confirmation that the deployment never had a registry and a direct `GET` that reports the object missing.
+  It creates an empty registry at generation 1 with a fresh random epoch ULID.
+- To sign the registry again, the writer MUST verify a fresh read, raise the generation by one and preserve the epoch and every key, grant and tombstone.
+  It uses the version from that read for `If-Match` and refuses generation overflow.
+- After a precondition failure or a lost reply, the writer MUST report an unknown outcome unless a fresh verified read matches the entire proposal, including its writer token, or a later attempt succeeds.
+  A second delivery of a successful write can fail its precondition.
+  Initialization makes only one create-only attempt.
+- When re-signing, the writer MUST base each retry on the fresh verified registry and its version, with a new writer token and audit event.
+  If the proposal is already there, the writer stops.
+  Otherwise it signs the current contents again so a concurrent revocation survives.
+  The writer backs off before reading again and limits the whole operation to 30 seconds.
+
+The writer remembers each confirmed generation for later reads.
+
+Other registry changes are not specified yet.
 
 ## 5. Discovery
 

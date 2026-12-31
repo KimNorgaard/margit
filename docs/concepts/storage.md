@@ -46,9 +46,14 @@ A missing or invalid registry, a changed epoch or a lower generation disables th
 Authentication, commands, browser requests and revocation each have one slot.
 A caller waits at most 30 seconds in all, but the worker holds its slot through verification because another signing key read can block it past that deadline.
 
+The registry is one signed bucket object, independent of PostgreSQL.
+`internal/sshlogin.Writer` creates it once with explicit confirmation and can sign it again before signing key retirement.
+It records a new audit event before each conditional write and checks the full proposal after a lost reply or a failed precondition.
+Initialization writes once.
+Re-signing retries from the latest verified registry within 30 seconds, so it preserves concurrent revocations.
 The [audit API](../spec/13-storage-api.md#10-audit-log) can show a proposed registry change to a host administrator.
 A signed `SSHLoginKeysChanged` event cannot prove that the write succeeded.
-No server starts the registry reader yet and no action writes the registry or this event.
+No operator command calls the writer yet and no server starts the reader.
 
 ## How a push commits
 
@@ -169,7 +174,7 @@ See [prior art](https://github.com/KimNorgaard/margit/blob/main/docs/prior-art.m
   An audit event depends on no object but its signing keys, so listing `audit/` can't expose a partial write.
 - Uploads finish in order: pack data, its index, any review index nodes, the WAL entry, then the manifest CAS.
 - A failed CAS never deletes anything.
-- Every mutation of a contended object (manifest, signing key set, token revocations, leases, cursors, organizations, name claims, Gitea commit statuses) is a conditional write.
+- Every mutation of a contended object (manifest, signing key set, SSH login registry, token revocations, leases, cursors, organizations, name claims, Gitea commit statuses) is a conditional write.
   Contended objects are never deleted, apart from the manifest of an unnamed repository, which GC deletes with the rest of the repository after the retention window.
   No writer reaches a repository except through a name claim, and creation sends its claim within `wal.MaxCommitDelay`.
   A lease is released by a conditional write that marks it free.

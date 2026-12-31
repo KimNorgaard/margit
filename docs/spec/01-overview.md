@@ -1,7 +1,7 @@
 # 1. Overview and terminology
 
 - Status: draft
-- Updated: 2026-12-28
+- Updated: 2026-12-31
 
 ## Abstract
 
@@ -94,7 +94,7 @@ Only after those uploads succeed does the writer issue a compare-and-swap on `re
 If the compare-and-swap succeeds, the entire change becomes visible at once.
 If it fails because another writer moved the manifest first, the new uploads remain unreferenced and invisible to readers.
 If the reply is lost to a timeout or a dropped connection, the writer cannot tell whether its compare-and-swap landed until it reads the manifest back and looks for its own entry key, as specified in [Spec 5, The write-ahead log and commit protocol](05-wal.md).
-Because S3 ETags repeat when content repeats, `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` each carry a fresh 16-byte random `writer_token` on every write.
+Because S3 ETags repeat when content repeats, `Manifest`, `NameClaim`, `Organization`, `KeySet`, `SignerKeys`, `SSHLoginKeys`, and `Revocations` each carry a fresh 16-byte random `writer_token` on every write.
 
 A reader reverses the path.
 It reads `repos/<id>/manifest`, downloads any referenced pack it lacks locally, checks the pack's byte size and SHA-384 digest, and rewrites `packed-refs` and `HEAD` in its local bare repository before running Git.
@@ -110,7 +110,7 @@ An implementation MUST preserve all eleven invariants and MUST NOT weaken any of
    The startup probe objects at `probe/<hex>` are the only non-contended objects that are ever overwritten, and each pod start chooses new random 128-bit keys for them ([Spec 2, The object store contract](02-object-store.md)).
 
 1. Every mutation of a contended object MUST be a conditional write.
-   Writers MUST create `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/accounts`, and `auth/revocations` with create-only writes, MUST update mutable contended objects with compare-and-swap (`If-Match` on S3, `ifGenerationMatch` on GCS), and MUST disable SDK retries on every PUT.
+   Writers MUST create `repos/<id>/manifest`, `names/<org>/<repo>`, `orgs/<org>/org`, `auth/signing-keys`, `auth/accounts`, `auth/signer-keys`, `auth/ssh-login-keys`, and `auth/revocations` with create-only writes, MUST update mutable contended objects with compare-and-swap (`If-Match` on S3, `ifGenerationMatch` on GCS), and MUST disable SDK retries on every PUT.
    Checking a version in one request and issuing an unconditional write in another lets a concurrent writer's update disappear without notice, and automatic PUT retries hide whether an ambiguous write landed ([Spec 2, The object store contract](02-object-store.md)).
 
 1. Contended objects MUST NOT be deleted.

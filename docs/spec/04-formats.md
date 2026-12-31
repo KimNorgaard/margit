@@ -2460,10 +2460,9 @@ Without evidence that the writer lost the race, another attempt on a new version
 ### 5.13. SSH login keys
 
 `auth/ssh-login-keys` holds a `SignedSSHLoginKeys` wrapping an encoded `SSHLoginKeys` and its signatures (Appendix A.17).
-[Spec 3, Bucket layout](03-bucket-layout.md#411-ssh-login-keys) gives the read rules.
+[Spec 3, Bucket layout](03-bucket-layout.md#411-ssh-login-keys) covers reading, initialization and re-signing.
 The 4 MiB limit covers the entire signed registry, including the envelope and signatures.
 [Spec 7, Signatures](07-signatures.md#33-ssh-login-keys) defines the signed bytes, size checks and verification.
-Publication is not specified yet.
 
 The registry has its own epoch ULID, new on initialization and restore.
 Each fingerprint belongs to one account for good, even after revocation.

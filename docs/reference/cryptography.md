@@ -12,7 +12,7 @@ It relies on TLS termination at your ingress, HTTPS on outbound client connectio
 
 | Purpose | Algorithm | Implementation |
 |---|---|---|
-| WAL entries, host audit events, key endorsements, account directory generations, SSH signer-key lists, and the SSH login registry (codec and reader only) | Hybrid **ML-DSA-87** + **ECDSA P-384** with SHA-384; **both** signatures must verify ([Spec 7](../spec/07-signatures.md)) | `internal/signing` (Go standard library) |
+| WAL entries, host audit events, key endorsements, account directory generations, SSH signer-key lists, and the SSH login registry | Hybrid **ML-DSA-87** + **ECDSA P-384** with SHA-384; **both** signatures must verify ([Spec 7](../spec/07-signatures.md)) | `internal/signing` (Go standard library) |
 | Git commit and tag SSH signatures, plus signer-key possession proofs (verification only) | Ed25519, ECDSA (P-256, P-384, P-521), RSA PKCS#1 v1.5 (2048–8192 bits with SHA-256 or SHA-512), hardware-key `sk-` Ed25519 / ECDSA P-256 (touch required), and hybrid ML-DSA-44 + Ed25519 over SHA-256 or SHA-512 | `internal/sshsig` (`golang.org/x/crypto/ssh` + Go stdlib) |
 | Access tokens, browser login state cookies, session records, review observations, approval confirmation cookies, and merge tickets/cookies | **HMAC-SHA-384** with key ID selection ([Spec 9](../spec/09-auth.md)) | `internal/authn/token` (Go stdlib) |
 | Forge login cookie encryption and CSRF / write-intent / reviewer-consent tokens | Authenticated encryption and HMAC using 32-byte keys | `cmd/margit-forge`, `internal/transport/webui` (Go stdlib) |
