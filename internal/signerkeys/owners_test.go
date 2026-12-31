@@ -11,6 +11,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signerkeys"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 func TestOwners(t *testing.T) {
@@ -151,5 +152,34 @@ func TestOwnersAfterRemove(t *testing.T) {
 	time.AfterFunc(50*time.Millisecond, func() { close(late.free) })
 	if got, err := r.Owners(t.Context()); err != nil || len(got) != 0 {
 		t.Errorf("got %v, %v, want no owners", got, err)
+	}
+}
+
+func TestConfirm(t *testing.T) {
+	writer, st := newKeys(t)
+	add(t, writer, alice, 1)
+	reader := signerkeys.New(options(t, st))
+	ctx := t.Context()
+	aliceOwns := func(keys *margitv1.SignerKeys) bool {
+		return len(keys.GetKeys()) == 1 && keys.GetKeys()[0].GetAccountId() == alice
+	}
+	if !reader.Confirm(ctx, aliceOwns) {
+		t.Fatal("did not confirm the registered key")
+	}
+	if reader.Confirm(ctx, func(keys *margitv1.SignerKeys) bool {
+		// Even a re-signature by another pod changes the version.
+		if err := writer.Sign(ctx, actor); err != nil {
+			t.Fatal(err)
+		}
+		return aliceOwns(keys)
+	}) {
+		t.Error("confirmed across different versions")
+	}
+	st.Add(fake.Rule{Op: fake.OpGet, Key: signerkeys.Key, Skip: 1, Times: 1, Fault: fake.Fail(objectstore.ErrNotFound)})
+	if reader.Confirm(ctx, aliceOwns) {
+		t.Error("confirmed after a failed version check")
+	}
+	if !reader.Confirm(ctx, aliceOwns) {
+		t.Error("did not confirm on a fresh attempt")
 	}
 }

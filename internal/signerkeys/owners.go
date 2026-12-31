@@ -9,6 +9,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/sshsig"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
 // maxStale is how old the copy behind Owners may get before a call revalidates
@@ -108,4 +109,20 @@ func (r *Repository) revalidate(ctx context.Context, f *refresh, now time.Time) 
 	}
 	c.inflight = nil
 	close(f.done)
+}
+
+// Confirm reads the verified keys afresh and accepts check's result only if
+// the same version was live across its directory read. A cached Owners result
+// could pair a removed key with an account that became active later.
+func (r *Repository) Confirm(ctx context.Context, check func(*margitv1.SignerKeys) bool) bool {
+	keys, version, err := r.load(ctx, "")
+	if err != nil || version == "" || !check(keys) || keys.GetGeneration() < r.highest.Load() {
+		return false
+	}
+	o, err := r.o.Store.Get(ctx, Key, version)
+	if err == nil {
+		_ = o.Body.Close()
+		return false
+	}
+	return errors.Is(err, objectstore.ErrNotModified) && ctx.Err() == nil
 }

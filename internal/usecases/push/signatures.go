@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/KimNorgaard/margit/internal/admission"
 	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/refname"
 	"github.com/KimNorgaard/margit/internal/sshsig"
@@ -13,20 +14,12 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-// CommitSignature identifies the key and signature format of a commit that
-// becomes reachable on Ref. Verification alone says nothing about trust.
-type CommitSignature struct {
-	Ref, OID string
-	Key      sshsig.Key
-	Format   string
-}
-
 // CommitSignatures checks every newly reachable commit for each selected
 // fast-forward update. The caller holds the cache lock, sets the deadline
 // and checks each result against its branch's rule and live signer evidence.
 // GitDir holds the packs of Snapshot, with new objects in Quarantine if any.
 // Any failure gives ErrRefused without identifying a signer (ADR 0134).
-func CommitSignatures(ctx context.Context, req Request, updates []*margitv1.RefUpdate) ([]CommitSignature, error) {
+func CommitSignatures(ctx context.Context, req Request, updates []*margitv1.RefUpdate) ([]admission.CommitSignature, error) {
 	const maxBatch = 8 << 20
 	failure := refused("could not verify required SSH signatures")
 	if len(updates) == 0 || req.Snapshot.Manifest == nil || req.Git == nil || req.GitDir == "" || ctx.Err() != nil {
@@ -37,7 +30,7 @@ func CommitSignatures(ctx context.Context, req Request, updates []*margitv1.RefU
 	}
 
 	var in bytes.Buffer
-	var result []CommitSignature
+	var result []admission.CommitSignature
 	for _, u := range updates {
 		ref, old, next := string(u.GetRef()), u.GetOldOid(), u.GetNewOid()
 		if !strings.HasPrefix(ref, headsPrefix) || !refname.Valid(u.GetRef()) ||
@@ -55,7 +48,7 @@ func CommitSignatures(ctx context.Context, req Request, updates []*margitv1.RefU
 		hasTip := false
 		for _, c := range found {
 			hasTip = hasTip || c.OID == next
-			result = append(result, CommitSignature{Ref: ref, OID: c.OID})
+			result = append(result, admission.CommitSignature{Ref: ref, OID: c.OID})
 			in.WriteString(c.OID + "\n")
 		}
 		if !hasTip {
@@ -75,7 +68,7 @@ func CommitSignatures(ctx context.Context, req Request, updates []*margitv1.RefU
 
 // verifyBatch fills the evidence only for a complete, ordered batch.
 // The caller discards the entire slice on failure.
-func verifyBatch(ctx context.Context, b []byte, result []CommitSignature) bool {
+func verifyBatch(ctx context.Context, b []byte, result []admission.CommitSignature) bool {
 	for i, c := range result {
 		raw, rest, ok := batchCommit(b, c.OID)
 		if !ok || ctx.Err() != nil {

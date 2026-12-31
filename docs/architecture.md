@@ -1412,6 +1412,16 @@ A branch whose rule requires approvals or checks moves only through a merge, whi
 
 [Spec 4](spec/04-formats.md#36-ref-policy) defines the format, [Spec 9](spec/09-auth.md#91-ref-policy-on-a-push) the checks, and [Spec 13](spec/13-storage-api.md#63-ref-policy) the routes.
 
+Two helpers implement the checks for [required SSH signatures](adr/0134-required-ssh-signatures.md).
+Stored rules cannot require signatures yet, and neither pushes nor merges call these helpers.
+
+- `push.CommitSignatures` verifies each commit newly reachable on each selected branch, including side histories and commits already on another branch.
+  It limits the whole batch to 1,000 pairs of branch and commit and 8 MiB of `git cat-file` output.
+- `policy.SignerChecker` checks the actual signature format and the branch's pins of account ID and key fingerprint.
+  It reads the verified [signer keys](#signer-keys) afresh and requires their version to stay the same across a fresh read of the confirmed account directory.
+  Every signing key must still belong to its pinned, active account.
+  Four slots bound concurrent trust reads per checker, with waiting and reads under the same deadline as verification.
+
 ### Gitea commit status format
 
 A Gitea status has no run ID or previous sequence, so a delayed success can arrive after a failure.

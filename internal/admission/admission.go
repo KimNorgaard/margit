@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/KimNorgaard/margit/internal/sshsig"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -33,6 +34,14 @@ type RefChecker interface {
 	// under p, as for CheckRefs. It calls isAncestor, succeeded and approvals only if a
 	// rule needs them.
 	CheckMerge(ctx context.Context, p *margitv1.RefPolicy, u *margitv1.RefUpdate, isAncestor Ancestry, succeeded Succeeded, approvals Approvals) error
+}
+
+// CommitSignature identifies the key and signature format of a commit that
+// becomes reachable on Ref. Verification alone says nothing about trust.
+type CommitSignature struct {
+	Ref, OID string
+	Key      sshsig.Key
+	Format   string
 }
 
 // Ancestry reports whether the commit old is next or an ancestor of it. With an

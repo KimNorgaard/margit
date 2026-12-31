@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strconv"
 	"testing"
+
+	"github.com/KimNorgaard/margit/internal/admission"
 )
 
 func TestVerifyBatch(t *testing.T) {
@@ -18,14 +20,14 @@ func TestVerifyBatch(t *testing.T) {
 	}
 	record := fmt.Sprintf("%s commit %d\n%s\n", testOID, len(commit), commit)
 	for _, b := range []string{"", record, record + record, record + record + "\n", record + record + record} {
-		result := []CommitSignature{{OID: testOID}, {OID: testOID}}
+		result := []admission.CommitSignature{{OID: testOID}, {OID: testOID}}
 		if got := verifyBatch(t.Context(), []byte(b), result); got != (b == record+record) {
 			t.Errorf("%d bytes: verified = %t", len(b), got)
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if verifyBatch(ctx, []byte(record), []CommitSignature{{OID: testOID}}) {
+	if verifyBatch(ctx, []byte(record), []admission.CommitSignature{{OID: testOID}}) {
 		t.Error("verified after cancellation")
 	}
 }
