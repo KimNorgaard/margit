@@ -419,7 +419,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
           `TestMergeChecksReported` there merges only after the newest run's `success`, under a rule set through the API.
         - Client: `TestReportCheck`, `TestReportCheckNotSent`, `TestReportCheckOutcomes`, `TestReportCheckMalformed`, `TestReportCheckLostReply`, `TestReportCheckBrokenAnswer`, `TestReportCheckTransportError`, `TestReportCheckRequestID` and `TestReportCheckValuesCopied` in `pkg/client` cover a report, and `TestListChecks`, `TestListChecksLink`, `TestListChecksRefused`, `TestListChecksErrors`, `TestCheckListDecodeLimit` and `FuzzCheckList` there the list.
           `TestClientChecks` and `TestClientCheckForms` in `internal/transport/storageapi` run it against the routes and compare its checks of the values with storage's.
-    - Measurement: [`TestPerfCheckReports`](performance.md#check-report-cost) is the `just perf` run with 20 reports per push that ADR [0098] requires before M+1.
+    - Measurement: [`TestPerfCheckReports`](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#check-report-cost) is the `just perf` run with 20 reports per push that ADR [0098] requires before M+1.
       In one run, all 200 updates were accepted and all 4,000 reports recorded.
       The update p95 was 8,781 ms with reports and 9,301 ms without, and the pods sent 297.1 store requests per update instead of 46.3.
       One client sent the reports one at a time and recorded 2.60 per second.
@@ -442,7 +442,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - Eligibility: `TestHandlerEligible` and `TestDocumentedGrants` in `internal/forge/pulls`.
         - Where storage can't register: `TestHandlerRegistersNothing` there, and `TestServeRegisters` in `cmd/margit-forge`, which runs the forge with and without the credential.
           Accepted exception: with the credential, opening a pull request can be 422 where it succeeded before.
-          The comparison then has a field for the marker, even a null one, which can push an answer just below the client's 16 MiB limit over it ([deployment.md](deployment.md#register-pull-requests-in-storage)).
+          The comparison then has a field for the marker, even a null one, which can push an answer just below the client's 16 MiB limit over it ([original registration limits](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/deployment.md#register-pull-requests-in-storage)).
         - Exact match and publication: `TestPublishMismatch`, `TestPublishRacesChange` and `TestPublishLostReply` in `internal/forge/pulls`.
         - Outcome of each send: `TestSendRefused`, `TestDispatchOutcomes`, `TestSends` and `TestSendRacesRefusal` there.
 
@@ -558,7 +558,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       [#1436](https://github.com/KimNorgaard/margit/pull/1436) fixed the reported read deadline problem.
       `TestRefusedFormDeadline` in `internal/transport/reviewpage` failed before the fix and passed afterwards on both confirmation routes.
     - The assessment used an additional test outside the repository.
-      Link the committed test here and in [T10.6](threat-model.md#b10-forge-to-pod) before production browser rollout (R6).
+      Link the committed test here and in the [forge section of the threat model](reference/threat-model.md#b9-b10-and-b12-browser-and-api-clients-to-margit-forge) for the risk recorded in [the original T10.6](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/threat-model.md#b10-forge-to-pod) before production browser rollout (R6).
       B6 and B7 can proceed in the meantime.
     - The requirement covers a compromised forge, including the reviewer service and visitor session, and all credential cases required by ADR 0091.
       Done when the committed test and independent assessment cover that scope and show that storage records no approval without the reviewer's explicit confirmation on its page.
@@ -571,7 +571,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
   [#50], [#51], ADR [0099].
     - Evidence: the pull request from branch `feat/forge-write-intent`.
       `TestHandlerIntent`, `TestIntentAfterRestore`, `TestIntentLostReply` and `TestIntentCommentFromOlderBuild` in `internal/forge/pulls`, `TestHandlerSelfConsent` in `internal/forge/reviewers`, and `TestServePullsWithoutDatabase` and `TestServeComment` in `cmd/margit-forge`.
-      [recovery.md](recovery.md#restore-with-the-pull-request-api) has the restore steps.
+      [recovery.md](how-to/recovery.md#order-of-a-manifest-bucket-or-database-restore) has the restore steps.
       `TestHandlerCheckedIntent` and `TestCheckedIntentClient` cover the checked GET of ADR [0127].
       [D10](#review-tooling) covers the clients that send writes with an intent value.
       D1 owns the tests for assignments, and B5 those for merges.
@@ -620,7 +620,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - `margit-forge serve -api-merges` serves the route, and refuses to start without `-recover-merges`.
       `TestAPIMergesFlag` and `TestServeMergeRoute` in `cmd/margit-forge` check this, and that `serve` answers 404 without the flag, also with the forge credential, the browser forms and `-recover-merges` on.
       `TestServeAPIMergeLostReply` there loses the reply to a merge with both flags on, and expects `serve` to settle it in the background.
-      [deployment.md](deployment.md#merge-through-the-api) says what has to hold before an operator sets the flag.
+      [The forge deployment guide](how-to/deploy-forge.md#merge-recovery-and-api-merges) says what has to hold before an operator sets the flag.
       Every storage pod has to enforce required checks, which C3 built and R8 released, and the forge can't check that.
     - Tests in `internal/transport/storageapi` send merges through the route's handler, on PostgreSQL and storage's real routes, for a branch that needs an approval.
       `TestForgeMerge` covers a merge that storage refuses and recovery cancels, and then one with a new key that commits.
@@ -638,17 +638,17 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       It calls `RecoverMerge`, which limits the time of each step, and retries with a backoff.
       `TestRecoveryBackoff`, `TestRecoveryProgress`, `TestRecoveryBounds`, `TestRecoveryOverflow`, `TestRecoveryForgets`, `TestRecoveryListFails`, `TestRecoveryStops`, `TestRecoveryPodsSpread` and `TestRecoveryLog` cover the schedule and the log without a database.
       `TestMergeRecoveryPods` runs three pods on one database and holds each merge until all three have asked for its receipt, and `TestMergeRecoveryRestart` stops a pod during a cancellation.
-    - `margit-forge serve -recover-merges` runs that loop until the process stops, and [deployment.md](deployment.md#recover-merges) has the grants that it needs, which can't reserve a merge.
+    - `margit-forge serve -recover-merges` runs that loop until the process stops, and [the forge deployment guide](how-to/deploy-forge.md#merge-recovery-and-api-merges) has the grants that it needs, which can't reserve a merge.
       `TestRecoverMergesFlag` and `TestServeRecoveryLifecycle` in `cmd/margit-forge` cover the flag, a forge without it, a stop during a query and the log without a database.
       `TestServeRecoversMerges` there runs it with only the documented grants, and stops it during a cancellation.
       It also checks that the documented query lists each missing grant and that the blocks named for it restore the grant.
       While the merge is pending, it gives the role all the grants to merge and follows the steps that leave only those to recover, and the documented queries then find none missing and none in excess.
       Both `-browser-merge` and `-api-merges` require recovery, which runs even when both flags are off.
-    - [recovery.md](recovery.md#finish-a-merge-at-the-manifest-cap) says how to make room at the manifest cap and confirm the receipt.
+    - [recovery.md](how-to/recovery.md#finish-a-merge-at-the-manifest-cap) says how to make room at the manifest cap and confirm the receipt.
       `TestMergeRecoveryAtManifestCap` in `cmd/margit-store` runs the forge's recovery on PostgreSQL against storage's real routes.
       Storage refuses a merge and its cancellation at the cap, recovery restarts, and after one push makes room, the receipt of the cancellation or of a late merge ends the operation.
       The test reserves the merge and sends it to storage itself.
-    - [deployment.md](deployment.md#grants-to-merge) has the additional grants for a role that merges, with the lines for the check query and the upgrade order.
+    - [The forge deployment guide](how-to/deploy-forge.md#merge-recovery-and-api-merges) has the additional grants for a role that merges, with the lines for the check query and the upgrade order.
       `TestMergeWithDocumentedGrants` in `internal/forge/pulls` reserves, retries, reads and settles merges with only the documented grants, still registers a version, and checks what the role can't do.
       `TestDocumentedGrants` there checks that a role without them can't use the table, and `TestServeRegisters` in `cmd/margit-forge` runs the check query.
       `TestUpgradeKeepsRegisteringRole` in `internal/forge/collabdb` upgrades a populated version 11 whose role registers, runs the block of grants to register again for `org` and `repo`, and then adds the grants to merge.
@@ -659,7 +659,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - The web UI shows `merging` and `merged` as such, and [Spec 14](spec/14-forge-api.md#63-the-pull-request-body) describes every `state` (`TestPullStates`, `TestClose` and `TestRegisterFormsHidden` in `internal/transport/webui`, `TestServeComment` in `cmd/margit-forge`, `TestHandlerMergeStates` and `TestHandlerList` in `internal/forge/pulls`).
     - Assigning and removing reviewers, in the API and in the browser, say that a merge is pending or done, and not that the pull request is closed.
       While the merge is pending, the page keeps the form and its key (`TestAssignRefused`, `TestAssignAfterWait`, `TestRemoveRefused`, `TestRemoveAfterWait`, `TestHandlerAssignmentMergeStates` and `TestPostAssignmentMergeStates` in `internal/forge/reviewers`, `TestReviewerFormMerging` in `internal/transport/webui`, `TestFormError` and `TestServeAssignment` in `cmd/margit-forge`).
-    - The code keeps the rules that the tables don't ([architecture.md](architecture.md#forge-database-migrations)), which a route needs before it reserves a merge.
+    - The code keeps the rules that the tables don't ([the migration rules at the time](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/architecture.md#forge-database-migrations)), which a route needs before it reserves a merge.
       These tests in `internal/forge/pulls` cover the rules for merges:
         - The refs, commits and marker of a binding are those of the current version and of its own registration, and the forge computes the digest (`TestReserveMerge`, `TestReserveMergeLaterVersion` and `TestReserveMergeRefused`).
         - The 15 minutes to the deadline start after any wait for the lock on the pull request (`TestReserveMerge` and `TestReserveMergeDeadlineAfterWait`).
@@ -743,19 +743,27 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       Git reported different source and target commits before Alice submitted the form and the same commit afterwards.
       The forge showed the pull request as merging until recovery read the receipt and marked it merged.
       This trial covers the normal handoff only.
+    - Two [recovery trials recorded in #51](https://github.com/KimNorgaard/margit/issues/51) used Chrome, Dex, PostgreSQL 19 and VersityGW on the full Compose stack at `84f1be3b`.
+      With the forge down past the 15-minute deadline, a replacement cancelled the abandoned reservation and reopened the pull request without moving the branch.
+      On the next reservation, storage committed the merge while the forge was down.
+      The replacement settled it from the receipt, and a fresh clone had the expected commit and passed `git fsck --full`.
+      The second trial closed Chrome and killed the forge after opening the form, reserving, reaching the identity provider, reaching storage's confirmation page and submitting it.
+      No operation existed before reservation.
+      The operation ID and deadline stayed the same across replacements after reservation.
+      These trials kept storage and PostgreSQL running and interrupted the forge between requests.
     - Done when the tests of ADR 0092 pass, and storage refuses to start with `-browser-merge` unless it enforces ref policy on every merge.
 - [x] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.
   [#721], ADRs [0084], [0097] and [0099].
     - Needs B10, only for the two assignment routes.
     - Merged so far: storage's active accounts route (PRs 790 and 807), the tables (PRs 906 and 921), listings with the consent value (PRs 908, 917 and 923), search (PR 919), storing, removing and reading assignments (PRs 925, 930 and 934), and the handlers that assign and remove with the intent value (PR 936).
-      The pull request from branch `feat/serve-reviewers` serves all seven routes with the pull request API, and gives the database role its grants and [recovery.md](recovery.md#restore-with-the-pull-request-api) the restore steps.
+      The pull request from branch `feat/serve-reviewers` serves all seven routes with the pull request API, and gives the database role its grants and [recovery.md](how-to/recovery.md#order-of-a-manifest-bucket-or-database-restore) the restore steps.
     - Evidence: `TestServeReviewers`, `TestServeReviewersWithoutDatabase` and `TestWithAPI` in `cmd/margit-forge`, and in `internal/forge/reviewers` `TestListingAfterRestore`, `TestAssignmentAfterRestore`, `TestReplayAfterReplacement`, `TestSearchPagesPastSuspended`, `TestSearchPrefix`, `TestHandlerAssignRefused`, `TestHandlerAssignRefusedAlike`, `TestHandlerAssignmentAccess`, `TestHandlerAssignmentIntent`, `TestHandlerSelfConsent`, `TestAssignAfterWait`, `TestAssignLostReply` and `TestLostReply`.
-      The rehearsal of a database-only restore that stops without the provider's confirmation passed in the [local drill of 2026-12-29](recovery.md#what-is-tested).
+      The rehearsal of a database-only restore that stops without the provider's confirmation passed in the [local drill of 2026-12-29](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/recovery.md#what-is-tested).
       What a client reports and sends after a stale value, a lost reply or a delayed GET is tested through the CLI, in the pull request from branch `feat/pr-reviewer-command`.
       Its tests are `TestReviewerDelayedConsent`, `TestReviewerPrefilledAnswer`, `TestReviewerStaleFirstSend`, `TestReviewerLostReply` and `TestReviewerUnknown` in `cmd/margit`.
       `TestReviewerTwoLogins` in `cmd/margit-store` assigns and approves through two browser logins of one account, and expects one assignment and one counted reviewer, as ADR 0084 asks.
       It needs PostgreSQL, sends no merge and calls the functions that count approvals for one directly, so the same check in the end-to-end run is left to B7.
-      [recovery.md](recovery.md#restore-with-the-pull-request-api) has the [restore steps of ADR 0097](adr/0097-reviewer-consent-after-restore.md#restore) for the database, the bucket and one manifest.
+      [recovery.md](how-to/recovery.md#order-of-a-manifest-bucket-or-database-restore) has the [restore steps of ADR 0097](adr/0097-reviewer-consent-after-restore.md#restore) for the database, the bucket and one manifest.
     - Gate: no production build serves `POST` or `DELETE {repo}/reviewers/self` without the [consent value of ADR 0097](adr/0097-reviewer-consent-after-restore.md#api).
       Without it, a delayed opt-in request can bring back a listing that the person has withdrawn.
       It also serves neither assignment route without the [intent value of ADR 0099](adr/0099-forge-writes-after-restore.md#api), because a delayed request can assign a reviewer who was removed.
@@ -785,7 +793,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       For the API route that reads the assigned reviewers, `TestHandlerAssigned` and `TestHandlerAssignedRefused` in `internal/forge/reviewers`.
       B11 has the tests of the session route.
       They passed with `-race` and PostgreSQL, without skips, in `cmd/margit-forge`, `internal/forge/reviewers`, `internal/transport/webui`, `cmd/margit-store`, `internal/authn/oidc`, `pkg/client` and `cmd/margit`.
-      The rehearsal of a database-only restore that stops without the provider's confirmation passed in the [local drill of 2026-12-29](recovery.md#what-is-tested).
+      The rehearsal of a database-only restore that stops without the provider's confirmation passed in the [local drill of 2026-12-29](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/recovery.md#what-is-tested).
     - Browser run: every form works without JavaScript and with the keyboard alone, in headless Google Chrome 159.0.8154.113, driven by Playwright.
       Playwright isn't a dependency of margit, and the script isn't in this repository.
       To repeat the run:
@@ -904,16 +912,17 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
 - [ ] **R2. Performance gates.** Run them before release N+1.
   [#39], [#51], ADRs [0087], [0089] and [0094].
     - Needs S7 and S14.
-    - Done when [performance.md](performance.md) holds these `just perf` results.
+    - Done when these `just perf` results are recorded.
+      The measurement links below point to the [benchmark log before the documentation restructure](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md).
         - Pushes from 20 writers, and a push, an approval and a merge of 1,000 commits, with 100,000 introducers, 1,000 pull requests and 20 ms of store latency.
           Pushes must meet the push criterion, and the merge must finish within 60 seconds.
-          [Two runs with Git 2.56.1 on Alpine](performance.md#burst-on-alpine-with-git-2561) met the merge limit, but the update p95 was 6,889 and 7,079 ms, above the six-second limit.
+          [Two runs with Git 2.56.1 on Alpine](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#burst-on-alpine-with-git-2561) met the merge limit, but the update p95 was 6,889 and 7,079 ms, above the six-second limit.
         - Pushes of 5,000 refs without commits, and of 1,000 commits into full leaves.
-          [TestPerfReviewRefs](performance.md#creating-5000-branches) measured the first in 2,519 ms.
-          [TestPerfReviewFullLeaves](performance.md#splitting-1000-full-leaves) measured the second in 19,118 ms.
+          [TestPerfReviewRefs](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#creating-5000-branches) measured the first in 2,519 ms.
+          [TestPerfReviewFullLeaves](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#splitting-1000-full-leaves) measured the second in 19,118 ms.
         - A GC pass with 1.1 million live nodes, a day's dead nodes, 20 ms of store latency, 1 push per second and a pod restart during the pass.
           Record the pass time, the garbage left, the memory and the push p95.
-          [One local run](performance.md#review-gc-cost) of `TestPerfReviewGC` on SeaweedFS took 15,467 seconds from the start of the first pass to the end of the second, restart included.
+          [One local run](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#review-gc-cost) of `TestPerfReviewGC` on SeaweedFS took 15,467 seconds from the start of the first pass to the end of the second, restart included.
           It left none of the 432,000 seeded unreachable nodes.
           Another 139,351 nodes outside the current index remained, which the retention rules still keep.
           The sampled peak was 121.8 MiB of Go heap objects, and 227 MiB resident for a pod with its git processes.
@@ -922,17 +931,17 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
           The gate for 20 writers stays open.
           `BenchmarkWalk` in `internal/reviewindex` covers only a small tree in memory and doesn't replace this run.
         - The heap under concurrent pushes, and the cost of index hashing and repeated history walks (left open by PRs 892 and 888).
-          [One local run](performance.md#heap-during-the-burst) of `TestPerfReview` with 20 writers sampled at most 9.3 MiB of Go heap objects per pod.
+          [One local run](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#heap-during-the-burst) of `TestPerfReview` with 20 writers sampled at most 9.3 MiB of Go heap objects per pod.
           That excludes other memory of the pod and its git processes.
           In the same run the p95 of an update was 12,061 ms, fetch, local commit and retries included, which misses the push criterion.
           The run didn't report how long `git push` itself took.
-          [A later local run](performance.md#stages-during-the-burst) with 20 writers timed the stages at the client.
+          [A later local run](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#stages-during-the-burst) with 20 writers timed the stages at the client.
           The p95 was 6,343 ms for `git fetch`, 7,550 ms for an accepted `git push` and 12,083 ms for a whole update, which also misses the criterion.
           Its highest heap sample was 11.0 MiB.
-          [Local benchmarks](performance.md#introduced-commit-cost), separate from `just perf`, measured the pack index check and repeated history walks.
+          [Local benchmarks](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#introduced-commit-cost), separate from `just perf`, measured the pack index check and repeated history walks.
           The check includes reading the indexes as well as hashing them, so its time isn't the cost of hashing alone.
           The benchmarks run one attempt at a time without server traffic and don't measure the heap, so they don't cover the full concurrent burst.
-          [Three probed runs](performance.md#introduced-commits-during-the-burst) of `TestPerfReview` on Linux timed the pack index check and the history walks during the burst.
+          [Three probed runs](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#introduced-commits-during-the-burst) of `TestPerfReview` on Linux timed the pack index check and the history walks during the burst.
           The whole search took 59 to 65 ms per push attempt on average, retries included, and no call repeated its history walk.
           Retry calls hashed 5.16 to 5.22 GB of indexes per run, and the burst still misses the push criterion.
 - [x] **R3. Failure tests and formal model.** Cover the paths that cross several items.
@@ -991,19 +1000,19 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
           A registration appears only as an operation that a restore stops.
           No variant breaks the check of the review hash or the ref policy hash on its own, which `TestGuardRead` and `TestGuardChecksRefPolicy` in `internal/wal` test.
           `just conformance` doesn't compare the Go code with the review parts.
-- [x] **R4. Restore runbook.** Update [recovery.md](recovery.md), [deployment.md](deployment.md) and [threat-model.md](threat-model.md), and rehearse the restore.
+- [x] **R4. Restore runbook.** Update [recovery.md](how-to/recovery.md), [the forge deployment guide](how-to/deploy-forge.md) and [the threat model](reference/threat-model.md), and rehearse the restore.
   [#36], [#39], ADRs [0086], [0087], [0093], [0094] and [0097].
     - Needs S9, S14 and P3.
-    - Evidence: the pull request that checks this box, with three [local drills on 2026-12-29](recovery.md#what-is-tested).
+    - Evidence: the pull request that checks this box, with three [local drills on 2026-12-29](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/recovery.md#what-is-tested).
         - A restore of only the database stopped without the confirmation, as ADR [0097] requires.
         - A restore of the database and two manifests gave both repositories a `restored-` marker and renewed both policies.
           Review stayed refused in the one that had it enabled, also after a restart.
-        - A live review leaf was restored with the [procedure of ADR 0094](adr/0094-review-node-retention.md#repairs-and-backups), which [Restore a write-once object](recovery.md#restore-a-write-once-object) gives, and stayed, with maintenance held off.
+        - A live review leaf was restored with the [procedure of ADR 0094](adr/0094-review-node-retention.md#repairs-and-backups), which [Restore a write-once object](how-to/recovery.md#restore-a-write-once-object) gives, and stayed, with maintenance held off.
     - Tests for unreferenced nodes: `TestReviewNodesRestoredWhileStopped` in `internal/gc` and the `review gc review restore drained` case of `TestCrash` in `cmd/margit-store` restore a node and expect it to stay.
       The `review gc review restore undrained` case holds a GC `DELETE` in the fault proxy across a restore, and expects the node to be lost.
-    - Provider confirmation: whether AWS S3 and GCS give it is unverified, and [Stop storage for a restore](recovery.md#stop-storage-for-a-restore) says what their documentation covers.
+    - Provider confirmation: whether AWS S3 and GCS give it is unverified, and [Stop storage for a restore](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/recovery.md#stop-storage-for-a-restore) says what their documentation covers.
       Without it, the operator doesn't restore.
-    - Risk: [deployment.md](deployment.md#review-markers) warns that a marker doesn't stop a write that was already sent, and T3.18 in [threat-model.md](threat-model.md#b3-pod-to-object-store) accepts it.
+    - Risk: [the rollout guidance at the time](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/deployment.md#review-markers) warned that a marker doesn't stop a write that was already sent, and [T3.18](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/threat-model.md#b3-pod-to-object-store) recorded that risk.
     - Limits: the drills ran on a local store, without a forge process or Kubernetes, and not in the whole order.
 - [ ] **R5. Release N+1.** The first release with `review enable` and PUT of a policy.
   [#36], [#39], ADRs [0087] and [0093].
@@ -1018,7 +1027,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
 - [ ] **R6. Browser rollout.** Turn on the flags in the order of ADRs [0090], [0091] and [0092], and the reviewer routes of ADR [0084].
   [#51], [#721].
     - Needs R5, B3, B4, B6, B9 and B13.
-    - Done when [deployment.md](deployment.md) has the order, the ingress routes and how to turn merging off, and one deployment has followed it.
+    - Done when [the forge deployment guide](how-to/deploy-forge.md) has the order, the ingress routes and how to turn merging off, and one deployment has followed it.
       Storage pods come before the forge, also for the reviewer routes, and approval before merge.
       The forge client keeps its credential and repositories while an operation is pending.
 - [x] **R8. Release M.** The first release that reads and enforces required checks, and accepts neither a report nor a PUT with checks.
@@ -1049,8 +1058,8 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
       A fast-forward push with a git client to the release branch is refused although every check required by that branch has a `success`, and works after an admin removes the checks.
       R4 owns the rehearsal of the runbook.
     - Done when the release is published, and its notes tell the operator to run every pod on M or later before using checks, and never to go back to before M.
-      Before that, [performance.md](performance.md) holds a `just perf` result with 20 reports per push, the [formal model](../model/README.md) covers checks, and [threat-model.md](threat-model.md) covers a leaked reporter token.
-      [recovery.md](recovery.md) says that a restored branch with checks can't move until an admin removes them, and the restore test of ADR 0098 passes.
+      Before that, the [recorded `just perf` run](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#check-report-cost) must cover 20 reports per push, the [formal model](../model/README.md) covers checks, and [the threat model](reference/threat-model.md) covers a leaked reporter token.
+      [recovery.md](how-to/recovery.md) says that a restored branch with checks can't move until an admin removes them, and the restore test of ADR 0098 passes.
     - Formal model: `review/checks` races a merge with a delayed success and a newer pending ([model bounds](../model/README.md#required-checks)).
 
 ## Review tooling

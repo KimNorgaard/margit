@@ -109,15 +109,21 @@ Any restore of a manifest, the whole bucket, or the forge PostgreSQL database (i
    Scale `deploy/margit-store` to `0`, stop any `margit-store` CLI jobs, wait for all pods to exit, and **obtain confirmation from your object store operator that no earlier write can still land**.
    Assign a brand-new `restored-<ULID>` entry in [`-review-markers-file`](webhooks-and-checks.md#review-markers-and-enabling-review) for every affected repository (that repository for a single manifest, every repository in `repos/` for a bucket restore, or every review-enabled repository for a database-only restore).
 1. **Perform the restore** while storage replicas remain `0`.
+1. **Reset reviewer consent** if the Pull Request API was ever enabled, even after restoring only one manifest or the bucket.
+   Follow the [database procedure](#back-up-and-restore-the-forge-database) to delete all reviewer listings in the target database and give every forge pod the same new, never-used CSRF key.
+   For a storage-only restore, use the existing database and skip the database restore itself.
+   Keep collaboration writes off until all pods with the old key have stopped and the forge records have been reconciled with storage.
 1. **Start storage closed** (with the updated `-review-markers-file` mounted on every pod), port-forward `8080` as admin, run `margit admin verify --git`, and **renew the ref policy** on every restored repository before reopening network access.
 
 ### Restore a manifest
 
+Follow the [shared restore order](#order-of-a-manifest-bucket-or-database-restore), including the reviewer consent reset.
 Within the 7-day GC retention window, copy the current `repos/<id>` prefix to `s3://margit-backup/before-restore/$id` (excluding `review-observations/*`) while storage is stopped at `0` replicas, then copy the desired manifest version (or backup manifest) into `s3://margit/repos/$id/manifest`.
 Start storage closed, verify with `margit admin verify --git acme/widgets`, delete `s3://margit/events/cursors/$id` if webhooks are enabled so new pushes past the rewind point emit webhooks, renew the ref policy below, and reopen network traffic.
 
 ### Restore the bucket
 
+Follow the [shared restore order](#order-of-a-manifest-bucket-or-database-restore), including the reviewer consent reset.
 Restore into a **new, empty bucket** (`margit-restored`) while storage is stopped and account writers are fenced (`-account-provisioning=disabled`):
 
 ```sh
