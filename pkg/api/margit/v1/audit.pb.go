@@ -73,6 +73,70 @@ func (ReviewGrantPurpose) EnumDescriptor() ([]byte, []int) {
 	return file_margit_v1_audit_proto_rawDescGZIP(), []int{0}
 }
 
+type SSHLoginOperation int32
+
+const (
+	SSHLoginOperation_SSH_LOGIN_OPERATION_UNSPECIFIED SSHLoginOperation = 0
+	SSHLoginOperation_SSH_LOGIN_OPERATION_INIT        SSHLoginOperation = 1
+	SSHLoginOperation_SSH_LOGIN_OPERATION_SIGN        SSHLoginOperation = 2
+	SSHLoginOperation_SSH_LOGIN_OPERATION_ADD         SSHLoginOperation = 3
+	SSHLoginOperation_SSH_LOGIN_OPERATION_RENEW       SSHLoginOperation = 4
+	SSHLoginOperation_SSH_LOGIN_OPERATION_REVOKE      SSHLoginOperation = 5
+	SSHLoginOperation_SSH_LOGIN_OPERATION_EXEMPT      SSHLoginOperation = 6
+	SSHLoginOperation_SSH_LOGIN_OPERATION_RESTORE     SSHLoginOperation = 7
+)
+
+// Enum value maps for SSHLoginOperation.
+var (
+	SSHLoginOperation_name = map[int32]string{
+		0: "SSH_LOGIN_OPERATION_UNSPECIFIED",
+		1: "SSH_LOGIN_OPERATION_INIT",
+		2: "SSH_LOGIN_OPERATION_SIGN",
+		3: "SSH_LOGIN_OPERATION_ADD",
+		4: "SSH_LOGIN_OPERATION_RENEW",
+		5: "SSH_LOGIN_OPERATION_REVOKE",
+		6: "SSH_LOGIN_OPERATION_EXEMPT",
+		7: "SSH_LOGIN_OPERATION_RESTORE",
+	}
+	SSHLoginOperation_value = map[string]int32{
+		"SSH_LOGIN_OPERATION_UNSPECIFIED": 0,
+		"SSH_LOGIN_OPERATION_INIT":        1,
+		"SSH_LOGIN_OPERATION_SIGN":        2,
+		"SSH_LOGIN_OPERATION_ADD":         3,
+		"SSH_LOGIN_OPERATION_RENEW":       4,
+		"SSH_LOGIN_OPERATION_REVOKE":      5,
+		"SSH_LOGIN_OPERATION_EXEMPT":      6,
+		"SSH_LOGIN_OPERATION_RESTORE":     7,
+	}
+)
+
+func (x SSHLoginOperation) Enum() *SSHLoginOperation {
+	p := new(SSHLoginOperation)
+	*p = x
+	return p
+}
+
+func (x SSHLoginOperation) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SSHLoginOperation) Descriptor() protoreflect.EnumDescriptor {
+	return file_margit_v1_audit_proto_enumTypes[1].Descriptor()
+}
+
+func (SSHLoginOperation) Type() protoreflect.EnumType {
+	return &file_margit_v1_audit_proto_enumTypes[1]
+}
+
+func (x SSHLoginOperation) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SSHLoginOperation.Descriptor instead.
+func (SSHLoginOperation) EnumDescriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{1}
+}
+
 // SignedAuditEvent is the content of one audit/<ulid> object.
 type SignedAuditEvent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -158,6 +222,7 @@ type AuditEvent struct {
 	//	*AuditEvent_SignerKeysSigned
 	//	*AuditEvent_SignerKeysRestored
 	//	*AuditEvent_ReviewGrant
+	//	*AuditEvent_SshLoginKeysChanged
 	Body          isAuditEvent_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -361,6 +426,15 @@ func (x *AuditEvent) GetReviewGrant() *ReviewGrant {
 	return nil
 }
 
+func (x *AuditEvent) GetSshLoginKeysChanged() *SSHLoginKeysChanged {
+	if x != nil {
+		if x, ok := x.Body.(*AuditEvent_SshLoginKeysChanged); ok {
+			return x.SshLoginKeysChanged
+		}
+	}
+	return nil
+}
+
 type isAuditEvent_Body interface {
 	isAuditEvent_Body()
 }
@@ -421,6 +495,10 @@ type AuditEvent_ReviewGrant struct {
 	ReviewGrant *ReviewGrant `protobuf:"bytes,29,opt,name=review_grant,json=reviewGrant,proto3,oneof"`
 }
 
+type AuditEvent_SshLoginKeysChanged struct {
+	SshLoginKeysChanged *SSHLoginKeysChanged `protobuf:"bytes,30,opt,name=ssh_login_keys_changed,json=sshLoginKeysChanged,proto3,oneof"`
+}
+
 func (*AuditEvent_TokenIssued) isAuditEvent_Body() {}
 
 func (*AuditEvent_TokenRevoked) isAuditEvent_Body() {}
@@ -448,6 +526,8 @@ func (*AuditEvent_SignerKeysSigned) isAuditEvent_Body() {}
 func (*AuditEvent_SignerKeysRestored) isAuditEvent_Body() {}
 
 func (*AuditEvent_ReviewGrant) isAuditEvent_Body() {}
+
+func (*AuditEvent_SshLoginKeysChanged) isAuditEvent_Body() {}
 
 // AccountDirectoryIntent records a proposed write of the account directory,
 // before the write. It never proves that the write succeeded. See
@@ -1394,6 +1474,128 @@ func (x *SignerKeysRestored) GetRemovedFingerprints() [][]byte {
 	return nil
 }
 
+// SSHLoginKeysChanged records a proposed write of auth/ssh-login-keys.
+// It does not prove that the write succeeded. See docs/adr/0135-ssh-login-grants.md.
+type SSHLoginKeysChanged struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Operation   SSHLoginOperation      `protobuf:"varint,1,opt,name=operation,proto3,enum=margit.v1.SSHLoginOperation" json:"operation,omitempty"`
+	DirectoryId string                 `protobuf:"bytes,2,opt,name=directory_id,json=directoryId,proto3" json:"directory_id,omitempty"`
+	Epoch       string                 `protobuf:"bytes,3,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	// The proposed generation.
+	Generation uint64 `protobuf:"varint,4,opt,name=generation,proto3" json:"generation,omitempty"`
+	// Only for a change to one key. The account owns the key.
+	Fingerprint []byte `protobuf:"bytes,5,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	Algorithm   string `protobuf:"bytes,6,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
+	AccountId   string `protobuf:"bytes,7,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	// The proposed grant on add or renewal, or the grant being revoked, if any.
+	GrantTokenId string                 `protobuf:"bytes,8,opt,name=grant_token_id,json=grantTokenId,proto3" json:"grant_token_id,omitempty"`
+	GrantExpires *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=grant_expires,json=grantExpires,proto3" json:"grant_expires,omitempty"`
+	// Exact reduced Git scopes on add or renewal.
+	Scopes        []string `protobuf:"bytes,10,rep,name=scopes,proto3" json:"scopes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SSHLoginKeysChanged) Reset() {
+	*x = SSHLoginKeysChanged{}
+	mi := &file_margit_v1_audit_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SSHLoginKeysChanged) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SSHLoginKeysChanged) ProtoMessage() {}
+
+func (x *SSHLoginKeysChanged) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_audit_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SSHLoginKeysChanged.ProtoReflect.Descriptor instead.
+func (*SSHLoginKeysChanged) Descriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *SSHLoginKeysChanged) GetOperation() SSHLoginOperation {
+	if x != nil {
+		return x.Operation
+	}
+	return SSHLoginOperation_SSH_LOGIN_OPERATION_UNSPECIFIED
+}
+
+func (x *SSHLoginKeysChanged) GetDirectoryId() string {
+	if x != nil {
+		return x.DirectoryId
+	}
+	return ""
+}
+
+func (x *SSHLoginKeysChanged) GetEpoch() string {
+	if x != nil {
+		return x.Epoch
+	}
+	return ""
+}
+
+func (x *SSHLoginKeysChanged) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *SSHLoginKeysChanged) GetFingerprint() []byte {
+	if x != nil {
+		return x.Fingerprint
+	}
+	return nil
+}
+
+func (x *SSHLoginKeysChanged) GetAlgorithm() string {
+	if x != nil {
+		return x.Algorithm
+	}
+	return ""
+}
+
+func (x *SSHLoginKeysChanged) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *SSHLoginKeysChanged) GetGrantTokenId() string {
+	if x != nil {
+		return x.GrantTokenId
+	}
+	return ""
+}
+
+func (x *SSHLoginKeysChanged) GetGrantExpires() *timestamppb.Timestamp {
+	if x != nil {
+		return x.GrantExpires
+	}
+	return nil
+}
+
+func (x *SSHLoginKeysChanged) GetScopes() []string {
+	if x != nil {
+		return x.Scopes
+	}
+	return nil
+}
+
 var File_margit_v1_audit_proto protoreflect.FileDescriptor
 
 const file_margit_v1_audit_proto_rawDesc = "" +
@@ -1403,7 +1605,8 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"\x05event\x18\x01 \x01(\fR\x05event\x124\n" +
 	"\n" +
 	"signatures\x18\x02 \x03(\v2\x14.margit.v1.SignatureR\n" +
-	"signatures\"\xdd\t\n" +
+	"signatures\"\xb4\n" +
+	"\n" +
 	"\n" +
 	"AuditEvent\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12.\n" +
@@ -1425,7 +1628,8 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"\x17signer_keys_initialized\x18\x1a \x01(\v2 .margit.v1.SignerKeysInitializedH\x00R\x15signerKeysInitialized\x12K\n" +
 	"\x12signer_keys_signed\x18\x1b \x01(\v2\x1b.margit.v1.SignerKeysSignedH\x00R\x10signerKeysSigned\x12Q\n" +
 	"\x14signer_keys_restored\x18\x1c \x01(\v2\x1d.margit.v1.SignerKeysRestoredH\x00R\x12signerKeysRestored\x12;\n" +
-	"\freview_grant\x18\x1d \x01(\v2\x16.margit.v1.ReviewGrantH\x00R\vreviewGrantB\x06\n" +
+	"\freview_grant\x18\x1d \x01(\v2\x16.margit.v1.ReviewGrantH\x00R\vreviewGrant\x12U\n" +
+	"\x16ssh_login_keys_changed\x18\x1e \x01(\v2\x1e.margit.v1.SSHLoginKeysChangedH\x00R\x13sshLoginKeysChangedB\x06\n" +
 	"\x04body\"\x9d\x02\n" +
 	"\x16AccountDirectoryIntent\x12!\n" +
 	"\fdirectory_id\x18\x01 \x01(\tR\vdirectoryId\x12\x14\n" +
@@ -1506,11 +1710,35 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"generation\x12\x1f\n" +
 	"\vcopy_sha256\x18\x03 \x01(\fR\n" +
 	"copySha256\x121\n" +
-	"\x14removed_fingerprints\x18\x04 \x03(\fR\x13removedFingerprints*}\n" +
+	"\x14removed_fingerprints\x18\x04 \x03(\fR\x13removedFingerprints\"\x88\x03\n" +
+	"\x13SSHLoginKeysChanged\x12:\n" +
+	"\toperation\x18\x01 \x01(\x0e2\x1c.margit.v1.SSHLoginOperationR\toperation\x12!\n" +
+	"\fdirectory_id\x18\x02 \x01(\tR\vdirectoryId\x12\x14\n" +
+	"\x05epoch\x18\x03 \x01(\tR\x05epoch\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x04 \x01(\x04R\n" +
+	"generation\x12 \n" +
+	"\vfingerprint\x18\x05 \x01(\fR\vfingerprint\x12\x1c\n" +
+	"\talgorithm\x18\x06 \x01(\tR\talgorithm\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\a \x01(\tR\taccountId\x12$\n" +
+	"\x0egrant_token_id\x18\b \x01(\tR\fgrantTokenId\x12?\n" +
+	"\rgrant_expires\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\fgrantExpires\x12\x16\n" +
+	"\x06scopes\x18\n" +
+	" \x03(\tR\x06scopes*}\n" +
 	"\x12ReviewGrantPurpose\x12$\n" +
 	" REVIEW_GRANT_PURPOSE_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dREVIEW_GRANT_PURPOSE_APPROVAL\x10\x01\x12\x1e\n" +
-	"\x1aREVIEW_GRANT_PURPOSE_MERGE\x10\x02B:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\x1aREVIEW_GRANT_PURPOSE_MERGE\x10\x02*\x91\x02\n" +
+	"\x11SSHLoginOperation\x12#\n" +
+	"\x1fSSH_LOGIN_OPERATION_UNSPECIFIED\x10\x00\x12\x1c\n" +
+	"\x18SSH_LOGIN_OPERATION_INIT\x10\x01\x12\x1c\n" +
+	"\x18SSH_LOGIN_OPERATION_SIGN\x10\x02\x12\x1b\n" +
+	"\x17SSH_LOGIN_OPERATION_ADD\x10\x03\x12\x1d\n" +
+	"\x19SSH_LOGIN_OPERATION_RENEW\x10\x04\x12\x1e\n" +
+	"\x1aSSH_LOGIN_OPERATION_REVOKE\x10\x05\x12\x1e\n" +
+	"\x1aSSH_LOGIN_OPERATION_EXEMPT\x10\x06\x12\x1f\n" +
+	"\x1bSSH_LOGIN_OPERATION_RESTORE\x10\aB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_audit_proto_rawDescOnce sync.Once
@@ -1524,59 +1752,64 @@ func file_margit_v1_audit_proto_rawDescGZIP() []byte {
 	return file_margit_v1_audit_proto_rawDescData
 }
 
-var file_margit_v1_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_margit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_margit_v1_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_margit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_margit_v1_audit_proto_goTypes = []any{
 	(ReviewGrantPurpose)(0),        // 0: margit.v1.ReviewGrantPurpose
-	(*SignedAuditEvent)(nil),       // 1: margit.v1.SignedAuditEvent
-	(*AuditEvent)(nil),             // 2: margit.v1.AuditEvent
-	(*AccountDirectoryIntent)(nil), // 3: margit.v1.AccountDirectoryIntent
-	(*SessionGrant)(nil),           // 4: margit.v1.SessionGrant
-	(*SessionEndRequested)(nil),    // 5: margit.v1.SessionEndRequested
-	(*ReviewGrant)(nil),            // 6: margit.v1.ReviewGrant
-	(*TokenIssued)(nil),            // 7: margit.v1.TokenIssued
-	(*TokenRevoked)(nil),           // 8: margit.v1.TokenRevoked
-	(*SigningKeyAdded)(nil),        // 9: margit.v1.SigningKeyAdded
-	(*OrganizationCreated)(nil),    // 10: margit.v1.OrganizationCreated
-	(*SigningKeyRevoked)(nil),      // 11: margit.v1.SigningKeyRevoked
-	(*SignerKeyAdded)(nil),         // 12: margit.v1.SignerKeyAdded
-	(*SignerKeyRemoved)(nil),       // 13: margit.v1.SignerKeyRemoved
-	(*SignerKeysInitialized)(nil),  // 14: margit.v1.SignerKeysInitialized
-	(*SignerKeysSigned)(nil),       // 15: margit.v1.SignerKeysSigned
-	(*SignerKeysRestored)(nil),     // 16: margit.v1.SignerKeysRestored
-	(*Signature)(nil),              // 17: margit.v1.Signature
-	(*timestamppb.Timestamp)(nil),  // 18: google.protobuf.Timestamp
-	(AccountMutation)(0),           // 19: margit.v1.AccountMutation
+	(SSHLoginOperation)(0),         // 1: margit.v1.SSHLoginOperation
+	(*SignedAuditEvent)(nil),       // 2: margit.v1.SignedAuditEvent
+	(*AuditEvent)(nil),             // 3: margit.v1.AuditEvent
+	(*AccountDirectoryIntent)(nil), // 4: margit.v1.AccountDirectoryIntent
+	(*SessionGrant)(nil),           // 5: margit.v1.SessionGrant
+	(*SessionEndRequested)(nil),    // 6: margit.v1.SessionEndRequested
+	(*ReviewGrant)(nil),            // 7: margit.v1.ReviewGrant
+	(*TokenIssued)(nil),            // 8: margit.v1.TokenIssued
+	(*TokenRevoked)(nil),           // 9: margit.v1.TokenRevoked
+	(*SigningKeyAdded)(nil),        // 10: margit.v1.SigningKeyAdded
+	(*OrganizationCreated)(nil),    // 11: margit.v1.OrganizationCreated
+	(*SigningKeyRevoked)(nil),      // 12: margit.v1.SigningKeyRevoked
+	(*SignerKeyAdded)(nil),         // 13: margit.v1.SignerKeyAdded
+	(*SignerKeyRemoved)(nil),       // 14: margit.v1.SignerKeyRemoved
+	(*SignerKeysInitialized)(nil),  // 15: margit.v1.SignerKeysInitialized
+	(*SignerKeysSigned)(nil),       // 16: margit.v1.SignerKeysSigned
+	(*SignerKeysRestored)(nil),     // 17: margit.v1.SignerKeysRestored
+	(*SSHLoginKeysChanged)(nil),    // 18: margit.v1.SSHLoginKeysChanged
+	(*Signature)(nil),              // 19: margit.v1.Signature
+	(*timestamppb.Timestamp)(nil),  // 20: google.protobuf.Timestamp
+	(AccountMutation)(0),           // 21: margit.v1.AccountMutation
 }
 var file_margit_v1_audit_proto_depIdxs = []int32{
-	17, // 0: margit.v1.SignedAuditEvent.signatures:type_name -> margit.v1.Signature
-	18, // 1: margit.v1.AuditEvent.time:type_name -> google.protobuf.Timestamp
-	7,  // 2: margit.v1.AuditEvent.token_issued:type_name -> margit.v1.TokenIssued
-	8,  // 3: margit.v1.AuditEvent.token_revoked:type_name -> margit.v1.TokenRevoked
-	9,  // 4: margit.v1.AuditEvent.signing_key_added:type_name -> margit.v1.SigningKeyAdded
-	10, // 5: margit.v1.AuditEvent.organization_created:type_name -> margit.v1.OrganizationCreated
-	11, // 6: margit.v1.AuditEvent.signing_key_revoked:type_name -> margit.v1.SigningKeyRevoked
-	4,  // 7: margit.v1.AuditEvent.session_grant:type_name -> margit.v1.SessionGrant
-	5,  // 8: margit.v1.AuditEvent.session_end_requested:type_name -> margit.v1.SessionEndRequested
-	3,  // 9: margit.v1.AuditEvent.account_directory_intent:type_name -> margit.v1.AccountDirectoryIntent
-	12, // 10: margit.v1.AuditEvent.signer_key_added:type_name -> margit.v1.SignerKeyAdded
-	13, // 11: margit.v1.AuditEvent.signer_key_removed:type_name -> margit.v1.SignerKeyRemoved
-	14, // 12: margit.v1.AuditEvent.signer_keys_initialized:type_name -> margit.v1.SignerKeysInitialized
-	15, // 13: margit.v1.AuditEvent.signer_keys_signed:type_name -> margit.v1.SignerKeysSigned
-	16, // 14: margit.v1.AuditEvent.signer_keys_restored:type_name -> margit.v1.SignerKeysRestored
-	6,  // 15: margit.v1.AuditEvent.review_grant:type_name -> margit.v1.ReviewGrant
-	19, // 16: margit.v1.AccountDirectoryIntent.mutation:type_name -> margit.v1.AccountMutation
-	18, // 17: margit.v1.SessionGrant.expires:type_name -> google.protobuf.Timestamp
-	18, // 18: margit.v1.ReviewGrant.expires:type_name -> google.protobuf.Timestamp
-	0,  // 19: margit.v1.ReviewGrant.purpose:type_name -> margit.v1.ReviewGrantPurpose
-	18, // 20: margit.v1.TokenIssued.expires:type_name -> google.protobuf.Timestamp
-	18, // 21: margit.v1.TokenRevoked.before:type_name -> google.protobuf.Timestamp
-	18, // 22: margit.v1.SigningKeyRevoked.before:type_name -> google.protobuf.Timestamp
-	23, // [23:23] is the sub-list for method output_type
-	23, // [23:23] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	19, // 0: margit.v1.SignedAuditEvent.signatures:type_name -> margit.v1.Signature
+	20, // 1: margit.v1.AuditEvent.time:type_name -> google.protobuf.Timestamp
+	8,  // 2: margit.v1.AuditEvent.token_issued:type_name -> margit.v1.TokenIssued
+	9,  // 3: margit.v1.AuditEvent.token_revoked:type_name -> margit.v1.TokenRevoked
+	10, // 4: margit.v1.AuditEvent.signing_key_added:type_name -> margit.v1.SigningKeyAdded
+	11, // 5: margit.v1.AuditEvent.organization_created:type_name -> margit.v1.OrganizationCreated
+	12, // 6: margit.v1.AuditEvent.signing_key_revoked:type_name -> margit.v1.SigningKeyRevoked
+	5,  // 7: margit.v1.AuditEvent.session_grant:type_name -> margit.v1.SessionGrant
+	6,  // 8: margit.v1.AuditEvent.session_end_requested:type_name -> margit.v1.SessionEndRequested
+	4,  // 9: margit.v1.AuditEvent.account_directory_intent:type_name -> margit.v1.AccountDirectoryIntent
+	13, // 10: margit.v1.AuditEvent.signer_key_added:type_name -> margit.v1.SignerKeyAdded
+	14, // 11: margit.v1.AuditEvent.signer_key_removed:type_name -> margit.v1.SignerKeyRemoved
+	15, // 12: margit.v1.AuditEvent.signer_keys_initialized:type_name -> margit.v1.SignerKeysInitialized
+	16, // 13: margit.v1.AuditEvent.signer_keys_signed:type_name -> margit.v1.SignerKeysSigned
+	17, // 14: margit.v1.AuditEvent.signer_keys_restored:type_name -> margit.v1.SignerKeysRestored
+	7,  // 15: margit.v1.AuditEvent.review_grant:type_name -> margit.v1.ReviewGrant
+	18, // 16: margit.v1.AuditEvent.ssh_login_keys_changed:type_name -> margit.v1.SSHLoginKeysChanged
+	21, // 17: margit.v1.AccountDirectoryIntent.mutation:type_name -> margit.v1.AccountMutation
+	20, // 18: margit.v1.SessionGrant.expires:type_name -> google.protobuf.Timestamp
+	20, // 19: margit.v1.ReviewGrant.expires:type_name -> google.protobuf.Timestamp
+	0,  // 20: margit.v1.ReviewGrant.purpose:type_name -> margit.v1.ReviewGrantPurpose
+	20, // 21: margit.v1.TokenIssued.expires:type_name -> google.protobuf.Timestamp
+	20, // 22: margit.v1.TokenRevoked.before:type_name -> google.protobuf.Timestamp
+	20, // 23: margit.v1.SigningKeyRevoked.before:type_name -> google.protobuf.Timestamp
+	1,  // 24: margit.v1.SSHLoginKeysChanged.operation:type_name -> margit.v1.SSHLoginOperation
+	20, // 25: margit.v1.SSHLoginKeysChanged.grant_expires:type_name -> google.protobuf.Timestamp
+	26, // [26:26] is the sub-list for method output_type
+	26, // [26:26] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_audit_proto_init() }
@@ -1601,14 +1834,15 @@ func file_margit_v1_audit_proto_init() {
 		(*AuditEvent_SignerKeysSigned)(nil),
 		(*AuditEvent_SignerKeysRestored)(nil),
 		(*AuditEvent_ReviewGrant)(nil),
+		(*AuditEvent_SshLoginKeysChanged)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_audit_proto_rawDesc), len(file_margit_v1_audit_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   16,
+			NumEnums:      2,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -3081,6 +3081,7 @@ message AuditEvent {
     SignerKeysSigned signer_keys_signed = 27;
     SignerKeysRestored signer_keys_restored = 28;
     ReviewGrant review_grant = 29;
+    SSHLoginKeysChanged ssh_login_keys_changed = 30;
   }
 }
 
@@ -3223,6 +3224,36 @@ message SignerKeysRestored {
   bytes copy_sha256 = 3;
   // The keys that the operator marked as removed since the copy.
   repeated bytes removed_fingerprints = 4;
+}
+
+// SSHLoginKeysChanged records a proposed write of auth/ssh-login-keys.
+// It does not prove that the write succeeded. See docs/adr/0135-ssh-login-grants.md.
+message SSHLoginKeysChanged {
+  SSHLoginOperation operation = 1;
+  string directory_id = 2;
+  string epoch = 3;
+  // The proposed generation.
+  uint64 generation = 4;
+  // Only for a change to one key. The account owns the key.
+  bytes fingerprint = 5;
+  string algorithm = 6;
+  string account_id = 7;
+  // The proposed grant on add or renewal, or the grant being revoked, if any.
+  string grant_token_id = 8;
+  google.protobuf.Timestamp grant_expires = 9;
+  // Exact reduced Git scopes on add or renewal.
+  repeated string scopes = 10;
+}
+
+enum SSHLoginOperation {
+  SSH_LOGIN_OPERATION_UNSPECIFIED = 0;
+  SSH_LOGIN_OPERATION_INIT = 1;
+  SSH_LOGIN_OPERATION_SIGN = 2;
+  SSH_LOGIN_OPERATION_ADD = 3;
+  SSH_LOGIN_OPERATION_RENEW = 4;
+  SSH_LOGIN_OPERATION_REVOKE = 5;
+  SSH_LOGIN_OPERATION_EXEMPT = 6;
+  SSH_LOGIN_OPERATION_RESTORE = 7;
 }
 ```
 

@@ -1,6 +1,7 @@
 package storageapi_test
 
 import (
+	"crypto/sha256"
 	"errors"
 	"io"
 	"net/http"
@@ -350,6 +351,90 @@ func TestReviewGrantAudit(t *testing.T) {
 		if !reflect.DeepEqual(got.ReviewGrant, want) {
 			t.Errorf("%s: got %+v, want %+v", tc.name, got.ReviewGrant, want)
 		}
+	}
+}
+
+func TestSSHLoginKeysAudit(t *testing.T) {
+	e := newAuditEnv(t)
+	w := audit.NewWriter(e.s, signingtest.Signer(), func() time.Time { return auditBase })
+	k := newSSHKey(t, 1)
+	sum := sha256.Sum256(k.pub.Marshal())
+	expires := auditBase.Add(8 * time.Hour)
+	scopes := []string{"acme/*:read", "acme/app:write"}
+	const (
+		initialize = margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_INIT
+		add        = margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_ADD
+		renew      = margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_RENEW
+		revoke     = margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_REVOKE
+		exempt     = margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_EXEMPT
+	)
+	seen := map[string]storageapiv1.AuditEvent{}
+	for _, tc := range []struct {
+		operation margitv1.SSHLoginOperation
+		name      string
+		actor     string
+	}{
+		{1, "SSH_LOGIN_OPERATION_INIT", "operator"},
+		{2, "SSH_LOGIN_OPERATION_SIGN", "operator"},
+		{3, "SSH_LOGIN_OPERATION_ADD", alice},
+		{4, "SSH_LOGIN_OPERATION_RENEW", alice},
+		{5, "SSH_LOGIN_OPERATION_REVOKE", alice},
+		{5, "SSH_LOGIN_OPERATION_REVOKE", "operator"},
+		{6, "SSH_LOGIN_OPERATION_EXEMPT", "operator"},
+		{7, "SSH_LOGIN_OPERATION_RESTORE", "operator"},
+		{99, "99", "operator"},
+	} {
+		c := &margitv1.SSHLoginKeysChanged{Operation: tc.operation, DirectoryId: ulid.New(auditBase), Epoch: ulid.New(auditBase), Generation: 7}
+		ev := &margitv1.AuditEvent{Actor: tc.actor, Body: &margitv1.AuditEvent_SshLoginKeysChanged{SshLoginKeysChanged: c}}
+		if tc.actor == alice {
+			ev.ActorTokenId, ev.RequestId = ulid.New(auditBase), ulid.New(auditBase)
+		}
+		if tc.operation == initialize {
+			c.Generation = 1
+		}
+		want := &storageapiv1.AuditSSHLoginKeysChanged{Operation: tc.name, DirectoryId: c.GetDirectoryId(), Epoch: c.GetEpoch(), Generation: c.GetGeneration(), Scopes: []string{}}
+		if tc.operation == add || tc.operation == renew || tc.operation == revoke || tc.operation == exempt {
+			c.Fingerprint, c.Algorithm, c.AccountId = sum[:], k.pub.Type(), aliceID
+			want.Fingerprint, want.Algorithm, want.AccountId = &k.fingerprint, new(k.pub.Type()), new(aliceID)
+		}
+		if tc.operation == add || tc.operation == renew {
+			c.GrantTokenId, c.Scopes = ev.GetActorTokenId(), scopes
+			want.Scopes = scopes
+		}
+		if tc.operation == revoke && tc.actor == alice {
+			// A later sign-in revokes a different grant. An operator can
+			// also revoke a key without a grant after a restore.
+			c.GrantTokenId = ulid.New(auditBase)
+		}
+		if c.GetGrantTokenId() != "" {
+			c.GrantExpires = timestamppb.New(expires)
+			want.GrantTokenId, want.GrantExpires = &c.GrantTokenId, &expires
+		}
+		if err := w.Write(t.Context(), ev); err != nil {
+			t.Fatal(err)
+		}
+		r := e.do("GET", "/-/api/v1/audit/"+ev.GetId(), "admin", "")
+		var got storageapiv1.AuditEvent
+		r.decode(t, http.StatusOK, &got)
+		if got.Corrupt || got.Actor != tc.actor || got.ActorTokenId != ev.GetActorTokenId() || got.RequestId != ev.GetRequestId() || !reflect.DeepEqual(got.SshLoginKeysChanged, want) {
+			t.Fatalf("%s: got %+v, want %+v", tc.name, got.SshLoginKeysChanged, want)
+		}
+		if tc.operation == initialize || tc.operation == add {
+			golden(t, "get_audit_"+strings.ToLower(tc.name), r.body)
+		}
+		seen[ev.GetId()] = got
+	}
+	list, _ := e.list("/-/api/v1/audit")
+	for _, ev := range list {
+		if want, ok := seen[ev.Id]; ok {
+			if !reflect.DeepEqual(ev, want) {
+				t.Errorf("list disagrees with get for %s", ev.Id)
+			}
+			delete(seen, ev.Id)
+		}
+	}
+	if len(seen) != 0 {
+		t.Errorf("list omitted %d events", len(seen))
 	}
 }
 

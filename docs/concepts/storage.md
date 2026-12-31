@@ -45,7 +45,10 @@ A missing or invalid registry, a changed epoch or a lower generation disables th
 
 Authentication, commands, browser requests and revocation each have one slot.
 A caller waits at most 30 seconds in all, but the worker holds its slot through verification because another signing key read can block it past that deadline.
-No server starts the reader yet and no code writes the registry.
+
+The [audit API](../spec/13-storage-api.md#10-audit-log) can show a proposed registry change to a host administrator.
+A signed `SSHLoginKeysChanged` event cannot prove that the write succeeded.
+No server starts the registry reader yet and no action writes the registry or this event.
 
 ## How a push commits
 

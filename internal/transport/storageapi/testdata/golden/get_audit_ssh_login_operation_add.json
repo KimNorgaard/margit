@@ -1,0 +1,27 @@
+{
+  "actor": "oidc-6e2977ae82314db30124ba2850e1a8d5:alice",
+  "actor_token_id": "<ulid>",
+  "corrupt": false,
+  "id": "<ulid>",
+  "key_ids": [
+    "<key-id>",
+    "<key-id>"
+  ],
+  "request_id": "<ulid>",
+  "ssh_login_keys_changed": {
+    "account_id": "<ulid>",
+    "algorithm": "ssh-ed25519",
+    "directory_id": "<ulid>",
+    "epoch": "<ulid>",
+    "fingerprint": "SHA256:fe85JkIjo8VPe+XqXJGH5Mau1EMFdK1OdKvJUFicyA8",
+    "generation": 7,
+    "grant_expires": "2026-01-01T08:00:00Z",
+    "grant_token_id": "<ulid>",
+    "operation": "SSH_LOGIN_OPERATION_ADD",
+    "scopes": [
+      "acme/*:read",
+      "acme/app:write"
+    ]
+  },
+  "time": "2026-01-01T00:00:00Z"
+}

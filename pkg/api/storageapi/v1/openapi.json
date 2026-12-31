@@ -6741,6 +6741,9 @@
           },
           "signer_keys_restored": {
             "$ref": "#/components/schemas/AuditSignerKeysRestored"
+          },
+          "ssh_login_keys_changed": {
+            "$ref": "#/components/schemas/AuditSSHLoginKeysChanged"
           }
         },
         "required": [
@@ -6830,6 +6833,66 @@
           "scopes",
           "expires",
           "purpose"
+        ]
+      },
+      "AuditSSHLoginKeysChanged": {
+        "type": "object",
+        "description": "A proposed change to the SSH login registry. Only a change to one key includes fingerprint, algorithm and account_id. The event does not prove the write succeeded.",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "description": "The SSHLoginOperation enum name, or the decimal number of an unknown value."
+          },
+          "directory_id": {
+            "type": "string"
+          },
+          "epoch": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 1,
+            "description": "The proposed generation."
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "The key's SHA256 fingerprint as printed by ssh-keygen."
+          },
+          "algorithm": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string",
+            "description": "The account that owns the key."
+          },
+          "grant_token_id": {
+            "type": "string",
+            "description": "The ID of the proposed grant or the grant being revoked, if any."
+          },
+          "grant_expires": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When that grant expires. RFC 3339 in UTC, or null without a grant."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The proposed Git scopes on add or renewal, otherwise empty."
+          }
+        },
+        "required": [
+          "operation",
+          "directory_id",
+          "epoch",
+          "generation",
+          "grant_expires",
+          "scopes"
         ]
       },
       "AuditAccountDirectoryIntent": {
