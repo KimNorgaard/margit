@@ -3856,7 +3856,10 @@ The forge can link to that page from the page of a pull request ([Spec 14](spec/
 With this flag set, both URLs need a host name in ASCII, with `xn--` for other characters, or an IP address in its usual form.
 The forge then refuses to start with a spelling such as `3221225985` or `192.0.2.001`, which browsers both read as `192.0.2.1`.
 
-Set the flag last, when every storage pod serves the [approval page](#approval-page) on its public origin.
+Leave approval links off in production pending [independent verification](#approval-page).
+To show the Clone button without approval links, set `-clone-url` to storage's public URL.
+
+For testing, set the flag last, when every storage pod serves the [approval page](#approval-page) on its public origin.
 A storage pod without the page answers 404 to the link.
 No release can enable review yet, so no version is registered and no pull request has the link.
 
@@ -4295,7 +4298,8 @@ Follow the [restore steps in ADR 0087](adr/0087-review-storage.md#restore), whic
 ## Approval page
 
 `-review-forge-url` turns on the page of storage where a person approves a pull request version in the browser ([ADR 0091](adr/0091-browser-approval.md), [Spec 9](spec/09-auth.md#88-routes-of-the-approval-page)).
-The person signs in to storage for each approval, so the forge can't approve for them.
+The reviewer signs in to storage and confirms each approval there.
+Keep the page off in production until [#1427](https://github.com/KimNorgaard/margit/issues/1427) verifies that the forge cannot approve on the reviewer's behalf.
 The flag is off by default, and it doesn't enable review.
 No release can enable review yet, so no deployment needs the flag.
 

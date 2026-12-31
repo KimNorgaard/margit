@@ -7,6 +7,14 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 
 ## Unreleased
 
+### Browser approvals
+
+The browser approval page is available for testing.
+Independent verification that the forge cannot approve on a reviewer's behalf remains on the [roadmap](https://github.com/KimNorgaard/margit/issues/1427).
+Keep browser approvals off in production until verification is complete.
+Leave `-storage-public-url` on the forge and `-review-forge-url` on storage unset.
+If you used `-storage-public-url` for the Clone button, set `-clone-url` to the same URL instead.
+
 ### Buckets
 
 - Keep your bucket when upgrading from `v0.1.0-rc.2` or `v0.1.0-rc.3`.
