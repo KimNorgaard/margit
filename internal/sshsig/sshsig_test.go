@@ -116,18 +116,19 @@ func armorBytes(b []byte) []byte {
 	return []byte("-----BEGIN SSH SIGNATURE-----\n" + base64.StdEncoding.EncodeToString(b) + "\n-----END SSH SIGNATURE-----\n")
 }
 
-// sign completes p with a signature that f makes over the data that SSHSIG
-// signs.
-func (p parts) sign(key ssh.PublicKey, f func(data []byte) *ssh.Signature) parts {
-	p.Version, p.Namespace, p.Hash, p.PublicKey = 1, namespace, "sha512", key.Marshal()
-	digest := sha512.Sum512([]byte(text))
+// signCommit lets tests choose formats and flags that ssh-keygen doesn't offer.
+func signCommit(key ssh.PublicKey, f func(data []byte) *ssh.Signature) []byte {
+	const head = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
+		"author A <a@example.com> 1700000000 +0100\ncommitter A <a@example.com> 1700000000 +0100\n"
+	p := parts{Version: 1, Namespace: namespace, Hash: "sha512", PublicKey: key.Marshal()}
+	digest := sha512.Sum512([]byte(head + "\n" + text))
 	p.Signature = ssh.Marshal(f(append([]byte("SSHSIG"), ssh.Marshal(struct {
 		Namespace string
 		Reserved  []byte
 		Hash      string
 		Digest    []byte
 	}{namespace, nil, "sha512", digest[:]})...)))
-	return p
+	return []byte(head + header("gpgsig", string(p.armor())) + "\n" + text)
 }
 
 func TestVerifyEnvelope(t *testing.T) {
@@ -196,35 +197,44 @@ func TestVerifyComposite(t *testing.T) {
 }
 
 func TestVerifyRSA(t *testing.T) {
+	key := func(bits int) *rsa.PrivateKey {
+		priv, err := rsa.GenerateKey(rand.Reader, bits) // #nosec G403 -- One case tests that a small key is refused.
+		if err != nil {
+			t.Fatal(err)
+		}
+		return priv
+	}
+	priv := key(2048)
 	for name, tc := range map[string]struct {
-		bits   int
+		key    *rsa.PrivateKey
 		format string
 		hash   crypto.Hash
 		want   error
 	}{
-		"sha256":    {2048, ssh.KeyAlgoRSASHA256, crypto.SHA256, nil},
-		"sha1":      {2048, ssh.KeyAlgoRSA, crypto.SHA1, sshsig.ErrUnsupported},
-		"small key": {1024, ssh.KeyAlgoRSASHA256, crypto.SHA256, sshsig.ErrUnsupported},
+		"sha256":    {priv, ssh.KeyAlgoRSASHA256, crypto.SHA256, nil},
+		"sha512":    {priv, ssh.KeyAlgoRSASHA512, crypto.SHA512, nil},
+		"sha1":      {priv, ssh.KeyAlgoRSA, crypto.SHA1, sshsig.ErrUnsupported},
+		"small key": {key(1024), ssh.KeyAlgoRSASHA256, crypto.SHA256, sshsig.ErrUnsupported},
 	} {
-		priv, err := rsa.GenerateKey(rand.Reader, tc.bits) // #nosec G403 -- One case tests that a small key is refused.
+		pub, err := ssh.NewPublicKey(&tc.key.PublicKey)
 		if err != nil {
 			t.Fatal(err)
 		}
-		pub, err := ssh.NewPublicKey(&priv.PublicKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		p := parts{}.sign(pub, func(data []byte) *ssh.Signature {
+		commit := signCommit(pub, func(data []byte) *ssh.Signature {
 			h := tc.hash.New()
 			h.Write(data)
-			b, err := rsa.SignPKCS1v15(rand.Reader, priv, tc.hash, h.Sum(nil))
+			b, err := rsa.SignPKCS1v15(rand.Reader, tc.key, tc.hash, h.Sum(nil))
 			if err != nil {
 				t.Fatal(err)
 			}
 			return &ssh.Signature{Format: tc.format, Blob: b}
 		})
-		if _, err := sshsig.Verify(p.armor(), []byte(text), namespace); !errors.Is(err, tc.want) {
-			t.Errorf("%s: got %v, want %v", name, err, tc.want)
+		got, format, err := sshsig.VerifyCommit(commit)
+		if !errors.Is(err, tc.want) || err != nil && format != "" {
+			t.Errorf("%s: got format %q, %v, want %v", name, format, err, tc.want)
+		}
+		if err == nil && (got.Algorithm != ssh.KeyAlgoRSA || format != tc.format) {
+			t.Errorf("%s: got key %q, format %q", name, got.Algorithm, format)
 		}
 	}
 }
@@ -293,13 +303,16 @@ func TestVerifyHardwareKeys(t *testing.T) {
 			"not touched":      {0, nil, sshsig.ErrInvalid},
 			"bytes at the end": {touched, []byte{0}, sshsig.ErrInvalid},
 		} {
-			p := parts{}.sign(pub, func(data []byte) *ssh.Signature {
+			commit := signCommit(pub, func(data []byte) *ssh.Signature {
 				signed, rest := hardware(data, tc.flags)
 				return &ssh.Signature{Format: algorithm, Blob: k.sign(signed), Rest: append(rest, tc.extra...)}
 			})
-			got, err := sshsig.Verify(p.armor(), []byte(text), namespace)
-			if !errors.Is(err, tc.want) || err == nil && got.Algorithm != algorithm {
-				t.Errorf("%s, %s: got %+v, %v, want %v", algorithm, name, got, err, tc.want)
+			got, format, err := sshsig.VerifyCommit(commit)
+			if !errors.Is(err, tc.want) || err != nil && format != "" {
+				t.Errorf("%s, %s: got format %q, %v, want %v", algorithm, name, format, err, tc.want)
+			}
+			if err == nil && (got.Algorithm != algorithm || format != algorithm) {
+				t.Errorf("%s, %s: got key %q, format %q", algorithm, name, got.Algorithm, format)
 			}
 		}
 	}

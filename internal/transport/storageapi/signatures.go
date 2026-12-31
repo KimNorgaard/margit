@@ -85,7 +85,8 @@ func (s signers) addSignatures(commits []storageapiv1.Commit, objects map[string
 	for i := range commits {
 		res := storageapiv1.SignatureResult{State: storageapiv1.SignatureResultStateUnavailable}
 		if b, ok := objects[commits[i].Oid]; ok {
-			res = s.result(sshsig.VerifyCommit(b))
+			key, _, err := sshsig.VerifyCommit(b)
+			res = s.result(key, err)
 		}
 		commits[i].Signature = &res
 	}

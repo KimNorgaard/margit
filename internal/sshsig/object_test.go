@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/KimNorgaard/margit/internal/sshsig"
 )
 
@@ -22,14 +24,19 @@ func TestObjectsByGit(t *testing.T) {
 			t.Fatal(err)
 		}
 		commit, tag := read(t, name+".commit"), read(t, name+".tag")
-		if got, err := sshsig.VerifyCommit(commit); err != nil || got != want {
-			t.Errorf("%s: commit: got %+v, %v, want %+v", name, got, err, want)
+		wantFormat := want.Algorithm
+		if wantFormat == ssh.KeyAlgoRSA {
+			wantFormat = ssh.KeyAlgoRSASHA512
+		}
+		if got, format, err := sshsig.VerifyCommit(commit); err != nil || got != want || format != wantFormat {
+			t.Errorf("%s: commit: got %+v, %q, %v, want %+v, %q", name, got, format, err, want, wantFormat)
 		}
 		if got, err := sshsig.VerifyTag(tag, name); err != nil || got != want {
 			t.Errorf("%s: tag: got %+v, %v, want %+v", name, got, err, want)
 		}
-		if _, err := sshsig.VerifyCommit(bytes.Replace(commit, []byte("signed by"), []byte("Signed by"), 1)); !errors.Is(err, sshsig.ErrInvalid) {
-			t.Errorf("%s: changed commit: %v, want ErrInvalid", name, err)
+		changed := bytes.Replace(commit, []byte("signed by"), []byte("Signed by"), 1)
+		if _, format, err := sshsig.VerifyCommit(changed); !errors.Is(err, sshsig.ErrInvalid) || format != "" {
+			t.Errorf("%s: changed commit: format %q, %v, want no format and ErrInvalid", name, format, err)
 		}
 		if _, err := sshsig.VerifyTag(bytes.Replace(tag, []byte("signed by"), []byte("Signed by"), 1), name); !errors.Is(err, sshsig.ErrInvalid) {
 			t.Errorf("%s: changed tag: %v, want ErrInvalid", name, err)
@@ -104,8 +111,8 @@ func tags(tb testing.TB) map[string]object {
 
 func TestVerifyObject(t *testing.T) {
 	for name, tc := range commits(t) {
-		if _, err := sshsig.VerifyCommit([]byte(tc.data)); !errors.Is(err, tc.want) {
-			t.Errorf("commit: %s: got %v, want %v", name, err, tc.want)
+		if _, format, err := sshsig.VerifyCommit([]byte(tc.data)); !errors.Is(err, tc.want) || err != nil && format != "" {
+			t.Errorf("commit: %s: got format %q, %v, want %v", name, format, err, tc.want)
 		}
 	}
 	for name, tc := range tags(t) {
@@ -162,7 +169,10 @@ func FuzzVerifyObject(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, b []byte) {
 		before := bytes.Clone(b)
-		_, commitErr := sshsig.VerifyCommit(b)
+		_, format, commitErr := sshsig.VerifyCommit(b)
+		if (commitErr == nil) != (format != "") {
+			t.Errorf("commit format %q, error %v", format, commitErr)
+		}
 		_, tagErr := sshsig.VerifyTag(b, "ed25519")
 		for _, err := range []error{commitErr, tagErr} {
 			if err != nil && !errors.Is(err, sshsig.ErrUnsigned) && !errors.Is(err, sshsig.ErrInvalid) && !errors.Is(err, sshsig.ErrUnsupported) {

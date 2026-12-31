@@ -21,8 +21,9 @@ var signatureLines = [][]byte{
 }
 
 // VerifyCommit checks the signature in the bytes of a git commit and returns the
-// key that made it. It fails with ErrUnsigned, ErrInvalid or ErrUnsupported.
-func VerifyCommit(commit []byte) (Key, error) {
+// signing key and signature format. It returns an empty format on ErrUnsigned,
+// ErrInvalid or ErrUnsupported.
+func VerifyCommit(commit []byte) (Key, string, error) {
 	var (
 		sig, signed []byte
 		signatures  int
@@ -53,15 +54,15 @@ func VerifyCommit(commit []byte) (Key, error) {
 	// anybody can add one to a signed commit.
 	switch {
 	case signatures > 1:
-		return Key{}, fmt.Errorf("%w: several signatures", ErrInvalid)
+		return Key{}, "", fmt.Errorf("%w: several signatures", ErrInvalid)
 	case others:
-		return Key{}, fmt.Errorf("%w: another header with a signature", ErrUnsupported)
+		return Key{}, "", fmt.Errorf("%w: another header with a signature", ErrUnsupported)
 	case signatures == 0:
-		return Key{}, ErrUnsigned
+		return Key{}, "", ErrUnsigned
 	case !bytes.HasPrefix(sig, signatureLines[0]):
-		return Key{}, fmt.Errorf("%w: not an SSH signature", ErrUnsupported)
+		return Key{}, "", fmt.Errorf("%w: not an SSH signature", ErrUnsupported)
 	}
-	return Verify(sig, append(signed, rest...), gitNamespace)
+	return verifyWithFormat(sig, append(signed, rest...), gitNamespace)
 }
 
 // VerifyTag checks the signature in the bytes of a git tag object, as
