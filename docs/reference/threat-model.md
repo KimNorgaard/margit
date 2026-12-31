@@ -104,6 +104,12 @@ Operators must therefore restrict live bucket write/delete permissions strictly 
 
 ### B1: Client to `margit-store`
 
+- **CI reporter credentials:** a leaked token with `check` scope can report a false success for a required check that trusts that service account.
+  Matching the previous result's sequence number prevents stale updates but cannot establish that CI ran.
+  Use a dedicated service account and limit its [scope to the repository](../how-to/webhooks-and-checks.md#native-ci-check-results).
+  Keep its token out of jobs that run code from the proposed change.
+  After a leak, revoke the token and replace the reporter with a new service account in every affected rule.
+  Revocation leaves existing results valid.
 - **Authentication and tokens:** domain-separated HMAC-SHA-384 tokens with 1-minute clock-skew allowance, 8-hour human TTL (366-day max service-account TTL), issuer-hashed OIDC subjects (`oidc-<hash>:<sub>`), PKCE + `nonce` + `__Host-` state cookies on browser OIDC callbacks, and 10-second revocation cache revalidation that fails closed on store errors.
 - **Authorization and repository privacy:** every route authorizes before inspecting repository state, returning identical responses for unauthorized and non-existent private repositories and re-checking authorization on the exact manifest snapshot `git` serves if a public repository turns private mid-request.
 - **Push validation and branch policy:** pushes run `receive.fsckObjects=true`, validate ref names and connectivity inside `pre-receive`, enforce ref policies (blocking force-pushes, deletions, and unapproved/unchecked merges), and cap manifests at 2 MiB (`MaxManifestSize`).
