@@ -18,6 +18,11 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    # The AWS modules depend on each other and share indirect dependencies, so separate updates conflict.
+    groups:
+      aws-sdk:
+        patterns:
+          - github.com/aws/*
     commit-message:
       prefix: build
   - package-ecosystem: docker-compose
