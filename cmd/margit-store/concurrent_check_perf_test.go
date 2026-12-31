@@ -155,14 +155,20 @@ func reportPair(c *checkReporter, addr, commit, name string) checkOutcome {
 	return checkOutcome{acked: c.current[key]}
 }
 
-// reportConcurrently splits the checks of commit evenly between n reporters that run at the
-// same time, and returns them and the outcome of each check when all are done. A check
-// always uses the same one of addrs, whatever n is.
-func reportConcurrently(t *testing.T, repoID, commit string, addrs []string, n int) ([]*checkReporter, []checkOutcome) {
+type checkTrial struct {
+	reporters int
+	retryBusy bool
+}
+
+// reportConcurrently splits the checks evenly between reporters. Each check
+// uses the same pod across trials, regardless of which reporter sends it.
+func reportConcurrently(t *testing.T, repoID, commit string, addrs []string, run checkTrial) ([]*checkReporter, []checkOutcome) {
 	t.Helper()
+	n := run.reporters
 	reporters := make([]*checkReporter, n)
 	for i := range reporters {
 		reporters[i] = newCheckReporter(t, repoID)
+		reporters[i].retryBusy = run.retryBusy
 	}
 	outcomes := make([]checkOutcome, concurrentChecks)
 	var wg sync.WaitGroup
@@ -178,13 +184,14 @@ func reportConcurrently(t *testing.T, repoID, commit string, addrs []string, n i
 }
 
 // One and then four clients of the same service account report 20 checks of one commit,
-// without any push. Each run starts from the same objects in a fresh bucket. Refused and
+// without any push. Repeat the four-client run with bounded contention retries.
+// Each run starts from the same objects in a fresh bucket. Refused and
 // unknown reports are results of the measurement, so they don't fail the test.
 func TestPerfConcurrentCheckReports(t *testing.T) {
 	isolate(t)
 	seed, alice, _ := newCrashSeed(t).review(t).withAccounts(t)
 	t.Logf("store delay %s, %d checks", storeDelay(t), concurrentChecks)
-	for _, n := range []int{1, 4} {
+	for _, run := range []checkTrial{{1, false}, {4, false}, {4, true}} {
 		e := &perfEnv{t: t, env: seed.env, token: perfToken(t, alice.subject, "acme/widgets:write")}
 		e.bucket, e.store = seed.store(t)
 		r := &reviewPerf{perfEnv: e, seed: seed, podFlags: append(slices.Clone(seed.flags), "-review-markers-file="+seed.markers)}
@@ -199,14 +206,14 @@ func TestPerfConcurrentCheckReports(t *testing.T) {
 			r.startPod(r.podFlags...)
 		}
 		r.warm()
-		r.measureConcurrentChecks(writes, n)
+		r.measureConcurrentChecks(writes, run)
 		e.stopPods()
 	}
 }
 
-// measureConcurrentChecks runs n reporters, logs what they measured, and fails the test if
+// measureConcurrentChecks runs the reporters, logs what they measured, and fails the test if
 // storage has a result that the reports don't allow, or lacks an acknowledged one.
-func (r *reviewPerf) measureConcurrentChecks(writes *manifestWrites, n int) {
+func (r *reviewPerf) measureConcurrentChecks(writes *manifestWrites, run checkTrial) {
 	r.t.Helper()
 	addrs := make([]string, len(r.pods))
 	for i, p := range r.pods {
@@ -214,7 +221,7 @@ func (r *reviewPerf) measureConcurrentChecks(writes *manifestWrites, n int) {
 	}
 	requests, attempts, ok, failed := r.proxy.total(), writes.attempts.Load(), writes.ok.Load(), writes.failed.Load()
 	start := time.Now()
-	reporters, outcomes := reportConcurrently(r.t, r.seed.repoID, r.seed.base, addrs, n)
+	reporters, outcomes := reportConcurrently(r.t, r.seed.repoID, r.seed.base, addrs, run)
 	took := time.Since(start)
 	requests = r.proxy.total() - requests
 	attempts, ok, failed = writes.attempts.Load()-attempts, writes.ok.Load()-ok, writes.failed.Load()-failed
@@ -232,10 +239,10 @@ func (r *reviewPerf) measureConcurrentChecks(writes *manifestWrites, n int) {
 	}
 	slices.Sort(latency)
 	recorded := len(latency)
-	r.t.Logf("| Reporters | Reports planned | Recorded | Refused | Unknown | Not sent | HTTP requests | Resent requests | p50 ms | p95 ms | max ms | Manifest write attempts | Manifest writes answered 200 | Manifest precondition failures | Store requests | Store requests per recorded report | Total s |")
-	r.t.Logf("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
-	r.t.Logf("| %d | %d | %d | %d | %d | %d | %d | %d | %s | %d | %d | %d | %d | %s | %.1f |",
-		n, planned, recorded, refused, unknown, unsent, recorded+refused+unknown+resent, resent, quantiles(latency),
+	r.t.Logf("| Reporters | Retry check_busy | Reports planned | Recorded | Refused | Unknown | Not sent | HTTP requests | Resent requests | p50 ms | p95 ms | max ms | Manifest write attempts | Manifest writes answered 200 | Manifest precondition failures | Store requests | Store requests per recorded report | Total s |")
+	r.t.Logf("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+	r.t.Logf("| %d | %t | %d | %d | %d | %d | %d | %d | %d | %s | %d | %d | %d | %d | %s | %.1f |",
+		run.reporters, run.retryBusy, planned, recorded, refused, unknown, unsent, recorded+refused+unknown+resent, resent, quantiles(latency),
 		attempts, ok, failed, requests, ratio(float64(requests), recorded, ""), took.Seconds())
 	for _, answer := range slices.Sorted(maps.Keys(answers)) {
 		r.t.Logf("%d answers without a result: %s", answers[answer], answer)
@@ -248,7 +255,7 @@ func (r *reviewPerf) measureConcurrentChecks(writes *manifestWrites, n int) {
 		r.t.Error("no report was recorded")
 	}
 
-	status, b, err := reporters[0].send(http.MethodGet, addrs[0], "/"+r.seed.base+"?limit=100&repository_id="+r.seed.repoID, nil)
+	status, b, err := reporters[0].send(r.t.Context(), http.MethodGet, addrs[0], "/"+r.seed.base+"?limit=100&repository_id="+r.seed.repoID, nil)
 	var list storageapiv1.CheckResultList
 	if err != nil || status != http.StatusOK || json.Unmarshal(b, &list) != nil {
 		r.t.Fatalf("list the checks: %d %s, %v", status, b, err)
@@ -282,7 +289,7 @@ func TestReportConcurrently(t *testing.T) {
 			t.Cleanup(srv.Close)
 			addrs[pod] = srv.Listener.Addr().String()
 		}
-		reporters, outcomes := reportConcurrently(t, markerRepo, "c", addrs, n)
+		reporters, outcomes := reportConcurrently(t, markerRepo, "c", addrs, checkTrial{reporters: n})
 		for check, o := range outcomes {
 			if o.acked.Context != checkName(check) || o.acked.State != storageapiv1.CheckStateSuccess || o.unknown != "" {
 				t.Errorf("the outcome of check %d of %d reporters is %+v, want its success", check, n, o)

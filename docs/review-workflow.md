@@ -425,6 +425,13 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       One client sent the reports one at a time and recorded 2.60 per second.
       Each scenario ran once and only 40 reports overlapped a push, so the run doesn't show whether reports make pushes slower.
       It doesn't measure reports at a steady rate or from several clients at once, and [#1249] tracks the contention.
+    - Run `just perf '^TestPerfConcurrentCheckReports$'` against a local test store to compare one and four reporters without pushes.
+      Each row starts from the same seed in a fresh bucket and sends 20 pending reports, each followed by success only if storage acknowledged the pending report.
+      The first two rows stop on `check_busy`.
+      The last repeats the four-reporter run with [ADR 0137](adr/0137-check-report-contention.md) retries, at most twice per report within five minutes, waiting 250 to 500 ms and then 500 to 1,000 ms with jitter.
+      Latency includes retries and covers only recorded reports.
+      Compare it with the counts of refused, unknown and unsent reports and total store requests.
+      The test checks the final results against the acknowledgements.
 - [x] **C5. Set required checks.** PUT of a policy accepts `required_checks`.
     - Evidence: the pull request that checks this box.
       `TestRefPolicyChecks` in `internal/transport/storageapi` covers the stored order, a retry in another order and the removal of checks, and `TestRefPolicyRefused` there covers invalid checks and the limits on them.
