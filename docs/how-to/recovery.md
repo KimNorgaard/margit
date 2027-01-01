@@ -65,6 +65,9 @@ aws s3 sync s3://margit s3://margit-backup/objects \
 ```
 
 If you use [SSH commit signer keys](authentication.md#ssh-commit-signing-keys), copy `auth/signer-keys` into `$at/auth/signer-keys` and record its `sha256sum` outside both buckets.
+If you initialized the [SSH login registry](authentication.md#ssh-login-registry), copy `auth/ssh-login-keys` into `$at/auth/ssh-login-keys` and record that copy's SHA-256 digest outside both buckets.
+Retain the signed audit events independently, including attempts in flight at backup and all later attempts through shutdown.
+The bucket alone cannot reveal missing final events ([ADR 0135](../adr/0135-ssh-login-grants.md#persistence)).
 
 ### Schedule `margit admin verify`
 
@@ -130,10 +133,15 @@ Restore into a **new, empty bucket** (`margit-restored`) while storage is stoppe
 ```sh
 at=20261217T120000Z
 aws s3 sync s3://margit-backup/objects s3://margit-restored \
-  --exclude 'sessions/*' --exclude 'repos/*/review-observations/*' --exclude 'auth/signer-keys'
+  --exclude 'sessions/*' --exclude 'repos/*/review-observations/*' --exclude 'auth/signer-keys' --exclude 'auth/ssh-login-keys'
 aws s3 cp --recursive "s3://margit-backup/$at/repos/" s3://margit-restored/repos/
 aws s3 cp --recursive "s3://margit-backup/$at/names/" s3://margit-restored/names/
 ```
+
+Leave `auth/ssh-login-keys` out of a bucket restore.
+An older copy can reinstate revoked access.
+Keep SSH off and preserve the original evidence until a verified registry restore is available.
+Never run `ssh-login-keys init` on a deployment that had a registry.
 
 Rotate `-token-key-dir` to fresh HMAC keys (since `auth/revocations` may predate recent token revocations), point `-bucket` at `margit-restored` with the new `restored-` markers file, run [account directory recovery](#recover-the-account-directory) and [signer-key restore](#restore-ssh-signer-keys) if used, start storage closed, verify all repositories, renew every repository's ref policy, reopen storage, and configure versioning and backups on the new bucket.
 

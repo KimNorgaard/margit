@@ -9,24 +9,31 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/signerkeys"
 	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/sshlogin"
 	"github.com/KimNorgaard/margit/internal/sshsig"
 	"github.com/KimNorgaard/margit/internal/wal"
 )
 
 const (
+	sshLoginKeys = "ssh-login-keys"
+
 	// initCommand creates an object that a deployment has once.
 	initCommand = "init"
+
+	// signCommand re-signs a registry before signing key retirement.
+	signCommand = "sign"
 
 	// restoreCommand replaces the signer keys by a copy.
 	restoreCommand = "restore"
 
-	// signerKeysTimeout bounds a whole signer-keys command.
+	// signerKeysTimeout bounds a whole key registry command.
 	signerKeysTimeout = time.Minute
 
 	// maxSignerKeysCopy is the largest object that a pod accepts.
@@ -42,34 +49,36 @@ func (b accountBootstrap) signerKeys() *signerkeys.Repository {
 	})
 }
 
-func signerKeysCmd(ctx context.Context, args []string, stderr io.Writer) error {
-	if len(args) > 0 {
-		switch args[0] {
-		case initCommand, "sign", restoreCommand:
-			return changeSignerKeys(ctx, args[0], args[1:], stderr)
-		}
+func keyRegistryCmd(ctx context.Context, registry string, args []string, stderr io.Writer) error {
+	commands := []string{initCommand, signCommand}
+	if registry == "signer-keys" {
+		commands = append(commands, restoreCommand)
 	}
-	_, _ = fmt.Fprintln(stderr, "usage: margit-store signer-keys init|sign|restore [flags]")
-	return errUsage
+	if len(args) == 0 || !slices.Contains(commands, args[0]) {
+		_, _ = fmt.Fprintf(stderr, "usage: margit-store %s %s [flags]\n", registry, strings.Join(commands, "|"))
+		return errUsage
+	}
+	return changeKeyRegistry(ctx, registry, args[0], args[1:], stderr)
 }
 
-// signerKeysConfig holds the flags of a signer-keys command. copyFile, sum and
-// removed are only for restore.
+// The two registries use the same store, signing keys and account directory
+// pin. Only commit signer keys support restore.
 type signerKeysConfig struct {
 	accountInitConfig
-	copyFile string
-	sum      [sha256.Size]byte
-	removed  []sshsig.Fingerprint
+	login, fresh bool
+	copyFile     string
+	sum          [sha256.Size]byte
+	removed      []sshsig.Fingerprint
 }
 
-// parseSignerKeys parses the flags of signer-keys command.
-func parseSignerKeys(command string, args []string, stderr io.Writer) (signerKeysConfig, error) {
+func parseSignerKeys(registry, command string, args []string, stderr io.Writer) (signerKeysConfig, error) {
 	var (
-		c                      signerKeysConfig
-		trusted, sum, removed  string
-		fresh, stopped, noneOK bool
+		c                     signerKeysConfig
+		trusted, sum, removed string
+		stopped, noneOK       bool
 	)
-	fs := flag.NewFlagSet("margit-store signer-keys "+command, flag.ContinueOnError)
+	c.login = registry == sshLoginKeys
+	fs := flag.NewFlagSet("margit-store "+registry+" "+command, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	addStoreFlags(fs, &c.storeConfig)
 	fs.StringVar(&c.keyDir, "signing-key-dir", "", "`directory` with the current signing private keys (required)")
@@ -77,7 +86,11 @@ func parseSignerKeys(command string, args []string, stderr io.Writer) (signerKey
 	fs.StringVar(&c.pinFile, "pin-file", "", "`file` with the unchanged current pin of the account directory (required)")
 	switch command {
 	case initCommand:
-		fs.BoolVar(&fresh, "confirm-fresh-install", false, "confirm that this deployment never had signer keys (required)")
+		what := "signer keys"
+		if c.login {
+			what = "an SSH login key registry"
+		}
+		fs.BoolVar(&c.fresh, "confirm-fresh-install", false, "confirm that this deployment never had "+what+" (required)")
 	case restoreCommand:
 		fs.StringVar(&c.copyFile, "copy-file", "", "`file` with the copy of auth/signer-keys from a backup (required)")
 		fs.StringVar(&sum, "copy-sha256", "", "the SHA-256 `digest` of the copy in hex, from a record kept outside the bucket (required)")
@@ -106,7 +119,7 @@ func parseSignerKeys(command string, args []string, stderr io.Writer) (signerKey
 		return fail("-signing-key-dir and -pin-file are required")
 	}
 	switch {
-	case command == initCommand && !fresh:
+	case command == initCommand && !c.fresh:
 		return fail("-confirm-fresh-install is required")
 	case command == restoreCommand:
 		if c.copyFile == "" || !stopped {
@@ -143,10 +156,8 @@ func fingerprints(s string) ([]sshsig.Fingerprint, error) {
 	return out, nil
 }
 
-// changeSignerKeys runs one signer-keys command. See
-// docs/adr/0104-ssh-commit-signatures.md.
-func changeSignerKeys(ctx context.Context, command string, args []string, stderr io.Writer) error {
-	c, err := parseSignerKeys(command, args, stderr)
+func changeKeyRegistry(ctx context.Context, registry, command string, args []string, stderr io.Writer) error {
+	c, err := parseSignerKeys(registry, command, args, stderr)
 	if err != nil {
 		return err
 	}
@@ -175,6 +186,17 @@ func changeSignerKeys(ctx context.Context, command string, args []string, stderr
 }
 
 func (b accountBootstrap) changeSignerKeys(ctx context.Context, command string, c signerKeysConfig, backup []byte, stderr io.Writer) error {
+	if c.login {
+		w := sshlogin.NewWriter(b.live, b.signer, b.verifier, b.config.DirectoryID)
+		switch command {
+		case initCommand:
+			return w.Initialize(ctx, c.fresh)
+		case signCommand:
+			return w.Sign(ctx)
+		default:
+			return errUsage
+		}
+	}
 	r, actor := b.signerKeys(), wal.Actor{Subject: operator}
 	switch command {
 	case initCommand:
@@ -183,7 +205,7 @@ func (b accountBootstrap) changeSignerKeys(ctx context.Context, command string, 
 			return fmt.Errorf("signer-keys init never replaces the signer keys: %w", err)
 		}
 		return err
-	case "sign":
+	case signCommand:
 		return r.Sign(ctx, actor)
 	}
 	missing, err := r.Restore(ctx, actor, backup, c.sum, c.removed)

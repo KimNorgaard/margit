@@ -1,7 +1,7 @@
 # 3. Bucket layout
 
 - Status: draft
-- Updated: 2026-12-31
+- Updated: 2027-01-01
 
 ## Abstract
 
@@ -765,7 +765,8 @@ A missing object can mean that the deployment lost its record of revoked keys.
 Each attempt records a new proposal in the audit log before the conditional write under Section 4.2 ([Spec 11, Audit log](11-audit-log.md#6-recorded-host-actions)).
 
 - Initialization MUST require confirmation that the deployment never had a registry and a direct `GET` that reports the object missing.
-  It creates an empty registry at generation 1 with a fresh random epoch ULID.
+  The operator runs `margit-store ssh-login-keys init` with `-confirm-fresh-install` and the current account directory pin.
+  This creates an empty registry at generation 1 with a fresh random epoch ULID.
 - To sign the registry again, the writer MUST verify a fresh read, raise the generation by one and preserve the epoch and every key, grant and tombstone.
   It uses the version from that read for `If-Match` and refuses generation overflow.
 - After a precondition failure or a lost reply, the writer MUST report an unknown outcome unless a fresh verified read matches the entire proposal, including its writer token, or a later attempt succeeds.

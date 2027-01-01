@@ -26,6 +26,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signerkeys"
 	"github.com/KimNorgaard/margit/internal/signerkeys/signerkeystest"
+	"github.com/KimNorgaard/margit/internal/sshlogin"
 	"github.com/KimNorgaard/margit/internal/sshsig"
 	"github.com/KimNorgaard/margit/internal/wal"
 	"github.com/KimNorgaard/margit/pkg/api/signerproof"
@@ -100,7 +101,7 @@ func TestSignerKeysUsage(t *testing.T) {
 		}
 	}
 
-	c, err := parseSignerKeys("restore", signerKeysArgs(t, "restore", "-removed-fingerprints=", "-confirm-none-removed")[2:], io.Discard)
+	c, err := parseSignerKeys("signer-keys", "restore", signerKeysArgs(t, "restore", "-removed-fingerprints=", "-confirm-none-removed")[2:], io.Discard)
 	if err != nil || len(c.removed) != 0 {
 		t.Errorf("nothing removed: %v, %v", c.removed, err)
 	}
@@ -149,6 +150,75 @@ func TestSignerKeysCommands(t *testing.T) {
 	c.sum = sha256.Sum256(nil)
 	if _, err := change("restore", c, backup); !errors.Is(err, signerkeys.ErrCorrupt) {
 		t.Errorf("wrong sum: %v", err)
+	}
+}
+
+func TestSSHLoginKeysUsage(t *testing.T) {
+	isolate(t)
+	args := func(command string, extra ...string) []string {
+		a := signerKeysArgs(t, command, extra...)
+		a[0] = "ssh-login-keys"
+		return a
+	}
+	for name, a := range map[string][]string{
+		"no command":     {"ssh-login-keys"},
+		"no restore":     args("restore"),
+		"no pin":         args("sign", "-pin-file="),
+		"unconfirmed":    args("init", "-confirm-fresh-install=false"),
+		"sign confirms":  args("sign", "-confirm-fresh-install"),
+		"extra argument": args("init", "extra"),
+	} {
+		var stderr strings.Builder
+		if err := run(t.Context(), a, io.Discard, &stderr); !errors.Is(err, errUsage) || !strings.Contains(stderr.String(), "ssh-login-keys") || strings.Contains(stderr.String(), "restore") {
+			t.Errorf("%s: %v, usage %q", name, err, stderr.String())
+		}
+	}
+	for want, a := range map[string][]string{
+		"unchanged pin":             args("init", "-pin-file="+writeFile(t, "pin", "invalid")),
+		"isn't in -trusted-key-ids": args("sign", "-trusted-key-ids="+strings.Repeat("a", 96)),
+	} {
+		if err := run(t.Context(), a, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("run = %v, want %q", err, want)
+		}
+	}
+}
+
+func TestSSHLoginKeysCommands(t *testing.T) {
+	live := fake.New(nil)
+	b, _ := newBootstrap(t, live)
+	change := func(command string) error {
+		c, err := parseSignerKeys("ssh-login-keys", command, signerKeysArgs(t, command)[2:], io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b.changeSignerKeys(t.Context(), command, c, nil, io.Discard)
+	}
+	if !errors.Is(change("sign"), sshlogin.ErrDisabled) {
+		t.Error("signed missing registry")
+	}
+	if err := change("init"); err != nil {
+		t.Fatal(err)
+	}
+	if err := change("init"); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Errorf("second init: %v", err)
+	}
+	id := b.config.DirectoryID
+	b.config.DirectoryID = b.config.Epoch
+	if !errors.Is(change("sign"), sshlogin.ErrDisabled) {
+		t.Error("signed registry of another account directory")
+	}
+	b.config.DirectoryID = id
+	down := errors.New("audit unavailable")
+	live.Add(fake.Rule{Op: fake.OpPut, Key: "audit/*", Times: 1, Fault: fake.Fail(down)})
+	if !errors.Is(change("sign"), down) {
+		t.Error("signed without audit")
+	}
+	if err := change("sign"); err != nil {
+		t.Fatal(err)
+	}
+	keys, _, err := sshlogin.NewReader(live, b.verifier, id).Read(t.Context(), sshlogin.Command)
+	if err != nil || keys.GetGeneration() != 2 || len(keys.GetKeys()) != 0 {
+		t.Errorf("registry after re-signing: %v", err)
 	}
 }
 

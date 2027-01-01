@@ -261,3 +261,30 @@ margit signer-key remove SHA256:<fingerprint>
 ```
 
 When revoking a leaked user token, check `GET /-/api/v1/audit` for `signer_key_added` events under that account ID and remove any attacker-added keys as a human `host:admin`.
+
+## SSH login registry
+
+The optional SSH login registry is separate from SSH commit signing keys.
+Preparing it does not enable key enrollment or an SSH listener.
+
+Run this once in a storage pod that logged `account directory confirmed` at the [expected generation](#enable-close-or-change-provisioning-mode-on-pods).
+Use the pod's live store, endpoint and bucket, and pass the unchanged file it loaded with `-account-pin-file` as `-pin-file`.
+Stop if you cannot verify the match.
+Initialization does not check `auth/accounts`.
+A valid pin from another deployment can leave the registry unusable, and there is no registry restore command yet.
+Use `-confirm-fresh-install` only if you know this deployment has never had a login registry.
+
+```sh
+margit-store ssh-login-keys init \
+  -store=s3 -bucket=margit-prod \
+  -signing-key-dir=/run/secrets/signing \
+  -trusted-key-ids="$TRUSTED_IDS" \
+  -pin-file=/etc/margit/account.pin \
+  -confirm-fresh-install
+```
+
+The command creates an empty `auth/ssh-login-keys` bound to the directory ID in the pin and refuses to replace an existing object.
+If the outcome is unknown, check the bucket and independent records before proceeding.
+An audit event records an attempt only.
+Never use `init` to replace a lost registry.
+[Back it up](recovery.md#back-up-the-bucket) and [re-sign it when rotating storage keys](keys-and-secrets.md#rotate-signing-keys-without-downtime).

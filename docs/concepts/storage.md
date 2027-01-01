@@ -53,7 +53,8 @@ Initialization writes once.
 Re-signing retries from the latest verified registry within 30 seconds, so it preserves concurrent revocations.
 The [audit API](../spec/13-storage-api.md#10-audit-log) can show a proposed registry change to a host administrator.
 A signed `SSHLoginKeysChanged` event cannot prove that the write succeeded.
-No operator command calls the writer yet and no server starts the reader.
+Operators use [`margit-store ssh-login-keys init`](../how-to/authentication.md#ssh-login-registry) and [`sign`](../how-to/keys-and-secrets.md#rotate-signing-keys-without-downtime).
+No server starts the registry reader yet.
 
 ## How a push commits
 

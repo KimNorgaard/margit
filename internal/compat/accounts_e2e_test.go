@@ -42,7 +42,7 @@ func TestGoldenAccounts(t *testing.T) {
 	e.issueAdmin(bin)
 	e.call(pod, "POST", "/orgs", map[string]any{"name": "two"}, nil)
 	pod.stop(t)
-	e.finishGolden(bin, newExternal(t), filepath.Join(t.TempDir(), "golden.zip"), (*golden).checkAccounts)
+	e.finishGolden(bin, newExternal(t), filepath.Join(t.TempDir(), "golden.zip"), true, (*golden).checkAccounts)
 }
 
 // external is an HTTPS server that is both the identity provider and the

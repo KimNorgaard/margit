@@ -78,13 +78,13 @@ func TestWriteGolden(t *testing.T) {
 	e.waitEvent("two")
 	pod.stop(t)
 
-	e.finishGolden(bin, newExternal(t), goldenFile(previousRelease), (*golden).checkSeen)
+	e.finishGolden(bin, newExternal(t), goldenFile(previousRelease), previousRelease != beforeSSHLoginKeys, (*golden).checkSeen)
 }
 
 // finishGolden replaces the signing keys, adds a browser session, an account
 // directory and signer keys, and writes the bucket to a zip file. The file gets to
 // path only if the current code reads it, it holds no credential and check passes.
-func (e *env) finishGolden(bin string, x *external, path string, check func(*golden)) {
+func (e *env) finishGolden(bin string, x *external, path string, loginKeys bool, check func(*golden)) {
 	e.Helper()
 
 	// A pod with new keys publishes them, and they endorse the old ones.
@@ -97,6 +97,11 @@ func (e *env) finishGolden(bin string, x *external, path string, check func(*gol
 	// endorsement covers one that a revoked key signed.
 	pinFile, pin := e.writeAccounts(bin, pod, x)
 	e.writeSignerKeys(bin, pod, x, pinFile)
+	if loginKeys {
+		trust, file := "-trusted-key-ids="+e.trusted, "-pin-file="+pinFile
+		output(e.T, bin, e.storeArgs("ssh-login-keys", "init", trust, file, "-confirm-fresh-install")...)
+		output(e.T, bin, e.storeArgs("ssh-login-keys", "sign", trust, file)...)
+	}
 	secrets := append([]string{e.admin, e.token}, x.secrets...)
 
 	// The last pod runs until the end, so it holds the leases in the golden files.
@@ -112,6 +117,9 @@ func (e *env) finishGolden(bin string, x *external, path string, check func(*gol
 	e.dump(candidate, pin)
 	g := newGolden(e.T, candidate)
 	g.readAll()
+	if loginKeys && (!g.seen["margit.v1.SSHLoginKeys"] || !g.seen["margit.v1.SSHLoginKeysChanged"]) {
+		e.Error("missing SSH login registry or audit event")
+	}
 	check(g)
 	for key, b := range g.objects {
 		for _, secret := range secrets {
