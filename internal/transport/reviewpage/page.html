@@ -1,5 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{{.Title}} - margit</title><style>{{template "style"}}</style></head><body>
+<header><strong>margit</strong> <span class="tag">Storage</span></header>
+<main>
 <h1>{{.Title}}</h1>
 <p>You are signed in to margit's storage with this account. {{.Note}}</p>
 <table>
@@ -18,7 +20,7 @@
 <tr><th scope="row">Target commit</th><td><code>{{.TargetOID}}</code></td></tr>
 <tr><th scope="row">Merge base</th><td><code>{{.MergeBase}}</code></td></tr>
 </table>
-{{if .Refusal}}<p><strong>You can't {{.Verb}} this version on this page.</strong> Reason: {{template "text" escape (reason .Refusal)}}.</p>
+{{if .Refusal}}<p class="error"><strong>You can't {{.Verb}} this version on this page.</strong> Reason: {{template "text" escape (reason .Refusal)}}.</p>
 {{if .UseAPI}}<p>{{.Instead}}</p>
 {{end}}{{end}}{{with .Patch}}{{if .Binary}}<h2>Binary files</h2>
 <p>The patch doesn't show what changed in these files.</p>
@@ -36,5 +38,5 @@
 {{end}}<button type="submit">{{.Button}}</button>
 </form>
 {{end}}<p><a href="{{.PullURL}}">Back to the pull request</a></p>
-</body></html>
+</main></body></html>
 {{define "text"}}{{range $text, $escaped := .}}{{$text}}{{if $escaped}}<mark>{{$escaped}}</mark>{{end}}{{end}}{{end}}

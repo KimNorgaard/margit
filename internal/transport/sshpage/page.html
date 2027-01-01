@@ -1,12 +1,13 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>SSH login keys - margit</title><style>{{template "style"}}</style></head>
-<body><main><h1>SSH login keys</h1>
-{{if .Message}}<p>{{.Message}}</p>
-{{else}}<p>Storage account <code>{{.Account}}</code><br>Subject <code>{{.Subject}}</code></p>
+<body><header><strong>margit</strong> <span class="tag">Storage</span></header>
+<main><h1>SSH login keys</h1>
+{{if .Message}}<p class="error">{{.Message}}</p>
+{{else}}<p class="identity">Storage account <code>{{.Account}}</code><br>Subject <code>{{.Subject}}</code></p>
 {{if .Action}}<h2>{{template "confirm" .Action}}</h2>
 <p>Key <code>{{.Key.Algorithm}} {{.Key.Fingerprint}}</code></p>
-{{if eq .Action "revoke"}}<p>Revoking this key permanently prevents its use for SSH login. You cannot add it again.</p>
+{{if eq .Action "revoke"}}<p class="error">Revoking this key permanently prevents its use for SSH login. You cannot add it again.</p>
 {{if .Grant}}<p>Grant to remove</p>{{template "grant" .Grant}}{{end}}
 {{else}}<p>Git access from this sign-in</p>{{template "grant" .Grant}}{{end}}
 <form method="post" action="/-/ssh/keys" autocomplete="off">
@@ -16,7 +17,7 @@
 <input type="hidden" name="rsa_bits" value="{{.Key.RSABits}}">
 <input type="hidden" name="event_id" value="{{.Event}}">
 <input type="hidden" name="form_token" value="{{.Token}}">
-<button type="submit">{{template "confirm" .Action}}</button>
+<button class="primary" type="submit">{{template "confirm" .Action}}</button>
 </form>
 {{else}}
 <p>Git access starts when you confirm a key or renewal and ends eight hours after sign-in. To renew, sign in again and select Renew.</p>
@@ -24,8 +25,8 @@
 {{if not .Grant}}<p>This sign-in allows only listing and revocation.</p>{{end}}
 {{range .Keys}}<fieldset><legend>{{.Key.Algorithm}}</legend>
 <code>{{.Key.Fingerprint}}</code>
-{{if .Revoked}}<p>Permanently revoked</p>{{else}}
-{{if .Grant}}{{template "grant" .Grant}}{{else}}<p>No current grant</p>{{end}}
+{{if .Revoked}}<p><span class="tag error">Permanently revoked</span></p>{{else}}
+{{if .Grant}}{{template "grant" .Grant}}{{else}}<p><span class="tag">No current grant</span></p>{{end}}
 <form method="post" action="/-/ssh/keys">
 <input type="hidden" name="fingerprint" value="{{.Key.Fingerprint}}">
 <input type="hidden" name="event_id" value="{{.Event}}">
@@ -42,12 +43,12 @@
 <textarea id="public_key" name="public_key" required rows="3" spellcheck="false"></textarea>
 <label for="proof">Signature, including the BEGIN and END lines</label>
 <textarea id="proof" name="proof" required rows="6" spellcheck="false"></textarea>
-<button name="action" value="add" type="submit">Review key</button>
+<button class="primary" name="action" value="add" type="submit">Review key</button>
 </form>
 {{else if .Grant}}<p>The key limit has been reached. You can still renew and revoke keys.</p>{{end}}
 {{end}}{{end}}
 {{if or .Action .Message}}<p><a href="/-/ssh/keys">Back to keys</a> · <a href="/-/ssh/login">Sign in again</a></p>{{end}}
 </main></body></html>
 {{define "confirm"}}{{if eq . "add"}}Confirm new key{{else if eq . "renew"}}Confirm renewal{{else}}Confirm revocation{{end}}{{end}}
-{{define "grant"}}<p>{{if expired .}}Expired{{else}}Expires{{end}} <time datetime="{{until .}}">{{until .}}</time></p>
+{{define "grant"}}<p>{{if expired .}}<span class="tag">Expired</span>{{else}}Expires{{end}} <time datetime="{{until .}}">{{until .}}</time></p>
 <ul>{{range .GetScopes}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}

@@ -28,11 +28,26 @@ import (
 // can't hide anything. Each line of the patch has a number, so the rest of a wrapped line
 // can't pass for a line of its own. The security policy names the style's hash, so
 // html/template must have nothing to change in it, such as a comment.
-const style = `body{font:14px/1.4 sans-serif;margin:1rem}h1{font-size:18px}h2{font-size:15px}` +
-	`th{text-align:left;padding-right:1rem}code,pre{font:12px/1.4 monospace;white-space:pre-wrap;overflow-wrap:anywhere}` +
-	`pre{border:1px solid;padding:.5rem;counter-reset:line}` +
+//
+// The colors and sizes are those of internal/transport/webui/assets/style.css, which this
+// page can't load from the forge.
+const style = `:root{color-scheme:light dark;--bg:light-dark(#fff,#0f1829);--soft:light-dark(#f6f8fc,#152544);` +
+	`--line:light-dark(#dce2ec,#2a3a58);--text:light-dark(#152544,#eef2f8);--muted:light-dark(#56627a,#a3b0c8);` +
+	`--link:light-dark(#1f4f9c,#9cc0ff);--error:light-dark(#a32232,#ffa3ad)}` +
+	`*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/20px system-ui,sans-serif}` +
+	`header{display:flex;align-items:center;gap:8px;min-height:48px;padding:0 24px;border-bottom:1px solid var(--line);background:var(--soft)}` +
+	`.tag{padding:0 8px;font-size:12px;line-height:18px;font-weight:500;color:var(--muted);border:1px solid var(--line);border-radius:10px}` +
+	`main{padding:16px 24px 48px}main>p{max-width:80ch}p{margin:12px 0}.error{color:var(--error)}` +
+	`h1{margin:0;font-size:20px;line-height:28px;font-weight:600}h2{margin:0;padding:12px 0 0;font-size:16px;line-height:24px;font-weight:600}` +
+	`a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}:focus-visible{outline:2px solid var(--link);outline-offset:2px;border-radius:3px}` +
+	`table{width:100%;margin:12px 0;padding:8px 12px;border:1px solid var(--line);border-radius:6px;background:var(--soft)}` +
+	`th{padding:0 16px 0 0;text-align:left;vertical-align:top;font-weight:400;color:var(--muted);white-space:nowrap}td{width:100%;padding:0}` +
+	`code,pre{font:12px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}` +
+	`pre{margin:12px 0;padding:8px 12px;border:1px solid var(--line);border-radius:6px;counter-reset:line}` +
 	`pre span{display:block;position:relative;padding-left:8ch;counter-increment:line}` +
-	`pre span::before{content:counter(line);position:absolute;left:0}`
+	`pre span::before{content:counter(line);position:absolute;left:0;color:var(--muted)}` +
+	`button{min-height:32px;padding:0 12px;font:inherit;font-weight:500;color:var(--bg);background:var(--text);border:1px solid var(--text);border-radius:5px;cursor:pointer}` +
+	`button:hover{opacity:.85}@media(max-width:600px){header,main{padding-inline:16px}}`
 
 //go:embed page.html
 var pageHTML string
