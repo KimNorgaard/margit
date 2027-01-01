@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/objectstore"
@@ -105,25 +106,26 @@ func TestProbeFaults(t *testing.T) {
 		step int
 		rule fake.Rule
 		err  error // the store error the probe wraps, if any
+		got  string
 	}{
-		{1, fake.Rule{Op: fake.OpPut, Cond: fake.CondIfMatch, Times: 1, Fault: fake.Fail(errBoom)}, errBoom},
-		{2, fake.Rule{Op: fake.OpPut, Cond: fake.CondCreateOnly, Times: 1, Fault: fake.DropResponse()}, objectstore.ErrUnknownOutcome},
-		{3, fake.Rule{Op: fake.OpPut, Cond: fake.CondCreateOnly, Skip: 1, Fault: fake.Fail(errBoom)}, errBoom},
-		{4, fake.Rule{Op: fake.OpPut, Cond: fake.CondIfMatch, Skip: 1, Times: 1, Fault: fake.FailAfter(errBoom)}, errBoom},
-		{5, fake.Rule{Op: fake.OpPut, Cond: fake.CondIfMatch, Skip: 2, Fault: fake.Fail(errBoom)}, errBoom},
-		{6, fake.Rule{Op: fake.OpGet, Times: 1, Fault: fake.Corrupt()}, nil},
-		{7, fake.Rule{Op: fake.OpGet, Skip: 1, Times: 1, Fault: fake.Fail(errBoom)}, errBoom},
-		{8, fake.Rule{Op: fake.OpGet, Skip: 2, Fault: fake.Truncate(5)}, nil},
-		{9, fake.Rule{Op: fake.OpGet, Skip: 3, Times: 1, Fault: fake.Fail(errBoom)}, errBoom},
-		{10, fake.Rule{Op: fake.OpPut, Cond: fake.CondIfMatch, Skip: 15, Fault: fake.Fail(errBoom)}, errBoom},
-		{11, fake.Rule{Op: fake.OpGet, Skip: 6, Fault: fake.Fail(errBoom)}, errBoom},
+		{1, fake.Rule{Op: fake.OpPut, Cond: fake.CondIfMatch, Times: 1, Fault: fake.Fail(errBoom)}, errBoom, "a store error"},
+		{2, fake.Rule{Op: fake.OpPut, Cond: fake.CondCreateOnly, Times: 1, Fault: fake.DropResponse()}, objectstore.ErrUnknownOutcome, "a store error"},
+		{3, fake.Rule{Op: fake.OpPut, Cond: fake.CondCreateOnly, Skip: 1, Fault: fake.Fail(errBoom)}, errBoom, "a store error"},
+		{4, fake.Rule{Op: fake.OpPut, Cond: fake.CondIfMatch, Skip: 1, Times: 1, Fault: fake.FailAfter(errBoom)}, errBoom, "a store error"},
+		{5, fake.Rule{Op: fake.OpPut, Cond: fake.CondIfMatch, Skip: 2, Fault: fake.Fail(errBoom)}, errBoom, "a store error"},
+		{6, fake.Rule{Op: fake.OpGet, Times: 1, Fault: fake.Corrupt()}, nil, "the wrong body"},
+		{7, fake.Rule{Op: fake.OpGet, Skip: 1, Times: 1, Fault: fake.Fail(errBoom)}, errBoom, "a store error"},
+		{8, fake.Rule{Op: fake.OpGet, Skip: 2, Fault: fake.Truncate(5)}, nil, "the wrong body"},
+		{9, fake.Rule{Op: fake.OpGet, Skip: 3, Times: 1, Fault: fake.Fail(errBoom)}, errBoom, "a store error on reading the winner's write"},
+		{10, fake.Rule{Op: fake.OpPut, Cond: fake.CondIfMatch, Skip: 15, Fault: fake.Fail(errBoom)}, errBoom, "a store error"},
+		{11, fake.Rule{Op: fake.OpGet, Skip: 6, Fault: fake.Fail(errBoom)}, errBoom, "a store error"},
 	}
 	for _, c := range cases {
 		t.Run(fmt.Sprint("step ", c.step), func(t *testing.T) {
 			s := fake.New(nil)
 			s.Add(c.rule)
 			err := objectstore.Probe(t.Context(), s)
-			wantStep(t, err, c.step)
+			wantFailure(t, err, c.step, c.got)
 			if c.err != nil && !errors.Is(err, c.err) {
 				t.Errorf("Probe: got %v, want it to wrap %v", err, c.err)
 			}
@@ -138,32 +140,85 @@ func TestProbeBrokenStores(t *testing.T) {
 		name  string
 		store broken
 		step  int
+		got   string
 	}{
-		{"creates on If-Match with a missing key", broken{ignoreIfMatchMissing: true}, 1},
-		{"returns no version", broken{emptyVersion: true}, 2},
-		{"returns no version for If-Match", broken{emptyIfMatchVersion: true}, 4},
-		{"ignores If-None-Match on Put", broken{ignoreCreateOnly: true}, 3},
-		{"derives versions from size", broken{sizeVersion: true}, 4},
-		{"ignores a stale If-Match", broken{ignoreIfMatch: true}, 5},
-		{"quotes versions on Get only", broken{quoteGet: true}, 6},
-		{"appends to the body on Get", broken{longGet: true}, 6},
-		{"ignores If-None-Match on Get", broken{ignoreIfNoneMatch: true}, 7},
-		{"answers every conditional Get with 304", broken{alwaysNotModified: true}, 8},
-		{"creates on a real version with a missing key", broken{createOnRealVersion: true}, 10},
-		{"refuses a write and creates the object", broken{createAndRefuse: true}, 11},
+		{"creates on If-Match with a missing key", broken{ignoreIfMatchMissing: true}, 1, "success"},
+		{"returns no version", broken{emptyVersion: true}, 2, "an empty version"},
+		{"returns no version for If-Match", broken{emptyIfMatchVersion: true}, 4, "an empty version"},
+		{"ignores If-None-Match on Put", broken{ignoreCreateOnly: true}, 3, "success"},
+		{"derives versions from size", broken{sizeVersion: true}, 4, "the previous version again"},
+		{"ignores a stale If-Match", broken{ignoreIfMatch: true}, 5, "success"},
+		{"quotes versions on Get only", broken{quoteGet: true}, 6, "the wrong version"},
+		{"appends to the body on Get", broken{longGet: true}, 6, "the wrong body"},
+		{"fails while sending the body", broken{failGetBody: true}, 6, "an unreadable body"},
+		{"ignores If-None-Match on Get", broken{ignoreIfNoneMatch: true}, 7, "success"},
+		{"answers every conditional Get with 304", broken{alwaysNotModified: true}, 8, "a store error"},
+		{"creates on a real version with a missing key", broken{createOnRealVersion: true}, 10, "success"},
+		{"refuses a write and creates the object", broken{createAndRefuse: true}, 11, "success"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			c.store.Store = fake.New(nil)
-			wantStep(t, objectstore.Probe(t.Context(), &c.store), c.step)
+			wantFailure(t, objectstore.Probe(t.Context(), &c.store), c.step, c.got)
 		})
 	}
 }
 
-func wantStep(t *testing.T, err error, step int) {
+// wantFailure checks the step in the error and the whole description. The
+// pattern for what the step wanted has no digits, quotes or slashes, so a key or
+// a version can't match it.
+func wantFailure(t *testing.T, err error, step int, got string) {
 	t.Helper()
 	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf(": step %d: ", step)) {
 		t.Errorf("Probe: got %v, want a failure at step %d", err, step)
+	}
+	want := regexp.MustCompile(fmt.Sprintf(`^step %d: want [A-Za-z -]+, got %s$`, step, regexp.QuoteMeta(got)))
+	if d := objectstore.DescribeProbeFailure(err); !want.MatchString(d) {
+		t.Errorf("DescribeProbeFailure: got %q, want a match for %s", d, want)
+	}
+}
+
+// The description must not change what callers see of the error itself.
+func TestDescribeProbeFailure(t *testing.T) {
+	for _, err := range []error{nil, errBoom} {
+		if d := objectstore.DescribeProbeFailure(err); d != "" {
+			t.Errorf("DescribeProbeFailure(%v) = %q, want none", err, d)
+		}
+	}
+
+	failing := fake.New(nil)
+	failing.Add(fake.Rule{Op: fake.OpPut, Cond: fake.CondIfMatch, Times: 1, Fault: fake.Fail(errBoom)})
+	cases := []struct {
+		name  string
+		store interface {
+			objectstore.Getter
+			objectstore.Putter
+		}
+		text  string // the error's text after the key
+		cause error
+		got   string
+	}{
+		{"store error", failing, ": boom", errBoom, "a store error"},
+		{"unexpected success", &broken{Store: fake.New(nil), ignoreIfMatchMissing: true}, ", got success", nil, "success"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := objectstore.Probe(t.Context(), c.store)
+			if err == nil {
+				t.Fatal("Probe succeeded")
+			}
+			text := regexp.MustCompile(`^objectstore: cas probe probe/[0-9a-f]{32}: step 1: want If-Match on a missing key to fail` + c.text + `$`)
+			if !text.MatchString(err.Error()) {
+				t.Errorf("Probe: got %q, want a match for %s", err, text)
+			}
+			if cause := errors.Unwrap(err); cause != c.cause { //nolint:errorlint // the direct cause, not the chain
+				t.Errorf("Unwrap: got %v, want %v", cause, c.cause)
+			}
+			want := "step 1: want If-Match on a missing key to fail, got " + c.got
+			if d := objectstore.DescribeProbeFailure(fmt.Errorf("start: %w", err)); d != want {
+				t.Errorf("DescribeProbeFailure: got %q, want %q", d, want)
+			}
+		})
 	}
 }
 
@@ -171,7 +226,7 @@ func wantStep(t *testing.T, err error, step int) {
 // semantics. It checks and then acts, which is fine for one sequential caller.
 type broken struct {
 	*fake.Store
-	ignoreIfMatchMissing, ignoreIfMatch, ignoreCreateOnly, ignoreIfNoneMatch, emptyVersion, emptyIfMatchVersion, sizeVersion, quoteGet, longGet, alwaysNotModified, createOnRealVersion, createAndRefuse bool
+	ignoreIfMatchMissing, ignoreIfMatch, ignoreCreateOnly, ignoreIfNoneMatch, emptyVersion, emptyIfMatchVersion, sizeVersion, quoteGet, longGet, failGetBody, alwaysNotModified, createOnRealVersion, createAndRefuse bool
 }
 
 func sizeVersion(size int64) objectstore.Version {
@@ -230,6 +285,9 @@ func (b *broken) Get(ctx context.Context, key string, ifNoneMatch objectstore.Ve
 		}
 		if err == nil && b.longGet {
 			o.Body = io.NopCloser(io.MultiReader(o.Body, strings.NewReader("x")))
+		}
+		if err == nil && b.failGetBody {
+			o.Body = io.NopCloser(iotest.ErrReader(errBoom))
 		}
 		return o, err
 	}
@@ -387,13 +445,14 @@ func TestProbeRaces(t *testing.T) {
 		name     string
 		outcomes [raceWriters]error
 		err      string // a part of the error, or "" if the probe passes
+		got      string
 	}{
-		{"one winner", [...]error{nil, lost, lost, lost}, ""},
-		{"one winner and throttled losers", [...]error{unknown, nil, lost, unknown}, ""},
-		{"two winners", [...]error{lost, nil, lost, nil}, "let 2 of 4 concurrent writers win"},
-		{"every writer wins", [raceWriters]error{}, "let 4 of 4 concurrent writers win"},
-		{"no winner", [...]error{lost, lost, lost, lost}, "0 of 4 concurrent writers won"},
-		{"no refused writer", [...]error{nil, unknown, unknown, unknown}, "0 failed the precondition"},
+		{"one winner", [...]error{nil, lost, lost, lost}, "", ""},
+		{"one winner and throttled losers", [...]error{unknown, nil, lost, unknown}, "", ""},
+		{"two winners", [...]error{lost, nil, lost, nil}, "let 2 of 4 concurrent writers win", "several winners"},
+		{"every writer wins", [raceWriters]error{}, "let 4 of 4 concurrent writers win", "several winners"},
+		{"no winner", [...]error{lost, lost, lost, lost}, "0 of 4 concurrent writers won", "no winner"},
+		{"no refused writer", [...]error{nil, unknown, unknown, unknown}, "0 failed the precondition", "one winner but no failed precondition"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -404,11 +463,25 @@ func TestProbeRaces(t *testing.T) {
 				}
 				return
 			}
-			wantStep(t, err, 9)
+			wantFailure(t, err, 9, c.got)
 			if err != nil && !strings.Contains(err.Error(), c.err) {
 				t.Errorf("Probe: got %v, want it to contain %q", err, c.err)
 			}
 		})
+	}
+}
+
+// A store error in one race must not hide that the store let several writers win
+// in another.
+func TestProbeRacesFailDifferently(t *testing.T) {
+	r := newRacy(func(int) error { return nil })
+	r.Add(fake.Rule{Op: fake.OpPut, Cond: fake.CondCreateOnly, Skip: 2, Times: 1, Fault: fake.Fail(errBoom)})
+	d := objectstore.DescribeProbeFailure(objectstore.Probe(t.Context(), r))
+	_, got, _ := strings.Cut(d, ", got ")
+	outcomes := strings.Split(got, "; ")
+	slices.Sort(outcomes) // any of the races can be the one whose create fails
+	if want := []string{"a store error while creating the object", "several winners"}; !slices.Equal(outcomes, want) {
+		t.Errorf("DescribeProbeFailure: got %q, want the outcomes %q", d, want)
 	}
 }
 
@@ -422,7 +495,7 @@ func TestProbeRaceDropsWinner(t *testing.T) {
 	})
 	r.drop = true
 	err := objectstore.Probe(t.Context(), r)
-	wantStep(t, err, 9)
+	wantFailure(t, err, 9, "the wrong body and version on reading the winner's write")
 	if err != nil && !strings.Contains(err.Error(), "read the winner's write") {
 		t.Errorf("Probe: got %v, want a failed read of the winner's write", err)
 	}
@@ -433,7 +506,7 @@ func TestProbeRaceCreateFails(t *testing.T) {
 	s := fake.New(nil)
 	s.Add(fake.Rule{Op: fake.OpPut, Cond: fake.CondCreateOnly, Skip: 2, Times: 1, Fault: fake.Fail(errBoom)})
 	err := objectstore.Probe(t.Context(), s)
-	wantStep(t, err, 9)
+	wantFailure(t, err, 9, "a store error while creating the object")
 	if !errors.Is(err, errBoom) {
 		t.Errorf("Probe: got %v, want it to wrap %v", err, errBoom)
 	}
@@ -458,7 +531,7 @@ func TestProbeCanceledDuringRaces(t *testing.T) {
 		cancel()
 		return fmt.Errorf("%w: %w", objectstore.ErrUnknownOutcome, context.Canceled)
 	}))
-	wantStep(t, err, 9)
+	wantFailure(t, err, 9, "a timeout or cancellation during the races")
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("Probe: got %v, want context.Canceled", err)
 	}
