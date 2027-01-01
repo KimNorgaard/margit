@@ -66,10 +66,8 @@ flowchart TB
 
 ## Push certificates
 
-margit will run `git receive-pack` with these settings:
-
-- `receive.certNonceSeed` from a Secret shared by all pods, and `receive.certNonceSlop`, so push certificates verify when the two HTTP requests of a push hit different pods.
-  Git derives the nonce from the repository path too, so every pod uses the same cache path for a repository.
+Once every pod can [read push certificate records](spec/04-formats.md#43-push-and-refupdate), a later release can advertise and verify signed pushes over HTTP and SSH ([ADR 0139](adr/0139-ssh-push-certificates.md)).
+Storage will check the nonce itself, keeping the shared HTTP secret outside Git.
 
 ## Repository rename and transfer
 
@@ -159,12 +157,11 @@ That is a later ADR.
 | What | Proves | Mechanism |
 |---|---|---|
 | Commit signature | Who holds the key that signed the commit, which can be someone else than the author it names | SSH first ([ADR 0104](adr/0104-ssh-commit-signatures.md)). The [keys and results](concepts/identity-and-policy.md#ssh-commit-and-tag-signatures) exist in the Storage API, and the web UI shows them. GPG, x509 and gitsign later |
-| Ref-update record | Who moved the ref, from which OID to which | Push certificate (`git push --signed`) verified in `pre-receive`. The WAL entry records the signer, or the authenticated principal for unsigned pushes |
+| Ref-update record | Who moved the ref, from which OID to which | The WAL records the authenticated principal. Signed pushes will add a signing key fingerprint and signature format |
 | Approval | A reviewer approved a head commit for a target ref | Typed WAL entry |
 | Status check | A CI system reported a result for a commit | Typed WAL entry, posted through the Storage API |
 
-- A push certificate is signed by the client, so it proves the pusher's intent.
-  `pre-receive` checks both `GIT_PUSH_CERT_STATUS` and `GIT_PUSH_CERT_NONCE_STATUS`, because git doesn't reject a bad certificate on its own.
+- Storage will match the signed updates to the `pre-receive` input and verify the signature against the authenticated account's registered keys.
 - Approvals and native status checks posted through the API are signed by margit, so they prove which authenticated principal reported them.
   An approval signed with the reviewer's own key is a later addition.
 - Storing attestations as WAL entries makes them ordered, signed and atomic with ref updates, with no ref namespace to manage.

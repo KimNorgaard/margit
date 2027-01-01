@@ -498,7 +498,10 @@ type Push struct {
 	// Set only for the merge of a pull request, whose one update moves the target
 	// branch from target_oid to source_oid. The entry's actor merges. No release
 	// writes it yet. See docs/adr/0087-review-storage.md.
-	Merge         *MergeBinding `protobuf:"bytes,3,opt,name=merge,proto3" json:"merge,omitempty"`
+	Merge *MergeBinding `protobuf:"bytes,3,opt,name=merge,proto3" json:"merge,omitempty"`
+	// Only with an actor account and no merge. No writer in this release.
+	// See docs/adr/0139-ssh-push-certificates.md.
+	Certificate   *PushCertificate `protobuf:"bytes,4,opt,name=certificate,proto3" json:"certificate,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -550,6 +553,13 @@ func (x *Push) GetPack() *Pack {
 func (x *Push) GetMerge() *MergeBinding {
 	if x != nil {
 		return x.Merge
+	}
+	return nil
+}
+
+func (x *Push) GetCertificate() *PushCertificate {
+	if x != nil {
+		return x.Certificate
 	}
 	return nil
 }
@@ -1422,6 +1432,61 @@ func (x *RegisterAutomaticVersion) GetVersion() *ReviewAutomaticVersion {
 	return nil
 }
 
+// PushCertificate records storage's verdict without the certificate itself.
+type PushCertificate struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// SHA-256 of the SSH wire key.
+	Fingerprint []byte `protobuf:"bytes,1,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	// The actual SSH signature format, such as rsa-sha2-512.
+	SignatureFormat string `protobuf:"bytes,2,opt,name=signature_format,json=signatureFormat,proto3" json:"signature_format,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *PushCertificate) Reset() {
+	*x = PushCertificate{}
+	mi := &file_margit_v1_wal_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PushCertificate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PushCertificate) ProtoMessage() {}
+
+func (x *PushCertificate) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_wal_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PushCertificate.ProtoReflect.Descriptor instead.
+func (*PushCertificate) Descriptor() ([]byte, []int) {
+	return file_margit_v1_wal_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *PushCertificate) GetFingerprint() []byte {
+	if x != nil {
+		return x.Fingerprint
+	}
+	return nil
+}
+
+func (x *PushCertificate) GetSignatureFormat() string {
+	if x != nil {
+		return x.SignatureFormat
+	}
+	return ""
+}
+
 var File_margit_v1_wal_proto protoreflect.FileDescriptor
 
 const file_margit_v1_wal_proto_rawDesc = "" +
@@ -1462,11 +1527,12 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\x0eset_ref_policy\x18\x1a \x01(\v2\x17.margit.v1.SetRefPolicyH\x00R\fsetRefPolicy\x12;\n" +
 	"\freport_check\x18\x1b \x01(\v2\x16.margit.v1.ReportCheckH\x00R\vreportCheck\x12c\n" +
 	"\x1aregister_automatic_version\x18\x1c \x01(\v2#.margit.v1.RegisterAutomaticVersionH\x00R\x18registerAutomaticVersionB\x06\n" +
-	"\x04body\"\x8a\x01\n" +
+	"\x04body\"\xc8\x01\n" +
 	"\x04Push\x12.\n" +
 	"\aupdates\x18\x01 \x03(\v2\x14.margit.v1.RefUpdateR\aupdates\x12#\n" +
 	"\x04pack\x18\x02 \x01(\v2\x0f.margit.v1.PackR\x04pack\x12-\n" +
-	"\x05merge\x18\x03 \x01(\v2\x17.margit.v1.MergeBindingR\x05merge\"O\n" +
+	"\x05merge\x18\x03 \x01(\v2\x17.margit.v1.MergeBindingR\x05merge\x12<\n" +
+	"\vcertificate\x18\x04 \x01(\v2\x1a.margit.v1.PushCertificateR\vcertificate\"O\n" +
 	"\tRefUpdate\x12\x10\n" +
 	"\x03ref\x18\x01 \x01(\fR\x03ref\x12\x17\n" +
 	"\aold_oid\x18\x02 \x01(\tR\x06oldOid\x12\x17\n" +
@@ -1533,7 +1599,10 @@ const file_margit_v1_wal_proto_rawDesc = "" +
 	"\x0fpull_request_id\x18\x01 \x01(\tR\rpullRequestId\x12\x1d\n" +
 	"\n" +
 	"version_id\x18\x02 \x01(\tR\tversionId\x12;\n" +
-	"\aversion\x18\x03 \x01(\v2!.margit.v1.ReviewAutomaticVersionR\aversionB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\aversion\x18\x03 \x01(\v2!.margit.v1.ReviewAutomaticVersionR\aversion\"^\n" +
+	"\x0fPushCertificate\x12 \n" +
+	"\vfingerprint\x18\x01 \x01(\fR\vfingerprint\x12)\n" +
+	"\x10signature_format\x18\x02 \x01(\tR\x0fsignatureFormatB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_wal_proto_rawDescOnce sync.Once
@@ -1547,7 +1616,7 @@ func file_margit_v1_wal_proto_rawDescGZIP() []byte {
 	return file_margit_v1_wal_proto_rawDescData
 }
 
-var file_margit_v1_wal_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_margit_v1_wal_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_margit_v1_wal_proto_goTypes = []any{
 	(*SignedEntry)(nil),              // 0: margit.v1.SignedEntry
 	(*Signature)(nil),                // 1: margit.v1.Signature
@@ -1566,21 +1635,22 @@ var file_margit_v1_wal_proto_goTypes = []any{
 	(*SetRefPolicy)(nil),             // 14: margit.v1.SetRefPolicy
 	(*ReportCheck)(nil),              // 15: margit.v1.ReportCheck
 	(*RegisterAutomaticVersion)(nil), // 16: margit.v1.RegisterAutomaticVersion
-	(*timestamppb.Timestamp)(nil),    // 17: google.protobuf.Timestamp
-	(*Pack)(nil),                     // 18: margit.v1.Pack
-	(*MergeBinding)(nil),             // 19: margit.v1.MergeBinding
-	(Visibility)(0),                  // 20: margit.v1.Visibility
-	(*ReviewPullRequest)(nil),        // 21: margit.v1.ReviewPullRequest
-	(*ReviewVersion)(nil),            // 22: margit.v1.ReviewVersion
-	(*ReviewApproval)(nil),           // 23: margit.v1.ReviewApproval
-	(*ReviewWithdrawal)(nil),         // 24: margit.v1.ReviewWithdrawal
-	(*RefPolicy)(nil),                // 25: margit.v1.RefPolicy
-	(*ReviewCheckResult)(nil),        // 26: margit.v1.ReviewCheckResult
-	(*ReviewAutomaticVersion)(nil),   // 27: margit.v1.ReviewAutomaticVersion
+	(*PushCertificate)(nil),          // 17: margit.v1.PushCertificate
+	(*timestamppb.Timestamp)(nil),    // 18: google.protobuf.Timestamp
+	(*Pack)(nil),                     // 19: margit.v1.Pack
+	(*MergeBinding)(nil),             // 20: margit.v1.MergeBinding
+	(Visibility)(0),                  // 21: margit.v1.Visibility
+	(*ReviewPullRequest)(nil),        // 22: margit.v1.ReviewPullRequest
+	(*ReviewVersion)(nil),            // 23: margit.v1.ReviewVersion
+	(*ReviewApproval)(nil),           // 24: margit.v1.ReviewApproval
+	(*ReviewWithdrawal)(nil),         // 25: margit.v1.ReviewWithdrawal
+	(*RefPolicy)(nil),                // 26: margit.v1.RefPolicy
+	(*ReviewCheckResult)(nil),        // 27: margit.v1.ReviewCheckResult
+	(*ReviewAutomaticVersion)(nil),   // 28: margit.v1.ReviewAutomaticVersion
 }
 var file_margit_v1_wal_proto_depIdxs = []int32{
 	1,  // 0: margit.v1.SignedEntry.signatures:type_name -> margit.v1.Signature
-	17, // 1: margit.v1.Entry.time:type_name -> google.protobuf.Timestamp
+	18, // 1: margit.v1.Entry.time:type_name -> google.protobuf.Timestamp
 	3,  // 2: margit.v1.Entry.push:type_name -> margit.v1.Push
 	5,  // 3: margit.v1.Entry.create_repository:type_name -> margit.v1.CreateRepository
 	6,  // 4: margit.v1.Entry.set_default_branch:type_name -> margit.v1.SetDefaultBranch
@@ -1595,25 +1665,26 @@ var file_margit_v1_wal_proto_depIdxs = []int32{
 	15, // 13: margit.v1.Entry.report_check:type_name -> margit.v1.ReportCheck
 	16, // 14: margit.v1.Entry.register_automatic_version:type_name -> margit.v1.RegisterAutomaticVersion
 	4,  // 15: margit.v1.Push.updates:type_name -> margit.v1.RefUpdate
-	18, // 16: margit.v1.Push.pack:type_name -> margit.v1.Pack
-	19, // 17: margit.v1.Push.merge:type_name -> margit.v1.MergeBinding
-	20, // 18: margit.v1.SetVisibility.old:type_name -> margit.v1.Visibility
-	20, // 19: margit.v1.SetVisibility.new:type_name -> margit.v1.Visibility
-	21, // 20: margit.v1.RegisterPullRequest.pull_request:type_name -> margit.v1.ReviewPullRequest
-	22, // 21: margit.v1.RegisterPullRequest.first_version:type_name -> margit.v1.ReviewVersion
-	22, // 22: margit.v1.RegisterVersion.version:type_name -> margit.v1.ReviewVersion
-	23, // 23: margit.v1.Approve.approval:type_name -> margit.v1.ReviewApproval
-	24, // 24: margit.v1.Withdraw.withdrawal:type_name -> margit.v1.ReviewWithdrawal
-	19, // 25: margit.v1.CancelMerge.merge:type_name -> margit.v1.MergeBinding
-	25, // 26: margit.v1.SetRefPolicy.old:type_name -> margit.v1.RefPolicy
-	25, // 27: margit.v1.SetRefPolicy.new:type_name -> margit.v1.RefPolicy
-	26, // 28: margit.v1.ReportCheck.result:type_name -> margit.v1.ReviewCheckResult
-	27, // 29: margit.v1.RegisterAutomaticVersion.version:type_name -> margit.v1.ReviewAutomaticVersion
-	30, // [30:30] is the sub-list for method output_type
-	30, // [30:30] is the sub-list for method input_type
-	30, // [30:30] is the sub-list for extension type_name
-	30, // [30:30] is the sub-list for extension extendee
-	0,  // [0:30] is the sub-list for field type_name
+	19, // 16: margit.v1.Push.pack:type_name -> margit.v1.Pack
+	20, // 17: margit.v1.Push.merge:type_name -> margit.v1.MergeBinding
+	17, // 18: margit.v1.Push.certificate:type_name -> margit.v1.PushCertificate
+	21, // 19: margit.v1.SetVisibility.old:type_name -> margit.v1.Visibility
+	21, // 20: margit.v1.SetVisibility.new:type_name -> margit.v1.Visibility
+	22, // 21: margit.v1.RegisterPullRequest.pull_request:type_name -> margit.v1.ReviewPullRequest
+	23, // 22: margit.v1.RegisterPullRequest.first_version:type_name -> margit.v1.ReviewVersion
+	23, // 23: margit.v1.RegisterVersion.version:type_name -> margit.v1.ReviewVersion
+	24, // 24: margit.v1.Approve.approval:type_name -> margit.v1.ReviewApproval
+	25, // 25: margit.v1.Withdraw.withdrawal:type_name -> margit.v1.ReviewWithdrawal
+	20, // 26: margit.v1.CancelMerge.merge:type_name -> margit.v1.MergeBinding
+	26, // 27: margit.v1.SetRefPolicy.old:type_name -> margit.v1.RefPolicy
+	26, // 28: margit.v1.SetRefPolicy.new:type_name -> margit.v1.RefPolicy
+	27, // 29: margit.v1.ReportCheck.result:type_name -> margit.v1.ReviewCheckResult
+	28, // 30: margit.v1.RegisterAutomaticVersion.version:type_name -> margit.v1.ReviewAutomaticVersion
+	31, // [31:31] is the sub-list for method output_type
+	31, // [31:31] is the sub-list for method input_type
+	31, // [31:31] is the sub-list for extension type_name
+	31, // [31:31] is the sub-list for extension extendee
+	0,  // [0:31] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_wal_proto_init() }
@@ -1644,7 +1715,7 @@ func file_margit_v1_wal_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_wal_proto_rawDesc), len(file_margit_v1_wal_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   17,
+			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

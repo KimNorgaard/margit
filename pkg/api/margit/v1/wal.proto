@@ -73,6 +73,9 @@ message Push {
   // branch from target_oid to source_oid. The entry's actor merges. No release
   // writes it yet. See docs/adr/0087-review-storage.md.
   MergeBinding merge = 3;
+  // Only with an actor account and no merge. No writer in this release.
+  // See docs/adr/0139-ssh-push-certificates.md.
+  PushCertificate certificate = 4;
 }
 
 message RefUpdate {
@@ -218,4 +221,12 @@ message RegisterAutomaticVersion {
   // The value of the automatic version record. Its source_seq is also the value
   // of the source move record.
   ReviewAutomaticVersion version = 3;
+}
+
+// PushCertificate records storage's verdict without the certificate itself.
+message PushCertificate {
+  // SHA-256 of the SSH wire key.
+  bytes fingerprint = 1;
+  // The actual SSH signature format, such as rsa-sha2-512.
+  string signature_format = 2;
 }

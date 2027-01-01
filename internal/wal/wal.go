@@ -5,6 +5,7 @@ package wal
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/sha512"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
+	"github.com/KimNorgaard/margit/internal/sshsig"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -59,6 +61,10 @@ const (
 func Encode(e *margitv1.Entry, s Signer) ([]byte, error) {
 	if err := checkBody(e); err != nil {
 		return nil, fmt.Errorf("wal: encode entry: %w", err)
+	}
+	// ADR 0139 deploys readers a release before writers.
+	if e.GetPush().GetCertificate() != nil {
+		return nil, errors.New("wal: encode entry: writing push certificates is not enabled")
 	}
 	if err := protorange.Range(e.ProtoReflect(), checkUnknown); err != nil {
 		return nil, fmt.Errorf("wal: encode entry: %w", err)
@@ -179,18 +185,19 @@ func checkStored(b []byte) error {
 	return nil
 }
 
-// Field numbers of the two places in an Entry that hold a merge binding.
+// Field numbers of merge bindings and push certificates in an Entry.
 const (
-	pushField        = 16
-	pushMergeField   = 3
-	cancelField      = 25
-	cancelMergeField = 1
+	pushField            = 16
+	pushMergeField       = 3
+	pushCertificateField = 4
+	cancelField          = 25
+	cancelMergeField     = 1
 )
 
 // checkStoredBindings checks what decoding hides about the merge bindings in
 // entry, an encoded Entry. A decoder joins the occurrences of a binding, so the
 // size limit is on all of them together. It takes a field of the wrong wire type
-// for an unknown one, so a merge would look like an ordinary push.
+// for an unknown one, so a merge or a certified push could look like an ordinary push.
 func checkStoredBindings(entry []byte) error {
 	size := 0
 	err := eachField(entry, func(num protowire.Number, typ protowire.Type, body []byte) error {
@@ -206,6 +213,9 @@ func checkStoredBindings(entry []byte) error {
 			return nil
 		}
 		return eachField(body, func(num protowire.Number, typ protowire.Type, b []byte) error {
+			if binding == pushMergeField && num == pushCertificateField && typ != protowire.BytesType {
+				return errors.New("push certificate has the wrong wire type")
+			}
 			if num != binding {
 				return nil
 			}
@@ -250,12 +260,12 @@ func eachField(b []byte, visit func(num protowire.Number, typ protowire.Type, va
 }
 
 // needsCreation reports whether e has a body that is invalid at sequence 1, which
-// is always CreateRepository. Replay reports a push that is no merge or another
-// settings change there.
+// is always CreateRepository. Replay reports ordinary pushes and other settings
+// changes there.
 func needsCreation(e *margitv1.Entry) bool {
 	switch b := e.GetBody().(type) {
 	case *margitv1.Entry_Push:
-		return b != nil && b.Push.GetMerge() != nil
+		return b != nil && (b.Push.GetMerge() != nil || b.Push.GetCertificate() != nil)
 	case *margitv1.Entry_EnableReview, *margitv1.Entry_RegisterPullRequest, *margitv1.Entry_RegisterVersion,
 		*margitv1.Entry_Approve, *margitv1.Entry_Withdraw, *margitv1.Entry_CancelMerge,
 		*margitv1.Entry_SetRefPolicy, *margitv1.Entry_ReportCheck, *margitv1.Entry_RegisterAutomaticVersion:
@@ -264,7 +274,7 @@ func needsCreation(e *margitv1.Entry) bool {
 	return false
 }
 
-// checkBody returns an error if e has a review or check body with invalid values,
+// checkBody returns an error if e has invalid review, check or certificate values,
 // sets a ref policy that checkSetRefPolicy refuses, has one of these bodies below
 // sequence 2, or has a forge client as its actor and is neither a merge
 // cancellation nor an automatic version. A merge is a review body. It accepts
@@ -280,12 +290,10 @@ func checkBody(e *margitv1.Entry) error {
 
 	switch b := e.GetBody().(type) {
 	case *margitv1.Entry_Push:
-		if !needsCreation(e) {
-			return nil
+		if b == nil {
+			return errors.New("push: nil body")
 		}
-		if err := checkMerge(e, b.Push); err != nil {
-			return fmt.Errorf("merge: %w", err)
-		}
+		return checkPush(e, b.Push)
 	case *margitv1.Entry_EnableReview:
 		if b == nil {
 			return errors.New("enable review: nil body")
@@ -359,6 +367,35 @@ func checkForgeActor(e *margitv1.Entry) error {
 	}
 	if strings.HasPrefix(e.GetActor(), forgePrefix) {
 		return errors.New("the actor is a forge client, and the entry is neither a merge cancellation nor an automatic version")
+	}
+	return nil
+}
+
+func checkPush(e *margitv1.Entry, p *margitv1.Push) error {
+	if p.GetMerge() != nil {
+		if p.GetCertificate() != nil {
+			return errors.New("merge with a push certificate")
+		}
+		if err := checkMerge(e, p); err != nil {
+			return fmt.Errorf("merge: %w", err)
+		}
+		return nil
+	}
+
+	// The signed entry records storage's verdict at push time. A later
+	// change to the signer registry or the account cannot change it.
+	c := p.GetCertificate()
+	switch {
+	case c == nil:
+		return nil
+	case len(p.GetUpdates()) == 0:
+		return errors.New("push certificate without a ref update")
+	case !ulid.Valid(e.GetActorAccountId()):
+		return errors.New("push certificate without a valid actor account")
+	case len(c.GetFingerprint()) != sha256.Size:
+		return errors.New("invalid push certificate fingerprint length")
+	case !sshsig.SupportsFormat(c.GetSignatureFormat()):
+		return errors.New("unsupported push certificate signature format")
 	}
 	return nil
 }

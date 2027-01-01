@@ -589,8 +589,8 @@ Per-principal limits are not specified yet (Section 9).
 
 The capabilities below sit adjacent to Smart HTTP and are left for later specifications in this series:
 
-- Push certificates are not specified yet.
-  They will define verifying signed pushes (`git push --signed`) across stateless pods with a shared nonce seed, nonce slop, and identical repository cache paths.
+- Advertising and verifying signed pushes (`git push --signed`) are not specified yet.
+  [Spec 4, Data formats](04-formats.md#43-push-and-refupdate) defines the WAL record.
 - Per-principal limits on fetches and pushes are not specified yet.
   They will be part of quotas.
 - Git LFS is not specified yet.

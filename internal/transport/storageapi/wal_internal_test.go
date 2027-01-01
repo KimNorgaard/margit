@@ -79,3 +79,20 @@ func TestAutomaticVersionWALEntry(t *testing.T) {
 		}
 	}
 }
+
+// A reader of the repository sees the same ref updates with or without a
+// certificate. Hold the entry ID fixed to compare the two projections.
+func TestPushCertificateWALEntry(t *testing.T) {
+	p := &margitv1.Push{Updates: []*margitv1.RefUpdate{{Ref: []byte("refs/heads/main"), NewOid: strings.Repeat("a", 40)}}}
+	e := &margitv1.Entry{Seq: 3, ActorAccountId: "01ARYZ6S41TSV4RRFFQ69G5FA0", Body: &margitv1.Entry_Push{Push: p}}
+	se := &margitv1.SignedEntry{}
+	want, err := json.Marshal(toWALEntry(se, e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Certificate = &margitv1.PushCertificate{Fingerprint: []byte(strings.Repeat("x", 32)), SignatureFormat: "ssh-mldsa44-ed25519"}
+	got, err := json.Marshal(toWALEntry(se, e))
+	if err != nil || string(got) != string(want) {
+		t.Fatalf("with certificate = %s, %v, want %s", got, err, want)
+	}
+}
