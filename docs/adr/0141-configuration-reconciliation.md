@@ -1,6 +1,6 @@
 # 0141. Reconcile one configuration resource at a time
 
-- Status: proposed
+- Status: accepted
 - Date: 2027-01-01
 - Feature: [Configuration contract #1533](https://github.com/KimNorgaard/margit/issues/1533)
 
