@@ -36,7 +36,7 @@ func TestProjectionBootstrap(t *testing.T) {
 	if first == nil {
 		first, second = second, first
 	}
-	if pg, ok := errors.AsType[*pgconn.PgError](first); !ok || pg.Code != "42P06" || second != nil {
+	if !errors.Is(first, ErrProjectionExists) || second != nil {
 		t.Fatalf("concurrent bootstrap: %v, %v", first, second)
 	}
 	if query[int](t, db, "SELECT version FROM margit_projection.schema_version") != 1 {

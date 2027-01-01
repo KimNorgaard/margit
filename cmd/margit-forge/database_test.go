@@ -332,9 +332,12 @@ func TestDatabaseLifecycle(t *testing.T) {
 		}
 	}
 	step("check", collabdb.ErrMissing.Error())
+	step("bootstrap-projection", collabdb.ErrMissing.Error())
 	step("migrate", collabdb.ErrMissing.Error())
 	step("bootstrap", "collaboration schema created\n")
 	step("bootstrap", collabdb.ErrExists.Error())
+	step("bootstrap-projection", "projection schema created\n")
+	step("bootstrap-projection", collabdb.ErrProjectionExists.Error())
 	step("migrate", "collaboration schema is up to date\n")
 	step("check", "collaboration schema matches this build\n")
 

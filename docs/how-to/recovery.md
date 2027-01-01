@@ -107,6 +107,7 @@ Any restore of a manifest, the whole bucket, or the forge PostgreSQL database (i
 1. **Stop collaboration writes on `margit-forge`.**
    If the Pull Request API was ever enabled, remove `-reviewer-secret-file`, `-forge-credential-file`, `-automatic-versions`, `-recover-merges`, `-api-merges`, `-browser-merge`, `-browser-pull-requests`, `-storage-public-url`, and `-profile-assign-handles` in one forge rollout and wait for old pods to terminate.
    Otherwise, remove `-profile-assign-handles` if set.
+   Keep every `-projected-repository` flag even while the API is off and stop projector runs.
 1. **Close storage on the network** (for manifest or bucket restores).
    While at least one pod (or a credential-free stand-in HTTP pod with the same labels) is `Ready`, remove ingress and in-cluster `NetworkPolicy` rules to port `8080`, verify via `kubectl port-forward` that admin access works while probes from external and cluster namespaces cannot reach the pod, then close the port-forward.
 1. **Stop storage for a restore.**
@@ -117,6 +118,11 @@ Any restore of a manifest, the whole bucket, or the forge PostgreSQL database (i
    Follow the [database procedure](#back-up-and-restore-the-forge-database) to delete all reviewer listings in the target database and give every forge pod the same new, never-used CSRF key.
    For a storage-only restore, use the existing database and skip the database restore itself.
    Keep collaboration writes off until all pods with the old key have stopped and reconciliation is complete.
+1. **Block affected projections** after the target database is in place, even after a storage-only restore.
+   Before restarting workers, use a fresh generation for each affected enrolled repository, including any restored as open.
+   Keep repositories missing a control row unavailable and restore their enrollment.
+   After reconciliation, [rebuild from sequence one and confirm before opening](../adr/0138-projector-replay.md).
+   Leave collaboration stopped if replay is unavailable.
 1. **Start storage closed** (with the updated `-review-markers-file` mounted on every pod), port-forward `8080` as admin, run `margit admin verify --git`, and **renew the ref policy** on every restored repository before reopening network access.
 1. If the Pull Request API was ever enabled, [reconcile pull requests with storage](#reconcile-pull-requests-with-storage) through the port-forward before reopening collaboration.
 
@@ -300,10 +306,13 @@ To restore (following the [order of a restore](#order-of-a-manifest-bucket-or-da
 
 1. Run `pg_restore --no-owner --no-acl --exit-on-error --single-transaction --dbname=service=forge-restore "forge-$at.dump"`, diff `schema_migrations` against `forge-$at.ledger`, and run `margit-forge database migrate` + `check` if upgrading to your deployed binary.
 1. Reapply the exact [PostgreSQL grants and audit queries](deploy-forge.md#pull-request-api) for `forge_serve` matching the flags you will enable after recovery.
+   If the backup includes `margit_projection`, [restore the projection permissions](deploy-forge.md#prepare-the-projection-schema) before reconnecting any serving pod.
+   The restore omits revocations as well as grants.
+   If a restore predates enrollment, keep collaboration stopped for those repositories until you reconcile and rebuild them.
 1. **Delete all reviewer listings** in the target database (`DELETE FROM margit_collaboration.reviewer_listings` inside a `SET LOCAL synchronous_commit = on` transaction after verifying `\conninfo`), because a backup may contain a listing the user later withdrew.
 1. **Restore missing handles** in `margit_collaboration.profiles` from your synchronous standby or continuous WAL archive before ever re-enabling `-profile-assign-handles` (if your profile history has a gap, keep `-profile-assign-handles` permanently off so no new user can claim a lost handle).
 1. **Generate a brand-new `-csrf-key-file`** (never reused from backup), cut `margit-forge` over to the new database and new CSRF key with Pull Request API flags (`-reviewer-secret-file`, `-forge-credential-file`, `-automatic-versions`, `-recover-merges`, `-api-merges`, `-browser-merge`, `-browser-pull-requests`, `-storage-public-url`) still off.
-   Wait for all old pods to stop, then resume the [restore sequence](#order-of-a-manifest-bucket-or-database-restore) at **Start storage closed**.
+   Wait for all old pods to stop, then resume the [restore sequence](#order-of-a-manifest-bucket-or-database-restore) at **Block affected projections**.
 
 ## Reconcile pull requests with storage
 

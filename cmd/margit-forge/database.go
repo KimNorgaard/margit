@@ -26,7 +26,7 @@ const (
 
 	databaseTimeout = 5 * time.Minute
 
-	databaseUsage = "usage: margit-forge database bootstrap|migrate|check -database-dsn-file file"
+	databaseUsage = "usage: margit-forge database bootstrap|migrate|check|bootstrap-projection -database-dsn-file file"
 )
 
 // database runs one command on the collaboration schema. Nothing it prints or
@@ -42,6 +42,8 @@ func database(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	switch name {
 	case "bootstrap":
 		command, done = collabdb.Bootstrap, "collaboration schema created"
+	case "bootstrap-projection":
+		command, done = collabdb.BootstrapProjection, "projection schema created"
 	case "migrate":
 		command, done = collabdb.Migrate, "collaboration schema is up to date"
 	case "check":
@@ -68,7 +70,7 @@ func database(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		return err
 	}
 	if err := command(ctx, db); err != nil {
-		return databaseError(ctx, err)
+		return commandError(ctx, err, name)
 	}
 	_, err = fmt.Fprintln(stdout, done)
 	return err
@@ -222,7 +224,11 @@ func connectDatabase(ctx context.Context, db *sql.DB) error {
 // databaseError replaces err with a fixed text. The schema states lose their
 // details too, because those quote the ledger.
 func databaseError(ctx context.Context, err error) error {
-	for _, state := range []error{collabdb.ErrMissing, collabdb.ErrExists, collabdb.ErrOutdated, collabdb.ErrIncompatible} {
+	return commandError(ctx, err, "")
+}
+
+func commandError(ctx context.Context, err error, name string) error {
+	for _, state := range []error{collabdb.ErrMissing, collabdb.ErrExists, collabdb.ErrOutdated, collabdb.ErrIncompatible, collabdb.ErrProjectionExists} {
 		if errors.Is(err, state) {
 			return state
 		}
@@ -236,5 +242,8 @@ func databaseError(ctx context.Context, err error) error {
 	}
 
 	// A lost reply to a commit looks like any other failure.
+	if name == "bootstrap-projection" {
+		return errors.New(what + ", inspect margit_projection before retrying")
+	}
 	return errors.New(what + ", run margit-forge database check to see the state of the schema")
 }

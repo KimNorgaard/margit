@@ -43,6 +43,8 @@ func TestReviewerSecretFlag(t *testing.T) {
 		usage bool
 		want  string
 	}{
+		"empty projection":      {[]string{dsn, secret(keyText(4)), "-projected-repository="}, true, "distinct canonical ULIDs"},
+		"duplicate projection":  {[]string{dsn, secret(keyText(4)), "-projected-repository=" + otherAccount, "-projected-repository=" + otherAccount}, true, "distinct canonical ULIDs"},
 		"forms without the API": {[]string{dsn, "-browser-pull-requests"}, true, "-browser-pull-requests needs sign-in and -reviewer-secret-file"},
 		"without database":      {[]string{secret(keyText(4))}, true, "-reviewer-secret-file needs -database-dsn-file"},
 		"missing file":          {[]string{dsn, "-reviewer-secret-file=" + filepath.Join(t.TempDir(), "missing")}, false, "reviewer secret: "},
@@ -656,6 +658,7 @@ func TestServePullPagesWithoutDatabase(t *testing.T) {
 		pulls int
 	}{
 		{nil, http.StatusNotFound},
+		{[]string{"-projected-repository=" + otherAccount}, http.StatusNotFound},
 		{[]string{dsn}, http.StatusNotFound},
 		{[]string{dsn, "-reviewer-secret-file=" + writeFile(t, keyText(4))}, http.StatusServiceUnavailable},
 	} {
@@ -887,4 +890,44 @@ func TestServeComment(t *testing.T) {
 		t.Errorf("the comment is in the log:\n%s", log)
 	}
 	wantCleanLog(t, log)
+}
+
+func TestServeProjection(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+	db, file := newTestDatabase(t)
+	for _, cmd := range []string{"bootstrap", "bootstrap-projection"} {
+		if out, err := runDatabase(t, cmd, "-database-dsn-file="+file); err != nil {
+			t.Fatal(out)
+		}
+	}
+	p := newIdP(t)
+	args := append(flags(authArgs(t, p.URL)), "-storage-url="+pullStorage(t, p).URL, "-database-dsn-file="+file,
+		"-reviewer-secret-file="+writeFile(t, keyText(4)), "-projected-repository="+testAccount, "-projected-repository="+otherAccount)
+	base, stop := startForge(t, args)
+	defer func() { wantCleanLog(t, stop()) }()
+	session := wantSignIn(t, p, base, "login-1", "kn@netic.dk")
+	check := func(want int) {
+		t.Helper()
+		if status, _ := getPage(t, base, "/acme/app/pulls", session); status != want {
+			t.Fatalf("pulls: %d, want %d", status, want)
+		}
+		if status, body := getPage(t, base, "/acme/app/branches/", session); status != http.StatusOK || !strings.Contains(body, "<bdi>topic</bdi>") {
+			t.Fatalf("branches: %d", status)
+		}
+	}
+	// A restore can predate enrollment even though every pod expects the ID.
+	check(http.StatusServiceUnavailable)
+	if _, err := db.ExecContext(t.Context(), `SELECT margit_projection.operate('enroll',$1,NULL,NULL,'01JF0000000000000000000002',false)`, otherAccount); err != nil {
+		t.Fatal(err)
+	}
+	check(http.StatusServiceUnavailable)
+	if _, err := db.ExecContext(t.Context(), `UPDATE margit_projection.control SET target_seq=1,target_id='v1:'||repeat('a',96),cursor_seq=1,cursor_id='v1:'||repeat('a',96);
+ SELECT margit_projection.operate('open',repository_id,state,generation,NULL,true) FROM margit_projection.control`); err != nil {
+		t.Fatal(err)
+	}
+	check(http.StatusOK)
+	if _, err := db.ExecContext(t.Context(), `SELECT margit_projection.block_if_current(repository_id,generation,'01JF0000000000000000000003') FROM margit_projection.control`); err != nil {
+		t.Fatal(err)
+	}
+	check(http.StatusServiceUnavailable)
 }
