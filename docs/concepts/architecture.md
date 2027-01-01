@@ -153,7 +153,11 @@ Retry with the same key once the repository reopens.
 The front page checks availability in one batch for the waiting list before asking storage for the repositories the visitor can read.
 It omits unavailable rows and marks the list incomplete if the visitor can read one of their repositories.
 A database failure replaces only the waiting list with an error.
-No command sets the enrollment list, installs the schema or grants access to these functions yet.
+
+`margit-forge database bootstrap-projection` creates the optional schema without granting access to the serving role.
+Every serving pod reads its expected IDs from repeated `-projected-repository` flags at startup and passes the same set to requests and jobs.
+The set is independent of PostgreSQL so that a restore to before enrollment cannot silently reopen a repository.
+See [preparing the projection schema](../how-to/deploy-forge.md#prepare-the-projection-schema).
 
 ## HTTP surfaces
 

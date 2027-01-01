@@ -196,7 +196,7 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
   Git and lightweight browsing continue through storage.
 - The planned `margit-forge project` command will run the [projector](concepts/architecture.md#reading-repository-activity) for one enrolled repository.
   Before enrollment every storage pod must return [WAL entry IDs](spec/13-storage-api.md#91-entry-ids).
-  Every forge pod must enforce the collaboration block in [ADR 0138](adr/0138-projector-replay.md).
+  Upgrade every forge pod to a build that [checks enrollment](concepts/architecture.md#reading-repository-activity) before enrolling any repository.
 - Before restoring either store, even one repository manifest, stop affected collaboration writes and drain in-flight operations.
   After the restore, reconcile identities, versions and operation outcomes before reopening affected records.
   Keep disputed results blocked.

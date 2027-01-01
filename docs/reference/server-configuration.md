@@ -150,6 +150,7 @@ Use `Recreate` to replace all storage pods with identical settings so two pods c
 | `-profile-handle-claim` | `""` | Optional ID token claim to derive handles from |
 | `-profile-handle-format` | `""` | `full` or `local-part` (required with `-profile-handle-claim`) |
 | `-profile-reserved-handles` | `""` | Comma-separated reserved handles in addition to `admin` and `margit` |
+| `-projected-repository` | None | Expected enrolled repository ID as a canonical ULID. Repeat once per ID on every pod. Keep during restores. See [projection setup](../how-to/deploy-forge.md#prepare-the-projection-schema) |
 | `-reviewer-secret-file` | `""` | Enables `/-/forge/v1/` Pull Request API and PR web pages (requires `-database-dsn-file`; matches storage's `-reviewer-secret-file`) |
 | `-forge-credential-file` | `""` | File containing `<client-id>:<secret>` for registering pull requests in storage (requires `-reviewer-secret-file`) |
 | `-browser-pull-requests` | `false` | Enables web UI forms for PR comments, descriptions, closing, reviewers, and (with `-forge-credential-file`) opening/refreshing |
@@ -163,6 +164,7 @@ Use `Recreate` to replace all storage pods with identical settings so two pods c
 ### Database and utility subcommands on `margit-forge`
 
 - **`margit-forge database bootstrap -database-dsn-file <file>`**: create `margit_collaboration` and `schema_migrations` on a new installation.
+- **`margit-forge database bootstrap-projection -database-dsn-file <file>`** creates the optional `margit_projection` schema after collaboration migrations.
 - **`margit-forge database migrate -database-dsn-file <file>`**: apply pending schema migrations under an advisory lock.
 - **`margit-forge database check -database-dsn-file <file>`**: verify the database matches the exact ordered migration history of this binary.
 - **`margit-forge version`**: print version.

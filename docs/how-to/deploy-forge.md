@@ -106,6 +106,54 @@ GRANT INSERT (repository_id, pull_request_id, id, author_account_id, author_subj
 COMMIT;
 ```
 
+### Prepare the projection schema
+
+Skip this step unless testing [WAL projection](../adr/0138-projector-replay.md).
+The replay command is still [planned](../planned-design.md).
+Leave repositories unenrolled until you can replay and verify them.
+
+Before installing the schema, back up PostgreSQL and drain collaboration on every pod.
+The schema and the serving grants take effect separately.
+Between them, all repository collaboration checks fail.
+Git and lightweight browsing stay available.
+
+Run once as the owner of the collaboration schema, after the normal migrations.
+
+```sh
+margit-forge database bootstrap-projection -database-dsn-file /run/secrets/forge-migrator-db
+```
+
+After installation or a restore of this schema, apply the following permissions as the owner.
+A restore with `--no-acl` can leave functions executable by `PUBLIC`.
+
+```sql
+BEGIN;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA margit_projection FROM PUBLIC, forge_serve;
+GRANT USAGE ON SCHEMA margit_projection TO forge_serve;
+GRANT SELECT ON margit_projection.schema_version, margit_projection.control TO forge_serve;
+COMMIT;
+```
+
+Keep table writes, function execution and schema ownership away from the serving role.
+Both queries must return no rows before serving starts.
+
+```sql
+SELECT oid::regprocedure FROM pg_proc
+WHERE pronamespace = 'margit_projection'::regnamespace
+  AND has_function_privilege('forge_serve', oid, 'EXECUTE');
+
+SELECT oid::regclass FROM pg_class
+WHERE relnamespace = 'margit_projection'::regnamespace AND relkind = 'r'
+  AND (has_any_column_privilege('forge_serve', oid, 'INSERT, UPDATE, REFERENCES')
+       OR has_table_privilege('forge_serve', oid, 'DELETE, TRUNCATE, TRIGGER'));
+```
+
+Include the schema in backups and repeat these grants and checks during restore drills.
+Keep the expected ID list outside the database backup.
+Set one `-projected-repository` per enrolled repository ID on every serving pod.
+A missing row, an unexpected row or an enrolled repository still rebuilding makes collaboration unavailable for that repository.
+Do not remove an ID to clear a block.
+
 ## User profiles and handles
 
 Passing `-database-dsn-file` to `margit-forge serve` enables profiles (`GET /-/profile` and verified commit-signer handles in the web UI), provided [accounts](authentication.md#canonical-account-directory) are enabled on `margit-store`.

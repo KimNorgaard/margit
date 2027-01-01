@@ -3,8 +3,12 @@ package collabdb
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 )
+
+// ErrProjectionExists leaves an existing installation untouched.
+var ErrProjectionExists = errors.New("collabdb: projection schema already exists")
 
 // BootstrapProjection installs the optional projection schema in an existing
 // collaboration database. It never replaces a schema, even after a lost reply.
@@ -15,6 +19,13 @@ func BootstrapProjection(ctx context.Context, db *sql.DB) error {
 		}
 		if err := schema.current(ctx, tx); err != nil {
 			return err
+		}
+		installed, err := projectionInstalled(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if installed {
+			return ErrProjectionExists
 		}
 		if _, err := tx.ExecContext(ctx, projectionV1); err != nil {
 			return fmt.Errorf("collabdb: create projection schema: %w", err)

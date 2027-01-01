@@ -27,6 +27,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/forge/collabdb"
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	"github.com/KimNorgaard/margit/internal/forge/reviewers"
 	"github.com/KimNorgaard/margit/internal/markup"
@@ -63,7 +64,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		_, err := fmt.Fprintln(stdout, "margit-forge", version())
 		return err
 	}
-	_, _ = fmt.Fprintln(stderr, "usage: margit-forge serve [flags]\n       margit-forge database bootstrap|migrate|check [flags]\n       margit-forge version")
+	_, _ = fmt.Fprintln(stderr, "usage: margit-forge serve [flags]\n       margit-forge database bootstrap|migrate|check|bootstrap-projection [flags]\n       margit-forge version")
 	return errUsage
 }
 
@@ -72,6 +73,23 @@ func version() string {
 		return info.Main.Version
 	}
 	return "unknown"
+}
+
+func parseServe(ctx context.Context, fs *flag.FlagSet, args []string) (context.Context, error) {
+	var projected []string
+	fs.Func("projected-repository", "repository `ID` enrolled in WAL projection, repeat for each repository on every forge pod", func(id string) error {
+		projected = append(projected, id)
+		return nil
+	})
+	if err := fs.Parse(args); err != nil {
+		return nil, errUsage
+	}
+	ctx, err := collabdb.WithEnrollment(ctx, projected)
+	if err != nil {
+		_, _ = fmt.Fprintln(fs.Output(), "-projected-repository needs distinct canonical ULIDs")
+		return nil, errUsage
+	}
+	return ctx, nil
 }
 
 func serve(ctx context.Context, args []string, stderr io.Writer) error {
@@ -87,8 +105,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	var prc pullConfig
 	addPullFlags(fs, &prc)
 	tc := addTraceFlags(fs)
-	if err := fs.Parse(args); err != nil {
-		return errUsage
+	ctx, err := parseServe(ctx, fs, args)
+	if err != nil {
+		return err
 	}
 	signIn, clone, err := checkFlags(fs, &ac, pc, &prc, urls)
 	if err != nil {
