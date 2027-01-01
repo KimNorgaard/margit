@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -9,8 +10,8 @@ import (
 )
 
 func repoRefPolicyCmd(g *globals) *cobra.Command {
-	cmd := group("ref-policy", "View the rules that protect a repository's branches")
-	cmd.AddCommand(refPolicyViewCmd(g))
+	cmd := group("ref-policy", "View and replace the rules that protect a repository's branches")
+	cmd.AddCommand(refPolicyViewCmd(g), refPolicyReplaceCmd(g))
 	return cmd
 }
 
@@ -43,26 +44,38 @@ func (g *globals) writeRefPolicy(p *storageapiv1.RefPolicy) error {
 	if g.json {
 		return writeJSON(g.stdout, p)
 	}
-	revision := *p.Revision
-	if revision == "" {
-		revision = "none (never set)"
-	}
-	fields := []string{"revision", revision, "rules", strconv.Itoa(len(p.Rules))}
-	for _, r := range p.Rules {
-		// Two branches can have the same Ref, so show the exact bytes.
-		fields = append(fields,
-			"branch", strconv.QuoteToASCII(string(r.RefRaw)),
-			"required approvals", strconv.FormatUint(*r.RequiredApprovals, 10))
-		if r.RequiredChecks != nil {
-			for _, c := range *r.RequiredChecks {
-				fields = append(fields, "required check", strconv.QuoteToASCII(c.Context)+" from "+c.Reporter)
-			}
-		}
-		if r.RequiredSshSigners != nil {
-			for _, s := range *r.RequiredSshSigners {
-				fields = append(fields, "required SSH signer", s.AccountId+" "+s.Fingerprint)
-			}
+	fields := []string{"revision", revisionText(p), "rules", strconv.Itoa(len(p.Rules))}
+	for i := range p.Rules {
+		reqs := requirements(&p.Rules[i])
+		fields = append(fields, "branch", reqs[0].branch)
+		for _, r := range reqs {
+			fields = append(fields, r.name, r.value)
 		}
 	}
 	return writeFields(g.stdout, fields...)
+}
+
+func revisionText(p *storageapiv1.RefPolicy) string {
+	return cmp.Or(*p.Revision, "none (never set)")
+}
+
+// requirement is one thing that a rule asks of its branch, as text.
+type requirement struct{ branch, name, value string }
+
+// requirements returns at least one requirement, because every rule has an approval count.
+func requirements(r *storageapiv1.RefPolicyRule) []requirement {
+	// Two branches can have the same Ref, so show the exact bytes.
+	branch := strconv.QuoteToASCII(string(r.RefRaw))
+	reqs := []requirement{{branch, "required approvals", strconv.FormatUint(*r.RequiredApprovals, 10)}}
+	if r.RequiredChecks != nil {
+		for _, c := range *r.RequiredChecks {
+			reqs = append(reqs, requirement{branch, "required check", strconv.QuoteToASCII(c.Context) + " from " + c.Reporter})
+		}
+	}
+	if r.RequiredSshSigners != nil {
+		for _, s := range *r.RequiredSshSigners {
+			reqs = append(reqs, requirement{branch, "required SSH signer", s.AccountId + " " + s.Fingerprint})
+		}
+	}
+	return reqs
 }

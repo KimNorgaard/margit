@@ -30,7 +30,7 @@ const (
 
 var (
 	// ErrRefPolicyRequest reports a policy or an access token that SetRefPolicy refuses
-	// before it sends anything.
+	// before it sends anything, or a policy that NormalizeRefPolicy refuses.
 	ErrRefPolicyRequest = errors.New("client: invalid ref policy request")
 
 	errRefPolicyResponse = errors.New("client: malformed ref policy response")
@@ -78,16 +78,9 @@ func (c *Client) SetRefPolicy(ctx context.Context, org, repo string, policy stor
 
 	// The token source can change what the caller's pointers point to, so the request is
 	// complete before it runs.
-	want, err := canonicalRefPolicy(&policy)
+	want, rules, err := prepareRefPolicy(&policy)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrRefPolicyRequest, err)
-	}
-	rules, err := encodePolicyJSON(want.Rules)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrRefPolicyRequest, err)
-	}
-	if len(rules) > maxPolicyJSON {
-		return nil, fmt.Errorf("%w: rules are over %d bytes as JSON", ErrRefPolicyRequest, maxPolicyJSON)
+		return nil, err
 	}
 	body, err := encodePolicyJSON(want)
 	if err != nil {
@@ -120,6 +113,32 @@ func (c *Client) SetRefPolicy(ctx context.Context, org, repo string, policy stor
 		return nil, fmt.Errorf("%w: %w: %w", ErrOutcomeUnknown, err, statusError(resp.StatusCode, resp.Header))
 	}
 	return got, nil
+}
+
+// NormalizeRefPolicy returns a copy of policy as SetRefPolicy would send it. Every Ref is set
+// and the rules, checks and pins have the order of GetRefPolicy, so equal rules from both
+// are deeply equal. It sends nothing. The error is the ErrRefPolicyRequest that SetRefPolicy
+// returns for the same policy. Storage can still refuse the result, such as for a stale
+// revision or a new pin.
+func NormalizeRefPolicy(policy storageapiv1.RefPolicy) (*storageapiv1.RefPolicy, error) {
+	p, _, err := prepareRefPolicy(&policy)
+	return p, err
+}
+
+// prepareRefPolicy returns the canonical copy of p and its encoded rules.
+func prepareRefPolicy(p *storageapiv1.RefPolicy) (*storageapiv1.RefPolicy, []byte, error) {
+	out, err := canonicalRefPolicy(p)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrRefPolicyRequest, err)
+	}
+	rules, err := encodePolicyJSON(out.Rules)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrRefPolicyRequest, err)
+	}
+	if len(rules) > maxPolicyJSON {
+		return nil, nil, fmt.Errorf("%w: rules are over %d bytes as JSON", ErrRefPolicyRequest, maxPolicyJSON)
+	}
+	return out, rules, nil
 }
 
 // canonicalRefPolicy returns a copy of p in the order of a response, with every Ref set. It

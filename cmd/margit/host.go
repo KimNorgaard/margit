@@ -21,6 +21,22 @@ type globals struct {
 	json bool
 }
 
+// hostFlag is the value of --host. It refuses a value that starts with "-", which no host
+// does. In "--host --dry-run --host H" the first --host takes --dry-run as its value, and a
+// plain string flag would then keep only H and lose --dry-run.
+type hostFlag string
+
+func (h *hostFlag) String() string { return string(*h) }
+func (h *hostFlag) Type() string   { return "string" }
+
+func (h *hostFlag) Set(v string) error {
+	if strings.HasPrefix(v, "-") {
+		return errors.New(`a host can't start with "-"`)
+	}
+	*h = hostFlag(v)
+	return nil
+}
+
 const (
 	schemeHTTPS = "https"
 	schemeHTTP  = "http"
