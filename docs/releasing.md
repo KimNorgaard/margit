@@ -50,6 +50,16 @@ The tag message becomes the release notes.
 
 1. Merge it, and wait until the checks on the merge commit pass.
 
+### Review performance gate
+
+Before the first release that enables review, check [R2](review-workflow.md) under [ADR 0087](adr/0087-review-storage.md).
+For the burst in `TestPerfReview` with 20 writers on separate branches, the p95 of a complete update must be under 8 seconds.
+Count the fetch, local commit, push and retries.
+The 1,000-commit merge must still finish within 60 seconds.
+Check the abandoned update count separately, since the percentile covers completed updates only.
+The two recorded runs at `1e5bf413` with no abandoned updates satisfy R2 for release N+1.
+No rerun on the release commit is required for R2.
+
 ## Tag
 
 1. Write the notes to a file and create a signed, annotated tag on the merge commit of the changelog pull request.
