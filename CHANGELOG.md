@@ -7,9 +7,19 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 
 ## Unreleased
 
+## v0.1.0-rc.4 (2027-01-01)
+
+This release lets operators enable review, protect branches and require CI checks.
+The release ships the `margit` CLI and the `margit-store` container image.
+[Build the forge from source](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/docs/how-to/deploy-forge.md) at the same tag to use the Forge API, web UI and `margit pr`.
+Read the upgrade steps before enabling any of these features.
+Keep browser approvals and browser merges off in production.
+
 ### Required SSH signatures on protected branches
 
-[Release N](https://github.com/KimNorgaard/margit/blob/main/docs/how-to/webhooks-and-checks.md#required-ssh-signatures) enforces existing SSH signer pins and permits renewal and removal.
+For SSH signer pins, this is [release N](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/docs/how-to/webhooks-and-checks.md#required-ssh-signatures).
+It enforces existing SSH signer pins and permits renewal and removal.
+It cannot add new pins.
 Deploy N everywhere before N+1 or later can add pins.
 Use `Recreate` with identical `-required-ssh-algorithms` settings on every storage pod.
 Omission blocks advances on pinned branches.
@@ -21,7 +31,7 @@ When the current or requested policy has pins, `PUT` requires `ssh_signers_versi
 ### Git over SSH
 
 SSH is off by default.
-To enable it, [initialize the login registry](https://github.com/KimNorgaard/margit/blob/main/docs/how-to/authentication.md#ssh-login-registry), mount a shared Ed25519 host key and budget for a private repository copy per read and push slot.
+To enable it, [initialize the login registry](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/docs/how-to/authentication.md#ssh-login-registry), mount a shared Ed25519 host key and budget for a private repository copy per read and push slot.
 Login grants last up to eight hours after a fresh OIDC sign-in.
 The supported composite user signature is `ssh-mldsa44-ed25519`.
 `ssh-mldsa87-p384` remains open under [#45](https://github.com/KimNorgaard/margit/issues/45).
@@ -47,12 +57,14 @@ If you used `-storage-public-url` for the Clone button, set `-clone-url` to the 
 ### Upgrading from v0.1.0-rc.2, v0.1.0-rc.3 or a build of main
 
 - If you enabled `-gitea-status` on a read-only build from `main`, remove it before upgrading.
-  The same flag now lets service accounts with the repository's `status` scope post [Gitea commit statuses](https://github.com/KimNorgaard/margit/blob/main/docs/how-to/webhooks-and-checks.md#optional-gitea-compatible-commit-statuses).
+  The same flag now lets service accounts with the repository's `status` scope post [Gitea commit statuses](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/docs/how-to/webhooks-and-checks.md#optional-gitea-compatible-commit-statuses).
   Enable it only once every storage pod supports writes and turn it off before rollback.
-- If you use the [forge database](https://github.com/KimNorgaard/margit/blob/main/docs/how-to/deploy-forge.md#forge-postgresql-database), back it up and run `margit-forge database migrate` and `margit-forge database check` before starting the new forge pods.
+- If you use the [forge database](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/docs/how-to/deploy-forge.md#forge-postgresql-database), back it up and run `margit-forge database migrate` and `margit-forge database check` before starting the new forge pods.
+  A forge built from rc.2 or rc.3 cannot use the migrated database.
+  Before reverting the forge, follow the [database restore procedure](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/docs/how-to/recovery.md#back-up-and-restore-the-forge-database) with the pre-upgrade backup.
   Schema version 15 adds positions to `pull_request_comments` without changing existing comments or requiring new grants.
   Schema version 16 adds approval operations to `idempotency_keys`.
-  If you use the pull request API, give its role [the new grant](https://github.com/KimNorgaard/margit/blob/main/docs/how-to/deploy-forge.md#forge-postgresql-database) to read `approval_operation_id` after the migration.
+  If you use the pull request API, give its role [the new grant](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/docs/how-to/deploy-forge.md#forge-postgresql-database) to read `approval_operation_id` after the migration.
 - Check your public repositories before you upgrade, and make those private whose names shouldn't be known.
   `margit-store` now lists the names of all public repositories, and of their organizations, to anyone who can reach it ([ADR 0118](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0118-repository-list.md)).
   Before, a visitor had to know the name of an organization.
@@ -60,9 +72,9 @@ If you used `-storage-public-url` for the Clone button, set `-clone-url` to the 
   The front page now lists the repositories, so each request for it makes storage read up to 500 of them.
 - Update log queries and alerts that match the message `image failed` of `margit-forge`.
   It is now `file failed`, and also covers raw files ([ADR 0116](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0116-raw-files.md)).
-- The optional `automatic_versions` list in [the forge client file](https://github.com/KimNorgaard/margit/blob/main/docs/how-to/deploy-forge.md#register-pull-requests-in-storage) grants permission to check branch movement and register automatic versions for the listed repositories.
+- The optional `automatic_versions` list in [the forge client file](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/docs/how-to/deploy-forge.md#register-pull-requests-in-storage) grants permission to check branch movement and register automatic versions for the listed repositories.
   Existing files grant neither operation.
-  Only a forge with `-automatic-versions` needs [the extra grants](https://github.com/KimNorgaard/margit/blob/main/docs/how-to/deploy-forge.md#automatic-pull-request-versions) to record source moves and publish new versions.
+  Only a forge with `-automatic-versions` needs [the extra grants](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/docs/how-to/deploy-forge.md#automatic-pull-request-versions) to record source moves and publish new versions.
   With the flag, the API's GET of a pull request can answer `outdated`, `source_moved` or `target_moved` as true although both branches are at the recorded commits, because a branch moved and came back ([ADR 0132](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0132-matched-branch-movement.md)).
   The page of the pull request shows such a move too, and its form can then record the same commits as a new version.
   Update clients that take `outdated` for a sign that a commit differs.
@@ -76,13 +88,30 @@ If you used `-storage-public-url` for the Clone button, set `-clone-url` to the 
   This upgrade adds `margit-store review enable`, the route that sets a ref policy, also with `required_checks`, and the route that reports check results.
     - Upgrade storage with the `Recreate` strategy.
       The minimum of `v0.1.0-rc.2` doesn't make rolling upgrades supported.
-    - Before you enable review, meet the [conditions for the repository](https://github.com/KimNorgaard/margit/blob/main/docs/how-to/webhooks-and-checks.md#review-markers-and-enabling-review), such as accounts and an `initial-` marker on every pod.
+    - Before you enable review, meet the [conditions for the repository](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/docs/how-to/webhooks-and-checks.md#review-markers-and-enabling-review), such as accounts and an `initial-` marker on every pod.
       No command turns review off again.
-    - Don't set `required_checks` in a repository without review, because its branch then [can't move](https://github.com/KimNorgaard/margit/blob/main/docs/how-to/webhooks-and-checks.md#protected-branches-ref-policy).
+    - Don't set `required_checks` in a repository without review, because its branch then [can't move](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/docs/how-to/webhooks-and-checks.md#protected-branches-ref-policy).
     - Once a repository has review or a ref policy, never go back to a storage release before `v0.1.0-rc.2`.
-      Older releases refuse the repository, and removing its checks or emptying its policy [doesn't change that](https://github.com/KimNorgaard/margit/blob/main/docs/how-to/webhooks-and-checks.md#protected-branches-ref-policy).
-    - The same limit applies after you restore a manifest or the bucket, because the restore steps [set a policy, which can be empty](https://github.com/KimNorgaard/margit/blob/main/docs/how-to/recovery.md#renew-the-ref-policy), in every restored repository.
+      Older releases refuse the repository, and removing its checks or emptying its policy [doesn't change that](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/docs/how-to/webhooks-and-checks.md#protected-branches-ref-policy).
+    - The same limit applies after you restore a manifest or the bucket, because the restore steps [set a policy, which can be empty](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/docs/how-to/recovery.md#renew-the-ref-policy), in every restored repository.
       The restore also ends review there for good, so a branch that requires approvals or checks can't move until an admin removes both requirements.
+
+### Changes
+
+- The Forge API and CLI can open, refresh, comment on, approve and merge pull requests.
+  [API merges](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/docs/how-to/deploy-forge.md#merge-recovery-and-api-merges) are off by default and require the database grants, `-recover-merges` and `-api-merges`.
+  Reviewers can opt into assignment, and the front page lists pull requests waiting for them.
+  The Forge API accepts line comments on a reviewed diff.
+- The repository browser can find files by path, display images, serve raw files, link to individual lines and compare branches and tags.
+- An optional [WAL projector](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/docs/how-to/deploy-forge.md#prepare-the-projection-schema) builds a repository activity index in PostgreSQL.
+  Measure a full replay against the recovery budget before enrolling a repository.
+- CI can report checks through the Storage API, and `margit status` lists the results.
+  Gitea-compatible commit statuses are for display only and cannot satisfy required checks.
+- Storage reports Git contention, WAL publication and review outcomes.
+  The forge has an optional metrics listener, and both servers support optional request tracing.
+- Git reads can reuse a cache refresh that finished while they waited.
+  A cold cache can fetch a pack and its index in parallel.
+- The [local Compose stack](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/docs/tutorials/full-stack.md) runs storage, the forge, PostgreSQL and a local identity provider with `just dev-full`.
 
 ## v0.1.0-rc.3 (2026-12-31)
 
