@@ -2165,8 +2165,8 @@ That covers a rollback to an earlier public state, a losing writer's entry whose
 Operators MUST limit bucket write permissions to margit pods and authorized administrative hosts.
 
 Read access to any file in the token-key directory lets an attacker forge valid `AccessToken`, `BrowserSession` and `LoginState` payloads for any subject and any scope.
-It also lets an attacker forge `ReviewObservation` payloads ([Spec 4, Data formats](04-formats.md), section 3.5.7), `ReviewConfirmation` payloads (Appendix A), `MergeTicket` payloads (Appendix B), `MergeConfirmation` payloads (Appendix C) and `SSHLoginConfirmation` payloads (Appendix D).
-Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.BrowserSession"`, `"margit.v1.LoginState"`, `"margit.v1.MergeConfirmation"`, `"margit.v1.MergeTicket"`, `"margit.v1.ReviewConfirmation"`, `"margit.v1.ReviewObservation"`, `"margit.v1.SSHLoginConfirmation"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
+It also lets an attacker forge `ReviewObservation` payloads ([Spec 4, Data formats](04-formats.md), section 3.5.7), `ReviewConfirmation` payloads (Appendix A), `MergeTicket` payloads (Appendix B), `MergeConfirmation` payloads (Appendix C), `SSHLoginConfirmation` payloads and SSH login form tokens (Appendix D).
+Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.BrowserSession"`, `"margit.v1.LoginState"`, `"margit.v1.MergeConfirmation"`, `"margit.v1.MergeTicket"`, `"margit.v1.ReviewConfirmation"`, `"margit.v1.ReviewObservation"`, `"margit.v1.SSHLoginConfirmation"`, `"margit.v1.SSHLoginForm"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
 
 Clock skew affects both token acceptance and revocation cutoffs.
 Access token verification permits up to 1 minute of forward skew on the ULID issue time, and OIDC ID token verification accepts `iat` between 10 minutes in the past and 1 minute in the future while enforcing `exp` and `nbf` strictly with no leeway.
@@ -2472,6 +2472,37 @@ Even the longest subject and 2 KiB of scopes together fit.
 - A reader MUST refuse a confirmation issued more than one minute ahead of its clock or at least ten minutes ago.
 
 A valid MAC says nothing about a subsequent change of epoch, suspension or revocation.
+
+### D.3. SSH login form token
+
+A second tab can replace the cookie or change the key between preparing a form and submitting it.
+The form token binds one action to the exact cookie and the state of that key ([ADR 0135](../adr/0135-ssh-login-grants.md)).
+The cookie supplies the epoch, subject, account, token ID, sign-in time and exact scopes.
+For add and renewal, grant expiry is eight hours after `signed_in_at`.
+Revocation grants nothing.
+
+The MAC input starts with `"margit.v1.SSHLoginForm"` and a zero byte.
+It continues with these ASCII fields in order, separated by one zero byte.
+
+1. The cookie value from Appendix D.2.
+1. The action `add`, `renew` or `revoke`.
+1. The fingerprint, `SHA256:` followed by the unpadded standard base64 of the SHA-256 digest of the SSH wire key.
+1. The key type `ssh-ed25519`, `ssh-rsa` or `ssh-mldsa44-ed25519`.
+1. `3072` or `4096` for the size in bits of an RSA key being added, `0` otherwise.
+1. The key's current event ULID for renewal or revocation, empty for an add because the key must be absent.
+
+For an add, the key comes from the verified proof of possession.
+For renewal and revocation, the key and event come from the registry.
+The token is the strict unpadded base64url encoding of a `Signature` with algorithm `HMAC-SHA-384`, the issuing key ID and the MAC over the input above.
+It contains no copy of the cookie.
+The cookie and form can name different keys during rotation.
+
+- A writer and a reader MUST verify the cookie under Appendix D.2 and refuse invalid fields or an add or renewal without Git scopes.
+- A reader MUST reject a form token longer than 256 bytes before decoding, and reject line breaks, decoding errors, unknown fields, other algorithms and unknown keys.
+- A reader MUST compare the MAC in constant time and reject a mismatch, so a change of cookie, action or key invalidates the form.
+
+A valid MAC does not establish that the account still has access or that the key still has the same owner and event.
+No deployed page accepts the token yet.
 
 ## References
 
