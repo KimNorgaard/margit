@@ -10,7 +10,8 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 - The header has a Sign in link, or a Sign out button for a signed-in user.
   Without the sign-in flags it has neither.
 - With `-ssh-login-storage-url`, every visitor can open **Account settings → SSH keys**.
-  The page explains the difference between signing and login keys and links to storage.
+  The page explains the difference between signing and login keys.
+  Its link opens storage in a separate tab so the account page stays open if sign-in fails or you cancel.
   [Storage](how-to/authentication.md#register-and-use-a-login-key) asks for a fresh sign-in and lets each person add, renew and revoke their own keys.
 - With [profiles](deployment.md#profiles) on, signed-in users can find their handle under **Account settings → Profile**.
 - After sign-in the user returns to the page with the link that they used ([ADR 0121](adr/0121-return-after-sign-in.md)), also when it said "Not found" or "Session ended".

@@ -193,7 +193,7 @@ func TestServeSSHLoginLink(t *testing.T) {
 				want = http.StatusOK
 			}
 			status, body = getPage(t, base, "/-/ssh-keys", cookie)
-			link := `<a href="` + public.URL + `/-/ssh/login" rel="noreferrer">`
+			link := `<a href="` + public.URL + `/-/ssh/login" target="_blank" rel="noopener noreferrer">`
 			if status != want || strings.Contains(body, link) != enabled || strings.Contains(body, "/-/ssh/login") != enabled {
 				t.Errorf("enabled=%t, signed in=%t: SSH keys page has status %d, want %d, or a wrong storage link", enabled, cookie == session, status, want)
 			}

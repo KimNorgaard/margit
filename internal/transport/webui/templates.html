@@ -628,7 +628,8 @@
 <p>A login key identifies you when you use Git over SSH. It gives access only while it has a grant, which allows at most reading and writing the repositories that your sign-in covers. A grant ends eight hours after that sign-in. You can then renew it without adding the key again.</p>
 <p>The storage server keeps login keys and manages them on its own site. This site can't see your keys or when their grants end.</p>
 <p>Storage asks you to sign in again, even if you are signed in here. You then have ten minutes to add, renew or revoke a key. To add one, you prove that you hold it by signing a message with a command that storage shows. Never paste your private key. Check the address, account and fingerprint before you confirm.</p>
-<p><a href="{{.SSHLoginURL}}" rel="noreferrer">Continue to storage to manage login keys</a><br><code>{{.SSHLoginURL}}</code></p>
+<p><a href="{{.SSHLoginURL}}" target="_blank" rel="noopener noreferrer">Continue to storage to manage login keys (opens in a new tab)</a><br><code>{{.SSHLoginURL}}</code></p>
+<p>If you cancel the sign-in or storage is unavailable, return to this page and use the link again. Closing the storage tab doesn't tell you whether a key or grant changed. Check your current grants on storage.</p>
 <h2>Commit signing keys</h2>
 <p>A signing key lets margit verify your signatures on commits and tags. It gives no access, and a login key doesn't count as one until you register it for signing too.</p>
 <p>Register signing keys with <code>margit signer-key add</code>. See <a href="https://github.com/KimNorgaard/margit/blob/main/docs/how-to/authentication.md#ssh-commit-signing-keys" rel="noreferrer">how to manage signing keys</a>.</p>
