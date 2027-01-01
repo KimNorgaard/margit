@@ -208,8 +208,37 @@ func (in refPolicyReplace) refuse(current, proposed *storageapiv1.RefPolicy) err
 			revisionText(current), revisionText(proposed))
 	case current.SshSignersVersion != nil && proposed.SshSignersVersion == nil:
 		return errors.New("the current ref policy has SSH signers, so the file needs ssh_signers_version, nothing was sent")
+	case addsSSHSigner(current, proposed):
+		return errors.New("this release can't add required SSH signers to a branch, nothing was sent")
 	}
 	return nil
+}
+
+// addsSSHSigner reports whether proposed has a signer on a branch where current lacks it.
+// Storage refuses that in this release, also if another branch has the signer (ADR 0134).
+func addsSSHSigner(current, proposed *storageapiv1.RefPolicy) bool {
+	type pin struct {
+		branch string
+		signer storageapiv1.RequiredSSHSigner
+	}
+	had := map[pin]bool{}
+	for _, r := range current.Rules {
+		if r.RequiredSshSigners != nil {
+			for _, s := range *r.RequiredSshSigners {
+				had[pin{string(r.RefRaw), s}] = true
+			}
+		}
+	}
+	for _, r := range proposed.Rules {
+		if r.RequiredSshSigners != nil {
+			for _, s := range *r.RequiredSshSigners {
+				if !had[pin{string(r.RefRaw), s}] {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // sameRules compares policies from GetRefPolicy and NormalizeRefPolicy, which have the

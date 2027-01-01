@@ -86,6 +86,8 @@ Omit unused modes entirely, even in scripts that normally pass `=false`.
 Check the proposed rules and the repository ID before applying the change.
 Omitting a rule removes it.
 Preserve the revision and any `ssh_signers_version`, even when removing the last signer.
+This release can keep or remove a required signer on a branch.
+It [cannot add one](../adr/0134-required-ssh-signatures.md), even if another branch already requires that signer.
 The preview does not establish write access or check server limits.
 
 ```sh

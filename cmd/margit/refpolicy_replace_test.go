@@ -167,6 +167,62 @@ func TestRefPolicyReplace(t *testing.T) {
 	}
 }
 
+// TestRefPolicyReplaceSigners checks that the command refuses a signer that is new on its
+// branch before it sends anything, and that --dry-run refuses the same files as --apply.
+func TestRefPolicyReplaceSigners(t *testing.T) {
+	pins := func(keys ...string) string {
+		list := make([]string, len(keys))
+		for i, key := range keys {
+			list[i] = `{"account_id":"` + policyAccount + `","fingerprint":"SHA256:` + key + strings.Repeat("A", 42) + `"}`
+		}
+		return `,"required_ssh_signers":[` + strings.Join(list, ",") + `]`
+	}
+	dev, main := ruleJSON("dev", 1, ""), ruleJSON("main", 1, "")
+	devA, mainA := ruleJSON("dev", 1, pins("A")), ruleJSON("main", 1, pins("A"))
+	mainB, mainAB := ruleJSON("main", 1, pins("B")), ruleJSON("main", 1, pins("A", "B"))
+
+	for name, tc := range map[string]struct {
+		current, file string
+		refused       bool
+	}{
+		"first policy":            {policyJSON(""), withRevision(versionedJSON(mainA), ""), true},
+		"first pin":               {policyJSON(policyRevision, main), versionedJSON(mainA), true},
+		"second pin":              {versionedJSON(mainA), versionedJSON(mainAB), true},
+		"other pin":               {versionedJSON(mainA), versionedJSON(mainB), true},
+		"pin from another branch": {versionedJSON(dev, mainA), versionedJSON(devA, mainA), true},
+		"move to another branch":  {versionedJSON(dev, mainA), versionedJSON(devA, main), true},
+		"move to a new rule":      {versionedJSON(mainA), versionedJSON(devA), true},
+
+		"keep pins, change approvals": {versionedJSON(mainAB), versionedJSON(ruleJSON("main", 2, pins("A", "B"))), false},
+		"keep pin, add rule":          {versionedJSON(mainA), versionedJSON(dev, mainA), false},
+		"remove one pin":              {versionedJSON(mainAB), versionedJSON(mainB), false},
+		"remove from one branch":      {versionedJSON(devA, mainA), versionedJSON(dev, mainA), false},
+		"remove pinned rule":          {versionedJSON(dev, mainA), versionedJSON(dev), false},
+		"clear":                       {versionedJSON(mainA), versionedJSON(), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantCode, wantPut := 0, tc.file
+			if tc.refused {
+				wantCode, wantPut = 1, ""
+			}
+			for _, flags := range [][]string{{"--dry-run"}, nil} {
+				s := &policyServer{policy: tc.current}
+				code, out, errs := replacePolicy(t, s, tc.file, flags...)
+				if code != wantCode || (out == "") != tc.refused || strings.Contains(errs, "can't add required SSH signers") != tc.refused {
+					t.Errorf("%v: exit %d, stdout %q, stderr %q, want exit %d", flags, code, out, errs, wantCode)
+				}
+				want := wantPut
+				if flags != nil {
+					want = ""
+				}
+				if got := strings.Join(s.puts, "\n"); got != want {
+					t.Errorf("%v: PUT\n%s\nwant\n%s", flags, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestRefPolicyReplaceJSON(t *testing.T) {
 	rule := ruleJSON("main", 1, "")
 	want := policyJSON(nextRevision, rule) + "\n"
