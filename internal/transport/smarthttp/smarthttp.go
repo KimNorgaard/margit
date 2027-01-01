@@ -219,7 +219,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// A repository that can't be read is checked as private, so the answer
 	// depends on what p may do with the name, not on whether it exists.
-	repoID, snap, missing, lookupErr := h.lookup(r, org, repo)
+	repoID, snap, missing, lookupErr := h.lookup(r.Context(), org, repo)
 	act := authz.Read
 	if service == receivePack {
 		act = authz.Write
@@ -277,12 +277,12 @@ func (b *eofBody) Read(p []byte) (int, error) {
 // name without a claim. A claim without a manifest is an error, because the
 // claim is written last. On an error, snap is zero, which reads as private, and
 // repoID is set if the name resolved.
-func (h *handler) lookup(r *http.Request, org, repo string) (repoID string, snap manifest.Snapshot, missing bool, err error) {
-	repoID, err = h.Names.Resolve(r.Context(), org, repo)
+func (h *handler) lookup(ctx context.Context, org, repo string) (repoID string, snap manifest.Snapshot, missing bool, err error) {
+	repoID, err = h.Names.Resolve(ctx, org, repo)
 	if err != nil {
 		return "", manifest.Snapshot{}, errors.Is(err, objectstore.ErrNotFound), err
 	}
-	snap, err = h.Guard.Read(r.Context(), repoID)
+	snap, err = h.Guard.Read(ctx, repoID)
 	if err != nil {
 		return repoID, manifest.Snapshot{}, false, err
 	}
@@ -423,7 +423,7 @@ func (h *handler) advertise(w http.ResponseWriter, r *http.Request, check func(m
 		if service == receivePack {
 			return h.git(r, gitDir, nil, out, service, true, nil)
 		}
-		return h.read(r, func() error { return h.git(r, gitDir, nil, out, service, true, nil) })
+		return h.read(r.Context(), func() error { return h.git(r, gitDir, nil, out, service, true, nil) })
 	})
 	if h.refused(w, r, err) || h.busy(w, r, repoID, err) {
 		return
@@ -457,8 +457,8 @@ func queueWait(ctx context.Context, q *metrics.Queue, name string) func(metrics.
 // read runs fn while it holds a read slot, and returns errBusy if none came
 // free within readWait. The caller holds the repository's shared lock, so
 // waiting for the lock and reconciling take no slot.
-func (h *handler) read(r *http.Request, fn func() error) error {
-	waited := queueWait(r.Context(), h.ReadQueue, "queue.read_slot")
+func (h *handler) read(ctx context.Context, fn func() error) error {
+	waited := queueWait(ctx, h.ReadQueue, "queue.read_slot")
 	select {
 	case h.ReadSlots <- struct{}{}:
 		waited(metrics.Acquired)
@@ -471,9 +471,9 @@ func (h *handler) read(r *http.Request, fn func() error) error {
 		case <-timer.C:
 			waited(metrics.TimedOut)
 			return errBusy
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			waited(metrics.Canceled)
-			return r.Context().Err()
+			return ctx.Err()
 		}
 	}
 	defer func() { <-h.ReadSlots }()
@@ -546,7 +546,7 @@ func (h *handler) uploadPack(w http.ResponseWriter, r *http.Request, check func(
 		// The response is written under the shared lock, so a client that
 		// reads slowly while a writer waits for the lock loses it.
 		defer writedeadline.TightenWhen(w, cache.Waiting(rctx))()
-		return h.read(r, func() error {
+		return h.read(r.Context(), func() error {
 			return h.git(r.WithContext(ctx), gitDir, bytes.NewReader(body), out, uploadPack, false, nil)
 		})
 	})
@@ -587,7 +587,7 @@ func (h *handler) receivePack(w http.ResponseWriter, r *http.Request, p authn.Pr
 // block fetches of the repository. It reports whether the transfer succeeded.
 // It sets result before answering because finish can panic to cut the connection.
 func (h *handler) runPush(w http.ResponseWriter, r *http.Request, p authn.Principal, accountID, org, repo, repoID string, result *string) bool { //nolint:revive // argument-limit: those of receivePack plus the result
-	release, ok := h.acquire(r, repoID)
+	release, ok := h.acquire(r.Context(), r.Pattern, repoID)
 	if !ok {
 		*result = resultBusy
 		w.Header().Set("Connection", "close")
@@ -648,7 +648,7 @@ func (h *handler) runPush(w http.ResponseWriter, r *http.Request, p authn.Princi
 	var committed string
 	err = h.Cache.Write(r.Context(), repoID, func(gitDir string, snap manifest.Snapshot) error {
 		env, done := h.Hooks.Register(gitDir, func(quarantine string, updates []byte) hook.Response {
-			resp, res := h.commit(r, push.Request{
+			resp, res := h.commit(r.Context(), push.Request{
 				Git: h.Git,
 				WAL: h.WAL, Admit: h.Admit, Refs: h.Refs, Principal: p, AccountID: accountID,
 				Org: org, Repo: repo, RepoID: repoID,
@@ -669,7 +669,7 @@ func (h *handler) runPush(w http.ResponseWriter, r *http.Request, p authn.Princi
 		// without it. receive-pack also skips the hook when it refuses every
 		// command first, as on an unpack error, which the client sees.
 		if called := done(); err == nil && commands && !called {
-			if moved, rerr := h.refsMoved(r, gitDir, snap); rerr != nil || moved {
+			if moved, rerr := h.refsMoved(r.Context(), gitDir, snap); rerr != nil || moved {
 				err = errors.Join(errHookNotCalled, rerr)
 			}
 		}
@@ -705,10 +705,10 @@ func failedTransfer(request, git context.Context) string {
 var errHookNotCalled = errors.New("receive-pack exited without calling the pre-receive hook")
 
 // refsMoved reports whether gitDir's refs differ from snap's.
-func (h *handler) refsMoved(r *http.Request, gitDir string, snap manifest.Snapshot) (bool, error) {
+func (h *handler) refsMoved(ctx context.Context, gitDir string, snap manifest.Snapshot) (bool, error) {
 	// The refs take about as much as the advertisement does.
 	got := gitexec.NewBuffer(maxAdvertisement)
-	cmd := h.Git.Command(r.Context(), gitDir, gitexec.Read, nil, "--git-dir="+gitDir, "for-each-ref", "--format=%(objectname) %(refname)")
+	cmd := h.Git.Command(ctx, gitDir, gitexec.Read, nil, "--git-dir="+gitDir, "for-each-ref", "--format=%(objectname) %(refname)")
 	cmd.Stdout = got
 	if err := gitexec.Run(cmd); err != nil {
 		return false, err
@@ -761,7 +761,7 @@ func atomicPush(r io.Reader) bool {
 // acquire waits up to pushWait for repoID's turn and then for a slot. Holding
 // the turn while waiting for the slot keeps pushes queued on one repository's
 // lock from holding every slot. release returns both.
-func (h *handler) acquire(r *http.Request, repoID string) (release func(), ok bool) {
+func (h *handler) acquire(ctx context.Context, route, repoID string) (release func(), ok bool) {
 	h.mu.Lock()
 	turn := h.turns[repoID]
 	if turn == nil {
@@ -772,30 +772,30 @@ func (h *handler) acquire(r *http.Request, repoID string) (release func(), ok bo
 
 	refuse := func() (func(), bool) {
 		h.Pushes.Inc(resultBusy)
-		h.Log.WarnContext(r.Context(), "push refused, no free slot", "route", r.Pattern, "repo", repoID)
+		h.Log.WarnContext(ctx, "push refused, no free slot", "route", route, "repo", repoID)
 		return nil, false
 	}
 	timer := time.NewTimer(pushWait)
 	defer timer.Stop()
-	waited := queueWait(r.Context(), h.PushTurns, "queue.push_turn")
+	waited := queueWait(ctx, h.PushTurns, "queue.push_turn")
 	select {
 	case turn <- struct{}{}:
 		waited(metrics.Acquired)
 	case <-timer.C:
 		waited(metrics.TimedOut)
 		return refuse()
-	case <-r.Context().Done():
+	case <-ctx.Done():
 		waited(metrics.Canceled)
 		return refuse()
 	}
-	waited = queueWait(r.Context(), h.PushSlots, "queue.push_slot")
+	waited = queueWait(ctx, h.PushSlots, "queue.push_slot")
 	select {
 	case h.slots <- struct{}{}:
 		waited(metrics.Acquired)
 		return func() { <-h.slots; <-turn }, true
 	case <-timer.C:
 		waited(metrics.TimedOut)
-	case <-r.Context().Done():
+	case <-ctx.Done():
 		waited(metrics.Canceled)
 	}
 	<-turn
@@ -834,8 +834,8 @@ func (i *idleReader) result() string {
 
 // commit runs from the pre-receive hook. git shows the message as remote:
 // lines. result is one of pushResults.
-func (h *handler) commit(r *http.Request, req push.Request) (resp hook.Response, result string) {
-	err := push.Commit(r.Context(), req)
+func (h *handler) commit(ctx context.Context, req push.Request) (resp hook.Response, result string) {
+	err := push.Commit(ctx, req)
 	repoID := req.RepoID
 	switch {
 	case err == nil:
@@ -851,10 +851,10 @@ func (h *handler) commit(r *http.Request, req push.Request) (resp hook.Response,
 	case errors.Is(err, wal.ErrStale), errors.Is(err, wal.ErrConflict):
 		return hook.Response{Exit: 1, Message: "margit: the repository changed, so fetch and push again"}, resultConflict
 	case errors.Is(err, wal.ErrUnknownOutcome):
-		h.Log.ErrorContext(r.Context(), "push outcome unknown", "repo", repoID, "error", err)
+		h.Log.ErrorContext(ctx, "push outcome unknown", "repo", repoID, "error", err)
 		return hook.Response{Exit: 1, Message: "margit: the push may have succeeded, so fetch to check"}, resultUnknown
 	default:
-		h.Log.ErrorContext(r.Context(), "push failed", "repo", repoID, "error", err)
+		h.Log.ErrorContext(ctx, "push failed", "repo", repoID, "error", err)
 		return hook.Response{Exit: 1, Message: "margit: the push failed"}, resultError
 	}
 }
