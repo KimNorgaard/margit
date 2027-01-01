@@ -7,9 +7,35 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 
 ## Unreleased
 
-- [SSH push certificates](https://github.com/KimNorgaard/margit/blob/main/docs/how-to/deploy-storage.md#enable-signed-pushes) are optional over HTTPS and SSH.
-  Deploy `v0.1.0-rc.5` everywhere before enabling them with `-push-cert-seed-file` and `-push-cert-signatures` in a later release.
-  Use `Recreate` and never roll back below that reader after the first signed push.
+## v0.1.0-rc.6 (2027-01-01)
+
+This candidate adds optional SSH push certificates over HTTPS and SSH.
+It includes the `margit` CLI and the `margit-store` container image.
+[Build the forge from source](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.6/docs/how-to/deploy-forge.md) at the same tag to use the Forge API, web UI and `margit pr`.
+Keep browser approvals and browser merges off in production.
+
+### Buckets
+
+Keep your bucket when upgrading from `v0.1.0-rc.5`.
+For older versions, check [rc.5 bucket compatibility](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.5/CHANGELOG.md#v010-rc5-2027-01-01) first.
+Deploy rc.5 on every storage pod before upgrading to rc.6.
+Use `Recreate` for both deployments.
+After the first signed push, never roll back below rc.5.
+Earlier releases cannot validate push certificates in the write-ahead log.
+
+### Changes
+
+Signed pushes are off by default.
+To [enable signed pushes](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.6/docs/how-to/deploy-storage.md#enable-signed-pushes), configure accounts and signing keys, then set `-push-cert-seed-file` and `-push-cert-signatures` on every storage pod.
+Use `Recreate` with identical settings, including when rotating the shared seed.
+Test a signed push across pods before announcing support.
+Storage can start with both flags set and still omit the advertisement if accounts are unavailable.
+Warn users with `push.gpgSign=if-asked` before enabling the feature.
+Once storage advertises support, Git tries to sign their pushes.
+Storage rejects signatures from unsupported keys and keys [not registered for signing](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.6/docs/how-to/authentication.md#sign-a-push) to the authenticated account.
+Users can still choose an unsigned push with `git push --no-signed`.
+If the five-minute challenge expires, an HTTPS push can fail with HTTP 400.
+Retry with a fresh challenge and check pod clocks and seed consistency.
 
 ## v0.1.0-rc.5 (2027-01-01)
 
