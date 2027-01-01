@@ -121,10 +121,12 @@ Any restore of a manifest, the whole bucket, or the forge PostgreSQL database (i
 1. **Block affected projections** after the target database is in place, even after a storage-only restore.
    Before restarting workers, use a fresh generation for each affected enrolled repository, including any restored as open.
    Keep repositories missing a control row unavailable and restore their enrollment.
-   After reconciliation, [rebuild from sequence one and confirm before opening](../adr/0138-projector-replay.md).
-   Leave collaboration stopped if replay is unavailable.
+   Follow [Rebuild repository activity](#rebuild-repository-activity) through the block step only.
 1. **Start storage closed** (with the updated `-review-markers-file` mounted on every pod), port-forward `8080` as admin, run `margit admin verify --git`, and **renew the ref policy** on every restored repository before reopening network access.
 1. If the Pull Request API was ever enabled, [reconcile pull requests with storage](#reconcile-pull-requests-with-storage) through the port-forward before reopening collaboration.
+1. Once storage is verified and reachable over HTTPS, [rebuild affected projections](#rebuild-repository-activity) from sequence one.
+   The plain HTTP port-forward cannot serve replay.
+   Keep collaboration off until reconciliation and replay succeed and the operator confirms opening.
 
 ### Restore a manifest
 
@@ -336,7 +338,8 @@ Even a single manifest restore can remove commits that the forge still reference
    Storage refuses cancellation under the new marker.
    Never change the marker to retry a request or edit rows to release a reservation.
 
-margit has no automated reconciliation tool or [projection rebuild](https://github.com/KimNorgaard/margit/issues/49) yet.
+Reconcile collaboration records manually.
+[Rebuilding repository activity](#rebuild-repository-activity) cannot restore these records.
 Keep collaboration writes off wherever you cannot verify the records or isolate disputed ones.
 Restoring a repository disables review there even after Git access resumes.
 For pending operations with matching receipts, enable `-recover-merges` when reopening to record `merged` for a commit or `open` for a cancellation.
@@ -410,3 +413,38 @@ On 409 `list_changed`, restart the listing without a cursor.
    Admit the CI reporter and resend those `pending` reports unchanged.
 1. List the results again and reopen access only when no matching success remains.
    If CI's list may be incomplete, keep storage closed unless you accept the risk of merging on an earlier success.
+
+## Rebuild repository activity
+
+Follow the [restore order](#order-of-a-manifest-bucket-or-database-restore) for a planned restore or a detected history change.
+Keep collaboration drained and stop projector runs.
+Use the [operator role and psql variables](deploy-forge.md#replay-repository-activity).
+After restoring PostgreSQL, inspect the control row and set `state` and `generation` to the values you read.
+With a never used `fresh` ULID, block the repository even if the backup says it is open.
+
+```sql
+SELECT margit_projection.operate('block', :'repo', :'state', :'generation', :'fresh', false);
+```
+
+For a missing row, keep the ID configured and repeat enrollment under the drain.
+After reconciliation, set `generation` to the blocked generation and choose another new `fresh` ULID.
+The following confirmation clears only derived activity and positions.
+Skip this step for a fresh enrollment, which already starts empty.
+
+```sql
+SELECT margit_projection.operate('rebuild', :'repo', 'blocked', :'generation', :'fresh', true);
+```
+
+[Replay and confirm opening](deploy-forge.md#replay-repository-activity) before restoring collaboration access.
+If a transition fails or its reply is lost, read the row again before acting.
+
+To remove an enrollment, finish any reconciliation and recovery first.
+Drain collaboration and projector runs and remove the ID from every pod.
+Confirm removal using the state and generation you inspected.
+This deletes the control row and index together and retains the history of used generations.
+
+```sql
+SELECT margit_projection.operate('remove', :'repo', :'state', :'generation', NULL, true);
+```
+
+Resume only when the row is absent and every pod agrees.

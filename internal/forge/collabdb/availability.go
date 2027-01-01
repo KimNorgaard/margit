@@ -16,12 +16,15 @@ type enrollmentKey struct{}
 
 var repositoryID = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
 
+// ValidRepositoryID accepts canonical repository ULIDs.
+func ValidRepositoryID(id string) bool { return repositoryID.MatchString(id) }
+
 // WithEnrollment records the pod's configured repository IDs on the base context
 // for requests and background workers. A database restore cannot change this set.
 func WithEnrollment(ctx context.Context, ids []string) (context.Context, error) {
 	enrolled := make(map[string]bool, len(ids))
 	for _, id := range ids {
-		if !repositoryID.MatchString(id) || enrolled[id] {
+		if !ValidRepositoryID(id) || enrolled[id] {
 			return nil, errors.New("collabdb: invalid or repeated enrollment ID")
 		}
 		enrolled[id] = true
@@ -49,7 +52,7 @@ func CheckRepository(ctx context.Context, db *sql.DB, id string) error {
 
 // CheckRepositoryTx shares the caller's first collaboration read.
 func CheckRepositoryTx(ctx context.Context, tx *sql.Tx, id string) error {
-	if !repositoryID.MatchString(id) {
+	if !ValidRepositoryID(id) {
 		return ErrUnavailable
 	}
 	expected := expectsProjection(ctx, id)
@@ -121,7 +124,7 @@ func AvailableRepositories(ctx context.Context, tx *sql.Tx, ids []string) (map[s
 	}
 	if !installed {
 		for _, id := range ids {
-			available[id] = repositoryID.MatchString(id) && !expectsProjection(ctx, id)
+			available[id] = ValidRepositoryID(id) && !expectsProjection(ctx, id)
 		}
 		return available, nil
 	}
@@ -140,7 +143,7 @@ func AvailableRepositories(ctx context.Context, tx *sql.Tx, ids []string) (map[s
 		if err := rows.Scan(&id, &present, &open); err != nil {
 			return nil, fmt.Errorf("collabdb: scan availability: %w", err)
 		}
-		available[id] = repositoryID.MatchString(id) && admits(expectsProjection(ctx, id), present, open)
+		available[id] = ValidRepositoryID(id) && admits(expectsProjection(ctx, id), present, open)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("collabdb: read page: %w", err)

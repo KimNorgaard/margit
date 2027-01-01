@@ -163,6 +163,7 @@ Use `Recreate` to replace all storage pods with identical settings so two pods c
 
 ### Database and utility subcommands on `margit-forge`
 
+- **`margit-forge project -storage-url <origin> -database-dsn-file <file> -token-file <file> -repository-id <id> org/repo`** [replays repository activity](../how-to/deploy-forge.md#replay-repository-activity) to one captured target.
 - **`margit-forge database bootstrap -database-dsn-file <file>`**: create `margit_collaboration` and `schema_migrations` on a new installation.
 - **`margit-forge database bootstrap-projection -database-dsn-file <file>`** creates the optional `margit_projection` schema after collaboration migrations.
 - **`margit-forge database migrate -database-dsn-file <file>`**: apply pending schema migrations under an advisory lock.
