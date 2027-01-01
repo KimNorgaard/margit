@@ -136,6 +136,11 @@ func toAuditEvent(se *margitv1.SignedAuditEvent, e *margitv1.AuditEvent) *storag
 		out.SessionEndRequested = &storageapiv1.AuditSessionEndRequested{SessionId: end.GetSessionId(), Subject: end.GetSubject()}
 	case *margitv1.AuditEvent_SshLoginKeysChanged:
 		out.SshLoginKeysChanged = sshLoginChange(b.SshLoginKeysChanged)
+	case *margitv1.AuditEvent_SshLoginIssued:
+		g := b.SshLoginIssued
+		out.SshLoginIssued = &storageapiv1.AuditSSHLoginIssued{
+			TokenId: g.GetTokenId(), Subject: g.GetSubject(), Scopes: g.GetScopes(), Expires: timestamp(g.GetExpires()),
+		}
 	case *margitv1.AuditEvent_ReviewGrant:
 		g := b.ReviewGrant
 		out.ReviewGrant = &storageapiv1.AuditReviewGrant{

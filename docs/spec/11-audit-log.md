@@ -1,7 +1,7 @@
 # 11. Audit log
 
 - Status: draft
-- Updated: 2026-12-31
+- Updated: 2027-01-01
 
 ## Abstract
 
@@ -102,6 +102,7 @@ Like `SignedEntry`, it keeps the encoded event as raw bytes and puts the signatu
 | 28 | `signer_keys_restored` | `SignerKeysRestored` | Proposed replacement of `auth/signer-keys` by a copy. |
 | 29 | `review_grant` | `ReviewGrant` | `oneof body` case for a sign-in to confirm one approval or merge. |
 | 30 | `ssh_login_keys_changed` | `SSHLoginKeysChanged` | Proposed write of `auth/ssh-login-keys`. |
+| 31 | `ssh_login_issued` | `SSHLoginIssued` | Sign-in to manage SSH login keys. |
 
 `id` is inside the signed bytes for the same reason `Entry` carries `repo_id` and `seq`.
 Without it, anyone with bucket write access could copy a validly signed event to a second key and make one action appear twice.
@@ -293,6 +294,21 @@ The header identifies who requested the change.
 For an operator command, `actor` is `operator` and `actor_token_id` and `request_id` are empty.
 For an owner's request, they hold the subject, the token ID used for this request and the HTTP request ID.
 The token used to revoke a key can differ from the one that granted access.
+
+`SSHLoginIssued` records a sign-in to manage SSH login keys before storage sets the confirmation cookie ([ADR 0135](../adr/0135-ssh-login-grants.md)).
+The header's `actor` is the subject, `actor_token_id` is empty and `request_id` identifies the callback.
+Readers recognize this body, but no sign-in writes it yet.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `token_id` | `string` | The cookie's ULID and the ID to revoke. |
+| 2 | `subject` | `string` | The verified, issuer-qualified subject. |
+| 3 | `scopes` | `repeated string` | The exact reduced Git scopes in the cookie, empty for listing and revocation only. |
+| 4 | `expires` | `google.protobuf.Timestamp` | Cookie expiry, ten minutes after the issue time in `token_id`. |
+
+The event cannot prove that the browser received the cookie or that a key received a grant.
+Any [grant](04-formats.md#513-ssh-login-keys) made with the cookie shares its token ID but expires eight hours after sign-in.
+[Revocation](09-auth.md#6-revocations) matches the grant by that ID or by subject and the issue time in the ID, even after the cookie expires.
 
 New kinds of host action add body cases.
 A reader that decodes an event whose body carries a field number it does not recognize gets no body, and MUST skip the body rather than fail.

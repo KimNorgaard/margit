@@ -1,0 +1,21 @@
+{
+  "actor": "oidc-6e2977ae82314db30124ba2850e1a8d5:alice",
+  "actor_token_id": "",
+  "corrupt": false,
+  "id": "<ulid>",
+  "key_ids": [
+    "<key-id>",
+    "<key-id>"
+  ],
+  "request_id": "<ulid>",
+  "ssh_login_issued": {
+    "expires": "2026-01-01T00:10:00Z",
+    "scopes": [
+      "acme/*:read",
+      "acme/app:write"
+    ],
+    "subject": "oidc-6e2977ae82314db30124ba2850e1a8d5:alice",
+    "token_id": "<ulid>"
+  },
+  "time": "2026-01-01T00:00:00Z"
+}

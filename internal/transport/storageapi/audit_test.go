@@ -354,6 +354,36 @@ func TestReviewGrantAudit(t *testing.T) {
 	}
 }
 
+func TestSSHLoginIssuedAudit(t *testing.T) {
+	e := newAuditEnv(t)
+	w := audit.NewWriter(e.s, signingtest.Signer(), func() time.Time { return auditBase })
+	expires := auditBase.Add(10 * time.Minute)
+	for _, scopes := range [][]string{{"acme/*:read", "acme/app:write"}, {}} {
+		id, request := ulid.New(auditBase), ulid.New(auditBase)
+		ev := &margitv1.AuditEvent{Actor: alice, RequestId: request, Body: &margitv1.AuditEvent_SshLoginIssued{SshLoginIssued: &margitv1.SSHLoginIssued{
+			TokenId: id, Subject: alice, Scopes: scopes, Expires: timestamppb.New(expires),
+		}}}
+		if err := w.Write(t.Context(), ev); err != nil {
+			t.Fatal(err)
+		}
+		r := e.do("GET", "/-/api/v1/audit/"+ev.GetId(), "admin", "")
+		var got storageapiv1.AuditEvent
+		r.decode(t, http.StatusOK, &got)
+		if len(scopes) != 0 {
+			golden(t, "get_audit_ssh_login_issued", r.body)
+		}
+		want := &storageapiv1.AuditSSHLoginIssued{TokenId: id, Subject: alice, Scopes: scopes, Expires: &expires}
+		if got.Corrupt || got.Actor != alice || got.ActorTokenId != "" || got.RequestId != request ||
+			len(got.KeyIds) != 2 || !reflect.DeepEqual(got.SshLoginIssued, want) {
+			t.Fatalf("got %+v with body %+v, want %+v", got, got.SshLoginIssued, want)
+		}
+		list, _ := e.list("/-/api/v1/audit")
+		if i := slices.Index(ids(list), ev.GetId()); i < 0 || !reflect.DeepEqual(list[i], got) {
+			t.Errorf("list disagrees with get for %s", ev.GetId())
+		}
+	}
+}
+
 func TestSSHLoginKeysAudit(t *testing.T) {
 	e := newAuditEnv(t)
 	w := audit.NewWriter(e.s, signingtest.Signer(), func() time.Time { return auditBase })

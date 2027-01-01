@@ -380,6 +380,9 @@ func (g *golden) checkSeen() {
 		// No release writes it before the browser review sign-in exists.
 		"margit.v1.ReviewGrant": true,
 
+		// No release writes it before the SSH login sign-in exists.
+		"margit.v1.SSHLoginIssued": true,
+
 		// No release writes it before `margit-store review enable` exists.
 		"margit.v1.EnableReview": true,
 
