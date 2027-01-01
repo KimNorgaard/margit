@@ -710,8 +710,8 @@ func TestServeSignIn(t *testing.T) {
 }
 
 // TestDependencies checks that the forge, with its tests, links no store
-// package (docs/adr/0001-project-layout.md) except internal/metrics (ADR 0129)
-// and internal/tracing (ADR 0130).
+// package (docs/adr/0001-project-layout.md) except internal/metrics (ADR 0129),
+// internal/serverconfig (ADR 0142) and internal/tracing (ADR 0130).
 func TestDependencies(t *testing.T) {
 	out, err := exec.CommandContext(t.Context(), "go", "list", "-deps", "-test", "-f", "{{if not .ForTest}}{{.ImportPath}}{{end}}", ".").Output()
 	if err != nil {
@@ -721,7 +721,7 @@ func TestDependencies(t *testing.T) {
 		"cmd/margit-forge": true, "cmd/margit-forge.test": true, "internal/transport/webui": true,
 		"internal/forge/collabdb": true, "internal/forge/profiles": true, "internal/forge/projector": true,
 		"internal/forge/pulls": true, "internal/forge/reviewers": true,
-		"internal/markup": true, "internal/metrics": true, "internal/tracing": true,
+		"internal/markup": true, "internal/metrics": true, "internal/serverconfig": true, "internal/tracing": true,
 		"pkg/api/margit/v1": true, "pkg/api/reviewdigest": true, "pkg/api/storageapi/v1": true, "pkg/client": true,
 	}
 	linked := map[string]bool{}
