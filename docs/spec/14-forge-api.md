@@ -1,7 +1,7 @@
 # 14. Forge API
 
 - Status: draft
-- Updated: 2026-12-31
+- Updated: 2027-01-01
 
 ## Abstract
 
@@ -68,6 +68,15 @@ A POST and both GETs of section 5.1 also need a person with write access.
 - A server MUST NOT store anything when the active accounts route, in a check before the commit, names another repository ID than the repository route did.
   The name led to two repositories during one request, and the forge can't tell which one the caller meant.
   A check after the commit (section 6.14) finds this too late to prevent the change, so it only withholds the answer.
+
+The forge checks repository availability after it checks access.
+Requests that only issue an intent or consent value need no collaboration records.
+
+- A server MUST answer 503 before reading or changing collaboration records if it cannot confirm that the repository admits collaboration, because a restore can leave its history in doubt.
+  The configured enrollment and the presence of a control row must agree.
+  An enrolled repository needs an open row with both target and cursor.
+  A request admitted before a block can finish, but a later read can return 503 even after a write commits.
+  Retry with the same key as in section 5.
 
 ## 5. Idempotency
 
@@ -1918,7 +1927,7 @@ margit gives the forge request 90 seconds, so an approval that always needs long
 | 413, 415 | The body is too large or has the wrong content type |
 | 422 | A value breaks a rule of section 5, 6.1, 6.5.1, 6.6, 6.7, 6.8, 6.11, 6.12, 6.13, 6.18, 6.23 or 6.25, the person can't be assigned, the version to merge isn't registered, a `limit` or `cursor` is invalid, the branches or recorded commits can't be compared, storage has no patch for the file, a patch is too large, or the diff has no such line |
 | 429 | Storage is busy |
-| 503 | Storage or the database can't answer, the forge is busy, the requested merge is pending, or the outcome of an approval is unknown |
+| 503 | Storage or the database can't answer, the repository doesn't admit collaboration (section 4), the forge is busy, the requested merge is pending, or the outcome of an approval is unknown |
 
 A 429 and a 503 have `Retry-After: 10`.
 A caller route or an active accounts route that answers 404 is a storage pod of an older version, and a refused reviewer secret is a wrong setting.

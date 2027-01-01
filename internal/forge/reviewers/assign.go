@@ -75,7 +75,7 @@ func StartAssignment(ctx context.Context, db *sql.DB, r AssignRequest) (a Assign
 	if err := r.check(); err != nil {
 		return Assignment{}, false, err
 	}
-	err = collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+	err = collabdb.ReadRepository(ctx, db, r.RepositoryID, func(tx *sql.Tx) error {
 		// The key comes last. If another attempt with it commits in between and the
 		// pull request is then closed, the retry still finds its result.
 		candidate, candidateErr := r.candidate(ctx, tx)

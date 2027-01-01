@@ -143,7 +143,14 @@ The worker logs failed block attempts and retries even after cancellation until 
 Before polling a repository, continuing a version registration or recovering a merge, the forge checks the repository's control row against the pod's enrollment list.
 A missing schema is allowed only for a repository outside that list.
 If the row and list disagree, a read fails or an enrolled repository lacks an open row with both positions, the job waits for another pass.
-A job already admitted can finish.
+For a single repository, the Forge API and browser check the same row in the first collaboration transaction after storage confirms access.
+Forms and requests that only issue intent or consent values need no collaboration records.
+A failed check stops the request before the forge reads or changes collaboration records.
+The API returns 503.
+Requests and jobs already admitted can finish.
+A later read can still return 503 after a write commits.
+Retry with the same key once the repository reopens.
+The front page still lists waiting pull requests across repositories without checking these rows.
 No command sets the enrollment list, installs the schema or grants access to these functions yet.
 
 ## HTTP surfaces

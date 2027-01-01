@@ -39,7 +39,7 @@ func StartRefresh(ctx context.Context, db *sql.DB, r RefreshRequest) (pr PullReq
 	if err := checkKey(r.IdempotencyKey); err != nil {
 		return PullRequest{}, false, err
 	}
-	err = collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+	err = collabdb.ReadRepository(ctx, db, r.Version.RepositoryID, func(tx *sql.Tx) error {
 		// The key comes last. If another attempt with it commits in between, its
 		// result then replaces the ErrStale that the attempt caused.
 		expected, stateErr := r.Version.open(ctx, tx)

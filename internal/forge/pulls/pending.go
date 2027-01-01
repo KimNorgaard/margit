@@ -85,7 +85,7 @@ func ReplayMerge(ctx context.Context, db *sql.DB, r MergeRequest) (MergeOperatio
 		return MergeOperation{}, err
 	}
 	var op MergeOperation
-	err := collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+	err := collabdb.ReadRepository(ctx, db, r.Version.RepositoryID, func(tx *sql.Tx) error {
 		var err error
 		op, err = r.recorded(ctx, tx)
 		return err
@@ -107,7 +107,7 @@ func ReplayMerge(ctx context.Context, db *sql.DB, r MergeRequest) (MergeOperatio
 // returns the errors of collabdb.Check.
 func PendingBrowserMerge(ctx context.Context, db *sql.DB, repositoryID, pullRequestID string, actor Actor) (MergeOperation, error) {
 	var op MergeOperation
-	err := collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+	err := collabdb.ReadRepository(ctx, db, repositoryID, func(tx *sql.Tx) error {
 		var err error
 		op, err = scanMerge(tx.QueryRowContext(ctx, selectConfirmable, repositoryID, pullRequestID, actor.AccountID, []byte(actor.Subject)))
 		if errors.Is(err, sql.ErrNoRows) {

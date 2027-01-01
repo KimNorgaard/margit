@@ -169,7 +169,7 @@ func Replay(ctx context.Context, db *sql.DB, r OpenRequest) (PullRequest, error)
 		return PullRequest{}, err
 	}
 	var pr PullRequest
-	err := collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+	err := collabdb.ReadRepository(ctx, db, r.RepositoryID, func(tx *sql.Tx) error {
 		var err error
 		pr, err = byKey(ctx, tx, r)
 		return err
@@ -261,11 +261,11 @@ func GetVersion(ctx context.Context, db *sql.DB, repositoryID, id, versionID str
 	return readOne(ctx, db, selectVersion, repositoryID, id, versionID)
 }
 
-func readOne(ctx context.Context, db *sql.DB, query string, args ...any) (PullRequest, error) {
+func readOne(ctx context.Context, db *sql.DB, query, repositoryID string, args ...any) (PullRequest, error) {
 	var pr PullRequest
-	err := collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+	err := collabdb.ReadRepository(ctx, db, repositoryID, func(tx *sql.Tx) error {
 		var err error
-		pr, err = scan(tx.QueryRowContext(ctx, query, args...))
+		pr, err = scan(tx.QueryRowContext(ctx, query, append([]any{repositoryID}, args...)...))
 		return err
 	})
 	if err != nil {
@@ -285,7 +285,7 @@ func List(ctx context.Context, db *sql.DB, repositoryID, before string, limit in
 	if before == "" {
 		before = "8" // A ULID starts with 0 to 7, so every ID sorts before it.
 	}
-	err = collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+	err = collabdb.ReadRepository(ctx, db, repositoryID, func(tx *sql.Tx) error {
 		// One row past limit tells whether more follow. The cap keeps the sum from
 		// overflowing.
 		rows, err := tx.QueryContext(ctx, selectPage, repositoryID, before, min(limit, math.MaxInt-1)+1)

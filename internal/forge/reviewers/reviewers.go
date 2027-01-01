@@ -133,7 +133,7 @@ func write(ctx context.Context, db *sql.DB, csrfKey [32]byte, r Request, c chang
 // statement of listReviewer leaves open.
 func commit(ctx context.Context, db *sql.DB, r Request, c change, digest []byte) (sql.NullTime, error) {
 	var expiresAt sql.NullTime
-	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
+	err := collabdb.WriteRepository(ctx, db, r.RepositoryID, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, c.statement,
 			r.RepositoryID, r.AccountID, r.IdempotencyKey, digest, []byte(r.Subject))
 		if err != nil {

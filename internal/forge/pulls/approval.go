@@ -27,7 +27,7 @@ func reserveApproval(ctx context.Context, db *sql.DB, key string, a reviewdigest
 		return "", fmt.Errorf("%w: the forge chooses the approval operation ID", ErrInvalid)
 	}
 	a.OperationID = newID(time.Now())
-	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
+	err := collabdb.WriteRepository(ctx, db, a.RepoID, func(tx *sql.Tx) error {
 		var exists bool
 		err := tx.QueryRowContext(ctx, insertApprovalKey, a.RepoID, a.PullRequestID, a.VersionID,
 			a.SourceRef, a.TargetRef, a.SourceOID, a.TargetOID, a.MergeBase,

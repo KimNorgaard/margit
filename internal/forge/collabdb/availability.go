@@ -70,3 +70,23 @@ func CheckRepositoryTx(ctx context.Context, tx *sql.Tx, id string) error {
 	}
 	return nil
 }
+
+// ReadRepository checks admission before reading collaboration records.
+func ReadRepository(ctx context.Context, db *sql.DB, id string, f func(*sql.Tx) error) error {
+	return Read(ctx, db, func(tx *sql.Tx) error {
+		if err := CheckRepositoryTx(ctx, tx, id); err != nil {
+			return err
+		}
+		return f(tx)
+	})
+}
+
+// WriteRepository checks admission before changing collaboration records.
+func WriteRepository(ctx context.Context, db *sql.DB, id string, f func(*sql.Tx) error) error {
+	return Write(ctx, db, func(tx *sql.Tx) error {
+		if err := CheckRepositoryTx(ctx, tx, id); err != nil {
+			return err
+		}
+		return f(tx)
+	})
+}

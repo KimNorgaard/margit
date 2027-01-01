@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/KimNorgaard/margit/internal/forge/collabdb"
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	"github.com/KimNorgaard/margit/pkg/client"
 )
@@ -1760,4 +1761,20 @@ func TestReplay(t *testing.T) {
 	if got, err := pulls.Replay(t.Context(), nil, r); !errors.Is(err, pulls.ErrInvalid) {
 		t.Errorf("no title: got %+v, %v, want ErrInvalid", got, err)
 	}
+}
+
+func TestHandlerProjection(t *testing.T) {
+	db, _ := newDatabase(t)
+	if err := collabdb.BootstrapProjection(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, db, `SELECT margit_projection.operate('enroll',$1,NULL,NULL,'01JF0000000000000000000002',false)`, repo)
+	a := newAPI(t, db)
+	a.want(a.request("mgt_alice", pullsPath, ""), http.StatusServiceUnavailable)
+	_, c := newStorage(t)
+	if _, _, err := pulls.ReadList(t.Context(), db, c.WithToken("mgt_bob"), pulls.PageRequest{Org: "acme", Repo: "app"}); !errors.Is(err, collabdb.ErrUnavailable) {
+		t.Fatalf("browser list: %v", err)
+	}
+	a.want(a.request("mgt_alice", pullsPath, openBody), http.StatusServiceUnavailable)
+	wantRows(t, db, 0)
 }

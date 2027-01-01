@@ -63,7 +63,7 @@ func EditDescription(ctx context.Context, db *sql.DB, r EditRequest) (PullReques
 	k := keyUse{r.RepositoryID, r.Editor.AccountID, r.IdempotencyKey, r.digest()}
 	var pr PullRequest
 	committing := false
-	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
+	err := collabdb.WriteRepository(ctx, db, r.RepositoryID, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, editDescription, r.RepositoryID, r.PullRequestID, r.Editor.AccountID,
 			r.Revision, r.Description, k.key, k.digest)
 		if err != nil {
