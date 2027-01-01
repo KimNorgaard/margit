@@ -19,6 +19,8 @@ import (
 	"github.com/KimNorgaard/margit/pkg/client"
 )
 
+const oidcIssuerFlag = "oidc-issuer"
+
 // authConfig holds the sign-in flags. Sign-in is off when all are empty.
 type authConfig struct {
 	scopes, algorithms string
@@ -39,7 +41,7 @@ func addAuthFlags(fs *flag.FlagSet, c *authConfig) {
 	fs.StringVar(&c.publicURL, "public-url", "", "external `URL` of the web UI, https://host[:port]; sign-in needs this flag, the issuer, client ID and secret, -session-secret-file, -login-key-file and -csrf-key-file")
 	fs.StringVar(&c.scopes, "oidc-scopes", "", "comma-separated login scopes (default openid)")
 	fs.StringVar(&c.algorithms, "oidc-algorithms", "", "comma-separated allowed ID token signature algorithms (defaults as on storage)")
-	fs.StringVar(&c.issuer, "oidc-issuer", "", "OIDC issuer `URL`, the same as the store's")
+	fs.StringVar(&c.issuer, oidcIssuerFlag, "", "OIDC issuer `URL`, the same as the store's")
 	fs.StringVar(&c.clientID, "oidc-client-id", "", "confidential OIDC client `ID` of the web UI")
 	fs.StringVar(&c.clientSecretFile, "oidc-client-secret-file", "", "`file` with the OIDC client's secret")
 	fs.StringVar(&c.sessionSecretFile, "session-secret-file", "", "`file` with the secret for the store's session endpoints")
@@ -52,7 +54,7 @@ func (c *authConfig) check() (enabled bool, msg string) {
 	missing := ""
 	for _, f := range []struct{ name, value string }{
 		{"public-url", c.publicURL},
-		{"oidc-issuer", c.issuer},
+		{oidcIssuerFlag, c.issuer},
 		{"oidc-client-id", c.clientID},
 		{"oidc-client-secret-file", c.clientSecretFile},
 		{"session-secret-file", c.sessionSecretFile},
@@ -121,14 +123,14 @@ func (c authConfig) readSecrets() (authSecrets, error) {
 	if s.client, s.clientFile, err = readClientSecret(c.clientSecretFile); err != nil {
 		return none, err
 	}
-	if s.session, err = readKey(c.sessionSecretFile); err != nil {
-		return none, fmt.Errorf("session secret: %w", err)
+	if s.session, err = readKey("session-secret-file", c.sessionSecretFile); err != nil {
+		return none, err
 	}
-	if s.login, err = readKey(c.loginKeyFile); err != nil {
-		return none, fmt.Errorf("login key: %w", err)
+	if s.login, err = readKey("login-key-file", c.loginKeyFile); err != nil {
+		return none, err
 	}
-	if s.csrf, err = readKey(c.csrfKeyFile); err != nil {
-		return none, fmt.Errorf("csrf key: %w", err)
+	if s.csrf, err = readKey("csrf-key-file", c.csrfKeyFile); err != nil {
+		return none, err
 	}
 	if s.session == s.login || s.session == s.csrf || s.login == s.csrf {
 		return none, errors.New("the session secret, the login key and the csrf key must differ")
@@ -149,8 +151,11 @@ func newAuth(ctx context.Context, c authConfig, secrets authSecrets, storageURL 
 		RedirectURL:  self + "/-/callback",
 		Scopes:       c.loginScopes(),
 	})
-	if err != nil {
-		return nil, err
+	switch {
+	case errors.Is(err, errUnavailable):
+		return nil, &settingError{oidcIssuerFlag, "can't reach the identity provider", err}
+	case err != nil:
+		return nil, &settingError{oidcIssuerFlag, "must be an https URL with a valid discovery document for a confidential client", err}
 	}
 	return &webui.Auth{
 		Origin:      self,
@@ -215,27 +220,28 @@ func (p *identityProvider) redeem(ctx context.Context, code, nonce, verifier str
 func readClientSecret(file string) (secret, content string, err error) {
 	b, err := os.ReadFile(file) // #nosec G304 -- The path comes only from the operator's -oidc-client-secret-file flag.
 	if err != nil {
-		return "", "", fmt.Errorf("oidc client secret: %w", err)
+		return "", "", fileError("oidc-client-secret-file", err)
 	}
 	content = string(b)
 	secret = strings.TrimRight(content, " \t\r\n")
 	if secret == "" {
-		return "", "", fmt.Errorf("oidc client secret %s is empty", file)
+		return "", "", errors.New("-oidc-client-secret-file: the file is empty")
 	}
 	return secret, content, nil
 }
 
-// readKey reads 32 random bytes in unpadded base64url, with an optional
-// newline after them. Its errors hold nothing of the content.
-func readKey(file string) ([32]byte, error) {
+// readKey reads the file of the setting name, 32 random bytes in unpadded
+// base64url with an optional newline after them. Its errors hold neither the path
+// nor the content.
+func readKey(name, file string) ([32]byte, error) {
 	var key [32]byte
 	b, err := os.ReadFile(file) // #nosec G304 -- The path comes only from the operator's key and secret file flags.
 	if err != nil {
-		return key, err
+		return key, fileError(name, err)
 	}
 	key, ok := parseKey(string(b))
 	if !ok {
-		return key, fmt.Errorf("%s isn't 32 bytes in unpadded base64url", file)
+		return key, &settingError{name: name, reason: "the file must hold 32 bytes in unpadded base64url"}
 	}
 	return key, nil
 }

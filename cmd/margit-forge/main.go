@@ -27,7 +27,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/KimNorgaard/margit/internal/forge/collabdb"
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	"github.com/KimNorgaard/margit/internal/forge/reviewers"
 	"github.com/KimNorgaard/margit/internal/markup"
@@ -77,46 +76,21 @@ func version() string {
 	return "unknown"
 }
 
-func parseServe(ctx context.Context, fs *flag.FlagSet, args []string) (context.Context, error) {
-	var projected []string
-	fs.Func("projected-repository", "repository `ID` enrolled in WAL projection, repeat for each repository on every forge pod", func(id string) error {
-		projected = append(projected, id)
-		return nil
-	})
-	if err := fs.Parse(args); err != nil {
-		return nil, errUsage
-	}
-	ctx, err := collabdb.WithEnrollment(ctx, projected)
-	if err != nil {
-		_, _ = fmt.Fprintln(fs.Output(), "-projected-repository needs distinct canonical ULIDs")
-		return nil, errUsage
-	}
-	return ctx, nil
-}
-
 func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	fs := flag.NewFlagSet("margit-forge serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	listen := fs.String("listen", ":8090", "HTTP listen `address`")
-	adminListen := fs.String("admin-listen", "", "HTTP listen `address` for Prometheus metrics, without authentication, so keep it off the ingress; the default is none")
-	urls := addStorageFlags(fs)
-	var ac authConfig
-	addAuthFlags(fs, &ac)
-	var pc profileConfig
-	addProfileFlags(fs, &pc)
-	var prc pullConfig
-	addPullFlags(fs, &prc)
-	tc := addTraceFlags(fs)
-	ctx, err := parseServe(ctx, fs, args)
+	c := addServeFlags(fs)
+	ctx, err := parseServe(ctx, fs, args, c)
 	if err != nil {
 		return err
 	}
+	urls, ac, pc, prc := c.urls, c.auth, c.profiles, c.pulls
 	signIn, clone, err := checkFlags(fs, &ac, pc, &prc, urls)
 	if err != nil {
 		return err
 	}
 	log := slog.New(slog.NewJSONHandler(stderr, nil))
-	traces, err := startTracing(ctx, fs, *tc, log)
+	traces, err := startTracing(ctx, fs, *c.tracing, log)
 	if err != nil {
 		return err
 	}
@@ -156,14 +130,14 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 
 	// This stops after the public listener and recovery, so a scrape can still read their
 	// last results.
-	m, err := startMetrics(ctx, *adminListen, store, traces.recorder, log)
+	m, err := startMetrics(ctx, c.adminListen, store, traces.recorder, log)
 	if err != nil {
 		return err
 	}
 	defer m.stop()
-	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", *listen)
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", c.listen)
 	if err != nil {
-		return err
+		return listenError("listen", err)
 	}
 	log.InfoContext(ctx, "serving", "addr", ln.Addr().String())
 	handler := webui.New(anonymous, auth, formatter(markup.NewRenderer(log, renderCommand)), clone, log)
@@ -248,9 +222,6 @@ func checkFlags(fs *flag.FlagSet, ac *authConfig, pc profileConfig, prc *pullCon
 	}
 	if m := checkURL("storage-url", urls.storage); m != "" {
 		msg = m
-	}
-	if fs.NArg() > 0 {
-		msg = fmt.Sprintf("unexpected argument %q", fs.Arg(0))
 	}
 	clone, err := cloneOrigin(urls.clone, prc.storagePublicURL)
 	if err != nil {

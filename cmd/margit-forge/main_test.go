@@ -22,8 +22,9 @@ func TestUsage(t *testing.T) {
 		{nil, "usage: margit-forge serve"},
 		{[]string{"nope"}, "usage: margit-forge serve"},
 		{[]string{"serve"}, "-storage-url is required"},
-		{[]string{"serve", url, "extra"}, `unexpected argument "extra"`},
-		{[]string{"serve", url, "-nope"}, "-nope"},
+		{[]string{"serve", url, "extra"}, "unexpected argument\n"},
+		{[]string{"serve", url, "-nope"}, "unknown flag"},
+		{[]string{"serve", "--help"}, "  -storage-url URL"},
 		{[]string{"serve", url, "-clone-url=http://git.example.com"}, "-clone-url must be https://"},
 	}
 	for _, tt := range tests {

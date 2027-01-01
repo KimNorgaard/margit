@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -108,7 +107,7 @@ func (c pullConfig) read(s authSecrets, store *profileStore) (reviewerSecret, fo
 	}
 	if c.forgeCredentialFile != "" {
 		if forgeCredential, err = readForgeCredential(c.forgeCredentialFile, reviewer, s, store.password); err != nil {
-			return "", "", fmt.Errorf("-forge-credential-file: %w", err)
+			return "", "", err
 		}
 	}
 	return base64.RawURLEncoding.EncodeToString(reviewer[:]), forgeCredential, nil
@@ -136,17 +135,12 @@ func (c pullConfig) startRecovery(ctx context.Context, store *profileStore, stor
 func readForgeCredential(file string, reviewer [32]byte, s authSecrets, databasePassword string) (string, error) {
 	b, err := os.ReadFile(file) // #nosec G304 -- The path comes only from the operator's -forge-credential-file flag.
 	if err != nil {
-		// The path is left out, because it is the credential when an operator passes
-		// that in place of a file.
-		if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
-			err = pathErr.Err
-		}
-		return "", err
+		return "", fileError("forge-credential-file", err)
 	}
 	id, text, _ := strings.Cut(string(b), ":")
 	secret, ok := parseKey(text)
 	if !ok || !forgeClientID.MatchString(id) {
-		return "", errors.New("the file must hold <client ID>:<secret>, with a client ID of a-z, 0-9 and - and a secret of 32 bytes in unpadded base64url")
+		return "", errors.New("-forge-credential-file: the file must hold <client ID>:<secret>, with a client ID of a-z, 0-9 and - and a secret of 32 bytes in unpadded base64url")
 	}
 	text = base64.RawURLEncoding.EncodeToString(secret[:])
 
@@ -157,7 +151,7 @@ func readForgeCredential(file string, reviewer [32]byte, s authSecrets, database
 	inText := func(s string) bool { return strings.Contains(s, text) || strings.Contains(s, string(secret[:])) }
 	if secret == s.session || secret == s.login || secret == s.csrf || secret == reviewer ||
 		inText(s.clientFile) || inText(databasePassword) {
-		return "", errors.New("the secret must differ from the session secret, the login key, the csrf key and the reviewer secret, and neither the OIDC client secret nor the database password may contain it")
+		return "", errors.New("-forge-credential-file: the secret must differ from the session secret, the login key, the csrf key and the reviewer secret, and neither the OIDC client secret nor the database password may contain it")
 	}
 	return id + ":" + text, nil
 }
@@ -166,9 +160,9 @@ func readForgeCredential(file string, reviewer [32]byte, s authSecrets, database
 // accepts. It must differ from the forge's other keys, so that a leak of one opens
 // nothing else.
 func readReviewerSecret(file string, s authSecrets) ([32]byte, error) {
-	secret, err := readKey(file)
+	secret, err := readKey("reviewer-secret-file", file)
 	if err != nil {
-		return secret, fmt.Errorf("reviewer secret: %w", err)
+		return secret, err
 	}
 	if secret == s.session || secret == s.login || secret == s.csrf {
 		return secret, errors.New("the reviewer secret must differ from the session secret, the login key and the csrf key")

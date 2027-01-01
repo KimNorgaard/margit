@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/netip"
 	"net/url"
 	"os"
@@ -107,12 +106,7 @@ func databaseFlags(name string, args []string, stderr io.Writer) (file string, e
 func readDSN(file string) (*pgx.ConnConfig, error) {
 	b, err := os.ReadFile(file) // #nosec G304 -- The path comes only from the operator's -database-dsn-file flag.
 	if err != nil {
-		// The path is left out, because it is the DSN when an operator passes
-		// that in place of a file.
-		if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
-			err = pathErr.Err
-		}
-		return nil, fmt.Errorf("-database-dsn-file: %w", err)
+		return nil, fileError("database-dsn-file", err)
 	}
 	dsn := strings.TrimRight(string(b), " \t\r\n")
 	if dsn == "" {

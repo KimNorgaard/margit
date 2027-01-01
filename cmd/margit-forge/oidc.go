@@ -54,7 +54,7 @@ func checkAlgorithms(algs []string) error {
 	}
 	for _, a := range algs {
 		if !slices.Contains(supportedAlgorithms, a) {
-			return fmt.Errorf("signature algorithm %q isn't one of %v", a, supportedAlgorithms)
+			return fmt.Errorf("a signature algorithm isn't one of %v", supportedAlgorithms)
 		}
 	}
 	return nil

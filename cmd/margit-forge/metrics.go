@@ -38,7 +38,7 @@ func startMetrics(ctx context.Context, addr string, store *profileStore, traces 
 	}
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
-		return forgeMetrics{}, err
+		return forgeMetrics{}, listenError("admin-listen", err)
 	}
 	reg := metrics.NewRegistry()
 	reg.Collect(func(r *metrics.Registry) { traceMetrics(r, traces.Drops()) })

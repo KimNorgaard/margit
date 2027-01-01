@@ -143,6 +143,38 @@ Use `Recreate` to replace all storage pods with identical settings so two pods c
 
 ### `margit-forge serve`
 
+To run a read-only forge, save this JSON as `forge.json` and run `margit-forge serve --config forge.json`.
+Replace the storage address with your internal HTTPS origin.
+
+```json
+{
+  "version": 1,
+  "server": "margit-forge",
+  "settings": {
+    "storage-url": "https://git.example.com",
+    "listen": "127.0.0.1:8090"
+  }
+}
+```
+
+[ADR 0142](../adr/0142-server-configuration-files.md) defines the file format.
+Pass one file explicitly.
+The server reads it once at startup and resolves relative paths from its working directory.
+Use the flag names below without leading dashes.
+Use JSON booleans and integers, strings for durations and other scalar arguments, and an array of strings for `projected-repository`.
+Keep credentials in their existing secret files.
+
+Explicit flags override the file, including false, zero and empty values.
+For example, `--listen=127.0.0.1:8091` overrides the loopback address above.
+A list on the command line replaces the entire file list.
+Omitted settings keep their defaults.
+An explicit default still counts as supplied, so setting `trace-percent` to 1 requires a collector.
+
+Upgrade the binary before adding settings.
+The file must be UTF-8 and at most 1 MiB.
+Unknown names, incorrect case, duplicate keys, nulls and wrong types fail even when a flag would override the setting.
+An unreadable file exits 1 and invalid file contents exit 2.
+
 | Flag | Default | Required / constraints |
 |---|---|---|
 | `-listen` | `:8090` | HTTP listen address |
