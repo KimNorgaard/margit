@@ -507,8 +507,15 @@ func TestRefPolicyRefused(t *testing.T) {
 		"check twice":         {policyBody("", ruleWithChecks(main, 0, "ci", "a", "lint", "a", "ci", "a")), http.StatusUnprocessableEntity},
 		"21 checks":           {policyBody("", ruleWithChecks(main, 0, pairs(0, 21)...)), http.StatusUnprocessableEntity},
 		"101 distinct checks": {policyBody("", distinct...), http.StatusUnprocessableEntity},
-		"signer pin":          {policyBody("", `{"ref_raw":"`+raw+`","required_approvals":0,"required_ssh_signers":[{"account_id":"01ARYZ6S41TSV4RRFFQ69G5FAV","fingerprint":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}`), http.StatusBadRequest},
-		"signer version":      {`{"revision":"","rules":[],"ssh_signers_version":1}`, http.StatusBadRequest},
+		"signer version null": {`{"revision":"","rules":[],"ssh_signers_version":null}`, http.StatusUnprocessableEntity},
+		"signer version -1":   {`{"revision":"","rules":[],"ssh_signers_version":-1}`, http.StatusUnprocessableEntity},
+		"signer version 0":    {`{"revision":"","rules":[],"ssh_signers_version":0}`, http.StatusUnprocessableEntity},
+		"signer version 2":    {`{"revision":"","rules":[],"ssh_signers_version":2}`, http.StatusUnprocessableEntity},
+		"version above int32": {`{"revision":"","rules":[],"ssh_signers_version":2147483648}`, http.StatusUnprocessableEntity},
+		"version max int64":   {`{"revision":"","rules":[],"ssh_signers_version":9223372036854775807}`, http.StatusUnprocessableEntity},
+		"version overflow":    {`{"revision":"","rules":[],"ssh_signers_version":9223372036854775808}`, http.StatusBadRequest},
+		"version fractional":  {`{"revision":"","rules":[],"ssh_signers_version":1.5}`, http.StatusBadRequest},
+		"version string":      {`{"revision":"","rules":[],"ssh_signers_version":"1"}`, http.StatusBadRequest},
 		"unknown field":       {policyBody("", `{"ref_raw":"`+raw+`","required_approvals":1,"force":true}`), http.StatusBadRequest},
 		"negative approvals":  {policyBody("", rule(main, -1)), http.StatusBadRequest},
 		"array":               {`[]`, http.StatusBadRequest},
@@ -521,6 +528,36 @@ func TestRefPolicyRefused(t *testing.T) {
 	revision := e.putPolicy(policyBody("", `{"ref_raw":"`+raw+`","required_approvals":1,"required_checks":[]}`), main+"=1")
 	null := "refs/heads/null"
 	e.putPolicy(policyBody(revision, `{"ref":"`+null+`","ref_raw":"`+base64.StdEncoding.EncodeToString([]byte(null))+`","required_approvals":1}`), null+"=1")
+}
+
+// A client that removed the last pin can resend version 1. Its reply,
+// like a GET of any unpinned policy, still has the old shape.
+func TestRefPolicySignerVersion(t *testing.T) {
+	e, id := newPolicyEnv(t)
+	const empty = `{"revision":"","rules":[],"ssh_signers_version":1}`
+	revision := e.putPolicy(empty, "")
+	before := read(t, e, id).Version
+	for _, r := range []response{
+		e.do("PUT", policyPath, "appadmin", empty),
+		e.do("GET", policyPath, "appreader", ""),
+	} {
+		if _, got := policyOf(t, r); got != revision || bytes.Contains(r.body, []byte("ssh_signers_version")) {
+			t.Errorf("unpinned policy: %s", r.body)
+		}
+	}
+	const pinned = `{"ref_raw":"cmVmcy9oZWFkcy9tYWlu","required_approvals":0,"required_ssh_signers":[{"account_id":"01ARYZ6S41TSV4RRFFQ69G5FAW","fingerprint":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}`
+	for _, rev := range []string{"", revision} {
+		body := policyBody(rev, pinned)
+		r := e.do("PUT", policyPath, "appadmin", body)
+		if r.status != http.StatusUnprocessableEntity || !bytes.Contains(r.body, []byte("ssh_signers_version")) {
+			t.Errorf("missing version: got %d %s", r.status, r.body)
+		}
+		// Storage still refuses even a well-formed pin.
+		e.refuse(id, "versioned pin", strings.Replace(body, "{", `{"ssh_signers_version":1,`, 1), http.StatusUnprocessableEntity)
+	}
+	if read(t, e, id).Version != before {
+		t.Error("retry or refused pin changed the manifest")
+	}
 }
 
 // GET needs read and PUT admin on the repository, and host:admin gives neither.
@@ -562,9 +599,13 @@ func TestRefPolicyRechecksAccess(t *testing.T) {
 		return act == authz.Admin && checks == 1, nil
 	}))
 	e.org("acme")
-	e.refuse(e.repo("acme", "app", false), "lost access", policyBody(""), http.StatusForbidden)
-	if checks != 2 {
-		t.Errorf("%d access checks, want 2", checks)
+	id := e.repo("acme", "app", false)
+	for _, body := range []string{policyBody(""), `{"revision":"","rules":[],"ssh_signers_version":2}`} {
+		checks = 0
+		e.refuse(id, "lost access", body, http.StatusForbidden)
+		if checks != 2 {
+			t.Errorf("%d access checks, want 2", checks)
+		}
 	}
 }
 

@@ -1775,6 +1775,7 @@
       "get": {
         "operationId": "getRefPolicy",
         "summary": "Get the ref policy of a repository.",
+        "description": "A policy with required SSH signers requires an authenticated reader, even in a public repository.",
         "parameters": [
           {
             "$ref": "#/components/parameters/org"
@@ -1882,7 +1883,7 @@
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "422": {
-            "description": "A field is missing or null, a rule is invalid, or the rules are over a limit.",
+            "description": "A field is missing or null, the signer version is unsupported, a rule is invalid or has signer pins that storage cannot yet accept, or the rules are over a limit.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5554,6 +5555,13 @@
               "$ref": "#/components/schemas/RefPolicyRule"
             },
             "description": "At most 100 rules, one per branch, and at most 60 KiB as JSON. A response has them in byte order of ref_raw, and a request can have any order."
+          },
+          "ssh_signers_version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 1,
+            "description": "Version 1 acknowledges SSH signer pins. Required in a PUT when the current or requested policy has pins, including removal. A response includes it only for a policy with pins."
           }
         },
         "required": [
@@ -5589,6 +5597,15 @@
               "$ref": "#/components/schemas/RequiredCheck"
             },
             "description": "The checks that must succeed before a merge. Absent if there are none. At most 20 distinct pairs per rule and 100 per policy. A response has them in byte order of context and then reporter, and a request can have any order. A rule with any refuses every push to its branch, also at 0 required_approvals."
+          },
+          "required_ssh_signers": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/RequiredSSHSigner"
+            },
+            "description": "Distinct signer pins, at most 100 distinct pairs per policy. Omit for none. A response sorts by account ID then raw fingerprint bytes. Storage still refuses policies with pins."
           }
         },
         "required": [
@@ -5613,6 +5630,25 @@
         "required": [
           "context",
           "reporter"
+        ]
+      },
+      "RequiredSSHSigner": {
+        "type": "object",
+        "description": "One SSH signing key pinned to a human account. A fingerprint has one owner throughout the policy.",
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "description": "The account ULID."
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "SHA256: followed by the 32-byte key fingerprint in canonical unpadded standard base64."
+          }
+        },
+        "required": [
+          "account_id",
+          "fingerprint"
         ]
       },
       "Ref": {

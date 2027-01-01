@@ -52,8 +52,10 @@ They never satisfy `required_checks`.
 ### Required SSH signatures
 
 A signer pin pairs a human account ID with an SSH key fingerprint for one branch ([ADR 0134](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0134-required-ssh-signatures.md)).
-The Storage API cannot yet protect and preserve pins.
-Until it can, `manifest.CheckRefPolicy` refuses every policy with pins, even on a branch the write leaves alone.
+The [Storage API](../spec/13-storage-api.md#63-ref-policy) reserves `required_ssh_signers` for these pins.
+A pinned policy needs an authenticated reader and carries `ssh_signers_version: 1`.
+After rechecking access, PUT requires that version if either policy has pins, so an older client cannot drop an entire pinned rule.
+Storage still refuses every policy with pins, even on a branch the write leaves alone.
 
 [Spec 4, section 3.6](../spec/04-formats.md#36-ref-policy) reserves the wire format and the policy hash encoding.
 The hash includes each pin after the rule's checks, leaving the hash of a policy without pins unchanged.

@@ -3,12 +3,15 @@ package storageapi
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/wal"
@@ -17,16 +20,21 @@ import (
 )
 
 // getRefPolicy answers the ref policy in the manifest. See
-// docs/adr/0093-ref-policy.md.
+// docs/adr/0093-ref-policy.md and docs/adr/0134-required-ssh-signatures.md.
 func (h *handler) getRefPolicy(w http.ResponseWriter, r *http.Request, c *call) {
-	h.write(w, r, http.StatusOK, toRefPolicy(c.snap.Manifest.GetRefPolicy()))
+	p := c.snap.Manifest.GetRefPolicy()
+	if c.principal.Anonymous() && hasSignerPins(p.GetRules()) {
+		h.unauthorized(w, r)
+		return
+	}
+	h.write(w, r, http.StatusOK, toRefPolicy(p))
 }
 
 // setRefPolicy replaces all rules, if the stored policy has the revision that the
 // request names. After a lost reply the client sends the same request again.
 func (h *handler) setRefPolicy(w http.ResponseWriter, r *http.Request, c *call) {
-	revision, rules, ok := h.readRefPolicy(w, r)
-	if !ok {
+	update := h.readRefPolicy(w, r)
+	if update == nil {
 		return
 	}
 
@@ -35,7 +43,11 @@ func (h *handler) setRefPolicy(w http.ResponseWriter, r *http.Request, c *call) 
 	if !h.admit(w, r, c) {
 		return
 	}
-	snap, err := h.WAL.SetRefPolicy(r.Context(), c.actor(r), c.repoID, c.snap, revision, rules)
+	if !update.validSignerVersion(c.snap.Manifest.GetRefPolicy()) {
+		h.error(w, r, http.StatusUnprocessableEntity, "ssh_signers_version must be 1")
+		return
+	}
+	snap, err := h.WAL.SetRefPolicy(r.Context(), c.actor(r), c.repoID, c.snap, update.revision, update.rules)
 	switch {
 	case err == nil:
 		h.write(w, r, http.StatusOK, toRefPolicy(snap.Manifest.GetRefPolicy()))
@@ -55,30 +67,48 @@ func (h *handler) setRefPolicy(w http.ResponseWriter, r *http.Request, c *call) 
 	}
 }
 
-// readRefPolicy returns the expected revision and the rules in the body of r. It
-// answers the request and returns false when the body is refused.
-func (h *handler) readRefPolicy(w http.ResponseWriter, r *http.Request) (string, []*margitv1.RefPolicyRule, bool) {
+type refPolicyUpdate struct {
+	revision      string
+	rules         []*margitv1.RefPolicyRule
+	signerVersion *int64
+}
+
+// A client that doesn't know about pins could omit the whole pinned rule.
+// Check the current policy after the second admission, even for a stale PUT.
+func (u *refPolicyUpdate) validSignerVersion(current *margitv1.RefPolicy) bool {
+	if u.signerVersion != nil {
+		return *u.signerVersion == 1
+	}
+	return !hasSignerPins(current.GetRules()) && !hasSignerPins(u.rules)
+}
+
+func hasSignerPins(rules []*margitv1.RefPolicyRule) bool {
+	return slices.ContainsFunc(rules, func(r *margitv1.RefPolicyRule) bool { return len(r.GetRequiredSshSigners()) != 0 })
+}
+
+// readRefPolicy answers the request and returns nil when the body is refused.
+func (h *handler) readRefPolicy(w http.ResponseWriter, r *http.Request) *refPolicyUpdate {
 	b, ok := h.readBody(w, r)
 	if !ok {
-		return "", nil, false
+		return nil
 	}
 	var req storageapiv1.RefPolicy
 	if err := unmarshal(b, &req); err != nil {
 		h.error(w, r, http.StatusBadRequest, "invalid JSON: "+err.Error())
-		return "", nil, false
+		return nil
 	}
 
-	// A null ref or required_checks decodes like a missing one, which skips its check.
+	// A null list or version decodes like an omitted one.
 	if hasNull(b) {
 		h.error(w, r, http.StatusUnprocessableEntity, "no value can be null")
-		return "", nil, false
+		return nil
 	}
 	rules, err := fromRefPolicy(&req)
 	if err != nil {
 		h.error(w, r, http.StatusUnprocessableEntity, err.Error())
-		return "", nil, false
+		return nil
 	}
-	return *req.Revision, rules, true
+	return &refPolicyUpdate{revision: *req.Revision, rules: rules, signerVersion: req.SshSignersVersion}
 }
 
 // hasNull reports whether the JSON value b holds a null at any depth. It also returns
@@ -114,7 +144,14 @@ func fromRefPolicy(p *storageapiv1.RefPolicy) ([]*margitv1.RefPolicyRule, error)
 		case r.RequiredApprovals == nil:
 			return nil, fmt.Errorf("rule %d: required_approvals is required", i)
 		}
-		rules[i] = &margitv1.RefPolicyRule{Ref: r.RefRaw, RequiredApprovals: *r.RequiredApprovals, RequiredChecks: fromRequiredChecks(r.RequiredChecks)}
+		pins, err := fromRequiredSSHSigners(r.RequiredSshSigners)
+		if err != nil {
+			return nil, fmt.Errorf("rule %d: %w", i, err)
+		}
+		rules[i] = &margitv1.RefPolicyRule{
+			Ref: r.RefRaw, RequiredApprovals: *r.RequiredApprovals,
+			RequiredChecks: fromRequiredChecks(r.RequiredChecks), RequiredSshSigners: pins,
+		}
 	}
 	slices.SortFunc(rules, func(a, b *margitv1.RefPolicyRule) int { return bytes.Compare(a.GetRef(), b.GetRef()) })
 	return rules, nil
@@ -136,6 +173,28 @@ func fromRequiredChecks(checks *[]storageapiv1.RequiredCheck) []*margitv1.Requir
 	return out
 }
 
+func fromRequiredSSHSigners(pins *[]storageapiv1.RequiredSSHSigner) ([]*margitv1.RequiredSSHSigner, error) {
+	if pins == nil {
+		return nil, nil
+	}
+	if len(*pins) == 0 {
+		return nil, errors.New("omit required_ssh_signers for no pins")
+	}
+	out := make([]*margitv1.RequiredSSHSigner, len(*pins))
+	for i, pin := range *pins {
+		raw, err := base64.RawStdEncoding.Strict().DecodeString(strings.TrimPrefix(pin.Fingerprint, "SHA256:"))
+		// The decoder skips newlines. Require the exact spelling used by GET.
+		if err != nil || len(raw) != sha256.Size || fingerprint(raw) != pin.Fingerprint {
+			return nil, fmt.Errorf("required SSH signer %d: invalid fingerprint", i)
+		}
+		out[i] = &margitv1.RequiredSSHSigner{AccountId: pin.AccountId, Fingerprint: raw}
+	}
+	slices.SortFunc(out, func(a, b *margitv1.RequiredSSHSigner) int {
+		return cmp.Or(cmp.Compare(a.GetAccountId(), b.GetAccountId()), bytes.Compare(a.GetFingerprint(), b.GetFingerprint()))
+	})
+	return out, nil
+}
+
 // toRefPolicy returns p, which is nil if no policy was ever set, as the API shows it.
 func toRefPolicy(p *margitv1.RefPolicy) *storageapiv1.RefPolicy {
 	revision := p.GetRevision()
@@ -143,14 +202,21 @@ func toRefPolicy(p *margitv1.RefPolicy) *storageapiv1.RefPolicy {
 	for i, r := range p.GetRules() {
 		ref, approvals := validUTF8(r.GetRef()), r.GetRequiredApprovals()
 		out.Rules[i] = storageapiv1.RefPolicyRule{Ref: &ref, RefRaw: r.GetRef(), RequiredApprovals: &approvals}
-		if len(r.GetRequiredChecks()) == 0 {
-			continue
+		if len(r.GetRequiredChecks()) != 0 {
+			checks := make([]storageapiv1.RequiredCheck, len(r.GetRequiredChecks()))
+			for j, c := range r.GetRequiredChecks() {
+				checks[j] = storageapiv1.RequiredCheck{Context: c.GetContext(), Reporter: c.GetReporter()}
+			}
+			out.Rules[i].RequiredChecks = &checks
 		}
-		checks := make([]storageapiv1.RequiredCheck, len(r.GetRequiredChecks()))
-		for j, c := range r.GetRequiredChecks() {
-			checks[j] = storageapiv1.RequiredCheck{Context: c.GetContext(), Reporter: c.GetReporter()}
+		if len(r.GetRequiredSshSigners()) != 0 {
+			pins := make([]storageapiv1.RequiredSSHSigner, len(r.GetRequiredSshSigners()))
+			for j, pin := range r.GetRequiredSshSigners() {
+				pins[j] = storageapiv1.RequiredSSHSigner{AccountId: pin.GetAccountId(), Fingerprint: fingerprint(pin.GetFingerprint())}
+			}
+			out.Rules[i].RequiredSshSigners = &pins
+			out.SshSignersVersion = new(int64(1))
 		}
-		out.Rules[i].RequiredChecks = &checks
 	}
 	return out
 }

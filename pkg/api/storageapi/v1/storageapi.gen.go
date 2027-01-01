@@ -986,6 +986,9 @@ type RefPolicy struct {
 
 	// Rules At most 100 rules, one per branch, and at most 60 KiB as JSON. A response has them in byte order of ref_raw, and a request can have any order.
 	Rules []RefPolicyRule `json:"rules"`
+
+	// SshSignersVersion Version 1 acknowledges SSH signer pins. Required in a PUT when the current or requested policy has pins, including removal. A response includes it only for a policy with pins.
+	SshSignersVersion *int64 `json:"ssh_signers_version,omitempty"`
 }
 
 // RefPolicyRule A rule that protects one branch.
@@ -1001,6 +1004,9 @@ type RefPolicyRule struct {
 
 	// RequiredChecks The checks that must succeed before a merge. Absent if there are none. At most 20 distinct pairs per rule and 100 per policy. A response has them in byte order of context and then reporter, and a request can have any order. A rule with any refuses every push to its branch, also at 0 required_approvals.
 	RequiredChecks *[]RequiredCheck `json:"required_checks,omitempty"`
+
+	// RequiredSshSigners Distinct signer pins, at most 100 distinct pairs per policy. Omit for none. A response sorts by account ID then raw fingerprint bytes. Storage still refuses policies with pins.
+	RequiredSshSigners *[]RequiredSSHSigner `json:"required_ssh_signers,omitempty"`
 }
 
 // RegisterAutomaticVersionRequest The version that a forge registers by itself. It names no branch, commit or person.
@@ -1164,6 +1170,15 @@ type RequiredCheck struct {
 
 	// Reporter The only service account whose result counts, serviceaccount:<name>.
 	Reporter string `json:"reporter"`
+}
+
+// RequiredSSHSigner One SSH signing key pinned to a human account. A fingerprint has one owner throughout the policy.
+type RequiredSSHSigner struct {
+	// AccountId The account ULID.
+	AccountId string `json:"account_id"`
+
+	// Fingerprint SHA256: followed by the 32-byte key fingerprint in canonical unpadded standard base64.
+	Fingerprint string `json:"fingerprint"`
 }
 
 // ReviewReceipt What an approval or a withdrawal recorded.

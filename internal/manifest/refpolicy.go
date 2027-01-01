@@ -55,8 +55,8 @@ func CheckRefPolicy(p *margitv1.RefPolicy) error {
 	if err := CheckRefPolicyRules(p); err != nil {
 		return err
 	}
-	// Keep the storage refusal until the policy hash covers pins and the
-	// API can protect and preserve them.
+	// Until release N can block adding pairs to a branch, accepting pins
+	// would let a writer create a policy older pods refuse (ADR 0134).
 	for _, r := range p.GetRules() {
 		if len(r.GetRequiredSshSigners()) != 0 {
 			return fmt.Errorf("%w: required SSH signers aren't supported yet", ErrRefPolicy)
