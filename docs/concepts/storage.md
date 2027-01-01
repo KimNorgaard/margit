@@ -51,6 +51,9 @@ The registry is one signed bucket object, independent of PostgreSQL.
 It records a new audit event before each conditional write and checks the full proposal after a lost reply or a failed precondition.
 Initialization writes once.
 Re-signing retries from the latest verified registry within 30 seconds, so it preserves concurrent revocations.
+The writer also supports operator revocation and exemption.
+Revocation leaves a permanent tombstone, and exemption excludes it only from the owner's total.
+After a lost reply the writer stops if the requested state is already in effect and refuses to overwrite a concurrent renewal.
 The [audit API](../spec/13-storage-api.md#10-audit-log) can show a proposed registry change to a host administrator.
 A signed `SSHLoginKeysChanged` event cannot prove that the write succeeded.
 Operators use [`margit-store ssh-login-keys init`](../how-to/authentication.md#ssh-login-registry) and [`sign`](../how-to/keys-and-secrets.md#rotate-signing-keys-without-downtime).
