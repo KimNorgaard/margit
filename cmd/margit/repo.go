@@ -20,7 +20,7 @@ func splitRepo(arg string) (org, repo string, err error) {
 
 func repoCmd(g *globals) *cobra.Command {
 	cmd := group("repo", "Create, list, view and edit repositories")
-	cmd.AddCommand(repoCreateCmd(g), repoListCmd(g), repoViewCmd(g), repoEditCmd(g))
+	cmd.AddCommand(repoCreateCmd(g), repoListCmd(g), repoViewCmd(g), repoEditCmd(g), repoRefPolicyCmd(g))
 	return cmd
 }
 
