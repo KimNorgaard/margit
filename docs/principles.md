@@ -58,9 +58,10 @@ flowchart LR
   Storage never imports a policy package.
 - The forge reads Git state through the Storage API and never reads the bucket.
 - Parts share contracts (the admission contract, the WAL entry format, API schemas).
-  They share no internal packages except `internal/metrics` and `internal/tracing`.
-  Only `cmd/margit-forge` may import either on the forge's side.
+  They share no internal packages except `internal/metrics`, `internal/serverconfig` and `internal/tracing`.
+  Only `cmd/margit-forge` may import these packages on the forge's side.
   `internal/metrics` uses only the standard library ([ADR 0129](adr/0129-forge-metrics-listener.md)).
+  `internal/serverconfig` uses only the standard library ([ADR 0142](adr/0142-server-configuration-files.md)).
   `internal/tracing` may also import the four OTLP message packages and the protobuf encoder and decoder ([ADR 0130](adr/0130-optional-request-tracing.md)).
 - Storage and the forge each build, test and deploy on their own.
 
