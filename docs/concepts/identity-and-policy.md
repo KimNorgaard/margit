@@ -33,6 +33,11 @@ The [callback](../spec/09-auth.md#743-sign-in-for-ssh-login-keys) checks fresh a
 It records the reduced Git scopes in a signed `SSHLoginIssued` event before final account confirmation.
 The ten-minute cookie and any grant made with it share the same token ID for revocation.
 
+The [storage page](../spec/09-auth.md#814-ssh-login-key-page) checks the active account and shows only its keys.
+Adding a key requires proof of possession.
+A second POST confirms the grant or revocation against the same cookie and key state.
+Owners can revoke their keys even when the sign-in carries no Git scopes.
+
 The [SSH grant check](../spec/09-auth.md#66-ssh-login-grants) takes a key after the SSH transport verifies the session signature.
 It reads `auth/ssh-login-keys` at authentication and again before each command, so the next command sees a renewal or key revocation.
 The same revocation and account checks as HTTP apply, but SSH always requires a grant for the key's active owner, even for public reads.

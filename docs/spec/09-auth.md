@@ -1031,7 +1031,7 @@ Every response from the forge carries `Cache-Control: no-store`, so going back a
 With sign-in enabled, the forge can also link to storage for SSH login keys ([ADR 0135](../adr/0135-ssh-login-grants.md)).
 The link is off by default and independent of the review pages.
 Setting `-ssh-login-storage-url` puts a link to `/-/ssh/login` on that origin in the header for every visitor.
-Storage does not serve the page yet.
+Section 8.14 describes the storage page.
 
 - The forge MUST refuse to start with this link unless both public origins are HTTPS and have different hosts, because cookies ignore ports.
   It compares the hosts as for the [approval link](14-forge-api.md#622-the-approval-link), including alternate spellings of the same host.
@@ -1890,6 +1890,43 @@ The person gets its receipt, also if a rule would refuse the merge by then.
 The receipt can say that the merge was cancelled.
 A refusal or an unknown outcome leaves the merge pending for the forge.
 
+### 8.14. SSH login key page
+
+Signing in alone grants no Git access.
+The person sees the exact grant on storage before adding or renewing a key ([ADR 0135](../adr/0135-ssh-login-grants.md)).
+Storage has no setting to serve these routes yet.
+
+`GET /-/ssh/login` starts the fresh sign-in in Section 7.4.3.
+`GET /-/ssh/keys` redirects there with 303 if the cookie is missing.
+Otherwise it lists the account's keys with their types, fingerprints, grant scopes and expiry or revocation status.
+Neither route takes a query string or a bearer credential.
+The pages forbid caching, framing, scripts and referrers.
+
+- For the list and both form submissions, storage MUST verify the single `__Host-margit-ssh` cookie, check token and subject revocations and require the same active account, registry epoch and host action `ManageSSHKeys`.
+- Storage MUST show and change only keys belonging to that account, even if another account knows their fingerprints and event IDs.
+- Every POST MUST pass the origin check of Section 8.8.1 and supply one `application/x-www-form-urlencoded` body of at most 64 KiB within 30 seconds.
+
+The first POST to `/-/ssh/keys` prepares a change and writes nothing.
+The body carries `action` and the fields for that action, each once and no others.
+
+| Action | Other fields |
+| --- | --- |
+| `add` | `public_key` in OpenSSH format and `proof` in SSHSIG armor |
+| `renew`, `revoke` | `fingerprint` and the current `event_id` (Appendix D.3) |
+
+- Before preparing an addition, storage MUST verify possession of a key enabled for SSH login by checking its signature in the `margit-ssh-login` namespace over `margit-ssh-login-v1`, the storage origin and the account ID, each followed by LF.
+  This proof cannot register a commit signing key.
+- The confirmation page MUST show the subject, account, action and fingerprint and the exact scopes and expiry of the grant to install or remove, if any.
+
+The second POST sends the five fields in Appendix D.3 as `action`, `fingerprint`, `algorithm`, `rsa_bits` and `event_id`, plus `form_token`.
+A signed addition binds the result of the proof check, so the browser need not send the key or proof again.
+
+- Storage MUST verify the form token against the current cookie and submitted fields, refuse a disabled key type on addition and recheck access on each write attempt.
+
+The [registry writer](03-bucket-layout.md#411-ssh-login-keys) checks ownership, capacity and the event or absence of the key on each attempt.
+A grant ends eight hours after `signed_in_at` and renewal needs a later sign-in.
+An owner can revoke permanently even without Git scopes or room for another key.
+
 ## 9. Admission
 
 HTTP authorization checks whether a principal may invoke `git-receive-pack` on a repository, while push admission inspects the push itself before any object is uploaded to the bucket.
@@ -2146,6 +2183,19 @@ These are their replies once they are on.
 | `POST /-/review/merge/confirm` with no decision | 500 | HTML error page |
 | `POST /-/review/merge/confirm` that merged the version, now or earlier | 200 | HTML page with the sequence of the merge and the link to the pull request |
 | `POST /-/review/merge/confirm` for a merge that was cancelled first | 200 | HTML page that says so, with the sequence of the cancellation and the link to the pull request |
+
+The SSH login key page (Section 8.14) uses the following replies.
+
+| Situation | Status | Result |
+| --- | --- | --- |
+| Any method except `GET` on `/-/ssh/login`, including `HEAD` | 405 | `Allow: GET` |
+| Any method except `GET` or `POST` on `/-/ssh/keys`, including `HEAD` | 405 | `Allow: GET, POST` |
+| List or prepared change | 200 | HTML page |
+| Confirmed change | 303 | `Location: /-/ssh/keys` |
+| Invalid cookie, form, proof or query | 400 | HTML error page |
+| Refused origin or access | 403 | HTML error page. Only a GET suggests a reload after 10 seconds for a newly created account (Section 6.4). |
+| Key or grant conflict, including a stale event | 409 | HTML error page |
+| Unavailable check or unknown write outcome | 503 | An unknown outcome asks the person to check the list before trying again |
 
 ## 11. Security considerations
 
@@ -2502,7 +2552,7 @@ The cookie and form can name different keys during rotation.
 - A reader MUST compare the MAC in constant time and reject a mismatch, so a change of cookie, action or key invalidates the form.
 
 A valid MAC does not establish that the account still has access or that the key still has the same owner and event.
-No deployed page accepts the token yet.
+Section 8.14 describes the checks that still apply on submission.
 
 ## References
 

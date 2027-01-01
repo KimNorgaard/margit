@@ -16,7 +16,30 @@ import (
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
-const maxKeys = 8192
+const (
+	maxKeys        = 8192
+	maxActive      = 512
+	maxOwnerActive = 5
+	maxOwnerTotal  = 50
+)
+
+// CanAdd reports whether a verified registry has room for one more key
+// for accountID. The writer still checks the proposed state on each attempt.
+func CanAdd(r *margitv1.SSHLoginKeys, accountID string) bool {
+	var active, own, total int
+	for _, k := range r.GetKeys() {
+		if !k.GetRevoked() {
+			active++
+			if k.GetAccountId() == accountID {
+				own++
+			}
+		}
+		if k.GetAccountId() == accountID && !k.GetExempt() {
+			total++
+		}
+	}
+	return len(r.GetKeys()) < maxKeys && active < maxActive && own < maxOwnerActive && total < maxOwnerTotal
+}
 
 // ErrCorrupt means the registry is invalid or belongs to another directory.
 var ErrCorrupt = errors.New("sshlogin: invalid login key registry")
@@ -53,7 +76,7 @@ func Validate(directoryID string, registry *margitv1.SSHLoginKeys) error {
 		if !key.GetExempt() {
 			c.total++
 		}
-		if active > 512 || c.active > 5 || c.total > 50 {
+		if active > maxActive || c.active > maxOwnerActive || c.total > maxOwnerTotal {
 			return ErrCorrupt
 		}
 		owners[key.GetAccountId()] = c

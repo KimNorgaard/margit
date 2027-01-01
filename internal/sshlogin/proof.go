@@ -33,7 +33,7 @@ func VerifyProof(server, accountID, publicKey, proof string, signatures []string
 		return sshsig.Key{}, ErrProof
 	}
 	key, err := sshsig.ParseKey(publicKey)
-	if err != nil || !enabled(key, signatures) {
+	if err != nil || !Enabled(key, signatures) {
 		return sshsig.Key{}, ErrProof
 	}
 	msg := []byte("margit-ssh-login-v1\n" + o.String() + "\n" + accountID + "\n")
@@ -44,7 +44,8 @@ func VerifyProof(server, accountID, publicKey, proof string, signatures []string
 	return key, nil
 }
 
-func enabled(key sshsig.Key, signatures []string) bool {
+// Enabled checks a key again when a different pod confirms its addition.
+func Enabled(key sshsig.Key, signatures []string) bool {
 	supported := ssh.SupportedAlgorithms().PublicKeyAuths
 	var match bool
 	for _, format := range signatures {

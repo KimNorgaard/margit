@@ -55,7 +55,7 @@ For owner additions, renewals and revocations, the writer checks the confirmed e
 It calls back to check authority before recording the attempt and again before the conditional write.
 A stale confirmation cannot overwrite a concurrent change to that key.
 After a lost reply, the complete key entry and its event ID can confirm any attempt even if another key has changed.
-No browser page calls the writer yet.
+Storage does not serve the SSH login key page yet.
 
 The writer also supports operator revocation and exemption.
 Revocation leaves a permanent tombstone, and exemption excludes it only from the owner's total.
