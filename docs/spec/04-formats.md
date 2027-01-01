@@ -1645,6 +1645,7 @@ When a push deletes refs or moves refs to commits already in the bucket, `pack` 
 | 1 | `updates` | `repeated RefUpdate` | Ref creations, updates, and deletions in the push. |
 | 2 | `pack` | `Pack` | Pack uploaded by the push, unset when the push adds no objects. |
 | 3 | `merge` | `MergeBinding` | The merge that this entry commits, unset for every other push (Section 4.11). |
+| 4 | `certificate` | `PushCertificate` | Storage's verdict on a signed push, absent for unsigned pushes and merges. |
 
 Each element of `Push.updates` is a `RefUpdate`.
 Like `Ref.name`, `RefUpdate.ref` is `bytes` because Git allows non-UTF-8 ref names.
@@ -1654,6 +1655,24 @@ Like `Ref.name`, `RefUpdate.ref` is `bytes` because Git allows non-UTF-8 ref nam
 | 1 | `ref` | `bytes` | Full Git ref name being changed. |
 | 2 | `old_oid` | `string` | Hexadecimal OID before the push, empty for a new ref. |
 | 3 | `new_oid` | `string` | Hexadecimal OID after the push, empty for a deleted ref. |
+
+A `PushCertificate` records the signing key and the format of its signature ([ADR 0139](../adr/0139-ssh-push-certificates.md)).
+The entry contains no certificate bytes, so a reader can verify storage's verdict but cannot verify the client's signature again.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `fingerprint` | `bytes` | 32-byte SHA-256 digest of the SSH wire key. |
+| 2 | `signature_format` | `string` | One of the [SSH signature formats](../adr/0104-ssh-commit-signatures.md#algorithms), for example `rsa-sha2-512` for an `ssh-rsa` key. |
+
+A reader MUST reject an entry as corrupt if `Push.certificate` has a wire type other than length-delimited.
+A reader MUST reject an entry with `certificate` as corrupt unless it meets all the following conditions.
+
+- `seq` is at least 2, `updates` is nonempty and `merge` is absent.
+- `actor_account_id` is a ULID.
+- The fingerprint length and signature format match the table above.
+
+In release N, a writer MUST NOT sign an entry with `Push.certificate`.
+Every pod needs the reader before the first writer can use the field (Section 6.2).
 
 ### 4.4. CreateRepository
 
@@ -2785,6 +2804,9 @@ message Push {
   // branch from target_oid to source_oid. The entry's actor merges. No release
   // writes it yet. See docs/adr/0087-review-storage.md.
   MergeBinding merge = 3;
+  // Only with an actor account and no merge. No writer in this release.
+  // See docs/adr/0139-ssh-push-certificates.md.
+  PushCertificate certificate = 4;
 }
 
 message RefUpdate {
@@ -2930,6 +2952,14 @@ message RegisterAutomaticVersion {
   // The value of the automatic version record. Its source_seq is also the value
   // of the source move record.
   ReviewAutomaticVersion version = 3;
+}
+
+// PushCertificate records storage's verdict without the certificate itself.
+message PushCertificate {
+  // SHA-256 of the SSH wire key.
+  bytes fingerprint = 1;
+  // The actual SSH signature format, such as rsa-sha2-512.
+  string signature_format = 2;
 }
 ```
 

@@ -125,6 +125,10 @@ Several properties fall out of committing inside `pre-receive`:
 
 [Spec 5, The write-ahead log and commit protocol](../spec/05-wal.md) defines the commit rules and time bounds in full.
 
+The WAL reader recognizes [push certificate records](../spec/04-formats.md#43-push-and-refupdate) with the actor's account, signing key fingerprint and SSH signature format.
+These record storage's verdict at push time, independent of later changes to the account or key.
+This release neither advertises signed pushes nor writes these records.
+
 ## Disposable local cache
 
 Each `margit-store` pod maintains bare repositories under `-cache-dir` (default `/var/lib/margit/repos`).

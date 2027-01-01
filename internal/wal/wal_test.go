@@ -940,7 +940,92 @@ func TestEncodeMergeUnknown(t *testing.T) {
 	}
 }
 
-// The rules for a merge leave every other push as it was, whatever its values.
+func certifiedPush() *margitv1.Entry {
+	e := push()
+	e.Actor, e.ActorAccountId = alice, accountID
+	e.GetPush().Certificate = &margitv1.PushCertificate{
+		Fingerprint: bytes.Repeat([]byte{7}, 32), SignatureFormat: "rsa-sha2-512",
+	}
+	return e
+}
+
+// Build the bytes of a future writer without calling the release N encoder.
+func TestReadPushCertificate(t *testing.T) {
+	e := certifiedPush()
+	c := e.GetPush().GetCertificate()
+	c.ProtoReflect().SetUnknown(field(99))
+	entry := marshal(t, e)
+	want := bytesField(1, c.GetFingerprint())
+	want = append(want, bytesField(2, []byte(c.GetSignatureFormat()))...)
+	want = append(want, field(99)...)
+	if !bytes.HasSuffix(entry, bytesField(4, want)) {
+		t.Fatalf("entry %x lacks certificate %x at field 4", entry, want)
+	}
+
+	sigs, err := signingtest.Signer().Sign(wal.Message(entry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := fake.New(nil)
+	ref := storeAt(t, s, "repos/"+repo+"/wal/00000000000000000004-"+otherID,
+		marshal(t, &margitv1.SignedEntry{Entry: entry, Signatures: sigs}))
+	_, got, err := wal.Read(t.Context(), s, signingtest.Verifier(t, s), repo, ref)
+	if err != nil || !proto.Equal(got, e) {
+		t.Fatalf("Read = %v, %v, want %v", got, err, e)
+	}
+}
+
+func TestPushCertificateRefused(t *testing.T) {
+	for name, change := range map[string]func(*margitv1.Entry){
+		"first":      func(e *margitv1.Entry) { e.Seq = 1 },
+		"no updates": func(e *margitv1.Entry) { e.GetPush().Updates = nil },
+		"merge": func(e *margitv1.Entry) {
+			e.Body = merge().GetBody()
+			e.GetPush().Certificate = certifiedPush().GetPush().GetCertificate()
+		},
+		"missing account": func(e *margitv1.Entry) { e.ActorAccountId = "" },
+		"bad account":     func(e *margitv1.Entry) { e.ActorAccountId = strings.ToLower(accountID) },
+		"short":           func(e *margitv1.Entry) { e.GetPush().GetCertificate().Fingerprint = make([]byte, 31) },
+		"long":            func(e *margitv1.Entry) { e.GetPush().GetCertificate().Fingerprint = make([]byte, 33) },
+		"missing format":  func(e *margitv1.Entry) { e.GetPush().GetCertificate().SignatureFormat = "" },
+		"key type":        func(e *margitv1.Entry) { e.GetPush().GetCertificate().SignatureFormat = "ssh-rsa" },
+		"unsupported":     func(e *margitv1.Entry) { e.GetPush().GetCertificate().SignatureFormat = "ssh-mldsa87-p384" },
+		"wire type": func(e *margitv1.Entry) {
+			e.GetPush().Certificate = nil
+			e.GetPush().ProtoReflect().SetUnknown(varintField(4))
+		},
+	} {
+		e := certifiedPush()
+		change(e)
+		if _, _, err := wal.Decode(signedBytes(t, marshal(t, e))); !errors.Is(err, wal.ErrCorrupt) {
+			t.Errorf("%s: Decode = %v, want ErrCorrupt", name, err)
+		}
+	}
+}
+
+func TestPushCertificateReaderOnly(t *testing.T) {
+	for _, format := range []string{
+		"ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+		"rsa-sha2-256", "rsa-sha2-512", "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com", "ssh-mldsa44-ed25519",
+	} {
+		e := certifiedPush()
+		e.GetPush().GetCertificate().SignatureFormat = format
+		if _, got, err := wal.Decode(signedBytes(t, marshal(t, e))); err != nil || !proto.Equal(got, e) {
+			t.Fatalf("%s: Decode = %v, %v", format, got, err)
+		}
+		if b, err := wal.Encode(e, noSigner{t}); b != nil || err == nil {
+			t.Errorf("%s: Encode = %x, %v, want refusal", format, b, err)
+		}
+	}
+
+	e := push()
+	e.GetPush().ProtoReflect().SetUnknown(bytesField(4, marshal(t, certifiedPush().GetPush().GetCertificate())))
+	if b, err := wal.Encode(e, noSigner{t}); b != nil || err == nil {
+		t.Errorf("hidden certificate: Encode = %x, %v, want refusal", b, err)
+	}
+}
+
+// Pushes without a merge or a certificate keep the old rules.
 func TestPushWithoutMerge(t *testing.T) {
 	first, pack, unknown := push(), push(), push()
 	first.Seq = 1
@@ -1033,6 +1118,7 @@ func TestDecodeGarbage(t *testing.T) {
 }
 
 func FuzzDecode(f *testing.F) {
+	f.Add(signedBytes(f, marshal(f, certifiedPush())))
 	for _, e := range []*margitv1.Entry{push(), enableReview(marker), registerPullRequest(), registerVersion(), approve(), withdraw(), merge(), cancelMerge(), setPolicy(f), reportCheck(), registerAutomatic()} {
 		b, err := wal.Encode(e, signingtest.Signer())
 		if err != nil {
@@ -1071,6 +1157,12 @@ func FuzzDecode(f *testing.F) {
 			}
 		}
 		out, err := wal.Encode(e, signingtest.Signer())
+		if e.GetPush().GetCertificate() != nil {
+			if err == nil || out != nil {
+				t.Fatal("encoded a push certificate in the reader release")
+			}
+			return
+		}
 		if err != nil && strings.Contains(err.Error(), "known field among the unknown fields") {
 			return // Decoding keeps a known field with the wrong wire type as an unknown one.
 		}

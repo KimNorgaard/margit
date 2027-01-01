@@ -1821,6 +1821,7 @@ A merge still moves a ref, which every reader of the repository can see, so it a
 - A server MUST NOT return the pull request ID, version ID, refs or commits of a registration in a `WALEntry`.
 - A server MUST NOT return any field of an `Approve` or a `Withdraw` in a `WALEntry`.
   The entry's own `actor` and `actor_token_id` stay visible, although an approval repeats them.
+- A server MUST NOT return any field of `Push.certificate` in a `WALEntry`.
 - A server MUST NOT return any field of `Push.merge` or of a `CancelMerge` in a `WALEntry`.
   The ref update and the `actor` of a merge stay visible, although the binding repeats them.
   So does the entry's own `repository_id`.
