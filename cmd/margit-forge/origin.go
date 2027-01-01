@@ -69,6 +69,23 @@ func (o publicOrigin) sameHost(p publicOrigin) bool {
 	return strings.TrimSuffix(o.host, ".") == strings.TrimSuffix(p.host, ".")
 }
 
+// storageLinkOrigin checks the public hosts only when a link to storage is
+// enabled. Sign-in keeps the forge URL as the operator wrote it.
+func storageLinkOrigin(name, target, publicURL string) (link, msg string) {
+	store, err := parseOrigin(target)
+	if err != nil {
+		return "", "-" + name + " " + err.Error()
+	}
+	self, err := parseOrigin(publicURL)
+	if err != nil {
+		return "", "with -" + name + ", -public-url " + err.Error()
+	}
+	if store.sameHost(self) {
+		return "", "-" + name + " and -public-url must have different hosts"
+	}
+	return store.String(), ""
+}
+
 // canonicalHost returns h, which is in lower case, as a browser writes it, or false if
 // it refuses h.
 func canonicalHost(h string, brackets bool) (string, bool) {

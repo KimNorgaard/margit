@@ -141,6 +141,10 @@ type Auth struct {
 	ReadVersion  func(ctx context.Context, c *client.Client, org, repo, id, version, cursor string) (v *VersionDetails, next string, err error)
 	ListVersions func(ctx context.Context, c *client.Client, org, repo, id, cursor string) (VersionPage, error)
 
+	// SSHLoginURL is the link to sign in on storage to manage SSH login
+	// keys, or empty to omit it. It is independent of the review pages.
+	SSHLoginURL string
+
 	// StorageOrigin is storage's public origin, as https://host[:port], and "" for no
 	// links to its approval page and no way to confirm a merge. It is only the target
 	// of links and of the redirect with a merge ticket, and never of the forge's

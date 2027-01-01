@@ -86,21 +86,11 @@ func (c *pullConfig) check(flags *flag.FlagSet, dsnFile, publicURL string) strin
 	case linksSet && c.reviewerSecretFile == "":
 		return "-storage-public-url needs -reviewer-secret-file"
 	case linksSet:
-		store, err := parseOrigin(c.storagePublicURL)
-		if err != nil {
-			return "-storage-public-url " + err.Error()
+		target, msg := storageLinkOrigin("storage-public-url", c.storagePublicURL, publicURL)
+		if msg != "" {
+			return msg
 		}
-
-		// Without the links, sign-in accepts more spellings of -public-url. This only
-		// compares the hosts, and sign-in keeps the URL as the operator wrote it.
-		self, err := parseOrigin(publicURL)
-		if err != nil {
-			return "with -storage-public-url, -public-url " + err.Error()
-		}
-		if store.sameHost(self) {
-			return "-storage-public-url and -public-url must have different hosts"
-		}
-		c.storagePublicURL = store.String()
+		c.storagePublicURL = target
 	}
 	return ""
 }

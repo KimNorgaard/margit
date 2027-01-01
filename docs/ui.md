@@ -9,6 +9,8 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 
 - The header has a Sign in link, or a Sign out button for a signed-in user.
   Without the sign-in flags it has neither.
+- With `-ssh-login-storage-url` the header also shows an SSH login keys link to storage for every visitor.
+  Leave it off until [storage serves the sign-in page](how-to/deploy-forge.md#browser-oidc-sign-in).
 - With [profiles](deployment.md#profiles) on, the header also links a signed-in user to a page with their own handle.
 - After sign-in the user returns to the page with the link that they used ([ADR 0121](adr/0121-return-after-sign-in.md)), also when it said "Not found" or "Session ended".
   They land on the front page if that page has a very long address or was the answer to a form.

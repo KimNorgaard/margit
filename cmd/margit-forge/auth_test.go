@@ -11,9 +11,11 @@ import (
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -119,6 +121,74 @@ func TestAuthFlags(t *testing.T) {
 	}
 	if enabled, msg := (&authConfig{}).check(); enabled || msg != "" {
 		t.Errorf("no flags: enabled %v, %q", enabled, msg)
+	}
+}
+
+func TestSSHLoginStorageURL(t *testing.T) {
+	const forge = "https://forge.example.com"
+	for _, tc := range []struct {
+		self, store string
+		want        string // Empty for a usage error.
+	}{
+		{forge, "https://GIT.example.com:443/", "https://git.example.com/-/ssh/login"},
+		{forge, "", ""},
+		{"", "https://git.example.com", ""},
+		{forge, "http://git.example.com", ""},
+		{forge, "https://user@git.example.com", ""},
+		{forge, "https://git.example.com/path", ""},
+		{forge, "https://git.example.com?", ""},
+		{forge, "https://git.example.com#", ""},
+		{forge, "https://FORGE.example.com.:8443", ""},
+		{"https://[::1]:8443", "https://[0:0:0:0:0:0:0:1]", ""},
+		{"https://3221225985", "https://git.example.com", ""},
+	} {
+		fs := flag.NewFlagSet("", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		urls := addStorageFlags(fs)
+		ac := config(authArgs(t, "https://idp.example.com"))
+		ac.publicURL = tc.self
+		if tc.self == "" {
+			ac = authConfig{}
+		}
+		if err := fs.Parse([]string{"-storage-url=https://internal", "-ssh-login-storage-url=" + tc.store}); err != nil {
+			t.Fatal(err)
+		}
+		_, clone, err := checkFlags(fs, &ac, profileConfig{}, &pullConfig{}, urls)
+		if errors.Is(err, errUsage) != (tc.want == "") || err == nil && (urls.sshLogin != tc.want || clone != "") {
+			t.Errorf("%s and %s: link %q, clone %q, error %v", tc.self, tc.store, urls.sshLogin, clone, err)
+		}
+	}
+}
+
+func TestServeSSHLoginLink(t *testing.T) {
+	p := newIdP(t)
+	store := pullStorage(t, p)
+	public := httptest.NewUnstartedServer(http.NotFoundHandler())
+	public.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			t.Error("forge connected to the SSH login link target")
+		}
+	}
+	public.StartTLS()
+	defer public.Close()
+
+	args := authArgs(t, p.URL)
+	args["storage-url"] = store.URL
+	for _, enabled := range []bool{false, true} {
+		if enabled {
+			args["ssh-login-storage-url"] = public.URL + "/"
+		}
+		base, stop := startForge(t, flags(args))
+		visitor := &http.Cookie{Name: "other", Value: "test"}
+		session := wantSignIn(t, p, base, "login-1", "alice@example.com")
+		for _, cookie := range []*http.Cookie{visitor, session} {
+			status, body := getPage(t, base, "/?q=private", cookie)
+			link := `href="` + public.URL + `/-/ssh/login" rel="noreferrer">SSH login keys</a>`
+			if status != http.StatusOK || strings.Contains(body, link) != enabled || strings.Contains(body, "/-/ssh/login") != enabled {
+				t.Errorf("enabled=%t, signed in=%t: status %d, wrong SSH link", enabled, cookie == session, status)
+			}
+		}
+		stop()
 	}
 }
 

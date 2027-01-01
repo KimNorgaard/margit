@@ -17,6 +17,9 @@
   {{- if .ReturnTo}}
   {{template "theme" .}}
   {{- end}}
+  {{- with .SSHLoginURL}}
+  <a class="account" href="{{.}}" rel="noreferrer">SSH login keys</a>
+  {{- end}}
   {{- if .ProfileLink}}
   <a class="account" href="/-/profile"{{if .Handle}} aria-current="page"{{end}}>Profile</a>
   {{- end}}
