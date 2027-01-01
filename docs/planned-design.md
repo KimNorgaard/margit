@@ -209,8 +209,8 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
   Back up these records separately from the bucket.
   If PostgreSQL is unavailable, affected operations return 503.
   Git and lightweight browsing continue through storage.
-- The projector reads verified WAL entries through the Storage API.
-  It updates derived indexes and cursors in a separate schema.
+- The planned `margit-forge project` command will validate stored positions at startup.
+  It will use the [projector](concepts/architecture.md#reading-repository-activity) to update derived indexes and cursors in a separate schema.
   Replaying an entry twice has the same effect as replaying it once.
   After a restore, the same sequence can name a different entry.
   The projector therefore stores the `repository_id`, `seq` and `entry_id` that [WAL read returns](spec/13-storage-api.md#91-entry-ids) with its cursor, and checks the cursor before it applies newer entries ([ADR 0115](adr/0115-wal-entry-id.md)).

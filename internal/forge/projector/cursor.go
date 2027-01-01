@@ -1,5 +1,4 @@
-// Package projector has the parts of the forge's WAL projector
-// (docs/adr/0078-forge-persistence.md). So far that is the check of its cursor.
+// Package projector reads repository activity from storage for the forge.
 package projector
 
 import (

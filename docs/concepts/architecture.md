@@ -101,6 +101,16 @@ margit draws a strict boundary between storage and collaboration:
    Pull request registrations, reviewer approvals, and required CI check results are committed as signed records in `margit-store`.
    Even if `margit-forge` or its database were compromised, storage refuses any merge that lacks the required independent approvals or passing checks.
 
+### Reading repository activity
+
+The forge projector library reads up to 100 entries at a time through the [Storage API](../spec/13-storage-api.md#9-write-ahead-log).
+It checks the applied cursor, if present, and the captured target after each fetch.
+A short page contains the newest entries, so the reader halves the window and retries from the same start.
+It reads the target separately and compares its entry ID with the captured ID.
+A changed history or an inconclusive check yields no batch.
+No command runs the reader yet.
+These checks cannot prove the whole history after a restore ([ADR 0138](../adr/0138-projector-replay.md)).
+
 ## HTTP surfaces
 
 `margit-store` serves client endpoints on one HTTP listener (`-listen`, default `:8080`) and operational endpoints on a separate unauthenticated listener (`-admin-listen`, default `:8081`):
