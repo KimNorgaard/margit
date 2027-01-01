@@ -21,12 +21,14 @@
 
 /* Follow docs/brand/BRAND.md: show the wordmark SVG matching the active scheme,
    and hide the plain-font site_name topic beside it while keeping the scrolled page topic. */
-[data-md-color-scheme="default"] .margit-logo-dark {
-  display: none;
+.md-logo img.margit-logo-dark,
+[data-md-color-scheme="default"] .md-logo img.margit-logo-dark,
+[data-md-color-scheme="slate"] .md-logo img.margit-logo-light {
+  display: none !important;
 }
 
-[data-md-color-scheme="slate"] .margit-logo-light {
-  display: none;
+[data-md-color-scheme="slate"] .md-logo img.margit-logo-dark {
+  display: block !important;
 }
 
 .md-header__title .md-header__topic:first-child {

@@ -1,4 +1,4 @@
-# margit documentation
+# Self-hosted Git on object storage
 
 <p align="center">
   <picture>
