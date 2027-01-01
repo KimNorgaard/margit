@@ -229,7 +229,8 @@ func (h *reviewHost) setRefPolicy(rules string) {
 func (p *registerPod) serveMerges(f *authSetup, cfg storageapi.Config, clientID string) {
 	t := p.t
 	t.Helper()
-	provider, err := f.provider(t.Context(), token.NewRevocationCache(p.st, time.Now), p.idp.Client())
+	revs := token.NewRevocationCache(p.st, time.Now)
+	provider, err := f.provider(t.Context(), revs, p.idp.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +242,7 @@ func (p *registerPod) serveMerges(f *authSetup, cfg storageapi.Config, clientID 
 	merging := *f
 	merging.mergeClients = clients
 	mergeRules(&cfg)
-	auth, review := merging.authHandler(provider, cfg.Audit, cfg.Log), merging.reviewHandler(provider, cfg)
+	auth, review := merging.authHandler(provider, cfg.Audit, revs, cfg.Log), merging.reviewHandler(provider, cfg)
 	p.srv = httptest.NewTLSServer(requestid.Middleware(withReview(withAuth(http.NotFoundHandler(), auth), review)))
 	t.Cleanup(p.srv.Close)
 }

@@ -225,7 +225,7 @@ func TestAuthHandler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth := f.authHandler(p, audit.NewWriter(fake.New(nil), signingtest.Signer(), time.Now), slog.New(slog.DiscardHandler))
+	auth := f.authHandler(p, audit.NewWriter(fake.New(nil), signingtest.Signer(), time.Now), revs, slog.New(slog.DiscardHandler))
 	git := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	h := withAuth(git, auth)
 

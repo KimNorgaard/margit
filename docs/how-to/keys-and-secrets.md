@@ -1,14 +1,29 @@
 # Manage keys and secrets
 
-`margit-store` uses two distinct sets of cryptographic keys mounted from Kubernetes Secrets:
+Mount the same set of Kubernetes Secrets on every storage pod, one Secret for each purpose.
 
-1. **Signing keys** (`-signing-key-dir`): asymmetric private keys (ML-DSA-87 + ECDSA P-384) that sign WAL entries, host audit events, account directory generations, SSH signer-key lists, and key endorsements.
+1. **Signing keys** (`-signing-key-dir`): asymmetric private keys (ML-DSA-87 + ECDSA P-384) that sign WAL entries, host audit events, account directory generations, SSH signer-key lists, the SSH login registry, and key endorsements.
    Pods publish the corresponding public keys to `auth/signing-keys` in the bucket so any verifier can check signatures, while trusting only key IDs listed in `-trusted-key-ids`.
-1. **Token keys** (`-token-key-dir`): symmetric HMAC-SHA-384 keys that MAC access tokens, browser login state cookies, session records, and review observations.
+1. **Token keys** (`-token-key-dir`): symmetric HMAC-SHA-384 keys that MAC access tokens, browser login state cookies, session records, SSH login confirmations and forms, and review observations.
    Only `margit-store` verifies them.
+1. **SSH host key** (`-ssh-host-key`), only for [Git over SSH](authentication.md#enable-git-over-ssh).
 
-Every storage pod in a deployment mounts the same signing and token Secrets.
-Back up both Secrets and your `-trusted-key-ids` list securely outside the cluster.
+Back up the shared Secrets and your `-trusted-key-ids` list securely outside the cluster.
+
+## SSH host key
+
+Generate one dedicated Ed25519 host key in OpenSSH format in a private directory.
+The server must be able to read it without a passphrase.
+
+```sh
+ssh-keygen -t ed25519 -N '' -f host_ed25519
+ssh-keygen -lf host_ed25519.pub
+```
+
+Mount `host_ed25519` read-only on every storage pod at the same path.
+Distribute the public key and fingerprint independently of the SSH service so [clients can pin it](authentication.md#register-and-use-a-login-key).
+For planned rotation, distribute and pin the next public key before replacing the Secret and restarting pods.
+Remove the old pin after the switch.
 
 ## Generate signing keys
 

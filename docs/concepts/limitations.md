@@ -27,7 +27,7 @@ These boundaries are consequences of storing repositories in object storage with
 
 | Area | Current state | Planned |
 |---|---|---|
-| Transport | Smart HTTP (`https://`) only | SSH transport sharing a host key Secret ([#45](https://github.com/KimNorgaard/margit/issues/45)) |
+| Transport | Smart HTTP and [optional SSH](../how-to/authentication.md#enable-git-over-ssh) | `ssh-mldsa87-p384` user signatures ([#45](https://github.com/KimNorgaard/margit/issues/45)) |
 | Large binary assets | Standard Git packs only | Git LFS with presigned object-store transfers ([#48](https://github.com/KimNorgaard/margit/issues/48)) |
 | Hash algorithm | SHA-1 repositories only (with collision detection) | SHA-256 not scheduled |
 | Authorization | Built-in visibility and token/group scopes (`read`, `write`, `admin`, `check`, `status`, `host:admin`) | Relationship-based access control (ReBAC) and teams via OpenFGA ([#31](https://github.com/KimNorgaard/margit/issues/31), [#32](https://github.com/KimNorgaard/margit/issues/32)) |

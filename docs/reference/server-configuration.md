@@ -10,7 +10,7 @@
 
 | Flag | Default | Required / constraints |
 |---|---|---|
-| `-listen` | `:8080` | HTTP address for Smart HTTP, Storage API, OIDC, sessions, and approval page |
+| `-listen` | `:8080` | HTTP address for Smart HTTP, Storage API, OIDC, sessions, review and SSH login pages |
 | `-admin-listen` | `:8081` | Unauthenticated HTTP address for `/livez`, `/readyz`, and `/metrics` |
 | `-store` | `""` | **Required.** `s3` or `gcs` |
 | `-bucket` | `""` | **Required.** Bucket name |
@@ -64,6 +64,26 @@
 | `-trace-collector` | `""` | `https://host[:port]` OTLP collector origin (setting **any** `-trace-*` flag requires `-trace-collector`, `-trace-ca-file`, `-trace-cert-file`, and `-trace-key-file`) |
 | `-trace-ca-file`, `-trace-cert-file`, `-trace-key-file` | `""` | PEM files for mutual-TLS OTLP trace export |
 | `-trace-percent` | `1` | Trace sampling percentage (`1` to `100`) |
+
+#### Git over SSH
+
+[SSH login and Git sessions](../how-to/authentication.md#enable-git-over-ssh) are off by default.
+Set all four flags together with OIDC and accounts.
+Storage refuses `none` with `-oidc-forge-client-id`, `-review-forge-url`, `-forge-clients-file` or `-reviewer-secret-file`.
+
+| Flag | Value |
+|---|---|
+| `-ssh-login-forge-url` | Forge public `https://host[:port]` on a different hostname from storage, or `none` without a forge |
+| `-ssh-listen` | TCP listen address, for example `:2222` |
+| `-ssh-host-key` | One unencrypted [Ed25519 OpenSSH private key](../how-to/keys-and-secrets.md#ssh-host-key) in a file of at most 16 KiB, shared across pods |
+| `-ssh-user-signatures` | Specify once with a nonempty comma-separated list of distinct user signature formats |
+
+Choose `ssh-ed25519`, `rsa-sha2-256`, `rsa-sha2-512` or `ssh-mldsa44-ed25519`.
+RSA requires a 3,072- or 4,096-bit key.
+Either RSA format permits both SHA-2 proofs at registration, but the session must use a listed format.
+To require a composite signature, list only `ssh-mldsa44-ed25519`.
+Storage rejects unsupported formats including `ssh-rsa` (SHA-1) and `ssh-mldsa87-p384`.
+This list is independent of `-required-ssh-algorithms`.
 
 #### Required SSH signatures
 
@@ -154,10 +174,8 @@ Passed to `margit-store serve -oidc-scope-map`:
 
 ```json
 {
-  "groups": {
-    "admins": ["host:admin", "acme/*:admin"],
-    "devs": ["acme/*:write", "shared/tools:read"]
-  }
+  "admins": ["host:admin", "acme/*:admin"],
+  "devs": ["acme/*:write", "shared/tools:read"]
 }
 ```
 

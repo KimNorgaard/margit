@@ -14,7 +14,7 @@ margit focuses on a narrow set of guarantees:
 - Git reads, Git writes, authentication, authorization, and branch protection keep working even when the web UI or its database is down.
 - Protected branch rules, required approvals, and required status checks are evaluated on the storage write path from signed records in the bucket.
 - Cryptographically signed, attributable ref updates in each repository's write-ahead log (WAL).
-- Every browser action has a corresponding HTTP API route and CLI command.
+- Browser actions have corresponding HTTP API routes and CLI commands, except for SSH login key management, which requires a fresh browser sign-in to storage.
 
 Several things are deliberately out of scope:
 
@@ -38,7 +38,7 @@ flowchart TB
     recv["Webhook receivers"]
 
     subgraph pod["Storage pod (margit-store)"]
-        http["Smart HTTP and Storage API"]
+        http["Smart HTTP, SSH and Storage API"]
         auth["Authn, authz, admission"]
         git["Sandboxed git subprocess"]
         cache[("Disposable local cache")]
@@ -54,6 +54,7 @@ flowchart TB
     cli --> forge
     cli -->|"device flow"| idp
     browser --> forge
+    browser -->|SSH login keys| http
     forge -->|"Storage API and sessions"| http
     forge -->|"OIDC"| idp
     forge --> forgedb
@@ -74,7 +75,7 @@ flowchart TB
 
 | Component | Role | Specified in |
 |---|---|---|
-| `margit-store` | Serves Git Smart HTTP, the Storage API, OIDC login, webhook delivery, compaction, and garbage collection | [Spec 5](../spec/05-wal.md), [Spec 8](../spec/08-git-http.md), [Spec 13](../spec/13-storage-api.md) |
+| `margit-store` | Serves Git Smart HTTP, optional SSH, the Storage API, OIDC login, webhook delivery, compaction, and garbage collection | [Spec 5](../spec/05-wal.md), [Spec 8](../spec/08-git-http.md), [Spec 13](../spec/13-storage-api.md), [Spec 15](../spec/15-git-ssh.md) |
 | Object store bucket | Holds all repositories, manifests, signed WAL entries, packs, audit events, revocations, and leases | [Spec 2](../spec/02-object-store.md), [Spec 3](../spec/03-bucket-layout.md), [Spec 4](../spec/04-formats.md) |
 | Sandboxed `git` | Runs `git upload-pack` and `git receive-pack` inside Landlock, seccomp, and resource limits against a local bare cache | [Spec 8](../spec/08-git-http.md) |
 | `margit-forge` | Optional server-rendered web UI and pull request API; never accesses the bucket or holds storage keys | [Spec 14](../spec/14-forge-api.md) |
@@ -87,7 +88,7 @@ The [stream handler](../spec/15-git-ssh.md#4-git-streams) runs one stateful Git 
 The [SSH backend](../spec/15-git-ssh.md#5-repository-access) shares authorization, read slots, push turns, push slots and the one-shot hook with Smart HTTP.
 Each command gets a private cache so a client waiting to upload cannot hold the shared cache lock.
 The hook checks that the advertised manifest version is still current before starting the usual push checks.
-`margit-store` does not yet start an SSH listener.
+The [optional SSH listener](../reference/server-configuration.md#git-over-ssh) and storage login page share one [registry reader](storage.md#ssh-login-registry).
 
 ## Why storage and the forge are split
 
@@ -98,7 +99,7 @@ margit draws a strict boundary between storage and collaboration:
 
 1. **`margit-store` is self-contained.**
    Operators can deploy `margit-store` in production without `margit-forge` or PostgreSQL.
-   Git clients, CI pipelines, and administrators work entirely against Smart HTTP and the Storage API.
+   Git clients can use Smart HTTP or SSH, and administrators can use the Storage API.
 1. **Browsing works without PostgreSQL.**
    `margit-forge` can run with no database configured, serving public repositories anonymously and private repositories to signed-in users via short-lived read tokens issued by `margit-store`.
 1. **PostgreSQL owns only collaboration records.**
@@ -149,6 +150,7 @@ No command installs the schema or grants access to these functions yet.
 - `/-/api/v1/`: the JSON Storage API, described by an OpenAPI schema (`pkg/api/storageapi/v1/openapi.json`), using the same bearer tokens and authorization rules as Smart HTTP.
 - `/api/v1/`: optional Gitea-compatible commit status endpoints (`-gitea-status`) for CI tools that speak the Gitea or Forgejo status API.
 - `/-/auth/`: OIDC browser login and token exchange endpoints.
+- `/-/ssh/` for [SSH login key management](../how-to/authentication.md#register-and-use-a-login-key) when SSH is enabled.
 - `/-/sessions/`: internal session routes called only by `margit-forge`, authenticated with a shared session secret.
 - `/-/review/`: optional browser confirmation pages where a human reviewer signs directly into `margit-store` to record an approval.
 - `/livez`, `/readyz`, `/metrics` (on `-admin-listen`): Kubernetes liveness and readiness probes and Prometheus metrics.

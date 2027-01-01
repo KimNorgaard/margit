@@ -45,6 +45,7 @@ type Reader struct {
 	ready   bool
 	highest uint64
 	failure error // immutable once disabled closes
+	reason  string
 }
 
 // NewReader returns a reader shared by all four callers on the pod.
@@ -54,6 +55,16 @@ func NewReader(store objectstore.Getter, verifier *signing.Verifier, directoryID
 		r.slots[i] = make(chan struct{}, 1)
 	}
 	return r
+}
+
+// Disabled closes when a permanent registry failure requires a restart.
+func (r *Reader) Disabled() <-chan struct{} { return r.disabled }
+
+// DisabledReason returns a fixed log message or "" while the reader is usable.
+func (r *Reader) DisabledReason() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reason
 }
 
 // Epoch returns the epoch for starting a sign-in, or "" before the first
@@ -136,16 +147,24 @@ func (r *Reader) check(ctx context.Context) (*margitv1.SSHLoginKeys, objectstore
 	if r.failure != nil {
 		return nil, "", r.failure
 	}
-	if err == nil && (keys.GetGeneration() < floor || r.epoch != "" && keys.GetEpoch() != r.epoch) {
-		err = ErrCorrupt
+	switch {
+	case errors.Is(err, objectstore.ErrNotFound):
+		r.reason = "missing registry"
+	case errors.Is(err, signing.ErrSignature):
+		r.reason = "untrusted signature"
+	case errors.Is(err, ErrCorrupt):
+		r.reason = "invalid registry"
+	case err != nil:
+		return nil, "", err
+	case r.epoch != "" && keys.GetEpoch() != r.epoch:
+		r.reason, err = "changed epoch", ErrCorrupt
+	case keys.GetGeneration() < floor:
+		r.reason, err = "generation rollback", ErrCorrupt
 	}
 	if err != nil {
-		if errors.Is(err, objectstore.ErrNotFound) || errors.Is(err, ErrCorrupt) || errors.Is(err, signing.ErrSignature) {
-			r.failure = fmt.Errorf("%w: %w", ErrDisabled, err)
-			close(r.disabled)
-			return nil, "", r.failure
-		}
-		return nil, "", err
+		r.failure = fmt.Errorf("%w: %w", ErrDisabled, err)
+		close(r.disabled)
+		return nil, "", r.failure
 	}
 	r.highest = max(r.highest, keys.GetGeneration())
 	r.epoch = keys.GetEpoch()

@@ -8,7 +8,7 @@
 </p>
 
 margit is a self-hosted Git server built on object storage.
-Stateless `margit-store` pods serve Git over Smart HTTP and keep all durable state in an S3-compatible bucket or Google Cloud Storage.
+Stateless `margit-store` pods serve Git over Smart HTTP and optional SSH and keep all durable state in an S3-compatible bucket or Google Cloud Storage.
 There is no shared filesystem to run and no database on the Git read or write path.
 
 Every repository change is recorded in a signed write-ahead log (WAL) inside the bucket and published by a conditional write on a small manifest.
@@ -52,7 +52,7 @@ Task-oriented procedures for deploying and operating margit:
 
 - [Deploy storage on Kubernetes](how-to/deploy-storage.md) covers containers, the Linux Landlock and seccomp sandbox, object store backends, cache sizing, networking, and probes.
 - [Manage keys and secrets](how-to/keys-and-secrets.md) covers generating, rotating, and revoking signing keys and token HMAC keys.
-- [Configure authentication and accounts](how-to/authentication.md) covers service-account tokens, OIDC login, Git credential helpers, canonical accounts, account suspension, and SSH commit signing keys.
+- [Configure authentication and accounts](how-to/authentication.md) covers service-account tokens, OIDC login, Git credential helpers, canonical accounts, account suspension, SSH commit signing keys and [Git over SSH](how-to/authentication.md#enable-git-over-ssh).
 - [Deploy the web UI and forge](how-to/deploy-forge.md) covers `margit-forge`, browser sessions, PostgreSQL schema management and least-privilege SQL grants, profiles, and pull requests.
 - [Configure webhooks, branch rules, and checks](how-to/webhooks-and-checks.md) covers webhook delivery, protected branches, required CI checks, and Gitea-compatible commit statuses.
 - [Monitor metrics, logs, and traces](how-to/observability.md) covers Prometheus metrics, diagnostic PromQL queries, structured logs, and OpenTelemetry tracing.

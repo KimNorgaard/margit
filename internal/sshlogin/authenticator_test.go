@@ -1,9 +1,12 @@
 package sshlogin_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -171,6 +174,51 @@ func TestSSHGrantRefused(t *testing.T) {
 				t.Errorf("refusal log identity: %+v", r)
 			}
 		})
+	}
+}
+
+func TestSSHRefusalLog(t *testing.T) {
+	st := fake.New(nil)
+	keys := registry(1)
+	key := keys.GetKeys()[0]
+	key.Grant = grant()
+	g := key.GetGrant()
+	now := g.GetSignedInAt().AsTime()
+	if err := token.EnsureRevocations(t.Context(), st, now); err != nil {
+		t.Fatal(err)
+	}
+	putRegistry(t, st, registryBytes(t, keys))
+	var log bytes.Buffer
+	clock := func() time.Time { return now }
+	a := loginPod(t, st, key, clock)
+	a.Refusals = authn.NewRefusalLog(slog.New(slog.NewTextHandler(&log, nil)), clock)
+	owner := &loginAccount{subject: g.GetSubject(), id: key.GetAccountId(), suspended: true}
+	a.AccountAccepts = owner.Accepts
+	fp := [32]byte(key.GetFingerprint())
+	for _, check := range []func(context.Context, string, [32]byte) (authn.Principal, string, error){
+		a.AuthenticateSSH, a.SSHCommand,
+	} {
+		log.Reset()
+		owner.err = nil
+		if _, _, err := check(t.Context(), key.GetAlgorithm(), fp); !errors.Is(err, authn.ErrUnauthenticated) {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"credentials refused", "route=SSH", g.GetSubject(), g.GetTokenId(), "is refused by its account"} {
+			if !strings.Contains(log.String(), want) {
+				t.Errorf("log %q missing %q", log.String(), want)
+			}
+		}
+
+		// Backend details may include unverified data.
+		log.Reset()
+		owner.err = errors.New("private backend reply")
+		if _, _, err := check(t.Context(), key.GetAlgorithm(), fp); !errors.Is(err, owner.err) {
+			t.Fatal(err)
+		}
+		if !strings.Contains(log.String(), "check account failed") || strings.Contains(log.String(), owner.err.Error()) ||
+			strings.Contains(log.String(), g.GetTokenId()) || strings.Contains(log.String(), g.GetSubject()) {
+			t.Errorf("check failure: %q", log.String())
+		}
 	}
 }
 

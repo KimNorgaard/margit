@@ -33,7 +33,8 @@ The key words "MUST", "MUST NOT", "SHOULD", "SHOULD NOT" and "MAY" in this docum
 ## 3. The admin listener
 
 A pod serves the probes and metrics on a second HTTP listener, the admin listener, apart from the listener that serves Git.
-The Git listener sits behind the ingress and is reachable by clients.
+In this document the Git listener means the HTTP listener behind the ingress.
+[Spec 15, Git over SSH](15-git-ssh.md#7-startup-and-shutdown) describes the optional TCP listener.
 The admin listener is not meant to be, so it needs no authentication, and an operator restricts who reaches it, for example with a Kubernetes NetworkPolicy.
 
 The admin listener listens on `:8081` unless the operator configures another address.
@@ -80,8 +81,9 @@ A client MUST rely on the status code only.
 | Path | `200 OK`, body `ok` | `503 Service Unavailable`, body `starting` |
 | --- | --- | --- |
 | `/livez` | Always. | Never. |
-| `/readyz` | Startup has finished and the Git listener is open. | Before that. |
+| `/readyz` | After the Git listener opens, including while it drains on SIGTERM. | Before startup finishes or after an unexpected Git listener failure. |
 
+Readiness does not depend on the SSH login registry.
 Startup is the sequence in which the pod checks its keys, probes the store for conditional writes, publishes its signing keys and creates the token revocations.
 A pod that fails startup exits, so `/readyz` never turns to `200` on a pod that cannot serve.
 

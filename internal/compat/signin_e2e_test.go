@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KimNorgaard/margit/internal/audit"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
@@ -87,14 +88,41 @@ func TestSignInAcrossUpgrade(t *testing.T) {
 	}
 }
 
+func (e *env) checkSSHLogin(x *external, p *pod) {
+	e.Helper()
+	// HTTP is ready before the pod has checked the registry epoch.
+	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	e.waitFor("the SSH login page", 30*time.Second, func() bool {
+		req, err := http.NewRequestWithContext(e.Context(), http.MethodGet, "http://"+p.addr+"/-/ssh/keys", nil)
+		if err != nil {
+			e.Fatal(err)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			e.Fatal(err)
+		}
+		defer func() { _ = res.Body.Close() }()
+		if res.StatusCode == http.StatusServiceUnavailable {
+			return false
+		}
+		if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/-/ssh/login" {
+			e.Fatalf("SSH login redirect: status %d", res.StatusCode)
+		}
+		return true
+	})
+	want := outcome{status: http.StatusOK, path: "/-/ssh/keys", ssh: true, redeemed: 1, events: 1}
+	if got := e.signIn(e.T, x, p, p, "/-/ssh/login"); got != want {
+		e.Fatalf("SSH login: got %+v, want %+v", got, want)
+	}
+}
+
 // outcome is what a sign-in ended in. It holds no credential, so a test can print it.
 type outcome struct {
 	status int
 	path   string
 
-	// token and confirmation are whether the browser got an access token or the cookie
-	// that confirms an approval.
-	token, confirmation bool
+	// A browser can get an access token, an approval confirmation or an SSH confirmation.
+	token, confirmation, ssh bool
 
 	// redeemed is the number of codes that the identity provider exchanged, and events
 	// that of new audit events.
@@ -128,6 +156,18 @@ func (e *env) signIn(t *testing.T, x *external, start, callback *pod, target str
 	// The edge's transport sends requests for publicURL to the edge. It also trusts x,
 	// because httptest gives both the same certificate.
 	browser := &http.Client{Transport: edge.Client().Transport, Jar: jar}
+	// Collect both the login cookie and its replacement for the golden dump check.
+	browser.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return http.ErrUseLastResponse
+		}
+		for _, c := range r.Response.Cookies() {
+			if c.Value != "" {
+				x.secrets = append(x.secrets, c.Value)
+			}
+		}
+		return nil
+	}
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, publicURL+target, http.NoBody)
 	if err != nil {
 		t.Fatal(err)
@@ -150,6 +190,7 @@ func (e *env) signIn(t *testing.T, x *external, start, callback *pod, target str
 	}
 	for _, c := range jar.Cookies(req.URL) {
 		got.confirmation = got.confirmation || c.Name == "__Host-margit-review"
+		got.ssh = got.ssh || c.Name == "__Host-margit-ssh"
 	}
 	return got
 }

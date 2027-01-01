@@ -168,7 +168,11 @@ func TestSSHLoginRefused(t *testing.T) {
 			e.cfg.SSH.Revoked = func(context.Context, *margitv1.AccessToken) (bool, error) { return false, errors.New("down") }
 		}},
 		{"disabled before audit", 400, 1, 0, func(e *approvalEnv) {
-			e.cfg.SSH.Epoch = func() string { return "" }
+			read := e.cfg.SSH.ReadEpoch
+			e.cfg.SSH.ReadEpoch = func(ctx context.Context) (string, error) {
+				e.cfg.SSH.Epoch = func() string { return "" }
+				return read(ctx)
+			}
 		}},
 		{"disabled after audit", 400, 1, 1, func(e *approvalEnv) {
 			issue := e.cfg.SSH.Issue
@@ -230,6 +234,21 @@ func TestSSHLoginRefused(t *testing.T) {
 				t.Errorf("%d admissions and %d events", len(e.policy.admitted), n)
 			}
 		})
+	}
+}
+
+func TestSSHLoginCold(t *testing.T) {
+	e := newSSHLogin(t)
+	for _, epoch := range []string{"", ulid.New(now)} {
+		original := e.cfg.SSH.Epoch
+		c, query := e.startSSH(t)
+		e.cfg.SSH.Epoch = func() string { return epoch }
+		e.handler = requestid.Middleware(NewHandler(e.cfg))
+		w := e.finish(t, c, query)
+		if w.Code != http.StatusBadRequest || !cleared(w) || e.posts.Load() != 0 || len(e.policy.admitted) != 0 || strings.Contains(w.Body.String(), "/-/auth/login") {
+			t.Fatal("callback without the original epoch must consume the login without exchange or admission")
+		}
+		e.cfg.SSH.Epoch = original
 	}
 }
 

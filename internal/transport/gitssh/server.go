@@ -45,21 +45,33 @@ type Server struct {
 // New rejects incomplete configurations and unsupported signature formats.
 // An empty algorithm list would select the library's defaults, including SHA-1.
 func New(c Config) (*Server, error) {
-	if c.HostKey == nil || c.HostKey.PublicKey().Type() != ssh.KeyAlgoED25519 || c.Authenticator == nil || c.Run == nil || len(c.UserSignatures) == 0 {
+	if c.HostKey == nil || c.HostKey.PublicKey().Type() != ssh.KeyAlgoED25519 || c.Authenticator == nil || c.Run == nil {
 		return nil, errors.New("gitssh: need Ed25519 host key, user signatures, authenticator and command handler")
 	}
-	supported := ssh.SupportedAlgorithms().PublicKeyAuths
-	for i, format := range c.UserSignatures {
-		switch format {
-		case ssh.KeyAlgoED25519, ssh.KeyAlgoMLDSA44Ed25519, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512:
-			if slices.Contains(supported, format) && !slices.Contains(c.UserSignatures[:i], format) {
-				continue
-			}
-		}
-		return nil, errors.New("gitssh: unsupported or repeated user signature format")
+	if err := CheckUserSignatures(c.UserSignatures); err != nil {
+		return nil, err
 	}
 	c.UserSignatures = slices.Clone(c.UserSignatures)
 	return &Server{config: c, closed: make(chan struct{})}, nil
+}
+
+// CheckUserSignatures checks the operator's list before starting either
+// the SSH listener or the login key page.
+func CheckUserSignatures(formats []string) error {
+	if len(formats) == 0 {
+		return errors.New("gitssh: missing user signature formats")
+	}
+	supported := ssh.SupportedAlgorithms().PublicKeyAuths
+	for i, format := range formats {
+		switch format {
+		case ssh.KeyAlgoED25519, ssh.KeyAlgoMLDSA44Ed25519, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512:
+			if slices.Contains(supported, format) && !slices.Contains(formats[:i], format) {
+				continue
+			}
+		}
+		return errors.New("gitssh: unsupported or repeated user signature format")
+	}
+	return nil
 }
 
 // Close cancels even running commands. Serve waits for them to return.

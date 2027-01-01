@@ -22,10 +22,10 @@ flowchart LR
     idp["OIDC identity provider"]
 
     subgraph pod["Storage pod (margit-store)"]
-        http["Smart HTTP, Storage API, OIDC, sessions"]
+        http["Smart HTTP, SSH, Storage API, OIDC, sessions"]
         sub["Sandboxed git subprocess"]
         cache[("Local cache")]
-        keys[("Signing and token keys")]
+        keys[("Signing, token and SSH host keys")]
         bridge["Event bridge"]
         admin["Admin listener"]
     end
@@ -64,7 +64,7 @@ flowchart LR
 
 | Boundary | Crossing | Trust model |
 |---|---|---|
-| **B1** | Client to `margit-store` | Untrusted network input (TLS terminated at ingress); authenticated via HMAC access tokens or OIDC |
+| **B1** | Client to `margit-store` | HTTPS via ingress with access tokens or OIDC, or SSH directly to storage with a login key and grant |
 | **B2** | `margit-store` to `git` subprocess | `git` parses attacker-crafted packs and revisions inside the pod; treated as untrusted and confined by Landlock, seccomp, rlimits, and `os.Root` |
 | **B3** | `margit-store` to live object store | Trusted for availability and conditional-write correctness; defended in part against bucket tampering via signed WAL state hashes |
 | **B4** | Pod to mounted Secret keys | Private signing and token keys held in pod memory; operator protects Secret RBAC and node access |
@@ -89,7 +89,7 @@ margit relies on object-store encryption at rest (such as S3 SSE-KMS with IAM ke
 
 ### Direct bucket writer
 
-Anyone with IAM write/delete access to the live bucket **cannot** forge a WAL entry, host audit event, account directory generation, SSH signer-key list, or key endorsement, because readers verify both ML-DSA-87 and ECDSA P-384 signatures against `-trusted-key-ids` before decoding protobuf payloads, and check that each WAL entry's repository ULID and sequence number match its object key.
+Anyone with IAM write/delete access to the live bucket **cannot** forge a WAL entry, host audit event, account directory generation, SSH signer-key list, SSH login registry, or key endorsement, because readers verify both ML-DSA-87 and ECDSA P-384 signatures against `-trusted-key-ids` before decoding protobuf payloads, and check that each WAL entry's repository ULID and sequence number match its object key.
 
 Furthermore, because each WAL entry signs SHA-384 hashes of the repository's refs, visibility, default branch, review state, and ref policy, `wal.Guard` rejects any tampered manifest whose state disagrees with its signed head entry or whose `seq` drops below the highest sequence that pod has already seen.
 
@@ -97,6 +97,10 @@ However, because the manifest pointer, `auth/revocations`, `names/` claims, `org
 
 - Roll a repository manifest back to an older validly signed sequence on a cold pod that has not yet observed the newer `seq`, freeze a manifest, or serve split views to different pods (`margit admin verify` catches most rollbacks, while freezes require external head records).
 - Delete `auth/revocations` entries or `sessions/<id>/ended` logout markers to revive unexpired revoked tokens or logged-out 8-hour sessions, repoint `names/` claims, or delete objects in the bucket.
+
+A fresh pod can also accept a replayed signed SSH registry, including unexpired grants and keys revoked since that copy.
+A new registry write can preserve the rollback.
+After a rollback, [recover from independent evidence](../how-to/recovery.md#restore-the-ssh-login-registry) before enabling SSH.
 
 Operators must therefore restrict live bucket write/delete permissions strictly to `margit-store` pods and designated recovery administrators.
 
@@ -111,10 +115,13 @@ Operators must therefore restrict live bucket write/delete permissions strictly 
   After a leak, revoke the token and replace the reporter with a new service account in every affected rule.
   Revocation leaves existing results valid.
 - **Authentication and tokens:** domain-separated HMAC-SHA-384 tokens with 1-minute clock-skew allowance, 8-hour human TTL (366-day max service-account TTL), issuer-hashed OIDC subjects (`oidc-<hash>:<sub>`), PKCE + `nonce` + `__Host-` state cookies on browser OIDC callbacks, and 10-second revocation cache revalidation that fails closed on store errors.
+- **[Git over SSH](../spec/15-git-ssh.md)** checks a user signature at authentication and the grant again before each command.
+  Clients should pin the operator's host key.
+  A slow client can occupy a shared slot and delay HTTP requests on the pod.
 - **Authorization and repository privacy:** every route authorizes before inspecting repository state, returning identical responses for unauthorized and non-existent private repositories and re-checking authorization on the exact manifest snapshot `git` serves if a public repository turns private mid-request.
 - **Push validation and branch policy:** pushes run `receive.fsckObjects=true`, validate ref names and connectivity inside `pre-receive`, enforce ref policies (blocking force-pushes, deletions, and unapproved/unchecked merges), and cap manifests at 2 MiB (`MaxManifestSize`).
 - Once storage accepts [SSH signer pins](../spec/13-storage-api.md#16-security-considerations), a writer could infer a signer's suspension when an otherwise eligible commit still shows `verified` but the branch refuses it.
-- **Resource bounds:** bounded request headers and JSON/form bodies, `-max-pushes` and `-max-reads` concurrency semaphores (30-second queue timeout returning `429`), 256 MiB cap on buffered large Storage API responses, and write deadlines that disconnect stalled or excessively slow readers.
+- **Resource bounds:** bounded request headers and JSON/form bodies, `-max-pushes` and `-max-reads` concurrency semaphores (30-second queue timeout returning `429` on HTTP), 256 MiB cap on buffered large Storage API responses, and write deadlines that disconnect stalled or excessively slow readers.
 - **Isolated browser approvals (`/-/review/`):** disabled unless `-review-forge-url` names a distinct hostname from `-public-url`; renders diffs with `default-src 'none'` / no scripts, escapes control characters and whitespace anomalies, and binds confirmation cookies to the exact reviewer account and version digest.
 
 ### B2: `margit-store` to `git` subprocess

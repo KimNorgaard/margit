@@ -76,10 +76,10 @@ func TestReaderDisabled(t *testing.T) {
 	other.DirectoryId = account
 	changed.Epoch, changed.Generation = account, 2
 	for name, damage := range map[string][]byte{
-		"missing":         nil,
-		"bad signature":   marshal(t, env),
-		"other directory": registryBytes(t, other),
-		"changed epoch":   registryBytes(t, changed),
+		"missing registry":    nil,
+		"untrusted signature": marshal(t, env),
+		"invalid registry":    registryBytes(t, other),
+		"changed epoch":       registryBytes(t, changed),
 	} {
 		t.Run(name, func(t *testing.T) {
 			st := fake.New(nil)
@@ -88,6 +88,14 @@ func TestReaderDisabled(t *testing.T) {
 			putRegistry(t, st, b)
 			if _, _, err := r.Read(t.Context(), sshlogin.Authentication); err != nil {
 				t.Fatal(err)
+			}
+			if r.DisabledReason() != "" {
+				t.Fatal("reported a failure before registry damage")
+			}
+			select {
+			case <-r.Disabled():
+				t.Fatal("disabled before registry damage")
+			default:
 			}
 			if damage == nil {
 				if err := st.Delete(t.Context(), sshlogin.Key); err != nil {
@@ -100,6 +108,14 @@ func TestReaderDisabled(t *testing.T) {
 				got, v, err := r.Read(t.Context(), purpose)
 				if got != nil || v != "" || !errors.Is(err, sshlogin.ErrDisabled) || r.Epoch() != "" {
 					t.Fatalf("purpose %d: %v", purpose, err)
+				}
+				select {
+				case <-r.Disabled():
+					if got := r.DisabledReason(); got != name {
+						t.Errorf("disable reason %q, want %q", got, name)
+					}
+				default:
+					t.Fatal("permanent failure did not signal the listener")
 				}
 				putRegistry(t, st, b)
 			}
@@ -181,6 +197,9 @@ func TestReaderFloor(t *testing.T) {
 		putRegistry(t, st, b)
 		if _, _, err := r.Read(t.Context(), sshlogin.Browser); !errors.Is(err, sshlogin.ErrDisabled) {
 			t.Errorf("rollback after late read: %v", err)
+		}
+		if got := r.DisabledReason(); got != "generation rollback" {
+			t.Errorf("rollback reason %q", got)
 		}
 	})
 }

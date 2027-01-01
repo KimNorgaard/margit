@@ -13,7 +13,7 @@ margit is an open source Git server for organizations where security, compliance
 Run it in your own data center, your own cloud or a network with no internet access.
 Your code stays on storage you control, every push goes into a signed audit log, and the service stays up when a server fails.
 
-Stateless pods serve Git over HTTP from S3 or GCS.
+Stateless pods serve Git over HTTP and optional SSH from S3 or GCS.
 Each repository's [signed log](docs/spec/11-audit-log.md) records the authenticated identity behind each push.
 Pipelines that share a token appear under the same identity.
 
@@ -103,7 +103,7 @@ Existing projects didn't fit, or I couldn't contribute what was missing:
 - Each repository is a write-ahead log in the bucket.
   A conditional write on a small manifest publishes each push.
 - Pods keep a disposable local cache and run the `git` binary for pack work.
-- Smart HTTP first, SSH later.
+- Smart HTTP and [optional Git over SSH](docs/how-to/authentication.md#enable-git-over-ssh) share push checks and hooks.
 - The built-in authorizer checks repository visibility and token scopes.
 - Push webhooks use at-least-once delivery and stable event IDs so receivers can identify duplicates.
 - The [planned design](docs/planned-design.md) stores approvals and status checks as signed WAL entries.
@@ -128,7 +128,7 @@ It doesn't suit:
 - hiding some branches from people who can read the repository
 - a single small server, where Gitea on one machine is simpler
 
-It doesn't support SSH, Git LFS or removing pushed data yet, and many concurrent writers on one repository cause frequent conflicts.
+It doesn't support Git LFS or removing pushed data yet, and many concurrent writers on one repository cause frequent conflicts.
 Details and plans are in [docs/concepts/limitations.md](docs/concepts/limitations.md).
 
 ## Contributing

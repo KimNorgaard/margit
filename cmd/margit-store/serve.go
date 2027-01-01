@@ -72,6 +72,7 @@ type config struct {
 	listen       string
 	adminListen  string
 	tracing      tracing.Config
+	ssh          sshConfig
 	keyDir       string
 	tokenKeyDir  string
 	trusted      []string
@@ -118,6 +119,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.adminListen, "admin-listen", ":8081", "HTTP listen `address` for the probes and metrics")
 	addStoreFlags(fs, &c.storeConfig)
 	addTraceFlags(fs, &c.tracing)
+	addSSHFlags(fs, &c.ssh)
 	fs.StringVar(&c.keyDir, "signing-key-dir", "", "`directory` with the signing private keys (required)")
 	fs.StringVar(&c.tokenKeyDir, "token-key-dir", "", "`directory` with the access token keys (required)")
 	fs.StringVar(&c.cacheDir, "cache-dir", "/var/lib/margit/repos", "`directory` for the repository cache, the same on every pod")
@@ -150,7 +152,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	if fs.NArg() > 0 {
 		return fail("unexpected argument %q", fs.Arg(0))
 	}
-	if msg := cmp.Or(checkStoreFlags(fs, c.storeConfig), c.git.check(), checkTraceFlags(fs, c.tracing)); msg != "" {
+	if msg := cmp.Or(checkStoreFlags(fs, c.storeConfig), c.git.check(), c.checkLimits(), checkTraceFlags(fs, c.tracing)); msg != "" {
 		return fail("%s", msg)
 	}
 	for _, f := range []struct{ name, v string }{
@@ -159,17 +161,6 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 		if f.v == "" {
 			return fail("-%s is required", f.name)
 		}
-	}
-	for _, f := range []struct {
-		name string
-		v    int
-	}{{"max-pushes", c.maxPushes}, {"max-reads", c.maxReads}, {"sweep-workers", c.sweepWorkers}, {"max-compactions", c.compactions}} {
-		if f.v < 1 {
-			return fail("-%s must be at least 1", f.name)
-		}
-	}
-	if c.cacheMax < 0 {
-		return fail("-cache-max-bytes must not be negative")
 	}
 	var err error
 	if c.trusted, err = keyIDs(trusted); err != nil {
@@ -188,9 +179,28 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 		return fail("%s", msg)
 	}
 
+	if msg := checkSSHFlags(fs, &c, forgeClients); msg != "" {
+		return fail("%s", msg)
+	}
+
 	// An error in a file isn't a usage error.
 	err = c.loadFiles(webhooks, reviewMarkers, forgeClients)
 	return c, err
+}
+
+func (c *config) checkLimits() string {
+	for _, f := range []struct {
+		name string
+		v    int
+	}{{"max-pushes", c.maxPushes}, {"max-reads", c.maxReads}, {"sweep-workers", c.sweepWorkers}, {"max-compactions", c.compactions}} {
+		if f.v < 1 {
+			return "-" + f.name + " must be at least 1"
+		}
+	}
+	if c.cacheMax < 0 {
+		return "-cache-max-bytes must not be negative"
+	}
+	return ""
 }
 
 func (c *config) setRequiredSSHAlgorithms(value string) error {
@@ -322,6 +332,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 	defer stopAdmin()
+	if c.ssh.hostKey, err = loadSSHHostKey(c.ssh.hostFile); err != nil {
+		return err
+	}
 	return servePod(ctx, c, reg, &ready, log)
 }
 
@@ -343,6 +356,7 @@ func servePod(ctx context.Context, c config, reg *metrics.Registry, ready *atomi
 	}
 	m := newServeMetrics(reg)
 	st := newCountingStore(bucket, m.storeOps)
+	setup.sshSignatures = c.ssh.signatures
 	if err := setup.openAccounts(ctx, c, signer, log); err != nil {
 		return err
 	}
@@ -365,6 +379,7 @@ func servePod(ctx context.Context, c config, reg *metrics.Registry, ready *atomi
 	if err != nil {
 		return err
 	}
+	defer func() { _ = ln.Close() }()
 	run := filepath.Join(cacheDir, runDir)
 	hooks, git, err := startGit(ctx, run, c.git, m.git, log)
 	if err != nil {
@@ -382,27 +397,37 @@ func servePod(ctx context.Context, c config, reg *metrics.Registry, ready *atomi
 	repos := cache.New(cacheDir, st, guard, cacheOptions(c.cacheMax, reg, log))
 	defer startCacheChecks(ctx, repos, log)()
 	reads := make(chan struct{}, c.maxReads)
-	h := smarthttp.New(m.gitHTTP(smarthttp.Config{
-		Guard: guard, Names: setup.repos.names, Refs: refs,
-		Cache: repos, WAL: walWriter, Hooks: hooks,
-		Git:       git,
-		Tracing:   traces,
-		SpoolDir:  run,
-		Authn:     authenticator,
-		Authz:     setup.repos.authz,
-		Admit:     policy.New(setup.repos.authz),
-		Log:       log,
-		Committed: nudge,
-		MaxPushes: c.maxPushes, ReadSlots: reads,
-	}))
+	gitConfig := m.gitHTTP(smarthttp.Config{
+		Guard: guard, Names: setup.repos.names, Refs: refs, Cache: repos,
+		WAL: walWriter, Hooks: hooks, Git: git, SpoolDir: run, Committed: nudge,
+		Authn: authenticator, Authz: setup.repos.authz, Admit: policy.New(setup.repos.authz),
+		MaxPushes: c.maxPushes, ReadSlots: reads, Tracing: traces, Log: log,
+	})
 	apiConfig := storageapi.Config{GiteaStatus: c.giteaStatus, Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, Admit: policy.New(setup.repos.authz), Refs: refs, AccountAdmin: setup.admin, ActorAccounts: setup.actors, SignerKeys: setup.signerKeys, PublicURL: c.oidc.publicURL, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, ReadQueue: m.reads, DecisionSeconds: m.decisions, Tracing: traces, RunDir: run}
 	setForgeClients(&apiConfig, c.forgeClients)
 	api, sessions, review, err := setup.apiHandlers(provider, st, revs, apiConfig)
 	if err != nil {
 		return err
 	}
+	gitHTTP, stopSSH, err := setup.startSSH(ctx, c.ssh, st, revs, gitConfig)
+	if err != nil {
+		return err
+	}
+	defer stopSSH()
+	h := withAPI(withReview(withSessions(withAuth(gitHTTP, auth), sessions), review), api)
+	h = setup.withSSHPage(h, provider, aw, revs, log)
+	return serveGitHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(h), writeIdle), ready)
+}
+
+// ADR 0032 keeps readiness unchanged on SIGTERM. A failed listener must
+// stop receiving traffic even while SSH commands are draining.
+func serveGitHTTP(ctx context.Context, ln net.Listener, h http.Handler, ready *atomic.Bool) error {
 	ready.Store(true)
-	return serveHTTP(ctx, ln, writedeadline.Handler(requestid.Middleware(withAPI(withReview(withSessions(withAuth(h, auth), sessions), review), api)), writeIdle))
+	err := serveHTTP(ctx, ln, h)
+	if err != nil && ctx.Err() == nil {
+		ready.Store(false)
+	}
+	return err
 }
 
 // newWAL returns the pod's one manifest guard and the WAL writer that reads

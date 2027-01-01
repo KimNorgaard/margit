@@ -7,6 +7,14 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 
 ## Unreleased
 
+### Git over SSH
+
+SSH is off by default.
+To enable it, [initialize the login registry](https://github.com/KimNorgaard/margit/blob/main/docs/how-to/authentication.md#ssh-login-registry), mount a shared Ed25519 host key and budget for a private repository copy per read and push slot.
+Login grants last up to eight hours after a fresh OIDC sign-in.
+The supported composite user signature is `ssh-mldsa44-ed25519`.
+`ssh-mldsa87-p384` remains open under [#45](https://github.com/KimNorgaard/margit/issues/45).
+
 ### Browser approvals
 
 The browser approval page is available for testing.

@@ -111,7 +111,7 @@ Current seams:
 
 | Seam | First implementation | Expected later |
 |---|---|---|
-| `authn` | OIDC tokens, scoped tokens | SSH keys, trusted proxy (mTLS or shared secret) |
+| `authn` | OIDC tokens, scoped tokens, SSH keys | Trusted proxy (mTLS or shared secret) |
 | `authz` | Built-in (visibility and token scopes), OpenFGA | Other engines |
 | Admission webhooks | HTTP | None planned. External systems implement the contract |
 | Object store | S3 | GCS, in-memory for tests |
