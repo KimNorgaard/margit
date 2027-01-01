@@ -1,6 +1,6 @@
 # 0138. Replay repository activity after a restore
 
-- Status: proposed
+- Status: accepted
 - Date: 2027-01-01
 - Feature: [WAL projector #49](https://github.com/KimNorgaard/margit/issues/49) and [forge persistence #719](https://github.com/KimNorgaard/margit/issues/719)
 
