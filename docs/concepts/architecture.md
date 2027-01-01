@@ -4,7 +4,7 @@ margit is a Git server designed around one constraint: every durable Git byte li
 Any `margit-store` pod can serve clones, fetches, and pushes for any repository without a shared POSIX filesystem, block replication, or a SQL database on the Git path.
 
 This page explains how margit's components fit together and why storage and collaboration are separated.
-Wire formats, bucket keys, and protocol rules are specified in [Specifications 1 to 14](../spec/01-overview.md).
+Wire formats, bucket keys, and protocol rules are specified in [Specifications 1 to 15](../spec/01-overview.md).
 
 ## Goals and non-goals
 
@@ -80,6 +80,10 @@ flowchart TB
 | `margit-forge` | Optional server-rendered web UI and pull request API; never accesses the bucket or holds storage keys | [Spec 14](../spec/14-forge-api.md) |
 | Forge PostgreSQL | Optional database owned by `margit-forge` for user handles, pull requests, versions, comments, and reviewer assignments | [Spec 14](../spec/14-forge-api.md) |
 | `margit` CLI | Command-line client for authentication, organizations, repositories, SSH signing keys, pull requests, and host administration | [CLI reference](../reference/cli.md) |
+
+The [SSH session handler](../spec/15-git-ssh.md) in `internal/transport/gitssh` verifies the user signature and asks `authn.SSHAuthenticator` to check the login key.
+Before handing off a parsed Git command it checks the same key again for a current grant and the same account.
+`margit-store` does not yet start an SSH listener.
 
 ## Why storage and the forge are split
 

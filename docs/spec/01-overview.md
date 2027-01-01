@@ -1,7 +1,7 @@
 # 1. Overview and terminology
 
 - Status: draft
-- Updated: 2026-12-31
+- Updated: 2027-01-01
 
 ## Abstract
 
@@ -151,9 +151,8 @@ An implementation MUST preserve all eleven invariants and MUST NOT weaken any of
 
 ## 6. The series
 
-This specification is divided into fourteen documents, ordered from the object-store primitive up to the Git HTTP protocol, the authentication and authorization that guard it, the webhooks that follow a push, the audit log, what a pod reports to its operator, the API that manages organizations and repositories, and the API of the optional forge.
-The first thirteen build on the vocabulary and invariants defined here, and each specifies one layer of the storage protocol.
-The last one is a client of storage and keeps its records in a database of its own.
+The storage specifications share the vocabulary and invariants defined here.
+The optional forge is a client of storage and keeps its records in a database of its own.
 
 | Document | Scope |
 | --- | --- |
@@ -171,6 +170,7 @@ The last one is a client of storage and keeps its records in a database of its o
 | [Spec 12, Operations](12-operations.md) | The admin listener, liveness and readiness probes, and the Prometheus metrics with their labels. |
 | [Spec 13, Storage API](13-storage-api.md) | Paths, JSON encoding, errors, pagination, the per-route authorization check, and the organization and repository endpoints. |
 | [Spec 14, Forge API](14-forge-api.md) | Opening, listing, reading, refreshing and closing pull requests on the forge, their diffs, comments on their versions, finding and assigning reviewers, the checks it makes through storage, and idempotent retries. |
+| [Spec 15, Git over SSH](15-git-ssh.md) | SSH connections, user signatures and Git service requests. |
 
 ## 7. Not specified yet
 
@@ -179,8 +179,7 @@ The capabilities below are planned parts of margit that do not yet have specific
 
 - Ref policy is not specified yet, except for the format of a repository's rules ([Spec 4, Data formats](04-formats.md), section 3.6), the routes that read and set them ([Spec 13, Storage API](13-storage-api.md), section 6.3), their check on a push and a merge ([Spec 9, Authentication and authorization](09-auth.md), sections 9.1 and 9.2), the commit of a status check's result ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.9), and the routes that report and list results ([Spec 13, Storage API](13-storage-api.md), section 4.9).
   The rest will define host baseline rules, signature checks, and admission webhooks.
-- SSH transport is not specified yet.
-  It will define serving `git upload-pack` and `git receive-pack` over SSH through the same push path and hooks as HTTP.
+- Running Git over an SSH session is not specified yet ([Spec 15, Git over SSH](15-git-ssh.md)).
 - Git LFS is not specified yet.
 
 ## References
@@ -202,3 +201,4 @@ This document relies on the BCP 14 requirement keywords and references the compa
 - [Spec 12, Operations](12-operations.md).
 - [Spec 13, Storage API](13-storage-api.md).
 - [Spec 14, Forge API](14-forge-api.md).
+- [Spec 15, Git over SSH](15-git-ssh.md).

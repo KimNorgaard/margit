@@ -82,6 +82,7 @@ nav = [
       { "12. Operations" = "spec/12-operations.md" },
       { "13. Storage API" = "spec/13-storage-api.md" },
       { "14. Forge API" = "spec/14-forge-api.md" },
+      { "15. Git over SSH" = "spec/15-git-ssh.md" },
     ]},
   ]},
 ]

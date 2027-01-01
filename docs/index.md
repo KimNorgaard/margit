@@ -75,4 +75,4 @@ Exact command syntax, configuration schemas, security mappings, and protocol spe
 
 - [CLI (`margit`)](reference/cli.md) and [Server flags and config files](reference/server-configuration.md).
 - [Cryptography and FIPS 140-3](reference/cryptography.md), [Threat model](reference/threat-model.md), and [NIST SP 800-53 mapping](reference/nist-800-53.md).
-- [Specifications 1 to 14](spec/01-overview.md) define wire formats, bucket keys, HTTP protocols, and durability rules.
+- [Specifications 1 to 15](spec/01-overview.md) define wire formats, bucket keys, HTTP and SSH protocols, and durability rules.

@@ -1,7 +1,7 @@
 # 8. Git over HTTP
 
 - Status: draft
-- Updated: 2026-12-30
+- Updated: 2027-01-01
 
 ## Abstract
 
@@ -584,8 +584,8 @@ Per-principal limits are not specified yet (Section 9).
 
 The capabilities below sit adjacent to Smart HTTP and are left for later specifications in this series:
 
-- SSH transport is not specified yet.
-  It will define serving `git upload-pack` and `git receive-pack` over SSH through the same local cache and `pre-receive` commit path as HTTP.
+- Running Git over an SSH session is not specified yet.
+  [Spec 15, Git over SSH](15-git-ssh.md) describes the session protocol.
 - Push certificates are not specified yet.
   They will define verifying signed pushes (`git push --signed`) across stateless pods with a shared nonce seed, nonce slop, and identical repository cache paths.
 - Per-principal limits on fetches and pushes are not specified yet.
