@@ -79,7 +79,7 @@ func newRoot(e env, ran *bool) *cobra.Command {
 		SilenceUsage:     true,
 		PersistentPreRun: func(*cobra.Command, []string) { *ran = true },
 	}
-	root.PersistentFlags().StringVar(&g.host, "host", "", "the server, such as git.example.com (default $MARGIT_HOST)")
+	root.PersistentFlags().Var((*hostFlag)(&g.host), "host", "the server, such as git.example.com (default $MARGIT_HOST)")
 	root.PersistentFlags().BoolVar(&g.json, "json", false, "write the response as JSON")
 	root.AddCommand(
 		&cobra.Command{

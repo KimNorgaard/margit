@@ -52,10 +52,57 @@ Under the user's OS configuration directory (`~/.config/margit/` on Linux, `~/Li
 | `margit repo view <org>/<repo>` | Read on `<org>/<repo>` | Show repository ID, default branch, and visibility. |
 | `margit repo edit <org>/<repo> [--default-branch <ref>] [--visibility public\|private]` | `<org>/<repo>:admin` | Change default branch, visibility, or both (at least one flag is required). |
 | `margit repo ref-policy view <org>/<repo>` | Read on `<org>/<repo>` | Show the stored branch rules and policy revision. Sign in to read a policy with SSH signer pins. |
+| `margit repo ref-policy replace <org>/<repo> --repo-id ID --file F (--dry-run or --apply or --renew)` | `<org>/<repo>:admin` | Preview or replace the complete policy, or deliberately renew its revision after restore. |
 
 Use `margit repo ref-policy view netic/gitops --json` to read the complete [ref policy](../spec/13-storage-api.md#63-ref-policy) directly from storage.
 An empty revision means no policy has been set.
 An empty rule list with a revision means an administrator explicitly stored an empty policy.
+
+### Replace branch protection
+
+Use the storage host and a token scoped to `netic/gitops:admin`.
+The forge and PostgreSQL can be offline.
+This example requires jq and an existing rule for `refs/heads/main`.
+Use a private working directory and keep the repository ID with the policy you read.
+
+```sh
+set -eu
+umask 077
+repo=netic/gitops
+margit repo view "$repo" --json > repository.json
+id=$(jq -er .id repository.json)
+margit repo ref-policy view "$repo" --json > current.json
+jq -e '
+  if any(.rules[]; .ref == "refs/heads/main" and .required_approvals < 2)
+  then (.rules[] | select(.ref == "refs/heads/main").required_approvals) = 2
+  else error("expected a main rule with fewer than two approvals")
+  end
+' current.json > proposed.json
+margit repo ref-policy replace "$repo" --repo-id "$id" --file proposed.json --dry-run
+```
+
+Supply only one mode flag per invocation.
+Omit unused modes entirely, even in scripts that normally pass `=false`.
+Check the proposed rules and the repository ID before applying the change.
+Omitting a rule removes it.
+Preserve the revision and any `ssh_signers_version`, even when removing the last signer.
+This release can keep or remove a required signer on a branch.
+It [cannot add one](../adr/0134-required-ssh-signatures.md), even if another branch already requires that signer.
+The preview does not establish write access or check server limits.
+
+```sh
+margit repo ref-policy replace "$repo" --repo-id "$id" --file proposed.json --apply --json
+```
+
+An ordinary replacement skips the write when the rules match.
+After a lost reply, retry with the same file, host and ID.
+A match establishes the current state without proving who wrote it.
+Stop on a competing edit and compare both policies before preparing a new change.
+For `manifest_too_large`, [make room first](../adr/0119-check-and-policy-manifest-cap.md).
+
+During [restore](../adr/0093-ref-policy.md#restore), suspend controllers and isolate storage.
+Use `--renew` with a fresh, unchanged policy file.
+Reread and verify the expected rules and a changed revision before reopening access, including after a lost reply.
 
 ## SSH commit signing keys (`margit signer-key`)
 
