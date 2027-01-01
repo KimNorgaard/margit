@@ -37,13 +37,20 @@ Apply the [compatibility rules](adr/0003-versioning.md#from-v010) from v0.1.0, i
 
 Production browser approval and merge remain gated by [#1510](https://github.com/KimNorgaard/margit/issues/1510) and the other [rollout requirements](review-workflow.md#production-rollout), regardless of the storage version.
 
-### v0.2.0 — Private GitOps pilot
+### v0.2.0 — Private GitOps pilot and web settings
 
 Run a private repository in an air-gapped Kubernetes cluster with Tekton publishing changes and Flux consuming them.
 Use OpenFGA for repository access ([#31](https://github.com/KimNorgaard/margit/issues/31)) and organization and team membership ([#32](https://github.com/KimNorgaard/margit/issues/32)).
 Start with scoped pipeline tokens.
 If the [workload identity proposal](adr/0064-workload-identity.md) is accepted, add readers for its new records ([#593](https://github.com/KimNorgaard/margit/issues/593)).
 Use pilot measurements to decide whether to prioritize further push or queue work.
+
+Make approvals, merge confirmation and SSH key management feel consistent with the rest of the web UI ([#1515](https://github.com/KimNorgaard/margit/issues/1515)).
+Build on the [approval window](https://github.com/KimNorgaard/margit/issues/1349) with consistent styling, navigation and a clear way back to the pull request.
+Link to SSH key management from account settings and start with one repository setting backed by an existing API.
+Storage still serves SSH key management and sensitive confirmations on its own origin.
+Changes to origins, privileges, confirmation, status disclosure or administration need an accepted ADR first.
+The [configuration plan](configuration-plan.md) proposes which service owns each setting.
 
 ### v0.3.0 — Policy and signing
 
@@ -64,7 +71,7 @@ Support for `ssh-mldsa87-p384` in push certificates remains deferred under [ADR 
 | Storage operations | Repository rename and transfer [#33](https://github.com/KimNorgaard/margit/issues/33), point-in-time restore [#34](https://github.com/KimNorgaard/margit/issues/34) and object purge [#147](https://github.com/KimNorgaard/margit/issues/147) |
 | Performance | AWS S3 measurements [#631](https://github.com/KimNorgaard/margit/issues/631), push latency [#1254](https://github.com/KimNorgaard/margit/issues/1254), branch queues [#1395](https://github.com/KimNorgaard/margit/issues/1395) and scheduling across pods [#1396](https://github.com/KimNorgaard/margit/issues/1396) |
 | Integrations | External admission [#43](https://github.com/KimNorgaard/margit/issues/43), trusted proxies [#46](https://github.com/KimNorgaard/margit/issues/46), additional signature formats [#47](https://github.com/KimNorgaard/margit/issues/47), Git LFS [#48](https://github.com/KimNorgaard/margit/issues/48) and additional post-quantum SSH support [#1507](https://github.com/KimNorgaard/margit/issues/1507) |
-| Browser | Consistent navigation and styling for approvals, SSH keys and settings [#1515](https://github.com/KimNorgaard/margit/issues/1515), blame [#1240](https://github.com/KimNorgaard/margit/issues/1240), withdrawing approvals [#1327](https://github.com/KimNorgaard/margit/issues/1327) and retaining the pull request page during approval [#1349](https://github.com/KimNorgaard/margit/issues/1349) |
+| Browser | Blame [#1240](https://github.com/KimNorgaard/margit/issues/1240), withdrawing approvals [#1327](https://github.com/KimNorgaard/margit/issues/1327) and reading back approval status in the forge [#1349](https://github.com/KimNorgaard/margit/issues/1349) |
 | Identity | Provider restrictions [#722](https://github.com/KimNorgaard/margit/issues/722), multiple issuers [#723](https://github.com/KimNorgaard/margit/issues/723), identity links [#724](https://github.com/KimNorgaard/margit/issues/724), migration [#725](https://github.com/KimNorgaard/margit/issues/725), group mapping [#726](https://github.com/KimNorgaard/margit/issues/726), username changes [#727](https://github.com/KimNorgaard/margit/issues/727), self-service linking [#728](https://github.com/KimNorgaard/margit/issues/728), SCIM [#729](https://github.com/KimNorgaard/margit/issues/729) and SAML [#731](https://github.com/KimNorgaard/margit/issues/731) |
 | Profiles | Preferences [#730](https://github.com/KimNorgaard/margit/issues/730) and commit author matching [#733](https://github.com/KimNorgaard/margit/issues/733) |
 
@@ -99,6 +106,7 @@ Support for `ssh-mldsa87-p384` in push certificates remains deferred under [ADR 
 | Coverage report and continuous fuzzing | All | Core storage | Merged unit and e2e coverage in CI, gate on exported functions with no coverage, scheduled fuzzing | [#71](https://github.com/KimNorgaard/margit/issues/71) |
 | Signing key revocation | Storage | Core storage | Revoked key IDs in configuration, entries signed before the cut-off endorsed by a current key | [#101](https://github.com/KimNorgaard/margit/issues/101) |
 | Web UI | Forge | Repository access and browsing | Repository pages use only the public APIs, except for storage's session routes, signer handles, the reviewer listing page and the [pull requests waiting on the front page](adr/0120-pull-requests-waiting.md). The forge can show signed-in visitors [verified signers' handles](adr/0104-ssh-commit-signatures.md#web-ui) from local profiles. Pull request pages run the Forge API's code in the same process and offer only its operations and collaboration data. The UI offers forms to open, comment, refresh and close ([ADR 0090](adr/0090-browser-review-actions.md)), to edit the description as the opener ([ADR 0105](adr/0105-pull-request-description.md)) and to list and assign reviewers ([ADR 0095](adr/0095-browser-reviewer-assignment.md)). It links to storage's approval page ([ADR 0091](adr/0091-browser-approval.md)). See [ui.md](ui.md) | [#53](https://github.com/KimNorgaard/margit/issues/53) |
+| Web navigation and settings | Forge | Repository access and browsing | Consistent navigation, styling and return paths for review and SSH key management. Start with account settings and one repository setting. | [#1515](https://github.com/KimNorgaard/margit/issues/1515) |
 | Last commits in the file browser | Forge | Repository access and browsing | Message and age of the last commit that changed each file and directory, found by git on each request without an index | [#732](https://github.com/KimNorgaard/margit/issues/732) |
 | Go to file | Forge | Repository access and browsing | Search field that finds a file by any part of its path, over a bounded list of the file paths at a revision, from the Storage API | [#1215](https://github.com/KimNorgaard/margit/issues/1215) |
 | Last commit on the Branches page | Forge | Repository access and browsing | Subject and age of the commit at the tip of each branch, in name order, from the Storage API | [#1216](https://github.com/KimNorgaard/margit/issues/1216) |

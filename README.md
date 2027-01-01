@@ -31,7 +31,7 @@ The [quick start](docs/tutorials/quickstart.md) runs a server on your own machin
 Any release before `v0.1.0` may change formats and APIs, and rolling upgrades are not supported.
 Report what breaks in an [issue](https://github.com/KimNorgaard/margit/issues), and report vulnerabilities as [SECURITY.md](SECURITY.md) describes.
 
-The [release roadmap](docs/features.md#release-roadmap) targets storage compatibility in v0.1.0, a private GitOps pilot in v0.2.0 and policy and signing in v0.3.0.
+The [release roadmap](docs/features.md#release-roadmap) targets storage compatibility in v0.1.0, a private GitOps pilot and improved web navigation and settings in v0.2.0 and policy and signing in v0.3.0.
 These targets can change as we test each release candidate.
 The milestones below group related work across releases.
 
