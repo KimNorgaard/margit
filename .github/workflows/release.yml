@@ -36,7 +36,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: .github/scripts/check-tag-name_test.sh
+      - run: .github/scripts/check-stability_test.sh
       - uses: ./.github/actions/setup-release
+      - run: .github/scripts/release-tags_test.sh
       - run: just image-sources
       - run: just release --snapshot
       - run: |
@@ -99,6 +101,9 @@ jobs:
           if grep -qxF "$TAG" <<<"$tags"; then
             echo "refusing tag $TAG: a release or draft exists" >&2
             exit 1
+          fi
+          if [[ "$TAG" == v0.1.0 ]]; then
+            REPO="$GITHUB_REPOSITORY" SHA="$GITHUB_SHA" .github/scripts/check-stability.sh
           fi
           .github/scripts/check-image-absent.sh
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
