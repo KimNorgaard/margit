@@ -83,6 +83,7 @@ flowchart TB
 
 The [SSH session handler](../spec/15-git-ssh.md) in `internal/transport/gitssh` verifies the user signature and asks `authn.SSHAuthenticator` to check the login key.
 Before handing off a parsed Git command it checks the same key again for a current grant and the same account.
+The [stream handler](../spec/15-git-ssh.md#4-git-streams) runs one stateful Git process, forwards the advertisement and holds the push report for the caller to check.
 `margit-store` does not yet start an SSH listener.
 
 ## Why storage and the forge are split

@@ -68,9 +68,30 @@ A client that stops granting SSH window credit can stall output even while the s
 Closing the socket with unread window updates can discard the end of a reply.
 During shutdown the server waits up to 120 seconds for the client to acknowledge the channel close unless forced to stop sooner.
 
-## 4. Not specified yet
+## 4. Git streams
 
-Starting the SSH listener in storage and running Git services are not specified yet.
+One Git process advertises refs and handles the transfer over the same channel.
+The server streams fetch output as Git writes it.
+A client can keep the input open while it waits for the result.
+
+- The server MUST feed Git at most 10 MiB per fetch and 2 GiB per push and fail the command on excess input.
+- Once advertising begins, the server MUST close the connection after five minutes of silence while blocked reading channel input.
+  Git bytes in either direction restart the interval.
+  Input EOF or entry to the pre-receive hook ends this deadline, so it cannot interrupt a commit.
+
+For a push, the server needs the client's atomic capability before the hook can run.
+It also needs to withhold Git's report until it can check the result.
+
+- The stream MUST limit inspection to the first 10 MiB of push input and make the result available to the hook before passing the first byte to Git.
+  The stream replays the inspected prefix so Git receives the full input.
+- The server MUST stream the receive advertisement through its first flush packet and drain the remaining output concurrently without waiting for input EOF.
+  A sequence of four zeroes inside a pkt-line does not end the advertisement.
+- The server MUST withhold the report until Git exits successfully and discard it if Git fails, the advertisement lacks a flush or the report exceeds 10 MiB.
+  On overflow the server continues draining the output and fails the command.
+
+## 5. Not specified yet
+
+Starting the SSH listener in storage, authorizing repository access and publishing a push over SSH are not specified yet.
 
 ## References
 

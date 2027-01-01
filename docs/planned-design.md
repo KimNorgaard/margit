@@ -59,7 +59,7 @@ flowchart TB
 |---|---|---|
 | SSH | Git compatibility | `golang.org/x/crypto/ssh` server runs the same commands over the session channel |
 
-The [SSH session handler](spec/15-git-ssh.md) still needs a login registry check, a Git backend and startup wiring.
+The [SSH session and stream handlers](spec/15-git-ssh.md) still need repository authorization, cache and hook integration and startup wiring.
 [ADR 0136](adr/0136-ssh-git-sessions.md) calls for a private cache per command and a fresh snapshot check before committing a push.
 
 - All pods share one host key, loaded from a Kubernetes Secret, so clients never see a host-key change.
