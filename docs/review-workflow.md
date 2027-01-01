@@ -16,25 +16,25 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
   `margit-forge` calls them only if it has `-forge-credential-file`, with the access token for the Forge API and the session for its forms.
   Two more routes approve a version and withdraw an approval, with the person's access token only.
   A route for merges takes the person's token and the forge's client credential, and one that cancels a merge takes the client credential alone.
-  They all work only in a repository with review enabled, which only a build of `main` can do before release N+1 (R5).
+  They all need review enabled, which storage supports from `v0.1.0-rc.4` (R5).
 - The Forge API has a merge route, which `margit-forge` serves only with `-api-merges`.
   The flag is off by default and needs `-recover-merges`, with which every forge pod settles pending merges.
   It must stay off until every storage pod enforces required checks, which `v0.1.0-rc.2` is the first release to do (R8), and it can merge only in a repository with review enabled.
 - The forge can reserve a merge from the browser with `-browser-merge`.
   Storage has its own `-browser-merge` to issue tickets and confirm merges (B6).
   Both flags default to off.
-  Production browser rollout (R6) still needs the release (R5) and browser merge verification (B14).
+  Production browser rollout (R6) still needs browser merge verification (B14).
 - Storage can serve a page on which a person approves a version in the browser, and the forge can link to it.
   Each has its own flag, `-review-forge-url` and `-storage-public-url`, and both are off by default.
   They need review enabled too.
   The maintainer accepted the browser approval report (B13, [#1427]).
   Its additional test is unavailable in this repository.
 - The code that maintains the review index and the GC of its nodes are merged, and production code reads and writes manifests with review state.
-  `margit-store review enable` turns review on for one repository, and no release has the command before R5.
+  `margit-store review enable` turns review on for one repository (R5).
   `serve` turns on that GC for repositories in its marker file.
 - Pushes check the ref policy, and production code reads and writes manifests with a policy, also one with required checks.
   The policy routes (P3) set one, also with required checks (C5).
-  The release that ships them is N+1, and R5 lists what it needs.
+  The first release with these routes is `v0.1.0-rc.4` (R5 and R7).
 - Storage can load forge clients and verify their credential.
   Only the routes for registrations, moved versions, automatic versions, merges, merge cancellations, merge tickets and merge receipts accept it.
 - Writers can list themselves as reviewers, search the listings, and assign, read and remove reviewers through the Forge API.
@@ -69,15 +69,11 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 
 ## Next steps
 
-These items can proceed at the same time.
-
-| Lane | Next | Then | Overlaps with |
-|---|---|---|---|
-| Release | R5 and R7 together | R6 after browser verification | B14 |
-| Browser merge verification | B14 | R6 after R5 and B14 | R5 and R7 |
+Verify browser merge confirmation (B14) before production browser rollout (R6).
+Keep browser approval and merge off in production until then.
 
 Releases N (R1) and M (R8) are both `v0.1.0-rc.2`.
-The release after it is the first that may turn on review, set a policy or accept checks, and R5 and R7 list what it needs.
+Release `v0.1.0-rc.4` is the first that can turn on review, set a policy or accept checks (R5 and R7).
 
 ## Foundations
 
@@ -895,7 +891,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
       The release can't enable review or set a policy.
       Release run 52935934638 rebuilt the same commit as `v0.1.0-rc.3` for a security update.
       The Darwin arm64 archive and the image index passed provenance verification against the new tag.
-      This rebuild becomes [`previousRelease`](releasing.md#previous-release) for compatibility tests while R5 stays open.
+      This rebuild was [`previousRelease`](releasing.md#previous-release) until R5.
     - The tests of S8 also pass on version 4 manifests with `review`, and these are the ones that cover them.
       A manifest has a checksum but no signature ([ADR 0052](adr/0052-signed-state-hash.md)).
       The tests that store one in a bucket also store its head entry, which signs the hashes of `review` and the policy.
@@ -1008,7 +1004,8 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
           Only the current build gets the grant and registers the first automatic version.
           The older pod pushes and compacts, then the current one reads the registration again and pushes.
           The test checks manifest version 5, the signed head and the complete review index after each push and after compaction.
-        - The test stays on `v0.1.0-rc.2`, so it doesn't cover later pairs of adjacent releases, a manifest of version 3 or the published release N+1.
+        - The test stays on `v0.1.0-rc.2`, so it doesn't cover later pairs of adjacent releases or a manifest of version 3.
+          R5 records the separate run against the published tags.
     - Formal model of review state and node GC: `just model`, which also runs the variants that have to violate a property.
         - Node GC, also after an abandoned `review enable`: `review/nodes`, `review/two-gcs` and `review/enable` ([bounds](../model/README.md#review-node-collection)).
         - A merge that races its cancellation, pushes or check reports: `review/merge`, `review/cancel` and `review/checks` (bounds of [merges](../model/README.md#merges-and-cancellations) and [checks](../model/README.md#required-checks)).
@@ -1035,16 +1032,17 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
       Without it, the operator doesn't restore.
     - Risk: [the rollout guidance at the time](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/deployment.md#review-markers) warned that a marker doesn't stop a write that was already sent, and [T3.18](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/threat-model.md#b3-pod-to-object-store) recorded that risk.
     - Limits: the drills ran on a local store, without a forge process or Kubernetes, and not in the whole order.
-- [ ] **R5. Release N+1.** The first release with `review enable` and PUT of a policy.
+- [x] **R5. Release N+1.** The first release with `review enable` and PUT of a policy.
   [#36], [#39], ADRs [0087] and [0093].
     - Needs R1, R2, R3, R4, S9, S14 and P3.
-    - Done when the release is published, and its notes tell the operator to run every pod on N or later before enabling review or setting a policy.
-      They also say that a repository with review or a policy can't go back to a release before N.
-      This includes a repository that has only a policy, even an empty one, and so every repository after the [restore steps of ADR 0093](adr/0093-ref-policy.md#restore).
-    - Automatic versions ([#1122]) can start in this release or a later one, which is then N+1 in ADRs [0112] and [0114].
-      Before that release, the [mixed release test of ADR 0114](adr/0114-version-five-review-hash.md#consequences) has to pass with releases N and N+1 on one bucket.
-      On 2026-12-30 both cases of `TestReviewAcrossReleases` passed locally with `v0.1.0-rc.2` and the current build on VersityGW.
-      The run with a published N+1 is outstanding.
+    - Evidence: [`v0.1.0-rc.4`](https://github.com/KimNorgaard/margit/releases/tag/v0.1.0-rc.4) shipped with the upgrade instructions from [#1356](https://github.com/KimNorgaard/margit/pull/1356), prepared for the release in [#1508](https://github.com/KimNorgaard/margit/pull/1508).
+      Run every storage pod on N or later before enabling review or setting a policy.
+      Never roll back below N once a repository has review or a policy, even an empty policy after [restore](adr/0093-ref-policy.md#restore).
+    - On 2027-01-01 both cases of `TestReviewAcrossReleases` passed under `-race` on one VersityGW bucket per case.
+      A local Go overlay replaced the current build with `install(t, "v0.1.0-rc.4")` and kept `v0.1.0-rc.2` as the older release.
+      Each release held the maintenance lease in turn.
+      The case with rc.2 holding the lease checks automatic versions ([#1122], ADRs [0112] and [0114]) with binaries built from the tags.
+      It does not exercise the container images.
 - [ ] **R6. Browser rollout.** Turn on the flags in the order of ADRs [0090], [0091] and [0092], and the reviewer routes of ADR [0084].
   [#51], [#721].
     - Needs R5, B3, B4, B6, B9, B13 and B14.
@@ -1069,17 +1067,19 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
           The test doesn't detect a write that was undone or that repeated the same bytes.
           `v0.1.0-rc.1` still serves another repository in the bucket, and the current code then clones and verifies the protected one.
         - The result is only for `v0.1.0-rc.1`, not for a release before M that knows version 4 or has a merge route.
-- [ ] **R7. Release M+1.** The first release that accepts reports and a PUT with checks.
+- [x] **R7. Release M+1.** The first release that accepts reports and a PUT with checks.
   [#40], ADR [0098].
     - Needs C2, C5, R2, R3, R4, R8 and S9.
       M is N, so this is the same release as R5.
-    - Evidence so far, for the restore test of ADR 0098: `TestRequiredChecksRestore` in `internal/transport/storageapi`, with an object store in memory.
+    - Evidence for the restore test of ADR 0098: `TestRequiredChecksRestore` in `internal/transport/storageapi`, with an object store in memory.
       It restores a manifest with the largest policy and gives the repository a `restored-` marker.
       It then sends the GET result back, and expects a delayed `success` to be refused before and after that.
       A fast-forward push with a git client to the release branch is refused although every check required by that branch has a `success`, and works after an admin removes the checks.
       R4 owns the rehearsal of the runbook.
-    - Done when the release is published, and its notes tell the operator to run every pod on M or later before using checks, and never to go back to before M.
-      Before that, the [recorded `just perf` run](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#check-report-cost) must cover 20 reports per push, the [formal model](../model/README.md) covers checks, and [the threat model](reference/threat-model.md) covers a leaked reporter token.
+    - Evidence: the release notes in R5 require every storage pod to run M or later before using checks and prohibit rollback below M.
+      In both R5 trials the newer pod reported a check and the older pod enforced it.
+      The [recorded `just perf` run](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#check-report-cost) covers 20 reports per push.
+      The [formal model](../model/README.md) covers checks, and [the threat model](reference/threat-model.md) covers a leaked reporter token.
       [recovery.md](how-to/recovery.md) says that a restored branch with checks can't move until an admin removes them, and the restore test of ADR 0098 passes.
     - Formal model: `review/checks` races a merge with a delayed success and a newer pending ([model bounds](../model/README.md#required-checks)).
 
