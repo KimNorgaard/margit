@@ -460,7 +460,9 @@ func TestSSHKeysPage(t *testing.T) {
 				t.Errorf("status %d, session requests %v, want 200 and none", w.Code, e.store.calls)
 			}
 			contains(t, body, `<nav class="tabs" aria-label="Account settings">`, `<a href="/-/ssh-keys" aria-current="page">SSH keys</a>`,
-				`<a href="`+storage+`" rel="noreferrer">`, "eight hours", "sign in again", "margit signer-key add")
+				`<a href="`+storage+`" target="_blank" rel="noopener noreferrer">Continue to storage to manage login keys (opens in a new tab)</a><br><code>`+storage+`</code>`,
+				"If you cancel the sign-in or storage is unavailable, return to this page", "Check your current grants on storage.",
+				"eight hours", "sign in again", "margit signer-key add")
 			if got, want := strings.Contains(body, profile), tt.settings == "/-/profile"; got != want {
 				t.Errorf("profile tab: %v, want %v", got, want)
 			}
