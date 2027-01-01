@@ -1,6 +1,6 @@
 # 0139. SSH push certificates
 
-- Status: proposed
+- Status: accepted
 - Date: 2027-01-01
 - Feature: [Push certificates #38](https://github.com/KimNorgaard/margit/issues/38)
 - Supersedes only the [0136 inspection cutoff](0136-ssh-git-sessions.md#commands) for detecting misplaced certificates after the first 10 MiB.

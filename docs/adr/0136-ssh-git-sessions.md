@@ -1,6 +1,6 @@
 # 0136. Git sessions over SSH
 
-- Status: accepted
+- Status: accepted, the 10 MiB inspection cutoff in "Commands", only for detecting misplaced push certificates, superseded by [0139](0139-ssh-push-certificates.md)
 - Date: 2026-12-31
 - Feature: [SSH transport #45](https://github.com/KimNorgaard/margit/issues/45)
 
