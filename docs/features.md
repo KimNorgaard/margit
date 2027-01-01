@@ -11,6 +11,9 @@ Follow the [ADR criteria](../CONTRIBUTING.md#when-an-adr-is-required) to decide 
 These are proposed targets.
 An issue can span releases when older pods need to read a format before newer pods write it.
 The [project board](https://github.com/users/KimNorgaard/projects/2) tracks feature progress.
+Filter by **Target release** to see the features planned for a version across milestones.
+For work that spans releases, the board shows the main delivery target.
+Items under [Later](#later) and release checks such as [#1513](https://github.com/KimNorgaard/margit/issues/1513) stay off the board.
 The [release notes](../CHANGELOG.md) record what shipped.
 
 ### v0.1.0 — Storage and API compatibility
@@ -41,6 +44,9 @@ Production browser approval and merge remain gated by [#1510](https://github.com
 
 Run a private repository in an air-gapped Kubernetes cluster with Tekton publishing changes and Flux consuming them.
 Use OpenFGA for repository access ([#31](https://github.com/KimNorgaard/margit/issues/31)) and organization and team membership ([#32](https://github.com/KimNorgaard/margit/issues/32)).
+Give operators Storage API operations to grant and revoke predefined repository roles for people and teams under [#32](https://github.com/KimNorgaard/margit/issues/32).
+Show people their organizations and teams and let authorized administrators see which direct or team grants explain repository access ([#1525](https://github.com/KimNorgaard/margit/issues/1525)).
+This first view is read-only.
 Start with scoped pipeline tokens.
 If the [workload identity proposal](adr/0064-workload-identity.md) is accepted, add readers for its new records ([#593](https://github.com/KimNorgaard/margit/issues/593)).
 Use pilot measurements to decide whether to prioritize further push or queue work.
@@ -52,7 +58,15 @@ Storage still serves SSH key management and sensitive confirmations on its own o
 Changes to origins, privileges, confirmation, status disclosure or administration need an accepted ADR first.
 The [configuration plan](configuration-plan.md) proposes which service owns each setting.
 
-### v0.3.0 — Policy and signing
+### v0.3.0 — Repository administration, policy and signing
+
+Let repository administrators grant and revoke access for people and teams ([#1527](https://github.com/KimNorgaard/margit/issues/1527)).
+Show which permissions remain after a grant changes.
+The tokens the forge receives from [browser sessions](adr/0075-browser-sessions.md) remain read-only under [ADR 0090](adr/0090-browser-review-actions.md).
+Before adding forms to manage grants or repositories, obtain an accepted ADR on how to authorize those changes.
+Use the existing management APIs for private repository creation, default branch changes and visibility in the browser ([#1528](https://github.com/KimNorgaard/margit/issues/1528)).
+Support repository rename and transfer ([#33](https://github.com/KimNorgaard/margit/issues/33)) and reversible read-only archive ([#1524](https://github.com/KimNorgaard/margit/issues/1524)).
+Soft deletion and restore need a separate decision on retention and name reuse.
 
 Issue short-lived pipeline credentials under [#593](https://github.com/KimNorgaard/margit/issues/593) only after all pods can read the records.
 Apply a host baseline ([#35](https://github.com/KimNorgaard/margit/issues/35)) that repository policies can only tighten.
@@ -68,12 +82,14 @@ Support for `ssh-mldsa87-p384` in push certificates remains deferred under [ADR 
 
 | Area | Issues |
 |---|---|
-| Storage operations | Repository rename and transfer [#33](https://github.com/KimNorgaard/margit/issues/33), point-in-time restore [#34](https://github.com/KimNorgaard/margit/issues/34) and object purge [#147](https://github.com/KimNorgaard/margit/issues/147) |
+| Storage operations | Soft deletion and restore [#1531](https://github.com/KimNorgaard/margit/issues/1531), point-in-time restore [#34](https://github.com/KimNorgaard/margit/issues/34) and object purge [#147](https://github.com/KimNorgaard/margit/issues/147) |
 | Performance | AWS S3 measurements [#631](https://github.com/KimNorgaard/margit/issues/631), push latency [#1254](https://github.com/KimNorgaard/margit/issues/1254), branch queues [#1395](https://github.com/KimNorgaard/margit/issues/1395) and scheduling across pods [#1396](https://github.com/KimNorgaard/margit/issues/1396) |
 | Integrations | External admission [#43](https://github.com/KimNorgaard/margit/issues/43), trusted proxies [#46](https://github.com/KimNorgaard/margit/issues/46), additional signature formats [#47](https://github.com/KimNorgaard/margit/issues/47), Git LFS [#48](https://github.com/KimNorgaard/margit/issues/48) and additional post-quantum SSH support [#1507](https://github.com/KimNorgaard/margit/issues/1507) |
 | Browser | Blame [#1240](https://github.com/KimNorgaard/margit/issues/1240), withdrawing approvals [#1327](https://github.com/KimNorgaard/margit/issues/1327) and reading back approval status in the forge [#1349](https://github.com/KimNorgaard/margit/issues/1349) |
 | Identity | Provider restrictions [#722](https://github.com/KimNorgaard/margit/issues/722), multiple issuers [#723](https://github.com/KimNorgaard/margit/issues/723), identity links [#724](https://github.com/KimNorgaard/margit/issues/724), migration [#725](https://github.com/KimNorgaard/margit/issues/725), group mapping [#726](https://github.com/KimNorgaard/margit/issues/726), username changes [#727](https://github.com/KimNorgaard/margit/issues/727), self-service linking [#728](https://github.com/KimNorgaard/margit/issues/728), SCIM [#729](https://github.com/KimNorgaard/margit/issues/729) and SAML [#731](https://github.com/KimNorgaard/margit/issues/731) |
-| Profiles | Preferences [#730](https://github.com/KimNorgaard/margit/issues/730) and commit author matching [#733](https://github.com/KimNorgaard/margit/issues/733) |
+| Profiles | Display names [#1529](https://github.com/KimNorgaard/margit/issues/1529), preferences [#730](https://github.com/KimNorgaard/margit/issues/730) and commit author matching [#733](https://github.com/KimNorgaard/margit/issues/733) |
+| Account lifecycle | Account closure, personal data export and erasure [#1526](https://github.com/KimNorgaard/margit/issues/1526) are required future work. No release has been selected |
+| Repository information | Short descriptions [#1530](https://github.com/KimNorgaard/margit/issues/1530) |
 
 ## Features by milestone
 
@@ -114,6 +130,8 @@ Support for `ssh-mldsa87-p384` in push certificates remains deferred under [ADR 
 | Repository list on the front page | Forge | Repository access and browsing | Repositories that the visitor may read, grouped by organization, with a filter | [#1226](https://github.com/KimNorgaard/margit/issues/1226) |
 | Rendered Markdown and code highlighting | Forge | Repository access and browsing | GitHub Flavored Markdown for files and pull request comments, and colored source, rendered on the server with a tag allowlist ([ADR 0103](adr/0103-rendered-repository-text.md)). Mermaid needs its own decision | [#1003](https://github.com/KimNorgaard/margit/issues/1003) |
 | Repository rename and transfer | Storage | Repository access and browsing | Serialized through the manifest, redirects on the old name | [#33](https://github.com/KimNorgaard/margit/issues/33) |
+| Archive and unarchive repositories | Storage | Repository access and browsing | Preserve history and existing read permissions while stopping writes | [#1524](https://github.com/KimNorgaard/margit/issues/1524) |
+| Repository administration in the browser | Forge | Repository access and browsing | Create private repositories and edit the default branch and visibility | [#1528](https://github.com/KimNorgaard/margit/issues/1528) |
 | Point-in-time restore | Storage | Repository access and browsing | Restore a repository to any WAL sequence inside the retention window | [#34](https://github.com/KimNorgaard/margit/issues/34) |
 | Purge objects | Storage | Repository access and browsing | Admin removes named objects that no ref reaches, such as a leaked secret, from packs and the bucket, overriding retention for them | [#147](https://github.com/KimNorgaard/margit/issues/147) |
 | Canonical accounts and external identity bindings | Identity | Reviewed changes | Stable account IDs across clients, external identities and existing audit history | [#715](https://github.com/KimNorgaard/margit/issues/715) |
@@ -137,7 +155,9 @@ Support for `ssh-mldsa87-p384` in push certificates remains deferred under [ADR 
 | Tracing | All | Production pilot | After #1328. Optional OpenTelemetry traces, sent to a collector in the operator's cluster ([ADR 0130](adr/0130-optional-request-tracing.md)) | [#1330](https://github.com/KimNorgaard/margit/issues/1330) |
 | Full local development stack | All | Production pilot | Opt-in Compose profile that runs storage with its object store, the forge over HTTPS, PostgreSQL and a local OIDC provider. For development only | [#1343](https://github.com/KimNorgaard/margit/issues/1343) |
 | ReBAC via OpenFGA | Policy | Relationship-based access and policy | Behind the `authz` interfaces, contextual tuples for margit-owned facts | [#31](https://github.com/KimNorgaard/margit/issues/31) |
-| Organization members and teams | Policy | Relationship-based access and policy | Stored in OpenFGA, managed through the Storage API membership endpoints | [#32](https://github.com/KimNorgaard/margit/issues/32) |
+| Organization members and teams | Policy | Relationship-based access and policy | Manage OpenFGA memberships and grant or revoke predefined repository roles through the Storage API | [#32](https://github.com/KimNorgaard/margit/issues/32) |
+| Memberships and effective access | Forge | Relationship-based access and policy | Show organizations, teams and the sources of repository permissions | [#1525](https://github.com/KimNorgaard/margit/issues/1525) |
+| Delegated repository access | Policy | Relationship-based access and policy | Delegate grant management to repository administrators and expose it in the CLI and settings | [#1527](https://github.com/KimNorgaard/margit/issues/1527) |
 | Workload identity | Storage | Relationship-based access and policy | CI workloads exchange their platform's JWT for a short-lived access token. Organization admins manage identities through the Storage API | [#593](https://github.com/KimNorgaard/margit/issues/593) |
 | CODEOWNERS | Policy | Relationship-based access and policy | Read from the target ref's tip, team entries through OpenFGA | [#42](https://github.com/KimNorgaard/margit/issues/42) |
 | External admission webhooks | Policy | Relationship-based access and policy | Secret scanning and org-specific checks | [#43](https://github.com/KimNorgaard/margit/issues/43) |
@@ -180,7 +200,10 @@ Items with tracking issues stay outside the delivery milestones until scheduled.
 | Reviewer-signed approvals | Approvals signed with the reviewer's own key |
 | [Withdraw a pull request approval in the browser](https://github.com/KimNorgaard/margit/issues/1327) | The Storage API already supports withdrawal |
 | Forks | Copy-based forks are cheap. Forks that share packs need GC that counts references |
-| Delete, restore and archive | Soft delete with a retention window. Archive is a read-only manifest flag |
+| [Repository deletion and restore](https://github.com/KimNorgaard/margit/issues/1531) | Decide retention and name reuse separately from archive |
+| [Repository description](https://github.com/KimNorgaard/margit/issues/1530) | Consider a short description for repository lists |
+| [Account closure, export and erasure](https://github.com/KimNorgaard/margit/issues/1526) | Support personal data requests, document retention and verify the outcome after restore |
+| [Optional display name](https://github.com/KimNorgaard/margit/issues/1529) | Help people identify reviewers while keeping stable handles visible |
 | Quotas and limits | Push size, repository size, per-principal rate limits, enforced at admission |
 | Mirroring | Pull mirrors for migrating off other hosts, push mirrors for DR copies |
 | Declarative configuration | Orgs, repositories, teams and policy as Kubernetes CRDs or a Terraform provider |
@@ -192,7 +215,7 @@ Items with tracking issues stay outside the delivery milestones until scheduled.
 | [Rename usernames and reserve previous handles](https://github.com/KimNorgaard/margit/issues/727) | Keep mentions and historical references stable and prevent handle reuse |
 | [Self-service account linking](https://github.com/KimNorgaard/margit/issues/728) | Require fresh proof of control of both identities and explicit operator opt-in |
 | [SCIM provisioning and deprovisioning](https://github.com/KimNorgaard/margit/issues/729) | Provision and deactivate directory users and synchronize group membership |
-| [Personal preferences and notification settings](https://github.com/KimNorgaard/margit/issues/730) | Keep preferences and subscriptions with the account across providers |
+| [Personal preferences and notification settings](https://github.com/KimNorgaard/margit/issues/730) | Follow the system theme by default. Allow light and dark overrides. Keep preferences and subscriptions with the account across providers |
 | [Evaluate native SAML authentication](https://github.com/KimNorgaard/margit/issues/731) | Assess direct support against federation through an OIDC broker |
 | [Associate verified email addresses with commit authors](https://github.com/KimNorgaard/margit/issues/733) | Respect privacy and distinguish profile matches from proof of authorship |
 | Merge queue | For busy repositories, built on the CAS ref update |
@@ -205,5 +228,8 @@ Items with tracking issues stay outside the delivery milestones until scheduled.
 |---|---|
 | Issues and wikis | Jira, Linear, GitHub Issues |
 | Built-in CI | Tekton or any CI, through webhooks and the status API |
+| Local passwords, second factors and account recovery | The external identity provider |
+| General-purpose pipeline secrets | The platform or CI system's secret store |
+| Public social profiles and avatars | An organization directory |
 | Package and release registry | An OCI registry such as Harbor or Zot |
 | Server-side hook scripts | External admission webhooks and event webhooks |
