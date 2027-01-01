@@ -3,6 +3,8 @@
 `margit` is the command-line client for developers and administrators.
 It calls the public Storage API and Forge API over HTTP and links no server packages.
 
+See [Command compatibility](command-compatibility.md) for help, version output and argument parsing across the client and both servers.
+
 Exit codes across all subcommands:
 
 - `0`: command succeeded.
@@ -15,7 +17,7 @@ Exit codes across all subcommands:
 |---|---|---|
 | `--host <host>` | Storage commands and `margit pr` writes | Storage server origin (`host[:port]` implies `https://host[:port]`; `http://` is accepted **only** for loopback addresses on storage-only commands). Rejected on `margit pr list`, `pr view`, and `pr reviewer`. |
 | `--json` | All API commands | Print the response as single-line JSON on `stdout`. |
-| `--version` | Root | Print `margit <version>`. |
+| `--version`, `-v` | Root | Print `margit version <version>`. The `margit version` subcommand prints `margit <version>`. |
 | `MARGIT_HOST` | Storage commands and `pr` writes | Fallback storage origin when `--host` is omitted (before falling back to the sole host stored in `hosts.json`). |
 | `MARGIT_TOKEN` | Storage commands and `pr` writes | Bearer token (`mgt_...`) overriding stored credentials for `MARGIT_HOST`. Setting `MARGIT_TOKEN` without `MARGIT_HOST` exits `2`. |
 | `MARGIT_FORGE_HOST` | All `margit pr` commands | **Required** on `margit pr`. Forge origin (`host[:port]` or `https://host[:port]`; HTTPS is required even on loopback). |

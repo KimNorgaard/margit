@@ -63,6 +63,7 @@ nav = [
   ]},
   { "Reference" = [
     { "CLI (margit)" = "reference/cli.md" },
+    { "Command compatibility" = "reference/command-compatibility.md" },
     { "Server flags and config files" = "reference/server-configuration.md" },
     { "Cryptography and FIPS 140-3" = "reference/cryptography.md" },
     { "Threat model" = "reference/threat-model.md" },
