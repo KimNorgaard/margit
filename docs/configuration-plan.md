@@ -34,6 +34,63 @@ The [host baseline](https://github.com/KimNorgaard/margit/issues/35) is planned 
 The first Crossplane resource targets v0.2.0.
 [Personal preferences](https://github.com/KimNorgaard/margit/issues/730) are unscheduled.
 
+## Management API compatibility baseline
+
+At [b39c89dd](https://github.com/KimNorgaard/margit/tree/b39c89dd), the [routes](../internal/transport/storageapi/storageapi.go), [repository handlers](../internal/transport/storageapi/repos.go) and [policy handlers](../internal/transport/storageapi/refpolicy.go) agree with [Spec 13, sections 5 and 6](spec/13-storage-api.md#5-organizations) on the operations below.
+Paths omit `/-/api/v1`.
+Here `R` stands for `repos/{org}/{repo}`.
+
+| Operation | Access and result | What a controller can rely on |
+|---|---|---|
+| POST `orgs`, GET `orgs/{org}` | Host admin. Create returns 201, read returns 200 with name and ID | Create once. Names stay taken. Read back before retrying |
+| POST `orgs/{org}/repos` | Organization admin (`<org>/*:admin`). Returns 201 | Creates a private repository. The default is `refs/heads/main`. Host admin alone cannot create it |
+| GET `R` | Repository read. Returns 200 with ID, path, visibility and default branch | Observe by path and compare the ID with the one recorded at adoption. Stop on mismatch |
+| GET `orgs/{org}/repos`, GET `repos` | Read on each result. Both return 200 | Follow the organization list's next link. The host list examines at most 500 names and can report `incomplete`. Never infer deletion from absence in a list |
+| PATCH `R` | Repository admin. Returns 200 | Use one writer per field. No revision protects against stale edits. Omitted or unchanged fields write nothing |
+| GET and PUT `R/ref-policy` | Repository read and admin respectively. Both return 200 | Reconcile the entire policy with its revision. An anonymous read of a policy with signer pins returns 401 |
+
+### Recovery after an ambiguous reply
+
+- **Creation.** After a timeout or 503, read the exact name before retrying.
+  A duplicate POST returns 409.
+  A competing creator may own the result, so require explicit adoption if the expected identity is unknown.
+  Neither a path nor matching settings prove who created it.
+- **Repository edits.** Invalid branch or visibility values return 422 before either change commits.
+  A valid two-field request commits the default branch first, then visibility in a separate log entry.
+  Even a 500 can leave the first change in place.
+  Reread both fields after an error or lost response and compare with the last observation before writing again.
+  Sending one field at a time avoids partial success within a request but cannot detect another writer changing the same field.
+- **Policy replacement.** Follow [the reconciliation steps](#reconcile-a-ref-policy) for an identical retry after a lost reply, 409 conflicts and the manifest size limit.
+  Preserve signer pins and include `ssh_signers_version: 1` when the current or requested policy has pins.
+  This build can retain, renew or remove [SSH signer pins](how-to/webhooks-and-checks.md#required-ssh-signatures).
+  Adding a pair to a branch returns 422 even with version 1 and the current revision.
+  Stop reconciliation if the desired change is unsupported or the client cannot represent the complete policy.
+  A matching stale retry returns 200 without a write.
+  Equal rules with the current revision create a new revision, which is essential for [renewal after restore](how-to/recovery.md#renew-the-ref-policy).
+
+A denied request returns 401 for an anonymous caller or 403 for an authenticated one.
+A caller allowed to know the resource is missing can receive 404.
+See [authorization](spec/13-storage-api.md#4-authorization) and [status codes](spec/13-storage-api.md#15-status-codes) before classifying a response as absence.
+
+### Evidence and release decision
+
+- [Organization](../internal/usecases/createorg/createorg_test.go) and [repository](../internal/usecases/createrepo/createrepo_test.go) creation each have a `TestCreateLostReply` for the object store write.
+  The [HTTP tests](../internal/transport/storageapi/storageapi_test.go) cover scopes, duplicates, unknown create outcomes, no-op edits and `TestUpdateRepoPartialFailure`.
+  [Host listing tests](../internal/transport/storageapi/allrepos_test.go) exercise incomplete results.
+- The [WAL tests](../internal/wal/admin_test.go) cover lost replies and conflicts for both repository settings.
+  The [crash tests](../cmd/margit-store/crash_e2e_test.go) exercise a lost manifest reply, and [`TestUseCaseErrorConflict`](../internal/transport/storageapi/routes_test.go) checks the 409 and 503 mapping.
+  These test the storage side.
+  A client losing the HTTP PATCH response and reconciling a later edit still needs a test under [#1528](https://github.com/KimNorgaard/margit/issues/1528).
+- [Policy revision, lost reply and restore tests](../internal/transport/storageapi/refpolicy_test.go), the [two-writer test](../internal/transport/storageapi/refpolicyrace_test.go) and the [recorded curl trial](https://github.com/KimNorgaard/margit/issues/36) cover competing updates, identical retries and renewal.
+  The trial used a temporary harness.
+- The reviewed operations need no incompatible change before v0.1.0.
+  This finding assumes clients accept separate field commits and no conditional PATCH.
+  Test client-side adoption after an ambiguous create and concurrent same-field edits under [#1533](https://github.com/KimNorgaard/margit/issues/1533).
+  Consider an optional identity or revision precondition before [rename and transfer](https://github.com/KimNorgaard/margit/issues/33), since a GET followed by a path-based write cannot bind the write to the ID just read.
+- [#1513](https://github.com/KimNorgaard/margit/issues/1513) still tracks the stable tag check.
+  Recheck the baseline against the final candidate and record any blockers in the [stability decision](adr/0070-release-candidates-for-v0.1.0.md#from-rc-to-v010).
+  A change to the API after that candidate requires another candidate.
+
 ## Who owns each fact
 
 Give each setting [one source of truth](principles.md#one-source-of-truth).

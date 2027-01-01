@@ -561,6 +561,30 @@ func TestUpdateRepo(t *testing.T) {
 	}
 }
 
+// A two-field PATCH publishes the branch first. A failed visibility
+// write must leave the new branch and the old visibility observable.
+func TestUpdateRepoPartialFailure(t *testing.T) {
+	e := newEnv(t, builtin.New())
+	e.org("acme")
+	id := e.repo("acme", "app", false)
+	pushBranch(t, e, id, "refs/heads/release/next")
+	e.s.Add(fake.Rule{
+		Op: fake.OpPut, Key: manifest.Key(id), Cond: fake.CondIfMatch,
+		Skip: 1, Times: 1, Fault: fake.Fail(errors.New("store down")),
+	})
+
+	const path = "/-/api/v1/repos/acme/app"
+	r := e.do("PATCH", path, "appadmin", `{"default_branch":"refs/heads/release/next","visibility":"public"}`)
+	if r.status != http.StatusInternalServerError {
+		t.Fatalf("PATCH status %d, want 500: %s", r.status, r.body)
+	}
+	var repo storageapiv1.Repository
+	e.do("GET", path, "appadmin", "").decode(t, http.StatusOK, &repo)
+	if repo.Id != id || repo.DefaultBranch != "refs/heads/release/next" || repo.Visibility != "private" {
+		t.Fatalf("repository after failed PATCH = %v", &repo)
+	}
+}
+
 // accountTokens is tokens with the account ID that authentication returns for
 // each token.
 type accountTokens struct {
