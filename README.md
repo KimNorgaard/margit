@@ -19,7 +19,8 @@ Pipelines that share a token appear under the same identity.
 
 The goal is to enforce change control at the Git server, whether a developer pushes directly, a pipeline updates a deployment or a reviewer merges a pull request.
 Today margit controls repository access with scoped tokens.
-Relationship-based authorization, protected branches, required reviews and CI checks are planned.
+From v0.1.0-rc.4, storage can protect branches and require approvals and CI checks.
+Relationship-based authorization is planned.
 
 ## Status
 
@@ -30,12 +31,12 @@ The [quick start](docs/tutorials/quickstart.md) runs a server on your own machin
 Any release before `v0.1.0` may change formats and APIs, and rolling upgrades are not supported.
 Report what breaks in an [issue](https://github.com/KimNorgaard/margit/issues), and report vulnerabilities as [SECURITY.md](SECURITY.md) describes.
 
-The next goal is to use margit for its own development.
-An optional [web UI](docs/how-to/deploy-forge.md) browses public repositories, and private ones after OIDC sign-in.
-Reviewing and merging changes with required CI checks comes next.
-Work on metrics starts alongside it, so that measurements guide any further performance tuning.
-Policy and forge design can proceed during the [initial storage audit](docs/storage-audit.md#entry-and-exit).
-Once the audit meets its exit criteria, implementation and ongoing storage assurance can proceed in parallel.
+The [release roadmap](docs/features.md#release-roadmap) targets storage compatibility in v0.1.0, a private GitOps pilot in v0.2.0 and policy and signing in v0.3.0.
+These targets can change as we test each release candidate.
+The milestones below group related work across releases.
+
+The optional [forge](docs/how-to/deploy-forge.md) supports private browsing, pull requests and reviewer assignment.
+Keep browser approvals and merges off in production until the [browser rollout requirements](docs/review-workflow.md#production-rollout) are met.
 
 | Milestone | Goal |
 |---|---|
@@ -72,7 +73,7 @@ It's a good fit when they already operate highly available object storage.
 - **Kubernetes and internal developer platforms.** Platform teams can provision a repository for each service through the Storage API and give pipeline jobs scoped access.
 - **Private and sovereign clouds.** Providers can offer Git alongside their existing object storage and keep repository data within their infrastructure.
 - **Regulated environments.** Operators can audit ref updates in the signed repository log.
-  Planned ref rules will let them require approvals and passing CI checks before a protected branch advances.
+  Ref rules let them require approvals and passing CI checks before a protected branch advances.
 - **Embedded Git infrastructure.** A software vendor can use margit behind its own product to version customer configuration.
   The product can create repositories, browse history and compare revisions through the [Storage API](docs/spec/13-storage-api.md) while providing its own user interface.
 
@@ -106,8 +107,8 @@ Existing projects didn't fit, or I couldn't contribute what was missing:
 - Smart HTTP and [optional Git over SSH](docs/how-to/authentication.md#enable-git-over-ssh) share push checks and hooks.
 - The built-in authorizer checks repository visibility and token scopes.
 - Push webhooks use at-least-once delivery and stable event IDs so receivers can identify duplicates.
-- The [planned design](docs/planned-design.md) stores approvals and status checks as signed WAL entries.
-  The Git server will enforce ref rules independently of the optional pull request and review UI.
+- Storage records approvals and required CI check results in the signed log.
+  The Git server enforces ref rules independently of the optional pull request and review UI.
 
 Details are in [docs/concepts/architecture.md](docs/concepts/architecture.md), and the design of unbuilt features is in [docs/planned-design.md](docs/planned-design.md).
 How to deploy it is in [docs/how-to/deploy-storage.md](docs/how-to/deploy-storage.md).
