@@ -61,6 +61,9 @@ func RecoverMerge(ctx context.Context, db *sql.DB, storage *client.Client, crede
 	readCtx, cancelRead := context.WithTimeout(ctx, databaseTimeout)
 	defer cancelRead()
 	err := collabdb.Read(readCtx, db, func(tx *sql.Tx) error {
+		if err := collabdb.CheckRepositoryTx(readCtx, tx, op.Binding.RepositoryId); err != nil {
+			return err
+		}
 		var err error
 		op, err = scanMerge(tx.QueryRowContext(readCtx, selectOperation, op.Binding.RepositoryId, op.Binding.OperationId))
 		if errors.Is(err, sql.ErrNoRows) {

@@ -62,6 +62,10 @@ type SourceReport struct {
 // A send that was claimed before can still reach storage, which can then register the
 // version. PublishAutomaticVersion refuses it.
 //
+// With zero evidence, the call first checks repository availability. A refusal
+// (collabdb.ErrUnavailable) changes nothing. Calls with evidence continue a job
+// already admitted and skip that check.
+//
 // If the request has already ended, it changes nothing and returns nil. It never
 // changes a pull request, a version or a published request.
 //
@@ -87,6 +91,11 @@ type SourceReport struct {
 // See docs/adr/0112-automatic-pull-request-versions.md#forge.
 func EndAutomaticRequest(ctx context.Context, db *sql.DB, req AutomaticRequest, e AutomaticEvidence) error {
 	return collabdb.Write(ctx, db, func(tx *sql.Tx) error {
+		if e == (AutomaticEvidence{}) {
+			if err := collabdb.CheckRepositoryTx(ctx, tx, req.RepositoryID); err != nil {
+				return err
+			}
+		}
 		// The pull request comes first, as in ClaimAutomaticSend. A claim or a publication
 		// that waits here then finds that the request has ended.
 		m := SourceMove{Version: VersionRef{RepositoryID: req.RepositoryID, PullRequestID: req.PullRequestID}, SourceSeq: req.SourceSeq}
