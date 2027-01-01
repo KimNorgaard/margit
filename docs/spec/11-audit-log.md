@@ -261,7 +261,7 @@ The scope names the repository as it was called at sign-in, so after a rename th
 
 `SSHLoginKeysChanged` describes one proposed write of the [SSH login registry](03-bucket-layout.md#411-ssh-login-keys) ([ADR 0135](../adr/0135-ssh-login-grants.md)).
 The event alone proves neither ownership nor a grant, since the write can fail after the event.
-Writers use this body for initialization, re-signing, addition, renewal, revocation and exemption.
+Writers use this body for initialization, re-signing, addition, renewal, revocation, exemption and restore.
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -367,7 +367,7 @@ A pod MUST confirm one signed `SSHLoginIssued` event before it asks for account 
 | Adding or removing a signer key through the Storage API | `SignerKeyAdded` or `SignerKeyRemoved` | The caller | Before each conditional write of `auth/signer-keys`. A retry after a lost race writes another event. |
 | Creating, signing or restoring `auth/signer-keys` with the operator tool | `SignerKeysInitialized`, `SignerKeysSigned` or `SignerKeysRestored` | `operator` | Before the conditional write of `auth/signer-keys`. |
 | Adding, renewing or revoking a login key as its owner | `SSHLoginKeysChanged` | The owner | Before each conditional write of `auth/ssh-login-keys`. |
-| Initializing or re-signing `auth/ssh-login-keys`, revoking a login key or exempting a tombstone | `SSHLoginKeysChanged` | `operator` | Before each conditional write of `auth/ssh-login-keys`. |
+| Initializing, re-signing or restoring `auth/ssh-login-keys`, revoking a login key or exempting a tombstone | `SSHLoginKeysChanged` | `operator` | Before each conditional write of `auth/ssh-login-keys`. |
 | Creating an organization | `OrganizationCreated` | The caller | After a GET finds no organization, and before the create-only PUT ([Spec 6, Names and repository creation](06-names.md)). |
 | A pod adding its public key to `auth/signing-keys` | `SigningKeyAdded`, one per added key | `pod:<hostname>` | After the key set holds the key, and before the pod opens its listener. |
 | Revoking signing keys with the operator tool | `SigningKeyRevoked` | `operator` | Before the first endorsement is written. A rerun after a failure writes a second event. |

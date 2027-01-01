@@ -67,7 +67,10 @@ No server starts the registry reader yet.
 
 `sshlogin.PlanRestore` combines a verified backup with [independent audit evidence](../spec/03-bucket-layout.md#4111-planning-a-restore).
 It clears grants and keeps attempted revocations and new fingerprints as tombstones, even if the original writes lost a race.
-No command publishes the draft yet.
+The [offline restore command](../how-to/recovery.md#restore-the-ssh-login-registry) authenticates the backup by its external digest because the old signing keys may be compromised.
+It verifies the retained events and signs the replacement with current keys under a fresh epoch.
+A verified live registry can expose incomplete evidence but supplies no keys to the plan.
+The writer sends one conditional write and checks the full proposal after a lost reply.
 
 ## How a push commits
 

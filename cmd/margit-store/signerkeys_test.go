@@ -166,7 +166,7 @@ func TestSSHLoginKeysUsage(t *testing.T) {
 	}
 	for name, a := range map[string][]string{
 		"no command":          {"ssh-login-keys"},
-		"no restore":          args("restore"),
+		"signer flags":        args("restore"),
 		"no pin":              args("sign", "-pin-file="),
 		"unconfirmed":         args("init", "-confirm-fresh-install=false"),
 		"sign confirms":       args("sign", "-confirm-fresh-install"),
@@ -180,7 +180,7 @@ func TestSSHLoginKeysUsage(t *testing.T) {
 		"padded":              args("revoke", noFingerprint+"="),
 	} {
 		var stderr strings.Builder
-		if err := run(t.Context(), a, io.Discard, &stderr); !errors.Is(err, errUsage) || !strings.Contains(stderr.String(), "ssh-login-keys") || strings.Contains(stderr.String(), "restore") {
+		if err := run(t.Context(), a, io.Discard, &stderr); !errors.Is(err, errUsage) || !strings.Contains(stderr.String(), "ssh-login-keys") {
 			t.Errorf("%s: %v, usage %q", name, err, stderr.String())
 		}
 	}

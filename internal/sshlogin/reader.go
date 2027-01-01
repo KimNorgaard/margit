@@ -152,6 +152,8 @@ func (r *Reader) check(ctx context.Context) (*margitv1.SSHLoginKeys, objectstore
 	return keys, version, nil
 }
 
+// Only offline restore can use the version of a damaged registry.
+// check discards the version on every error.
 func (r *Reader) fetch(ctx context.Context) (*margitv1.SSHLoginKeys, objectstore.Version, error) {
 	o, err := r.store.Get(ctx, Key, "")
 	if err != nil {
@@ -159,7 +161,7 @@ func (r *Reader) fetch(ctx context.Context) (*margitv1.SSHLoginKeys, objectstore
 	}
 	defer func() { _ = o.Body.Close() }()
 	if o.Size <= 0 || o.Size > MaxSize || o.Version == "" {
-		return nil, "", ErrCorrupt
+		return nil, o.Version, ErrCorrupt
 	}
 	b, err := io.ReadAll(io.LimitReader(o.Body, o.Size+1))
 	if err != nil {
@@ -169,8 +171,5 @@ func (r *Reader) fetch(ctx context.Context) (*margitv1.SSHLoginKeys, objectstore
 		return nil, "", errors.New("sshlogin: registry body did not end at its declared size")
 	}
 	keys, err := Decode(ctx, r.verifier, r.directoryID, b)
-	if err != nil {
-		return nil, "", err
-	}
-	return keys, o.Version, nil
+	return keys, o.Version, err
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/sshlogin"
 	"github.com/KimNorgaard/margit/internal/sshsig"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/wal"
 )
 
@@ -33,10 +34,10 @@ const (
 	// signCommand re-signs a registry before signing key retirement.
 	signCommand = "sign"
 
-	// restoreCommand replaces the signer keys by a copy.
+	// restoreCommand replaces a registry from a backup.
 	restoreCommand = "restore"
 
-	// signerKeysTimeout bounds a whole key registry command.
+	// Offline login restore applies this timeout to each event separately.
 	signerKeysTimeout = time.Minute
 
 	// maxSignerKeysCopy is the largest object that a pod accepts.
@@ -53,16 +54,13 @@ func (b accountBootstrap) signerKeys() *signerkeys.Repository {
 }
 
 func keyRegistryCmd(ctx context.Context, registry string, args []string, stderr io.Writer) error {
-	commands := []string{initCommand, signCommand}
-	switch registry {
-	case "signer-keys":
-		commands = append(commands, restoreCommand)
-	case sshLoginKeys:
+	commands := []string{initCommand, signCommand, restoreCommand}
+	if registry == sshLoginKeys {
 		commands = append(commands, revokeCommand, exemptCommand)
 	}
 	if len(args) == 0 || !slices.Contains(commands, args[0]) {
 		if registry == sshLoginKeys {
-			_, _ = fmt.Fprintln(stderr, "usage: margit-store ssh-login-keys init|sign [flags]\n       "+sshLoginKeyChangeUsage)
+			_, _ = fmt.Fprintln(stderr, "usage: margit-store ssh-login-keys init|sign|restore [flags]\n       "+sshLoginKeyChangeUsage)
 		} else {
 			_, _ = fmt.Fprintf(stderr, "usage: margit-store %s %s [flags]\n", registry, strings.Join(commands, "|"))
 		}
@@ -72,21 +70,23 @@ func keyRegistryCmd(ctx context.Context, registry string, args []string, stderr 
 }
 
 // The two registries use the same store, signing keys and account directory
-// pin. Only commit signer keys support restore.
+// pin. They need different evidence for restore.
 type signerKeysConfig struct {
 	accountInitConfig
 	login, fresh bool
 	fingerprint  sshsig.Fingerprint
 	copyFile     string
+	auditDir     string
+	staleEpoch   string
 	sum          [sha256.Size]byte
 	removed      []sshsig.Fingerprint
 }
 
 func parseSignerKeys(registry, command string, args []string, stderr io.Writer) (signerKeysConfig, error) {
 	var (
-		c                     signerKeysConfig
-		trusted, sum, removed string
-		stopped, noneOK       bool
+		c                                 signerKeysConfig
+		trusted, revoked, sum, removed    string
+		stopped, noneOK, complete, latest bool
 	)
 	c.login = registry == sshLoginKeys
 	fs := flag.NewFlagSet("margit-store "+registry+" "+command, flag.ContinueOnError)
@@ -108,10 +108,18 @@ func parseSignerKeys(registry, command string, args []string, stderr io.Writer) 
 			fs.PrintDefaults()
 		}
 	case restoreCommand:
-		fs.StringVar(&c.copyFile, "copy-file", "", "`file` with the copy of auth/signer-keys from a backup (required)")
+		fs.StringVar(&c.copyFile, "copy-file", "", "`file` with the backed-up registry (required)")
 		fs.StringVar(&sum, "copy-sha256", "", "the SHA-256 `digest` of the copy in hex, from a record kept outside the bucket (required)")
-		fs.StringVar(&removed, "removed-fingerprints", "", "comma-separated `fingerprints` of the keys that the audit log says were removed since the copy")
-		fs.BoolVar(&noneOK, "confirm-none-removed", false, "confirm that no key was removed since the copy (required without -removed-fingerprints)")
+		if c.login {
+			fs.StringVar(&revoked, "revoked-key-ids", "", "the pods' -revoked-key-ids for audit endorsements")
+			fs.StringVar(&c.auditDir, "audit-dir", "", "`directory` of independently retained signed audit events named by ULID (required)")
+			fs.BoolVar(&latest, "confirm-latest-epoch", false, "confirm the backup is from the last epoch that went live (required)")
+			fs.Func("confirm-stale-epoch", "confirm independent proof of rollback to this earlier `ULID`", c.confirmStaleEpoch)
+			fs.BoolVar(&complete, "confirm-complete-audit", false, "confirm complete evidence from backup through shutdown, including attempts in flight at backup (required)")
+		} else {
+			fs.StringVar(&removed, "removed-fingerprints", "", "comma-separated `fingerprints` of the keys that the audit log says were removed since the copy")
+			fs.BoolVar(&noneOK, "confirm-none-removed", false, "confirm that no key was removed since the copy (required without -removed-fingerprints)")
+		}
 		fs.BoolVar(&stopped, "confirm-stopped-pods", false, "confirm that no storage pod is running (required)")
 	}
 	if err := fs.Parse(args); err != nil {
@@ -134,7 +142,7 @@ func parseSignerKeys(registry, command string, args []string, stderr io.Writer) 
 	if msg := checkStoreFlags(fs, c.storeConfig); msg != "" {
 		return fail(msg)
 	}
-	if msg := c.setKeyIDs(trusted, ""); msg != "" {
+	if msg := c.setKeyIDs(trusted, revoked); msg != "" {
 		return fail(msg)
 	}
 	if c.keyDir == "" || c.pinFile == "" {
@@ -147,18 +155,42 @@ func parseSignerKeys(registry, command string, args []string, stderr io.Writer) 
 		if c.copyFile == "" || !stopped {
 			return fail("-copy-file and -confirm-stopped-pods are required")
 		}
-		if (removed == "") != noneOK {
-			return fail("exactly one of -removed-fingerprints and -confirm-none-removed is required")
+		if c.login && (!complete || !latest || c.auditDir == "") {
+			return fail("-audit-dir, -confirm-latest-epoch and -confirm-complete-audit are required")
 		}
-		if n, err := hex.Decode(c.sum[:], []byte(sum)[:min(len(sum), 2*sha256.Size)]); err != nil || n != len(c.sum) || len(sum) != 2*sha256.Size {
-			return fail("-copy-sha256 must be 64 hex characters")
-		}
-		var err error
-		if c.removed, err = fingerprints(removed); err != nil {
-			return fail("-removed-fingerprints: " + err.Error())
+		if msg := c.restoreInputs(sum, removed, noneOK); msg != "" {
+			return fail(msg)
 		}
 	}
 	return c, nil
+}
+
+func (c *signerKeysConfig) confirmStaleEpoch(id string) error {
+	if !ulid.Valid(id) || c.staleEpoch != "" {
+		return errors.New("expected a single stale epoch ULID")
+	}
+	c.staleEpoch = id
+	return nil
+}
+
+func (c *signerKeysConfig) restoreInputs(sum, removed string, noneOK bool) string {
+	if len(sum) != 2*sha256.Size {
+		return "-copy-sha256 must be 64 hex characters"
+	}
+	if _, err := hex.Decode(c.sum[:], []byte(sum)); err != nil {
+		return "-copy-sha256 must be 64 hex characters"
+	}
+	if c.login {
+		return ""
+	}
+	if (removed == "") != noneOK {
+		return "exactly one of -removed-fingerprints and -confirm-none-removed is required"
+	}
+	var err error
+	if c.removed, err = fingerprints(removed); err != nil {
+		return "-removed-fingerprints: " + err.Error()
+	}
+	return ""
 }
 
 // fingerprints splits a comma-separated list of fingerprints.
@@ -189,7 +221,11 @@ func changeKeyRegistry(ctx context.Context, registry, command string, args []str
 	}
 	var backup []byte
 	if command == restoreCommand {
-		if backup, err = readSmallFile("-copy-file", c.copyFile, maxSignerKeysCopy); err != nil {
+		limit := int64(maxSignerKeysCopy)
+		if c.login {
+			limit = sshlogin.MaxSize
+		}
+		if backup, err = readSmallFile("-copy-file", c.copyFile, limit); err != nil {
 			return err
 		}
 	}
@@ -201,13 +237,16 @@ func changeKeyRegistry(ctx context.Context, registry, command string, args []str
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, signerKeysTimeout)
-	defer cancel()
-	b := accountBootstrap{live: st, signer: signer, verifier: signing.NewVerifier(st, c.trusted, nil), config: pin}
+	b := accountBootstrap{live: st, signer: signer, verifier: signing.NewVerifier(st, c.trusted, c.revoked), config: pin}
 	return b.changeSignerKeys(ctx, command, c, backup, stderr)
 }
 
 func (b accountBootstrap) changeSignerKeys(ctx context.Context, command string, c signerKeysConfig, backup []byte, stderr io.Writer) error {
+	if !c.login || command != restoreCommand {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, signerKeysTimeout)
+		defer cancel()
+	}
 	if c.login {
 		w := sshlogin.NewWriter(b.live, b.signer, b.verifier, b.config.DirectoryID)
 		switch command {
@@ -215,6 +254,8 @@ func (b accountBootstrap) changeSignerKeys(ctx context.Context, command string, 
 			return w.Initialize(ctx, c.fresh)
 		case signCommand:
 			return w.Sign(ctx)
+		case restoreCommand:
+			return restoreLogins(ctx, w, b.verifier, c, backup)
 		case revokeCommand:
 			return w.RevokeAsOperator(ctx, c.fingerprint)
 		case exemptCommand:

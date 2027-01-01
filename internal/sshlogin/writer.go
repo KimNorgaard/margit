@@ -60,7 +60,7 @@ func (w *Writer) Initialize(ctx context.Context, neverInitialized bool) error {
 	}
 	w.used = true
 
-	// This is the only check where absence is expected.
+	// Initialization, like offline restore, permits an absent registry.
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	o, err := w.reader.store.Get(ctx, Key, "")
@@ -188,7 +188,8 @@ func (w *Writer) publish(ctx context.Context, next *margitv1.SSHLoginKeys, p pro
 	next.WriterToken = make([]byte, 16)
 	_, _ = rand.Read(next.GetWriterToken())
 	r := w.reader
-	if key != nil {
+	restore := op == margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_RESTORE
+	if key != nil || restore {
 		// The registry needs the audit event ID before we can sign it.
 		// Check the local keys first to avoid writing an unverifiable event.
 		msg := []byte("margit-store ssh-login-keys preflight\x00" + r.directoryID)
@@ -216,7 +217,7 @@ func (w *Writer) publish(ctx context.Context, next *margitv1.SSHLoginKeys, p pro
 	if err != nil {
 		return err
 	}
-	if key == nil {
+	if key == nil && !restore {
 		if err := w.record(ctx, next, p); err != nil {
 			return err
 		}
@@ -264,6 +265,12 @@ func (w *Writer) record(ctx context.Context, next *margitv1.SSHLoginKeys, p prop
 	}
 	if key != nil {
 		key.EventId = e.GetId()
+	} else if op == margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_RESTORE {
+		for _, k := range next.GetKeys() {
+			if k.GetEventId() == "" {
+				k.EventId = e.GetId()
+			}
+		}
 	}
 	return nil
 }

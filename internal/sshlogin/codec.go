@@ -21,6 +21,10 @@ const (
 	messagePrefix    = "margit.v1.SSHLoginKeys\x00"
 )
 
+// A verified payload we cannot decode may be from a newer release.
+// Restore cannot treat it like a damaged object.
+var errUnsupported = fmt.Errorf("%w: unsupported registry format", ErrCorrupt)
+
 // Encode validates and signs the registry and checks the new signatures
 // against the same trust list that a reader uses.
 func Encode(ctx context.Context, s *signing.Signer, v *signing.Verifier, directoryID string, registry *margitv1.SSHLoginKeys) ([]byte, error) {
@@ -54,7 +58,7 @@ func Encode(ctx context.Context, s *signing.Signer, v *signing.Verifier, directo
 // set read stays distinct from a bad signature or a corrupt payload.
 func Decode(ctx context.Context, v *signing.Verifier, directoryID string, b []byte) (*margitv1.SSHLoginKeys, error) {
 	payload, sigs, err := envelope(b)
-	if err != nil {
+	if err != nil && !errors.Is(err, errUnsupported) {
 		return nil, err
 	}
 	if err := v.VerifyTrusted(ctx, append([]byte(messagePrefix), payload...), sigs); err != nil {
@@ -64,19 +68,38 @@ func Decode(ctx context.Context, v *signing.Verifier, directoryID string, b []by
 		}
 		return nil, fmt.Errorf("sshlogin: verify registry: %w", err)
 	}
-	return decodeRegistry(directoryID, payload)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := decodeRegistry(directoryID, payload)
+	if err != nil {
+		return nil, errUnsupported
+	}
+	return keys, nil
 }
 
 // An unauthenticated envelope could hold millions of empty signatures.
 // Split the fields before asking protobuf to allocate any of them.
+// With unknown fields, return the payload and signatures for verification
+// only. A damaged tag alone cannot prove this is a newer registry.
 func envelope(b []byte) ([]byte, []*margitv1.Signature, error) {
 	if len(b) > MaxSize {
 		return nil, nil, ErrCorrupt
 	}
 	var payload []byte
+	var unknown bool
 	sigs := make([]*margitv1.Signature, 0, 2)
 	for len(b) > 0 {
 		num, typ, tag := protowire.ConsumeTag(b)
+		if tag >= 0 && num > 2 {
+			n := protowire.ConsumeFieldValue(num, typ, b[tag:])
+			if n < 0 {
+				return nil, nil, ErrCorrupt
+			}
+			unknown = true
+			b = b[tag+n:]
+			continue
+		}
 		if tag < 0 || typ != protowire.BytesType {
 			return nil, nil, ErrCorrupt
 		}
@@ -89,8 +112,11 @@ func envelope(b []byte) ([]byte, []*margitv1.Signature, error) {
 			payload = value
 		case num == 2 && len(sigs) < 2 && len(value) <= maxSignatureSize:
 			sig := new(margitv1.Signature)
-			if proto.Unmarshal(value, sig) != nil || len(sig.ProtoReflect().GetUnknown()) != 0 {
+			if proto.Unmarshal(value, sig) != nil {
 				return nil, nil, ErrCorrupt
+			}
+			if len(sig.ProtoReflect().GetUnknown()) != 0 {
+				unknown = true
 			}
 			sigs = append(sigs, sig)
 		default:
@@ -100,6 +126,9 @@ func envelope(b []byte) ([]byte, []*margitv1.Signature, error) {
 	}
 	if payload == nil || len(sigs) != 2 {
 		return nil, nil, ErrCorrupt
+	}
+	if unknown {
+		return payload, sigs, errUnsupported
 	}
 	return payload, sigs, nil
 }

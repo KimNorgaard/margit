@@ -100,7 +100,10 @@ Revocation uses a current trusted key pair to endorse legitimate messages signed
    Any repository whose head WAL entry was signed after `-before` prints `newest entry: pods will refuse the repository` and will become unreadable and unwritable once the key is revoked.
 1. Once satisfied with `-before`, run the same command with `-write` to publish a signed audit event and create-only endorsements for messages older than `-before`.
 1. If you use SSH commit signer keys, either [restore `auth/signer-keys` from a verified backup](recovery.md#restore-ssh-signer-keys) (if bucket write access may also have been compromised) or run `margit-store signer-keys sign` with the new keys.
-1. Move both leaked key IDs from `-trusted-key-ids` to `-revoked-key-ids` on every pod and roll out.
+1. Move both leaked key IDs from `-trusted-key-ids` to `-revoked-key-ids` on every pod and roll out with SSH still off.
+1. If the holder could have changed the SSH login registry, stop all storage pods and [restore the registry](recovery.md#restore-the-ssh-login-registry) with these updated trust lists.
+   A forged registry can still verify until you revoke the leaked keys.
+   Keep SSH off if any required audit event signed by a revoked key lacks an endorsement.
 
 ## Generate and rotate token HMAC keys
 
