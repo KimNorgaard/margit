@@ -140,7 +140,11 @@ The projector can set a target or apply a batch only if the entire control row s
 The database locks that row and commits ref updates and the new cursor together, even for a batch without ref changes.
 A confirmed history change blocks the observed generation even if another worker advanced the cursor.
 The worker logs failed block attempts and retries even after cancellation until the block commits or a new generation supersedes the evidence.
-No command installs the schema or grants access to these functions yet.
+Before polling a repository, continuing a version registration or recovering a merge, the forge checks the repository's control row against the pod's enrollment list.
+A missing schema is allowed only for a repository outside that list.
+If the row and list disagree, a read fails or an enrolled repository lacks an open row with both positions, the job waits for another pass.
+A job already admitted can finish.
+No command sets the enrollment list, installs the schema or grants access to these functions yet.
 
 ## HTTP surfaces
 

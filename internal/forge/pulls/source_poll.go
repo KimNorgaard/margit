@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
+	"github.com/KimNorgaard/margit/internal/forge/collabdb"
 )
 
 // errMovedReport has a fixed text, because a report can hold anything.
@@ -112,6 +114,12 @@ func (p SourcePoll) Page(ctx context.Context, db *sql.DB, after OpenVersionCurso
 // scope asks about the versions of s and records the moves of their sources. It returns
 // the number of failures and the first one.
 func (p SourcePoll) scope(ctx context.Context, db *sql.DB, s MovedScope, versions []VersionRef) (failures int, first error) {
+	checkCtx, cancel := context.WithTimeout(ctx, databaseTimeout)
+	err := collabdb.CheckRepository(checkCtx, db, s.RepositoryID)
+	cancel()
+	if err != nil {
+		return 1, databaseError(err)
+	}
 	moves, err := p.moves(ctx, s, versions)
 	if err != nil {
 		return 1, err
