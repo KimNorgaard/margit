@@ -37,7 +37,7 @@ import (
 
 // previousRelease is the release that must share a bucket with the current
 // code. docs/releasing.md says when to change it. Empty skips the tests.
-const previousRelease = "v0.1.0-rc.4"
+const previousRelease = "v0.1.0-rc.5"
 
 // beforeSSHLoginKeys lacks the login registry commands and browser sign-in.
 const beforeSSHLoginKeys = "v0.1.0-rc.3"
