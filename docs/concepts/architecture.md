@@ -128,7 +128,11 @@ Blocking retains the index and assigns a fresh generation.
 A confirmed rebuild from `blocked` clears the index and both positions and assigns another fresh generation.
 Opening requires confirmation and a cursor equal to the captured target.
 Confirmed removal deletes the control row and index together and retains used generation IDs.
-No command installs the schema or grants access to the function yet.
+The projector can set a target or apply a batch only if the entire control row still matches the one it read.
+The database locks that row and commits ref updates and the new cursor together, even for a batch without ref changes.
+A confirmed history change blocks the observed generation even if another worker advanced the cursor.
+A new generation supersedes that evidence.
+No command installs the schema or grants access to these functions yet.
 
 ## HTTP surfaces
 
