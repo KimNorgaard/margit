@@ -13,7 +13,8 @@ import (
 type WaitingPull struct {
 	RepositoryID, ID, Title string
 
-	CreatedAt time.Time
+	CreatedAt   time.Time
+	Unavailable bool // Only RepositoryID is set, for the later access check.
 }
 
 // Waiting returns the pull requests that wait for the caller, oldest first and at most
@@ -37,14 +38,28 @@ func Waiting(ctx context.Context, db *sql.DB, storage *client.Client, limit int)
 			return err
 		}
 		defer func() { _ = rows.Close() }()
+		var ids []string
 		for rows.Next() {
 			var pr WaitingPull
 			if err := rows.Scan(&pr.RepositoryID, &pr.ID, &pr.Title, &pr.CreatedAt); err != nil {
 				return err
 			}
 			prs = append(prs, pr)
+			ids = append(ids, pr.RepositoryID)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		available, err := collabdb.AvailableRepositories(ctx, tx, ids)
+		if err != nil {
+			return err
+		}
+		for i, id := range ids {
+			if !available[id] {
+				prs[i] = WaitingPull{RepositoryID: id, Unavailable: true}
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, searchDatabaseError(err)

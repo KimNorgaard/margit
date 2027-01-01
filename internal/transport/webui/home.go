@@ -206,6 +206,10 @@ func (v *view) waiting(data homeData) *waitingList {
 		if repo == nil {
 			continue
 		}
+		if pr.Unavailable {
+			l.Missing = true
+			continue
+		}
 		opened := pr.CreatedAt.Unix()
 		row := waitingRow{Title: v.title(pr.Title), URL: pullURL(repo, pr.ID), Repo: repo.Org + "/" + repo.Name, Date: date(opened, ""), Age: age(now, opened)}
 		if len(l.First) < firstWaiting {
