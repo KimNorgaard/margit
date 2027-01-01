@@ -156,6 +156,12 @@ func TestSSHPush(t *testing.T) {
 // holdSSH waits for Git's advertisement but withholds client input.
 func (e *env) holdSSH(action authz.Action) func(string) string {
 	e.t.Helper()
+	_, send := e.startSSH(action)
+	return send
+}
+
+func (e *env) startSSH(action authz.Action) (string, func(string) string) {
+	e.t.Helper()
 	r, w := io.Pipe()
 	e.t.Cleanup(func() { _ = w.Close() })
 	var out lockedBuffer
@@ -169,7 +175,7 @@ func (e *env) holdSSH(action authz.Action) func(string) string {
 	}()
 	waitFor(e.t, func() bool { return strings.HasSuffix(out.String(), "0000") || len(done) != 0 })
 	e.sshDirs(1)
-	return func(input string) string {
+	return out.String(), func(input string) string {
 		e.t.Helper()
 		_, _ = io.WriteString(w, input)
 		_ = w.Close()
@@ -228,6 +234,49 @@ func TestSSHPushSlot(t *testing.T) {
 	e.sshDirs(0)
 	finish()
 	a.recorded.pushes(t, map[string]uint64{"busy": 1})
+}
+
+type disconnectOnRead struct{ cancel context.CancelFunc }
+
+func (r disconnectOnRead) Read([]byte) (int, error) {
+	r.cancel()
+	return 0, io.EOF
+}
+
+func TestSSHPushEOF(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	for _, tc := range []struct {
+		result string
+		ctx    context.Context
+		input  io.Reader
+	}{
+		{"error", t.Context(), strings.NewReader("0010private")},
+		{"canceled", ctx, io.MultiReader(strings.NewReader("00"), disconnectOnRead{cancel})},
+		// EOF in the same read as a complete invalid header is still a refusal.
+		{"rejected", t.Context(), iotest.DataErrReader(strings.NewReader("oops"))},
+	} {
+		t.Run(tc.result, func(t *testing.T) {
+			var log lockedBuffer
+			a := allow
+			a.recorded = newRecorded()
+			a.log = slog.New(slog.NewTextHandler(&log, nil))
+			e := newEnv(t, a)
+			cmd := sshGit(authz.Write, "", io.Discard)
+			cmd.Stdin = tc.input
+			if err := e.ssh(tc.ctx, cmd); err == nil {
+				t.Fatal("accepted incomplete or malformed push")
+			}
+			if a.recorded.push.Count(tc.result) != 1 {
+				t.Errorf("missing push result %q", tc.result)
+			}
+			got := log.String()
+			wantLog := tc.result == "error"
+			if strings.Contains(got, "private") || strings.Contains(got, "SSH command failed") != wantLog || strings.Contains(got, "unexpected EOF") != wantLog {
+				t.Errorf("unexpected log: %s", got)
+			}
+		})
+	}
 }
 
 func TestSSHInputRejected(t *testing.T) {

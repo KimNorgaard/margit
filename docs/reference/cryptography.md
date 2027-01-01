@@ -15,7 +15,8 @@ It relies on TLS termination at your ingress, HTTPS on outbound client connectio
 | WAL entries, host audit events, key endorsements, account directory generations, SSH signer-key lists, and the SSH login registry | Hybrid **ML-DSA-87** + **ECDSA P-384** with SHA-384; **both** signatures must verify ([Spec 7](../spec/07-signatures.md)) | `internal/signing` (Go standard library) |
 | SSH host authentication | Dedicated Ed25519 host key | `internal/transport/gitssh` (`golang.org/x/crypto/ssh`) |
 | SSH login proofs and user authentication | Ed25519, 3,072- or 4,096-bit RSA with SHA-256 or SHA-512, or ML-DSA-44 and Ed25519 together | `internal/sshlogin`, `internal/sshsig`, `internal/transport/gitssh` |
-| Git commit and tag SSH signatures, plus signer-key possession proofs (verification only) | Ed25519, ECDSA (P-256, P-384, P-521), RSA PKCS#1 v1.5 (2048–8192 bits with SHA-256 or SHA-512), hardware-key `sk-` Ed25519 / ECDSA P-256 (touch required), and hybrid ML-DSA-44 + Ed25519 over SHA-256 or SHA-512 | `internal/sshsig` (`golang.org/x/crypto/ssh` + Go stdlib) |
+| SSH signatures on Git commits, tags, push certificates and signer-key possession proofs (verification only) | Ed25519, ECDSA (P-256, P-384, P-521), RSA PKCS#1 v1.5 (2048–8192 bits with SHA-256 or SHA-512), hardware-key `sk-` Ed25519 / ECDSA P-256 (touch required), and hybrid ML-DSA-44 + Ed25519 over SHA-256 or SHA-512 | `internal/sshsig` (`golang.org/x/crypto/ssh` + Go stdlib) |
+| [HTTP push certificate nonces](../spec/08-git-http.md#611-push-certificates) | HMAC-SHA-384 over the repository ID, account ID and issue time | `internal/transport/pushcert` (Go stdlib) |
 | Access tokens, browser login state cookies, session records, review observations, approval and SSH login confirmation cookies, SSH login form tokens, and merge tickets/cookies | **HMAC-SHA-384** with key ID selection ([Spec 9](../spec/09-auth.md)) | `internal/authn/token` (Go stdlib) |
 | Forge login cookie encryption and CSRF / write-intent / reviewer-consent tokens | Authenticated encryption and HMAC using 32-byte keys | `cmd/margit-forge`, `internal/transport/webui` (Go stdlib) |
 | Outbound webhook payloads | **HMAC-SHA-256** (`X-Hub-Signature-256` and `X-Signature`) ([Spec 10](../spec/10-webhooks.md)) | `internal/eventbridge` (Go stdlib) |
@@ -24,7 +25,7 @@ It relies on TLS termination at your ingress, HTTPS on outbound client connectio
 
 Implementation details:
 
-- Every signed or MAC-protected margit structure prepends an explicit ASCII domain-separation prefix followed by a NUL byte (`\0`) before signing or hashing (`margit.v1.Entry`, `margit.v1.AuditEvent`, `margit.v1.Endorsement`, `margit.v1.AccountDirectory`, `margit.v1.SignerKeys`, `margit.v1.SSHLoginKeys`, `margit.v1.AccessToken`, `margit.v1.LoginState`, `margit.v1.BrowserSession`, `margit.v1.ReviewObservation`, `margit.v1.ReviewConfirmation`, `margit.v1.MergeTicket`, `margit.v1.MergeConfirmation`, `margit.v1.SSHLoginConfirmation`, `margit.v1.SSHLoginForm`), so bytes valid for one structure never verify as another.
+- Every signed or MAC-protected margit structure prepends an explicit ASCII domain-separation prefix followed by a NUL byte (`\0`) before signing or hashing (`margit.v1.Entry`, `margit.v1.AuditEvent`, `margit.v1.Endorsement`, `margit.v1.AccountDirectory`, `margit.v1.SignerKeys`, `margit.v1.SSHLoginKeys`, `margit.v1.AccessToken`, `margit.v1.LoginState`, `margit.v1.BrowserSession`, `margit.v1.ReviewObservation`, `margit.v1.ReviewConfirmation`, `margit.v1.MergeTicket`, `margit.v1.MergeConfirmation`, `margit.v1.SSHLoginConfirmation`, `margit.v1.SSHLoginForm`, `margit.v1.PushNonce`), so bytes valid for one structure never verify as another.
 - ML-DSA-87 signs with an empty context string and fresh randomness; ECDSA P-384 mixes `crypto/rand` with the private key and message so RNG degradation cannot repeat a nonce.
 - MACs and OIDC state tokens are compared in constant time (`hmac.Equal` and `subtle.ConstantTimeCompare`).
 
@@ -46,7 +47,7 @@ All random values draw from Go's `crypto/rand`:
 
 - **80 random bits** (after 48-bit millisecond timestamp): ULIDs for object keys, repository/account/operation IDs, and token IDs.
 - **128 random bits**: writer tokens, lease holder IDs, startup probe keys, `pre-receive` hook push tokens, and OpenTelemetry trace IDs (64 bits for span IDs).
-- **256 random bits**: OIDC `state`, `nonce`, PKCE code verifiers, browser session secrets, and operator-generated shared secrets.
+- **256 random bits**: OIDC `state`, `nonce`, PKCE code verifiers, browser session secrets, SSH push certificate nonces and forge shared secrets.
 
 ## Outbound TLS
 
@@ -62,6 +63,7 @@ Pods serve plain HTTP behind an ingress and act as TLS clients when talking to S
 | Signing private keys (`ml-dsa-87.pem`, `ecdsa-p384.pem`) | Operator (OpenSSL 3.5+) | Secret at `-signing-key-dir` | [Two-rollout rotation](../how-to/keys-and-secrets.md#rotate-signing-keys-without-downtime) or emergency revocation |
 | Ed25519 SSH host key | Operator (`ssh-keygen`) | Shared Secret at `-ssh-host-key` | [Update client pins before switching keys](../how-to/keys-and-secrets.md#ssh-host-key) |
 | Signing public keys | Derived at pod startup | `auth/signing-keys` in bucket (trusted only via `-trusted-key-ids`) | Append-only; never deleted |
+| HTTP push certificate seed | Operator, 48 dedicated random bytes | Shared Secret at `-push-cert-seed-file` | `Recreate` with the same new seed on every storage pod |
 | Token HMAC keys (32–128 bytes) | Operator (`/dev/urandom`) | Secret at `-token-key-dir` | [Add, switch `-token-issue-key-id`, remove](../how-to/keys-and-secrets.md#generate-and-rotate-token-hmac-keys) |
 | Forge session, reviewer, login, CSRF, and client secrets (32 bytes each) | Operator (`openssl rand`) | Mounted Secret files | Dual-secret rollout for session, reviewer, and forge-client secrets; single-secret rollout for login and CSRF keys |
 

@@ -120,7 +120,8 @@ func packetSize(header []byte) (int, error) {
 func read(src io.Reader, p []byte) error {
 	_, err := io.ReadFull(src, p)
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return ErrInvalid
+		// SSH distinguishes an interrupted transfer from a malformed packet.
+		return fmt.Errorf("%w: %w", ErrInvalid, io.ErrUnexpectedEOF)
 	}
 	return err
 }

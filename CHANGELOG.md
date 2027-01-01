@@ -7,6 +7,10 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 
 ## Unreleased
 
+- [SSH push certificates](https://github.com/KimNorgaard/margit/blob/main/docs/how-to/deploy-storage.md#enable-signed-pushes) are optional over HTTPS and SSH.
+  Deploy `v0.1.0-rc.5` everywhere before enabling them with `-push-cert-seed-file` and `-push-cert-signatures` in a later release.
+  Use `Recreate` and never roll back below that reader after the first signed push.
+
 ## v0.1.0-rc.5 (2027-01-01)
 
 This is the reader release for SSH push certificates ([ADR 0139](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.5/docs/adr/0139-ssh-push-certificates.md)).

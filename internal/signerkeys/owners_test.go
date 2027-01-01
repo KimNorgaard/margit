@@ -183,3 +183,19 @@ func TestConfirm(t *testing.T) {
 		t.Error("did not confirm on a fresh attempt")
 	}
 }
+
+func TestReady(t *testing.T) {
+	r, st := newKeys(t)
+	if _, err := r.Owners(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, fault := range []fake.Fault{fake.Corrupt(), fake.Fail(objectstore.ErrNotFound)} {
+		st.Add(fake.Rule{Op: fake.OpGet, Key: signerkeys.Key, Times: 1, Fault: fault})
+		if r.Ready(t.Context()) {
+			t.Error("ready without a fresh verified registry")
+		}
+		if !r.Ready(t.Context()) {
+			t.Error("not ready after recovery")
+		}
+	}
+}

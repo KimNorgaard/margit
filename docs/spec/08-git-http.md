@@ -348,7 +348,7 @@ sequenceDiagram
 
 ### 6.1. Spooling and receive-pack configuration
 
-Before taking the exclusive repository lock on `POST /<org>/<repo>/git-receive-pack`, and after taking a push slot (Section 8.1), the pod MUST spool the entire request body to local disk, rejecting bodies over 2 GiB with HTTP 413.
+Before taking the exclusive repository lock on `POST /<org>/<repo>/git-receive-pack`, and after taking a push slot (Section 8.1), the pod MUST spool the complete Git input to local disk, rejecting request bodies over 2 GiB with HTTP 413.
 Push bodies can reach gigabytes, so buffering them in memory is not viable, and streaming directly into `git receive-pack` under the exclusive lock would let a slow client block every fetch for that repository on the pod.
 While it spools, the pod MUST fail the request with HTTP 408 and close the connection when 60 seconds pass without any body bytes arriving.
 A client that stops sending would otherwise hold its push slot for as long as the connection stays open.
@@ -370,6 +370,39 @@ The pod MUST start `git receive-pack` with the following configuration:
   A client whose own history is shallow sends such a root even when the commit's real parent is already in the repository.
   The connectivity check in Section 6.2 runs without Git's shallow roots, so it still refuses every push whose objects are incomplete.
   The `shallow` file Git then writes in the cache is outside the layout, so the next reconcile deletes it before any fetch reads the repository.
+
+#### 6.1.1. Push certificates
+
+A signed push authenticates the proposed ref changes in addition to the session.
+It is optional on both transports ([ADR 0139](../adr/0139-ssh-push-certificates.md)).
+The pod keeps the certificate in memory because the `pushee` URL can contain private information.
+
+- To enable certificates the pod MUST require both a dedicated 48-byte random seed (`-push-cert-seed-file`) and a nonempty comma-separated list of distinct supported SSH signature formats (`-push-cert-signatures`).
+- The pod MUST advertise `push-cert=<nonce>` only to a human with a checked account ID while it can verify the directory's signing key registry.
+  Add the capability to the first advertised ref, including the empty repository's `capabilities^{}` sentinel, after any `version 1` packet.
+  Clients using `push.gpgSign=if-asked` can push unsigned if this capability is absent.
+
+The HTTP advertisement and push may reach different pods.
+They share a seed which never reaches Git.
+The nonce is unpadded base64url of an unsigned 64-bit big-endian Unix time in seconds followed by HMAC-SHA-384 with that seed.
+The MAC input is `margit.v1.PushNonce`, one NUL byte, repository ID and account ID (26 ASCII bytes each), then the timestamp bytes.
+
+- At the flush ending the certificate the pod MUST verify the HTTP nonce for this repository and account and accept timestamps only from five minutes ago through one minute ahead, inclusive.
+  Client hooks, signing, buffered pack preparation and slot waits consume this interval.
+  At the permitted clock skew a replay with matching old refs can arrive up to six minutes after issue.
+  Pack upload and commit retries keep the original freshness decision.
+
+After any shallow lines a signed request carries a `push-cert` pkt-line, a NUL and the ordinary capabilities in that packet.
+The certificate follows, one LF-terminated line per packet.
+Its headers in order are `certificate version 0.1`, `pusher`, optional `pushee` and `nonce`.
+A blank line precedes one or more update lines as in Section 6.2, then one armored SSH signature, `push-cert-end` and flush.
+Push options, extra headers, embedded NULs in the certificate and mixed signed and ordinary commands are invalid.
+
+- The pod MUST return HTTP 400 for disabled or unsolicited certificates, invalid nonces or malformed command framing, including a misplaced `push-cert` anywhere before the command flush.
+  Existing body size and stall errors still apply.
+- The pod MUST limit a signed request through flush to 10 MiB and its update lines to 8 MiB.
+- The pod MUST replace the envelope with ordinary command packets carrying the same capabilities on the first update, preserving shallow lines, flush and the pack.
+  Ordinary pushes and bare flush probes pass through unchanged.
 
 ### 6.2. The pre-receive callback and pre-commit checks
 
@@ -399,6 +432,10 @@ The pod MUST run these steps in order:
 1. Run push admission on the parsed updates ([Spec 9, Authentication and authorization](09-auth.md)).
    Admission runs before ref-name checks so a refused client learns nothing about existing refs, and before dropping no-op deletes so a push containing only no-op deletes is still checked.
    A denied push exits 1 with the admission denial message, and an admission error without a decision exits 1 with `margit: the push failed` (Section 7).
+   For a certified push the pod MUST match every signed update byte for byte with the complete hook input, including order and line feeds, and verify the signature before checking refs.
+   The signed payload runs from the first byte of `certificate version` through the final update LF without packet headers.
+   Neither `pusher` nor `pushee` supplies identity or destination.
+   See [Spec 9, Authentication and authorization](09-auth.md#93-push-certificates) for signing key ownership and [Spec 4, Data formats](04-formats.md#43-push-and-refupdate) for the recorded verdict.
 1. Check ref names on every line (including lines where both OIDs are zero).
    Every name MUST start with `refs/`, MUST contain a `/` after `refs/` (rejecting names such as `refs/foo`), and MUST pass Git's ref-format rules (`git check-ref-format` without `--branch`).
    A path component MUST NOT exceed 250 bytes and a full name MUST NOT exceed 1000 bytes, so Git's loose-ref lock file fits within macOS's 1024-byte `PATH_MAX`.
@@ -409,7 +446,7 @@ The pod MUST run these steps in order:
    A directory/file swap succeeds when the delete arrives before the create and is refused otherwise.
    An atomic push is different, because Git applies it as one ref transaction and refuses a transaction that names both a ref and a ref under it, whatever the operations.
    So when the request asks for the `atomic` capability, a push MUST NOT name both a ref and a ref under it, and a directory/file swap is refused in either order.
-   The pod reads the capabilities from the spooled request body as `git receive-pack` does, after the NUL of each command pkt-line before the first flush.
+   The pod reads the capabilities from the command prefix as `git receive-pack` does, after the NUL of each command pkt-line before the first flush.
    A body it can't read that far, within 10 MiB, counts as atomic, which can only refuse more.
 1. Check that every created or updated branch (`refs/heads/...`) points at a commit object, using `git cat-file --batch-check` with the quarantine directory as the object directory and the repository's `objects/` directory as the alternate.
    This refuses annotated tags, trees, and blobs pushed to branches.
@@ -483,6 +520,7 @@ Otherwise the client must inspect the new remote state and push again.
 | No-op push (only deletes of non-existent refs) | `0` | none | Unchanged, nothing written |
 | Admission denied | `1` | `margit: push: admission: denied: no write access to <org>/<repo>` | Unchanged, nothing written |
 | Admission error without a decision | `1` | `margit: the push failed` | Unchanged, nothing written (underlying error logged on the pod, not sent to the client) |
+| Push certificate check failed in the hook on the first attempt | `1` | `margit: push certificate refused` | Unchanged, nothing written |
 | Required SSH signature check failed before upload | `1` | `margit: push: admission: denied: could not verify required SSH signatures` | Unchanged, nothing written |
 | Other refusal by the ref policy | `1` | `margit: push: admission: denied: the ref policy refuses the push, because "<ref>" <reason>` | Unchanged, nothing written |
 | Ref policy check without a decision | `1` | `margit: the push failed` | Unchanged, nothing written (underlying error logged on the pod, not sent to the client) |
@@ -589,8 +627,6 @@ Per-principal limits are not specified yet (Section 9).
 
 The capabilities below sit adjacent to Smart HTTP and are left for later specifications in this series:
 
-- Advertising and verifying signed pushes (`git push --signed`) are not specified yet.
-  [Spec 4, Data formats](04-formats.md#43-push-and-refupdate) defines the WAL record.
 - Per-principal limits on fetches and pushes are not specified yet.
   They will be part of quotas.
 - Git LFS is not specified yet.

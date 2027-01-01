@@ -63,6 +63,13 @@ type Repository struct {
 // New returns a Repository.
 func New(o Options) *Repository { return &Repository{o: o} }
 
+// Ready reports whether this pod can read and verify the live registry now.
+// An advertisement must not rely on the cached owners during an outage.
+func (r *Repository) Ready(ctx context.Context) bool {
+	_, _, err := r.load(ctx, "")
+	return err == nil && ctx.Err() == nil
+}
+
 // ByAccount returns the keys of an account, removed ones included.
 func (r *Repository) ByAccount(ctx context.Context, accountID string) ([]*margitv1.SignerKey, error) {
 	keys, _, err := r.load(ctx, "")

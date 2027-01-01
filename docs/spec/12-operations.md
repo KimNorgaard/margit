@@ -172,7 +172,7 @@ Waiting too long for the turn or slot counts as `busy` even though SSH has no HT
 | --- | --- |
 | `committed` | committed. |
 | `conflict` | lost to another write, either because a ref's old value no longer matched or because the manifest compare-and-swap failed and no retry on the newer manifest committed ([Spec 5, The write-ahead log and commit protocol](05-wal.md)). |
-| `denied` | was refused by admission, by a rule on the ref updates, or by the manifest size cap of [Spec 5, The write-ahead log and commit protocol](05-wal.md). |
+| `denied` | was refused by admission, by a [push certificate check](09-auth.md#93-push-certificates) in the hook on the first attempt, by a rule on the ref updates, or by the manifest size cap of [Spec 5, The write-ahead log and commit protocol](05-wal.md). |
 | `busy` | waited for a push slot and got `429 Too Many Requests`. |
 | `unknown_outcome` | sent a manifest compare-and-swap and could not learn whether it landed. |
 | `error` | failed for any other reason. |
@@ -261,7 +261,7 @@ A push gets one of these results.
 | --- | --- |
 | `committed`, `conflict`, `denied`, `unknown_outcome`, `error` | ended as described in Section 5.4. `error` also covers a push that failed before the commit step. |
 | `busy` | got `429 Too Many Requests`, or its client left while it waited for its turn or a push slot. |
-| `rejected` | had a body over the size limit, or git refused every ref update before the commit step. |
+| `rejected` | exceeded the body size limit, had malformed command framing, sent an unsolicited certificate or one while certificates were disabled, used an invalid nonce (including an expired HTTP nonce), or had every ref update refused by Git before the hook. |
 | `canceled` | had a client that left, or whose HTTP body stalled or ended early, before the commit step. |
 
 git sends an empty request ahead of a large push to test its credentials.

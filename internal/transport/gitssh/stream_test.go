@@ -16,6 +16,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
+	"github.com/KimNorgaard/margit/internal/transport/pushcert"
 )
 
 func TestMain(m *testing.M) { gitexectest.Main(m) }
@@ -66,7 +67,7 @@ func TestGitStream(t *testing.T) {
 			t.Fatal("Git waited for client EOF")
 		}
 		want := request != "0000"
-		if err != nil || commands != want || s.PreReceive() != want || !strings.HasSuffix(out.String(), "0000") || strings.Contains(out.String(), "unpack ok") {
+		if atomic, cert := s.PreReceive(); err != nil || commands != want || atomic != want || cert != nil || !strings.HasSuffix(out.String(), "0000") || strings.Contains(out.String(), "unpack ok") {
 			t.Fatalf("push: commands %v, output %q, err %v", commands, out.String(), err)
 		}
 		if want && !bytes.Contains(report, []byte("unpack ok")) || !want && len(report) > 0 {
@@ -137,7 +138,7 @@ func TestGitInput(t *testing.T) {
 func TestGitInspection(t *testing.T) {
 	// Even when the inspector reads up to its cutoff, Git must get
 	// the entire prefix followed by the remaining input.
-	src := strings.NewReader(strings.Repeat("x", 10<<20) + "tail")
+	src := strings.NewReader(strings.Repeat("1000"+strings.Repeat("x", 4092), 2560) + "0000tail")
 	s := Command{Action: authz.Write, Stdin: src, Abort: func() { t.Error("unexpected abort") }}.Stream()
 	r, w := io.Pipe()
 	defer func() { _ = r.Close() }()
@@ -146,14 +147,31 @@ func TestGitInspection(t *testing.T) {
 		return err == nil && n == 10<<20
 	})
 	var first [1]byte
-	if _, err := io.ReadFull(r, first[:]); err != nil || first[0] != 'x' || !s.PreReceive() {
+	if _, err := io.ReadFull(r, first[:]); err != nil || first[0] != '1' {
 		t.Fatalf("wrong inspection or input before inspection: %v", err)
+	}
+	if atomic, cert := s.PreReceive(); !atomic || cert != nil {
+		t.Fatal("wrong inspection")
 	}
 	if _, err := io.CopyN(io.Discard, r, (10<<20)-1); err != nil {
 		t.Fatal(err)
 	}
-	if tail, err := io.ReadAll(r); err != nil || string(tail) != "tail" {
+	if tail, err := io.ReadAll(r); err != nil || string(tail) != "0000tail" {
 		t.Errorf("tail %q, err %v", tail, err)
+	}
+}
+
+func TestGitLateCertificate(t *testing.T) {
+	// Through the first 10 MiB the request looks unsigned. The next
+	// ordinary command starts streaming before the late marker arrives.
+	prefix := strings.Repeat("1000"+strings.Repeat("x", 4092), 2561)
+	s := Command{Action: authz.Write, Stdin: strings.NewReader(prefix + "000epush-cert\x000000")}.Stream()
+	r, w := io.Pipe()
+	defer func() { _ = r.Close() }()
+	go s.input().feed(w, func(io.Reader) bool { return true })
+	n, err := io.Copy(io.Discard, r)
+	if err != nil || n != int64(len(prefix)) || !errors.Is(s.inputErr, pushcert.ErrInvalid) {
+		t.Fatalf("sent %d bytes, copy %v, input %v", n, err, s.inputErr)
 	}
 }
 

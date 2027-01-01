@@ -125,11 +125,9 @@ Several properties fall out of committing inside `pre-receive`:
 
 [Spec 5, The write-ahead log and commit protocol](../spec/05-wal.md) defines the commit rules and time bounds in full.
 
-The push writer can check a certificate against the exact `pre-receive` input and the authenticated account's registered signing keys.
-It records the signing key fingerprint and SSH signature format alongside the actor's account in the [WAL](../spec/04-formats.md#43-push-and-refupdate).
+For a [signed push](identity-and-policy.md#push-certificates), storage records the signing key fingerprint and SSH signature format alongside the actor's account in the [WAL](../spec/04-formats.md#43-push-and-refupdate).
 It discards the certificate, so readers can verify storage's verdict even after a key removal but cannot check the client's signature again.
 Unsigned pushes and merges have no certificate record.
-Neither Smart HTTP nor SSH advertises signed pushes or passes certificates to the writer yet.
 
 ## Disposable local cache
 

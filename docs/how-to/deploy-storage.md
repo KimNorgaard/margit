@@ -30,6 +30,25 @@ Use `Recreate` with identical [signature settings](../reference/server-configura
 After the first use of pins, never roll back below N, even if you have removed every pin.
 Earlier readers refuse policies with pins, including in WAL history.
 
+### Enable signed pushes
+
+1. Deploy `v0.1.0-rc.5` on every storage pod first, using `Recreate`.
+   It can read push certificate records but cannot write them.
+1. With [accounts enabled](authentication.md#canonical-account-directory), [initialize the signing key registry](authentication.md#ssh-commit-signing-keys) if new and have users register their signing keys.
+   Warn users with `push.gpgSign=if-asked` that Git will start signing and an unsupported or unregistered key can break their pushes.
+1. Mount the [shared seed](keys-and-secrets.md#push-certificate-seed) and deploy a release that supports signed pushes.
+   Use `Recreate` and identical [settings](../reference/server-configuration.md#push-certificates) on every pod, including for changes.
+   The following `margit-store serve` arguments allow Ed25519 and RSA with SHA-512.
+
+    ```text
+    -push-cert-seed-file=/run/secrets/push-cert/seed
+    -push-cert-signatures=ssh-ed25519,rsa-sha2-512
+    ```
+
+Test [a signed push](authentication.md#sign-a-push) before announcing support.
+To disable it or roll back to `v0.1.0-rc.5`, remove both flags and use `Recreate`.
+After the first signed push, keep `v0.1.0-rc.5` as the rollback floor because earlier readers cannot check the certificate field in WAL history.
+
 ## Pod security context and Git sandbox
 
 `margit-store` writes only inside `-cache-dir`, so run the container with a read-only root filesystem, all capabilities dropped, and the container runtime's default seccomp profile:

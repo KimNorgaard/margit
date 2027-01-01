@@ -53,6 +53,17 @@ Users with active accounts can register their public SSH signing keys (`margit s
 In the Storage API and web UI, a signature by a registered key shows as **Verified** (alongside the owner's forge handle for signed-in viewers) or **Signed**, while unknown or malformed signatures show as **Unverified**.
 A `verified` result can belong to a suspended account, so [branch protection](#required-ssh-signatures) checks trust separately.
 
+## Push certificates
+
+With both `-push-cert-seed-file` and `-push-cert-signatures`, storage can advertise `push-cert` to humans with a checked account when it can verify the signer registry.
+[Smart HTTP](../spec/08-git-http.md#611-push-certificates) binds the nonce to the account and repository across pods, while SSH issues a random nonce for one command.
+Storage checks the nonce and passes only ordinary update commands to Git, keeping the certificate and seed out of Git.
+
+After admission, `push.Commit` matches the signed updates to the exact hook input, including deletes of absent refs.
+It checks the signature and [live ownership](../spec/09-auth.md#93-push-certificates), sharing the four trust slots below.
+A retry on a newer manifest checks ownership again.
+Signing a push changes neither its permissions nor the signatures required on individual commits.
+
 ## Branch protection and change control
 
 Each repository manifest can carry a **ref policy** (`PUT /-/api/v1/repos/<org>/<repo>/ref-policy`) with rules targeting exact branch names such as `refs/heads/main`.
