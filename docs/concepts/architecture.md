@@ -121,7 +121,13 @@ The collaboration ledger stays unchanged.
 The control row holds the repository ID, generation, state, target and cursor.
 The rebuildable ref index stores raw name bytes and object IDs by repository, WAL sequence and position within the entry.
 The control state and used generations must survive index rebuilds.
-No command installs the schema yet.
+The operator function checks the expected state and generation under a row lock.
+Enrollment starts in `rebuilding`.
+Blocking retains the index and assigns a fresh generation.
+A confirmed rebuild from `blocked` clears the index and both positions and assigns another fresh generation.
+Opening requires confirmation and a cursor equal to the captured target.
+Confirmed removal deletes the control row and index together and retains used generation IDs.
+No command installs the schema or grants access to the function yet.
 
 ## HTTP surfaces
 
