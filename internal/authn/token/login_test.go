@@ -94,6 +94,52 @@ func mergeLogin(expires, deadline time.Time) *margitv1.LoginState {
 	}
 }
 
+func sshLogin(expires time.Time) *margitv1.LoginState {
+	ls := login(expires)
+	ls.SchemaVersion, ls.SshEpoch = 4, "01JF0000000000000000000001"
+	return ls
+}
+
+func TestSSHLogin(t *testing.T) {
+	k := key(t, 1)
+	keys := Keys{k.ID: k}
+	ls := sshLogin(now.Add(LoginLifetime))
+	s, err := SealSSHLogin(k, ls, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []time.Time{now.Add(-MaxSkew), now.Add(LoginLifetime - 1)} {
+		if got, err := OpenSSHLogin(keys, s, at); err != nil || !proto.Equal(got, ls) {
+			t.Errorf("open at %v: got %v, %v", at, got, err)
+		}
+	}
+	for _, at := range []time.Time{now.Add(-MaxSkew - 1), now.Add(LoginLifetime)} {
+		if _, err := OpenSSHLogin(keys, s, at); !errors.Is(err, ErrInvalid) {
+			t.Errorf("open at %v: %v", at, err)
+		}
+	}
+	if _, err := SealSSHLogin(k, ls, now.Add(-1)); !errors.Is(err, ErrInvalid) {
+		t.Errorf("sealed with leeway: %v", err)
+	}
+	for name, change := range map[string]func(*margitv1.LoginState){
+		"epoch":     func(ls *margitv1.LoginState) { ls.SshEpoch = "bad" },
+		"version":   func(ls *margitv1.LoginState) { ls.Org = "acme" },
+		"ticket":    func(ls *margitv1.LoginState) { ls.MergeTicket = &margitv1.MergeTicket{} },
+		"expired":   func(ls *margitv1.LoginState) { ls.ExpiresAt = timestamppb.New(now) },
+		"timestamp": func(ls *margitv1.LoginState) { ls.GetExpiresAt().Nanos = -1 },
+		"unknown":   func(ls *margitv1.LoginState) { ls.ProtoReflect().SetUnknown(unknown()) },
+		"too long":  func(ls *margitv1.LoginState) { ls.State = strings.Repeat("x", maxLogin) },
+	} {
+		bad := proto.CloneOf(ls)
+		change(bad)
+		_, seal := SealSSHLogin(k, bad, now)
+		_, open := OpenSSHLogin(keys, loginCookie(t, k, bad), now)
+		if !errors.Is(seal, ErrInvalid) || !errors.Is(open, ErrInvalid) {
+			t.Errorf("%s: sealed with %v, opened with %v", name, seal, open)
+		}
+	}
+}
+
 // loginCookie returns ls with a valid MAC by k, whatever ls holds.
 func loginCookie(tb testing.TB, k Key, ls *margitv1.LoginState) string {
 	tb.Helper()
@@ -219,6 +265,9 @@ func TestLoginFormat(t *testing.T) {
 		SchemaVersion: 1, State: merge.GetState(), Nonce: merge.GetNonce(), CodeVerifier: merge.GetCodeVerifier(), ExpiresAt: merge.GetExpiresAt(),
 	}
 
+	ssh := proto.CloneOf(ordinary)
+	ssh.SchemaVersion, ssh.SshEpoch = 4, "01JF0000000000000000000001"
+
 	common := func(version uint64) []byte {
 		b := str(str(str(num(nil, 1, version), 2, merge.GetState()), 3, merge.GetNonce()), 4, merge.GetCodeVerifier())
 		return str(b, 5, at(merge.GetExpiresAt()))
@@ -246,6 +295,7 @@ func TestLoginFormat(t *testing.T) {
 		"ordinary": {common(1), OpenLogin, ordinary},
 		"approval": {names(common(2), 6), OpenApprovalLogin, approval},
 		"merge":    {str(common(3), 11, string(mt)), OpenMergeLogin, merge},
+		"SSH":      {str(common(4), 12, ssh.GetSshEpoch()), OpenSSHLogin, ssh},
 	} {
 		cookie := sign(t, k, tc.body, k.macWith("margit.v1.LoginState\x00", tc.body))
 		if got, err := tc.open(keys, cookie, now); err != nil || !proto.Equal(got, tc.want) {
@@ -254,7 +304,7 @@ func TestLoginFormat(t *testing.T) {
 	}
 }
 
-// The three kinds of sign-in share a cookie and a MAC domain, so only the schema
+// The four kinds of sign-in share a cookie and a MAC domain, so only the schema
 // version keeps them apart.
 func TestLoginKindsNotInterchangeable(t *testing.T) {
 	k := key(t, 1)
@@ -271,8 +321,22 @@ func TestLoginKindsNotInterchangeable(t *testing.T) {
 		{"merge", mergeLogin(now.Add(LoginLifetime), now.Add(15*time.Minute)), func(k Key, ls *margitv1.LoginState) (string, error) {
 			return SealMergeLogin(k, ls, now)
 		}, OpenMergeLogin},
+		{"SSH", sshLogin(now.Add(LoginLifetime)), func(k Key, ls *margitv1.LoginState) (string, error) {
+			return SealSSHLogin(k, ls, now)
+		}, OpenSSHLogin},
 	}
 	for i, reader := range kinds {
+		mixed := proto.CloneOf(reader.state)
+		if mixed.GetSshEpoch() == "" {
+			mixed.SshEpoch = "01JF0000000000000000000001"
+		} else {
+			mixed.SshEpoch = ""
+		}
+		_, seal := reader.seal(k, mixed)
+		_, open := reader.open(keys, loginCookie(t, k, mixed), now)
+		if !errors.Is(seal, ErrInvalid) || !errors.Is(open, ErrInvalid) {
+			t.Errorf("%s with wrong epoch: sealed with %v, opened with %v", reader.name, seal, open)
+		}
 		for j, other := range kinds {
 			if i == j {
 				continue
@@ -487,7 +551,10 @@ func FuzzOpenLogin(f *testing.F) {
 	f.Add(s)
 	f.Add("")
 	for _, ls := range []*margitv1.LoginState{
-		mergeLogin(now.Add(time.Minute), now.Add(time.Minute)), mergeLogin(now.Add(LoginLifetime+MaxSkew), now.Add(15*time.Minute)), approvalLogin(now.Add(time.Minute)), login(now.Add(time.Minute)), login(now), login(now.Add(2 * LoginLifetime)), {SchemaVersion: LoginSchemaVersion}, {SchemaVersion: LoginSchemaVersion + 1},
+		sshLogin(now.Add(time.Minute)),
+		mergeLogin(now.Add(time.Minute), now.Add(time.Minute)), mergeLogin(now.Add(LoginLifetime+MaxSkew), now.Add(15*time.Minute)), approvalLogin(now.Add(time.Minute)), login(now.Add(time.Minute)), login(now), login(now.Add(2 * LoginLifetime)),
+		{SchemaVersion: LoginSchemaVersion},
+		{SchemaVersion: LoginSchemaVersion + 1},
 	} {
 		b, err := proto.Marshal(ls)
 		if err != nil {
@@ -500,6 +567,11 @@ func FuzzOpenLogin(f *testing.F) {
 			ls, err := OpenLogin(Keys{k.ID: k}, cookie, now)
 			if err == nil && (ls.GetState() == "" || ls.GetNonce() == "" || ls.GetCodeVerifier() == "" || !now.Before(ls.GetExpiresAt().AsTime())) {
 				t.Fatalf("opened %v", ls)
+			}
+
+			ssh, sshErr := OpenSSHLogin(Keys{k.ID: k}, cookie, now)
+			if sshErr == nil && (err == nil || ssh.GetSchemaVersion() != 4) {
+				t.Fatalf("opened as SSH: %v", ssh)
 			}
 
 			// The same holds for a sign-in for a merge as for an approval below, except
