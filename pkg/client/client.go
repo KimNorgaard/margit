@@ -47,7 +47,7 @@ var ErrTooLarge = errors.New("client: response too large")
 // From SuspendAccount and ReactivateAccount it can be any response, together with
 // ErrOutcomeUnknown when the response doesn't settle the outcome, and so it can
 // from RegisterPullRequest, RegisterVersion, RegisterAutomaticVersion, SubmitMerge, ApproveVersion,
-// ReportCheck, AddReviewerSelf, RemoveReviewerSelf, AddComment, AssignReviewer, RemoveReviewer,
+// ReportCheck, SetRefPolicy, AddReviewerSelf, RemoveReviewerSelf, AddComment, AssignReviewer, RemoveReviewer,
 // OpenPullRequest, RefreshPullRequest, ClosePullRequest, EditDescription and MergePullRequest.
 type Error struct {
 	StatusCode int
@@ -59,8 +59,8 @@ type Error struct {
 
 	// Code tells apart errors with the same status, such as
 	// CodeInvalidReviewerClient. It is empty for most errors. From the
-	// registration, receipt, approval and check methods it is empty for a code
-	// that isn't one of theirs.
+	// registration, receipt, approval and check methods and SetRefPolicy it is
+	// empty for a code that isn't one of theirs.
 	Code string
 
 	// Account is the confirmed state of the account in a 409 from
@@ -142,8 +142,8 @@ type Client struct {
 //   - log or export the body of a check report or its answer, because a link can hold a
 //     secret that nothing recognizes.
 //   - send the POST of an account change, a registration, a merge, a cancellation,
-//     an approval or a check report, or any Forge POST or DELETE, more than once,
-//     whatever the answer or the error. The client would see only the
+//     an approval or a check report, the PUT of a ref policy, or any Forge POST or
+//     DELETE, more than once, whatever the answer or the error. The client would see only the
 //     last answer. That can be a refusal, although the first request can still commit,
 //     and the error then lacks ErrOutcomeUnknown. The client clears GetBody on these
 //     requests, which stops http.Transport but not a wrapper that buffers the body.
