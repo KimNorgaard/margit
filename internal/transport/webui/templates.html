@@ -17,11 +17,8 @@
   {{- if .ReturnTo}}
   {{template "theme" .}}
   {{- end}}
-  {{- with .SSHLoginURL}}
-  <a class="account" href="{{.}}" rel="noreferrer">SSH login keys</a>
-  {{- end}}
-  {{- if .ProfileLink}}
-  <a class="account" href="/-/profile"{{if .Handle}} aria-current="page"{{end}}>Profile</a>
+  {{- if or .ProfileLink .SSHLoginURL}}
+  <a class="account" href="{{if .ProfileLink}}/-/profile{{else}}/-/ssh-keys{{end}}"{{if .AccountPage}} aria-current="true"{{end}}>Account settings</a>
   {{- end}}
   {{- if .CSRF}}
   <form class="account" action="/-/logout" method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Sign out</button></form>
@@ -46,6 +43,14 @@
   <a href="/{{.Org}}/{{.Repo}}/pulls"{{if eq .Template "pulls" "pull" "versions" "changes" "reviewers" "listing"}} aria-current="page"{{end}}>Pull requests</a>
   {{- end}}
   <a href="/{{.Org}}/{{.Repo}}/settings/branch-protection"{{if eq .Template "protection"}} aria-current="page"{{end}}>Settings</a>
+</nav>
+{{else if and .AccountPage (or .ProfileLink .SSHLoginURL)}}<nav class="tabs" aria-label="Account settings">
+  {{- if .ProfileLink}}
+  <a href="/-/profile"{{if eq .AccountPage "/-/profile"}} aria-current="page"{{end}}>Profile</a>
+  {{- end}}
+  {{- if .SSHLoginURL}}
+  <a href="/-/ssh-keys"{{if eq .AccountPage "/-/ssh-keys"}} aria-current="page"{{end}}>SSH keys</a>
+  {{- end}}
 </nav>
 {{end}}{{end}}
 
@@ -615,6 +620,18 @@
 {{end}}{{end}}<h2>Changing the policy</h2>
 <p>This page only shows the policy. A repository administrator can change it through the Storage API. Each change replaces the whole policy, so any rule that it leaves out is removed.</p>
 <p>A rule that requires approvals, checks or signing keys also blocks creating its branch. Create the branch before adding such a rule.</p>
+{{template "foot" .}}{{end}}
+
+{{define "ssh-keys"}}{{template "head" .}}
+<div class="bar"><h1>SSH keys</h1></div>
+<h2>Login keys</h2>
+<p>A login key identifies you when you use Git over SSH. It gives access only while it has a grant, which allows at most reading and writing the repositories that your sign-in covers. A grant ends eight hours after that sign-in. You can then renew it without adding the key again.</p>
+<p>The storage server keeps login keys and manages them on its own site. This site can't see your keys or when their grants end.</p>
+<p>Storage asks you to sign in again, even if you are signed in here. You then have ten minutes to add, renew or revoke a key. To add one, you prove that you hold it by signing a message with a command that storage shows. Never paste your private key. Check the address, account and fingerprint before you confirm.</p>
+<p><a href="{{.SSHLoginURL}}" rel="noreferrer">Continue to storage to manage login keys</a><br><code>{{.SSHLoginURL}}</code></p>
+<h2>Commit signing keys</h2>
+<p>A signing key lets margit verify your signatures on commits and tags. It gives no access, and a login key doesn't count as one until you register it for signing too.</p>
+<p>Register signing keys with <code>margit signer-key add</code>. See <a href="https://github.com/KimNorgaard/margit/blob/main/docs/how-to/authentication.md#ssh-commit-signing-keys" rel="noreferrer">how to manage signing keys</a>.</p>
 {{template "foot" .}}{{end}}
 
 {{define "error"}}{{template "head" .}}

@@ -9,11 +9,12 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
 
 - The header has a Sign in link, or a Sign out button for a signed-in user.
   Without the sign-in flags it has neither.
-- With `-ssh-login-storage-url` the header also shows an SSH login keys link to storage for every visitor.
+- With `-ssh-login-storage-url`, every visitor can open **Account settings → SSH keys**.
+  The page explains the difference between signing and login keys and links to storage.
   [Storage](how-to/authentication.md#register-and-use-a-login-key) asks for a fresh sign-in and lets each person add, renew and revoke their own keys.
-- With [profiles](deployment.md#profiles) on, the header also links a signed-in user to a page with their own handle.
+- With [profiles](deployment.md#profiles) on, signed-in users can find their handle under **Account settings → Profile**.
 - After sign-in the user returns to the page with the link that they used ([ADR 0121](adr/0121-return-after-sign-in.md)), also when it said "Not found" or "Session ended".
-  They land on the front page if that page has a very long address or was the answer to a form.
+  They land on the front page if that page has a very long address, was the answer to a form or was the SSH keys guide at `/-/ssh-keys`.
   Marked lines are lost, because the server never sees that part of an address.
 - The front page lists the repositories that the visitor may read, grouped by organization ([ADR 0118](adr/0118-repository-list.md)).
   Visitors who aren't signed in see the public ones.

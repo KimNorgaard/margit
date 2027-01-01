@@ -183,9 +183,19 @@ func TestServeSSHLoginLink(t *testing.T) {
 		session := wantSignIn(t, p, base, "login-1", "alice@example.com")
 		for _, cookie := range []*http.Cookie{visitor, session} {
 			status, body := getPage(t, base, "/?q=private", cookie)
-			link := `href="` + public.URL + `/-/ssh/login" rel="noreferrer">SSH login keys</a>`
-			if status != http.StatusOK || strings.Contains(body, link) != enabled || strings.Contains(body, "/-/ssh/login") != enabled {
-				t.Errorf("enabled=%t, signed in=%t: status %d, wrong SSH link", enabled, cookie == session, status)
+			settings := `href="/-/ssh-keys">Account settings</a>`
+			if status != http.StatusOK || strings.Contains(body, settings) != enabled || strings.Contains(body, "/-/ssh/login") {
+				t.Errorf("enabled=%t, signed in=%t: status %d, wrong account settings link", enabled, cookie == session, status)
+			}
+
+			want := http.StatusNotFound
+			if enabled {
+				want = http.StatusOK
+			}
+			status, body = getPage(t, base, "/-/ssh-keys", cookie)
+			link := `<a href="` + public.URL + `/-/ssh/login" rel="noreferrer">`
+			if status != want || strings.Contains(body, link) != enabled || strings.Contains(body, "/-/ssh/login") != enabled {
+				t.Errorf("enabled=%t, signed in=%t: SSH keys page has status %d, want %d, or a wrong storage link", enabled, cookie == session, status, want)
 			}
 		}
 		stop()

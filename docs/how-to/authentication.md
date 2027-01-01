@@ -339,7 +339,7 @@ A fresh pod can miss a rollback, so follow [offline restore](recovery.md#restore
 
 ### Register and use a login key
 
-Open `https://git.example.com/-/ssh/login` on storage or follow the SSH login keys link from the forge.
+Open `https://git.example.com/-/ssh/login` on storage or open **Account settings → SSH keys** on the forge and follow the link to storage.
 Check the storage origin, subject and account ID after signing in.
 You have ten minutes to confirm a change.
 Under **Add a key**, run the command shown on the page with your private key path.

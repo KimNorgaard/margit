@@ -142,7 +142,8 @@ type Auth struct {
 	ListVersions func(ctx context.Context, c *client.Client, org, repo, id, cursor string) (VersionPage, error)
 
 	// SSHLoginURL is the link to sign in on storage to manage SSH login
-	// keys, or empty to omit it. It is independent of the review pages.
+	// keys, or empty to omit it and the page that explains it. It is independent
+	// of the review pages.
 	SSHLoginURL string
 
 	// StorageOrigin is storage's public origin, as https://host[:port], and "" for no

@@ -57,7 +57,7 @@ func themeMedia(theme, html string) string {
 // returnPath returns the path that the theme form of a page leads back to. The routes
 // of sign-in have codes in their query, which must not get into a page.
 func returnPath(r *http.Request) string {
-	if strings.HasPrefix(r.URL.Path, "/-/") && r.URL.Path != "/-/profile" {
+	if strings.HasPrefix(r.URL.Path, "/-/") && !isAccountPage(r.URL.Path) {
 		return "/"
 	}
 	return r.URL.RequestURI()

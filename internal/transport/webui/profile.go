@@ -18,6 +18,14 @@ import (
 // everything the profile page waits for.
 const profileTimeout = 2 * time.Second
 
+// The pages of the account settings.
+const (
+	profilePath = "/-/profile"
+	sshKeysPath = "/-/ssh-keys"
+)
+
+func isAccountPage(path string) bool { return path == profilePath || path == sshKeysPath }
+
 var (
 	errProfileDenied      = errors.New("webui: storage denied the caller request")
 	errNoProfile          = errors.New("webui: no profile")
@@ -38,6 +46,17 @@ func (h *handler) profile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.render(w, r, http.StatusOK, &view{Template: "profile", Title: "Profile", Handle: handle})
+}
+
+// sshKeys explains SSH keys and links to storage, which alone knows them. It asks
+// storage nothing, so it needs no session and works during an outage. A malformed
+// or repeated session cookie is still refused, as on every other page.
+func (h *handler) sshKeys(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.session(r); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	h.render(w, r, http.StatusOK, &view{Template: "ssh-keys", Title: "SSH keys"})
 }
 
 // ownHandle returns the handle of the account that storage names for the

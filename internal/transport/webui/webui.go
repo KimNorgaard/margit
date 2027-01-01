@@ -168,14 +168,19 @@ type view struct {
 	// Login is the link to sign in, which leads back to the page.
 	Login string
 
-	// SSHLoginURL goes straight to storage, with no forge state.
+	// SSHLoginURL goes straight to storage, with no forge state. The header links to
+	// the page that explains it.
 	SSHLoginURL string
+
+	// AccountPage is the path of the current account settings page, also when it
+	// shows an error, and empty elsewhere.
+	AccountPage string
 
 	// NoForms leaves out the sign-out form and its token, on the answer to a form
 	// from another site or to a stale form to list oneself as a reviewer.
 	NoForms bool
 
-	// ProfileLink shows the link to the profile page beside the sign-out form,
+	// ProfileLink shows the link to the profile page in the account settings,
 	// and Handle is the visitor's own handle on that page.
 	ProfileLink bool
 	Handle      string
@@ -490,7 +495,10 @@ func New(c *client.Client, auth *Auth, format Formatter, cloneOrigin string, log
 		mux.HandleFunc("GET /-/callback", h.callback)
 		mux.HandleFunc("POST /-/logout", h.logout)
 		if auth.LookupProfile != nil {
-			mux.HandleFunc("GET /-/profile", h.profile)
+			mux.HandleFunc("GET "+profilePath, h.profile)
+		}
+		if auth.SSHLoginURL != "" {
+			mux.HandleFunc("GET "+sshKeysPath, h.sshKeys)
 		}
 		if auth.ListPulls != nil {
 			mux.HandleFunc("GET /{org}/{repo}/pulls", h.page((*handler).pulls))
@@ -1816,6 +1824,9 @@ func (h *handler) render(w http.ResponseWriter, r *http.Request, status int, v *
 	if h.auth != nil {
 		v.Login = loginURL(r)
 		v.SSHLoginURL = h.auth.SSHLoginURL
+		if isAccountPage(r.URL.Path) {
+			v.AccountPage = r.URL.Path
+		}
 		v.PullsLink = h.auth.ListPulls != nil
 		if s, _ := h.session(r); s != nil {
 			if !v.NoForms {
