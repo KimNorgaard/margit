@@ -1,7 +1,7 @@
 # 9. Authentication and authorization
 
 - Status: draft
-- Updated: 2026-12-31
+- Updated: 2027-01-01
 
 ## Abstract
 
@@ -59,9 +59,10 @@ message Principal {
 | --- | --- |
 | `subject` | Caller identity string. An empty `subject` denotes the anonymous principal. |
 | `groups` | Group names associated with the caller. |
-| `scopes` | Permission scopes carried by the caller's token (Section 8.2). |
-| `token_id` | Canonical ULID of the access token that authenticated the caller, empty for anonymous. |
+| `scopes` | Permission scopes carried by the caller's token or SSH grant (Section 8.2). |
+| `token_id` | Canonical ULID of the caller's access token or SSH grant, empty for anonymous. |
 
+The following rules for missing or invalid credentials apply to HTTP.
 A request that carries no credentials resolves to the anonymous principal.
 A request that carries credentials that fail verification MUST NOT be downgraded to anonymous and MUST be rejected with HTTP 401.
 Silent fallback to anonymous would let an expired or misconfigured token succeed on a public repository and hide broken automation from its operator.
@@ -318,17 +319,18 @@ The 367-day window equals the 366-day maximum token lifetime plus 1 day of margi
 ### 6.2. Pod cache and revalidation
 
 Reading `auth/revocations` from the bucket on every request would add object-store latency to every Git fetch and push.
-Each pod instead keeps one in-memory cache shared by access token authentication, OIDC ID token verification and session exchanges.
+Each pod instead keeps one in-memory cache shared by access token authentication, OIDC ID token verification, session exchanges and SSH grant checks.
 
 Anonymous requests never touch the revocation cache.
-The cache is consulted only after an access token or a session record passes its MAC and claim checks, or during OIDC ID token verification.
+The pod consults the cache during OIDC ID token verification, after an access token or session record passes its MAC and claim checks, or after it verifies an SSH grant (Section 6.6).
 On first use, the pod issues an unconditional GET of `auth/revocations`.
 Once the cached copy's age reaches 10 seconds or more, the next request that needs it revalidates with a conditional GET carrying `If-None-Match` set to the cached object version.
 A not-modified response retains the cached copy and resets its age.
 
 Concurrent requests are serialized during revalidation, so a pod issues at most one GET per 10 seconds while reads succeed.
 After a failed read, each subsequent request retries the GET.
-If the GET fails, if `auth/revocations` is missing, or if its `schema_version` is not `1`, the pod fails the request with HTTP 500 (503 on the session routes) and does not reset the cache age, so the next request retries.
+If the GET fails, if `auth/revocations` is missing, or if its `schema_version` is not `1`, the pod refuses the request and does not reset the cache age, so the next request retries.
+On HTTP it returns 500 (503 on the session routes).
 A revocation written to the bucket therefore reaches every pod within 10 seconds plus one GET.
 
 A token matches the cached revocation list if its `id` is present in `token_ids`, or if its `subject` has an entry in `subjects` and its ULID issue time is strictly less than `before`.
@@ -339,11 +341,13 @@ If `subjects` contains multiple entries for the same `subject`, the latest `befo
 A subject revocation is a cutoff in time, so a person whose tokens were revoked can sign in and get new ones.
 Suspending a person needs a check that keeps refusing them, whatever credential they bring ([ADR 0083](../adr/0083-account-suspension.md)).
 The account check is that step.
-It is optional, and off unless the pod has an account directory (Section 7.8).
+SSH grants require the account check (Section 6.6).
+On HTTP it is optional, and off unless the pod has an account directory (Section 7.8).
 
 When it is on, a pod runs the check for each access token and each session exchange that has passed the revocation check, if the subject names a human (Section 3).
 The check gets the exact subject, issuer key included, and the credential's issue time.
 A session and its tokens count from the start of the session, so an exchange never makes an old session look new.
+The following rules apply to HTTP.
 
 - When the check refuses a credential, a pod MUST answer as for a revoked one, with HTTP 401.
 - When the check can't decide, a pod MUST fail the request with HTTP 500, or 503 on the session routes, and MUST NOT accept the credential.
@@ -427,6 +431,27 @@ A credential created after a reactivation can come from an ID token issued befor
 
 A suspension that commits after the read began can be missed.
 The account check then refuses the credential within 10 seconds.
+
+### 6.6. SSH login grants
+
+An SSH connection can outlive a login grant.
+A renewal can also change the scopes of the next command on that connection.
+The grant check takes the key whose session signature the SSH transport has already verified ([ADR 0136](../adr/0136-ssh-git-sessions.md)).
+[Spec 3, Bucket layout](03-bucket-layout.md#411-ssh-login-keys) defines the signed registry reads and [Spec 4, Data formats](04-formats.md#513-ssh-login-keys) defines the keys and grants.
+
+- The check MUST read the registry afresh in the authentication slot at login and in the command slot before each command.
+- It MUST match both the canonical SSH key type and the full SHA-256 fingerprint of the wire key to an active key with a grant.
+  The key type for both RSA SHA-2 signature formats is `ssh-rsa`.
+- It MUST refuse a revoked grant token ID or a grant issued before its subject's cutoff (Section 6.2).
+- It MUST require the account check (Section 6.4) to accept the grant's subject and return the key's permanent owner ID.
+  Both cutoffs use the issue time in `token_id`.
+  An unbound subject cannot pass.
+- It MUST refuse the grant at or after `expires_at`, including when the grant expires during the checks.
+- On success it MUST return the grant's subject, token ID and scopes without groups, and the checked account ID separately.
+
+A failed or inconclusive check MUST return no principal or account ID, even for a public read.
+The check has 30 seconds in all.
+A command that already passed can finish ([ADR 0135](../adr/0135-ssh-login-grants.md#repository-access)).
 
 ## 7. OIDC
 
@@ -2120,6 +2145,8 @@ A compromised forge can read whatever its visitors can read while they use it, a
 This document specifies token authentication, revocations, OIDC login and token exchange, browser sessions, visibility and scope authorization, and write-access push admission as they are built today.
 The items below are left for later specifications.
 
+- SSH transport is not specified yet.
+  No deployed server runs the SSH grant check in Section 6.6.
 - Organization members and teams are not specified yet.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.
