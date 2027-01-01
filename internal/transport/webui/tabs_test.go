@@ -55,8 +55,11 @@ func TestTabs(t *testing.T) {
 		}
 	}
 
-	// Files would be the only tab without pull requests.
-	if _, body := get(t, start(t, newStorage()), "/acme/app"); repoTabs(body) != "" {
-		t.Errorf("tabs without pull requests:\n%s", body)
+	// Settings needs no collaboration.
+	_, body := get(t, start(t, newStorage()), "/acme/app")
+	tabs := repoTabs(body)
+	contains(t, tabs, `<a href="/acme/app/settings/branch-protection">Settings</a>`)
+	if strings.Contains(tabs, "Pull requests") {
+		t.Errorf("a link to pull requests without them:\n%s", tabs)
 	}
 }

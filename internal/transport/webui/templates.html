@@ -40,9 +40,12 @@
   <button type="submit" name="theme" value="dark" aria-pressed="{{eq .Theme "dark"}}">Dark</button>
 </form></details>{{end}}
 
-{{define "tabs"}}{{if and .Repo .PullsLink (ne .Template "error")}}<nav class="tabs" aria-label="Repository">
+{{define "tabs"}}{{if and .Repo (ne .Template "error")}}<nav class="tabs" aria-label="Repository">
   <a href="{{template "files-url" .}}"{{if eq .Template "repo" "file"}} aria-current="page"{{else if eq .Template "history" "commit" "refs" "find" "compare"}} aria-current="true"{{end}}>Files</a>
+  {{- if .PullsLink}}
   <a href="/{{.Org}}/{{.Repo}}/pulls"{{if eq .Template "pulls" "pull" "versions" "changes" "reviewers" "listing"}} aria-current="page"{{end}}>Pull requests</a>
+  {{- end}}
+  <a href="/{{.Org}}/{{.Repo}}/settings/branch-protection"{{if eq .Template "protection"}} aria-current="page"{{end}}>Settings</a>
 </nav>
 {{end}}{{end}}
 
@@ -587,6 +590,31 @@
   <dt>Handle</dt><dd>{{.Handle}}</dd>
 </dl>
 <p class="muted">Your handle is permanent. It proves no identity and grants no access.</p>
+{{template "foot" .}}{{end}}
+
+{{define "exact"}}<bdi class="path">{{.Text}}</bdi>{{if .Quoted}} <code class="path">{{.Quoted}}</code>{{end}}{{end}}
+
+{{define "protection"}}{{template "head" .}}
+<div class="bar"><h1>Branch protection</h1></div>
+{{template "bidi" .}}{{with .Protection}}{{if not .Revision}}<p>No branch protection policy has ever been set for this repository, so no branch is protected.</p>
+{{else}}{{if .Rules}}<p>Each rule protects the one branch with exactly this full name. It refuses deletions and pushes that aren't fast-forwards from everyone, including administrators. Branches without a rule aren't protected.</p>
+{{else}}<p>The stored policy has no rules, so no branch is protected. An administrator saved it without rules.</p>
+{{end}}<p>Policy revision <code>{{.Revision}}</code></p>
+{{end}}{{range .Rules}}<section>
+<h2>{{template "exact" .Ref}}</h2>
+<p>{{if .MergeOnly}}Only a merge that meets these requirements can move this branch. Every push to it is refused, including one that would create it.
+{{- if .Signers}} Every new commit also needs a signature by a listed key that is still registered to its account.{{end}}
+{{- else if .Signers}}A fast-forward push or merge is allowed only if every new commit has a signature by a listed key that is still registered to its account. A push that would create the branch is refused.
+{{- else}}Fast-forward pushes are allowed, and so is a push that creates the branch.{{end}}</p>
+<dl>
+  <dt>Required approvals</dt><dd>{{.Approvals}}</dd>
+  <dt>Required checks</dt><dd>{{range .Checks}}<div>{{template "exact" .Context}} from {{template "exact" .Reporter}}</div>{{else}}None{{end}}</dd>
+  <dt>Required SSH signing keys</dt><dd>{{range .Signers}}<div>{{template "exact" .Fingerprint}} of account {{template "exact" .Account}}</div>{{else}}None{{end}}</dd>
+</dl>
+</section>
+{{end}}{{end}}<h2>Changing the policy</h2>
+<p>This page only shows the policy. A repository administrator can change it through the Storage API. Each change replaces the whole policy, so any rule that it leaves out is removed.</p>
+<p>A rule that requires approvals, checks or signing keys also blocks creating its branch. Create the branch before adding such a rule.</p>
 {{template "foot" .}}{{end}}
 
 {{define "error"}}{{template "head" .}}
