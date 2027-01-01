@@ -161,7 +161,7 @@ func (r *Runner) Command(ctx context.Context, dir string, access Access, env []s
 // pack-objects can't outlive a parent that died on its own. Its error holds the
 // first 64 KiB of git's stderr, unless the caller set cmd.Stderr to read it.
 func Run(cmd *Cmd) error {
-	var stderr capped
+	var stderr Stderr
 	if cmd.Stderr == nil {
 		cmd.Stderr = &stderr
 	}
@@ -170,7 +170,7 @@ func Run(cmd *Cmd) error {
 		err = Wait(cmd)
 	}
 	if err != nil {
-		return fmt.Errorf("gitexec: %v: %w: %s", gitArgs(cmd.Args), err, bytes.TrimSpace(stderr.buf.Bytes()))
+		return fmt.Errorf("gitexec: %v: %w: %s", gitArgs(cmd.Args), err, stderr.String())
 	}
 	return nil
 }
@@ -297,11 +297,13 @@ func (p *prefix) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// capped keeps the first maxStderr bytes written to it. It doesn't embed the
+// Stderr keeps the first 64 KiB of diagnostics while draining the rest. It doesn't embed the
 // buffer, because io.Copy would then call the buffer's ReadFrom, not Write.
-type capped struct{ buf bytes.Buffer }
+type Stderr struct{ buf bytes.Buffer }
 
-func (c *capped) Write(p []byte) (int, error) {
+func (c *Stderr) String() string { return string(bytes.TrimSpace(c.buf.Bytes())) }
+
+func (c *Stderr) Write(p []byte) (int, error) {
 	if n := maxStderr - c.buf.Len(); n > 0 {
 		c.buf.Write(p[:min(len(p), n)])
 	}

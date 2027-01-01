@@ -22,6 +22,9 @@ const (
 	inputIdle   = 5 * time.Minute
 )
 
+// ErrInputTooLarge means the client exceeded the Git service's input limit.
+var ErrInputTooLarge = errors.New("gitssh: too much Git input")
+
 // Stream connects one Git process to an SSH channel.
 type Stream struct {
 	cmd Command
@@ -64,6 +67,10 @@ func (s *Stream) Run(git *gitexec.Cmd, inspect func(io.Reader) bool) (report []b
 		return nil, false, errors.New("gitssh: unknown Git service")
 	}
 	git.Stdout = out
+	var stderr gitexec.Stderr
+	if git.Stderr == nil {
+		git.Stderr = &stderr
+	}
 	stdin, err := git.StdinPipe()
 	if err != nil {
 		return nil, false, fmt.Errorf("gitssh: open Git input: %w", err)
@@ -83,7 +90,7 @@ func (s *Stream) Run(git *gitexec.Cmd, inspect func(io.Reader) bool) (report []b
 		return nil, s.commands, s.inputErr
 	}
 	if err != nil {
-		return nil, s.commands, fmt.Errorf("gitssh: wait for Git: %w", err)
+		return nil, s.commands, fmt.Errorf("gitssh: wait for Git: %w: %s", err, stderr.String())
 	}
 	if out.report == nil {
 		return nil, false, nil
@@ -180,7 +187,7 @@ func (in *gitInput) Read(p []byte) (int, error) {
 	}
 	in.left -= int64(n)
 	if in.left < 0 {
-		err = errors.New("gitssh: too much Git input")
+		err = ErrInputTooLarge
 	}
 	if errors.Is(err, io.EOF) {
 		s.disarmed = true

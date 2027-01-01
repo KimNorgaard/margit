@@ -84,6 +84,9 @@ flowchart TB
 The [SSH session handler](../spec/15-git-ssh.md) in `internal/transport/gitssh` verifies the user signature and asks `authn.SSHAuthenticator` to check the login key.
 Before handing off a parsed Git command it checks the same key again for a current grant and the same account.
 The [stream handler](../spec/15-git-ssh.md#4-git-streams) runs one stateful Git process, forwards the advertisement and holds the push report for the caller to check.
+The [SSH backend](../spec/15-git-ssh.md#5-repository-access) shares authorization, read slots, push turns, push slots and the one-shot hook with Smart HTTP.
+Each command gets a private cache so a client waiting to upload cannot hold the shared cache lock.
+The hook checks that the advertised manifest version is still current before starting the usual push checks.
 `margit-store` does not yet start an SSH listener.
 
 ## Why storage and the forge are split

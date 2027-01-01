@@ -169,6 +169,10 @@ type handler struct {
 // New returns the Smart HTTP handler. It panics if c.MaxPushes is below 1 or
 // c.ReadSlots has no capacity, because no push or fetch could run.
 func New(c Config) http.Handler {
+	return newHandler(c)
+}
+
+func newHandler(c Config) *handler {
 	if c.MaxPushes < 1 {
 		panic("smarthttp: MaxPushes below 1")
 	}
@@ -648,13 +652,13 @@ func (h *handler) runPush(w http.ResponseWriter, r *http.Request, p authn.Princi
 	var committed string
 	err = h.Cache.Write(r.Context(), repoID, func(gitDir string, snap manifest.Snapshot) error {
 		env, done := h.Hooks.Register(gitDir, func(quarantine string, updates []byte) hook.Response {
-			resp, res := h.commit(r.Context(), push.Request{
-				Git: h.Git,
-				WAL: h.WAL, Admit: h.Admit, Refs: h.Refs, Principal: p, AccountID: accountID,
+			resp, res := h.commit(r.Context(), h.Cache, push.Request{
+				Principal: p, AccountID: accountID,
 				Org: org, Repo: repo, RepoID: repoID,
 				Snapshot: snap, GitDir: gitDir, Quarantine: quarantine, Lines: updates,
-				Atomic: atomic, Retried: func() { h.Retries.Inc() },
-				AddPacks: func(ctx context.Context, m *margitv1.Manifest) error { return h.Cache.AddPacks(ctx, repoID, m) },
+				Atomic: atomic,
+			}, func(message string, err error) {
+				h.Log.ErrorContext(r.Context(), message, "repo", repoID, "error", err)
 			})
 			h.Pushes.Inc(res)
 
@@ -832,11 +836,19 @@ func (i *idleReader) result() string {
 	return resultCanceled
 }
 
+const (
+	pushChanged = "margit: the repository changed, so fetch and push again"
+	pushFailed  = "margit: the push failed"
+)
+
 // commit runs from the pre-receive hook. git shows the message as remote:
 // lines. result is one of pushResults.
-func (h *handler) commit(ctx context.Context, req push.Request) (resp hook.Response, result string) {
-	err := push.Commit(ctx, req)
+func (h *handler) commit(ctx context.Context, c *cache.Cache, req push.Request, logFailure func(string, error)) (resp hook.Response, result string) {
+	req.Git, req.WAL, req.Admit, req.Refs = h.Git, h.WAL, h.Admit, h.Refs
 	repoID := req.RepoID
+	req.Retried = func() { h.Retries.Inc() }
+	req.AddPacks = func(ctx context.Context, m *margitv1.Manifest) error { return c.AddPacks(ctx, repoID, m) }
+	err := push.Commit(ctx, req)
 	switch {
 	case err == nil:
 		failpoint.Hit("push-committed")
@@ -849,13 +861,13 @@ func (h *handler) commit(ctx context.Context, req push.Request) (resp hook.Respo
 	case errors.Is(err, wal.ErrManifestTooLarge):
 		return hook.Response{Exit: 1, Message: "margit: the push would grow the repository's manifest past 2 MiB"}, resultDenied
 	case errors.Is(err, wal.ErrStale), errors.Is(err, wal.ErrConflict):
-		return hook.Response{Exit: 1, Message: "margit: the repository changed, so fetch and push again"}, resultConflict
+		return hook.Response{Exit: 1, Message: pushChanged}, resultConflict
 	case errors.Is(err, wal.ErrUnknownOutcome):
-		h.Log.ErrorContext(ctx, "push outcome unknown", "repo", repoID, "error", err)
+		logFailure("push outcome unknown", err)
 		return hook.Response{Exit: 1, Message: "margit: the push may have succeeded, so fetch to check"}, resultUnknown
 	default:
-		h.Log.ErrorContext(ctx, "push failed", "repo", repoID, "error", err)
-		return hook.Response{Exit: 1, Message: "margit: the push failed"}, resultError
+		logFailure("push failed", err)
+		return hook.Response{Exit: 1, Message: pushFailed}, resultError
 	}
 }
 

@@ -14,15 +14,15 @@ import (
 )
 
 func TestCappedStderr(t *testing.T) {
-	var c capped
+	var c Stderr
 	p := bytes.Repeat([]byte("x"), 40<<10)
 	for range 3 {
 		if n, err := c.Write(p); n != len(p) || err != nil {
 			t.Fatalf("Write = %d, %v", n, err)
 		}
 	}
-	if c.buf.Len() != maxStderr {
-		t.Fatalf("kept %d bytes, want %d", c.buf.Len(), maxStderr)
+	if len(c.String()) != maxStderr {
+		t.Fatalf("kept %d bytes, want %d", len(c.String()), maxStderr)
 	}
 }
 

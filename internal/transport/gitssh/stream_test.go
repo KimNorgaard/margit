@@ -115,8 +115,10 @@ func TestGitInput(t *testing.T) {
 	for _, excess := range []bool{false, true} {
 		ctx, cancel := context.WithCancel(t.Context())
 		data := "0008abcd"
+		var want error
 		if excess {
 			data += "!"
+			want = ErrInputTooLarge
 		}
 		s := Command{Action: authz.Write, Stdin: strings.NewReader(data), Abort: cancel}.Stream()
 		in := s.input()
@@ -125,7 +127,7 @@ func TestGitInput(t *testing.T) {
 		}
 		in.left = 8
 		got, err := io.ReadAll(in)
-		if (err != nil) != excess || (ctx.Err() != nil) != excess || len(got) > 8 || !excess && string(got) != data {
+		if !errors.Is(err, want) || (ctx.Err() != nil) != excess || len(got) > 8 || !excess && string(got) != data {
 			t.Fatalf("excess %v: got %q, %v", excess, got, err)
 		}
 		cancel()

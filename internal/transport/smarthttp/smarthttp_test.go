@@ -46,6 +46,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/tracing"
 	"github.com/KimNorgaard/margit/internal/tracingtest"
+	"github.com/KimNorgaard/margit/internal/transport/gitssh"
 	"github.com/KimNorgaard/margit/internal/transport/hook"
 	"github.com/KimNorgaard/margit/internal/transport/smarthttp"
 	"github.com/KimNorgaard/margit/internal/usecases/createorg"
@@ -105,6 +106,7 @@ type env struct {
 	// run is the spool directory of the server at url, and lastRun that of
 	// the server serve started last.
 	run, lastRun string
+	ssh          func(context.Context, gitssh.Command) error // on the most recent pod
 }
 
 // access is what the handler authenticates, authorizes and admits with.
@@ -197,6 +199,10 @@ func (e *env) serve(a access) string {
 		e.t.Fatal(err)
 	}
 	e.t.Cleanup(func() { _ = os.RemoveAll(run) })
+	run, err = filepath.EvalSymlinks(run)
+	if err != nil {
+		e.t.Fatal(err)
+	}
 	e.lastRun = run
 	log := slog.New(slog.DiscardHandler)
 	if a.log != nil {
@@ -220,14 +226,15 @@ func (e *env) serve(a access) string {
 	if a.store != nil {
 		store = a.store
 	}
-	h := smarthttp.New(smarthttp.Config{
+	h, ssh := smarthttp.NewWithSSH(smarthttp.Config{
 		Guard: wal.NewGuard(store, signingtest.Verifier(e.t, fake.New(time.Now))), Names: names.NewCache(store), Cache: cache.New(dir, e.s, wal.NewGuard(e.s, signingtest.Verifier(e.t, fake.New(time.Now))), cache.Options{MaxBytes: a.cacheMax}), WAL: e.w, Hooks: hooks, Git: git,
 		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Refs: policy.RefChecker{}, Log: log,
 		Committed: a.committed, MaxPushes: max(a.maxPushes, 1), Pushes: a.pushes, Retries: a.retries,
 		ReadSlots:   cmp.Or(a.reads, make(chan struct{}, 16)),
 		PushSeconds: a.recorded.push, FetchSeconds: a.recorded.fetch, Tracing: a.tracing,
 		PushTurns: a.recorded.turns, PushSlots: a.recorded.slots, ReadQueue: a.recorded.reads,
-	})
+	}, store)
+	e.ssh = ssh
 	if a.wrap != nil {
 		h = a.wrap(h)
 	}

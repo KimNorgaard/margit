@@ -584,8 +584,8 @@ Per-principal limits are not specified yet (Section 9).
 
 The capabilities below sit adjacent to Smart HTTP and are left for later specifications in this series:
 
-- Repository access and push publication over SSH are not specified yet.
-  [Spec 15, Git over SSH](15-git-ssh.md) describes sessions and Git streams.
+- Starting the SSH listener in storage is not specified yet.
+  [Spec 15, Git over SSH](15-git-ssh.md) describes sessions, repository access and push publication.
 - Push certificates are not specified yet.
   They will define verifying signed pushes (`git push --signed`) across stateless pods with a shared nonce seed, nonce slop, and identical repository cache paths.
 - Per-principal limits on fetches and pushes are not specified yet.
