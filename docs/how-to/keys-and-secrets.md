@@ -6,9 +6,24 @@ Mount the same set of Kubernetes Secrets on every storage pod, one Secret for ea
    Pods publish the corresponding public keys to `auth/signing-keys` in the bucket so any verifier can check signatures, while trusting only key IDs listed in `-trusted-key-ids`.
 1. **Token keys** (`-token-key-dir`): symmetric HMAC-SHA-384 keys that MAC access tokens, browser login state cookies, session records, SSH login confirmations and forms, and review observations.
    Only `margit-store` verifies them.
+1. **Push certificate seed** (`-push-cert-seed-file`), only for [signed pushes](deploy-storage.md#enable-signed-pushes).
 1. **SSH host key** (`-ssh-host-key`), only for [Git over SSH](authentication.md#enable-git-over-ssh).
 
 Back up the shared Secrets and your `-trusted-key-ids` list securely outside the cluster.
+
+## Push certificate seed
+
+Generate a dedicated seed in a private directory.
+Keep the 48 raw bytes unchanged, including any newline bytes.
+
+```sh
+umask 077
+openssl rand -out seed 48
+```
+
+Mount the same file read-only at `/run/secrets/push-cert/seed` on every storage pod, separate from the token keys.
+For rotation, replace it everywhere with `Recreate`.
+HTTP clients holding an old challenge must start the push again.
 
 ## SSH host key
 

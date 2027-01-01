@@ -32,6 +32,13 @@ import (
 // serveGit serves Git over HTTP with a cache of its own and otherwise the parts of a pod's
 // Storage API, and returns the URL of acme/app.
 func (h *reviewHost) serveGit(cfg storageapi.Config) string {
+	h.t.Helper()
+	srv := httptest.NewServer(requestid.Middleware(smarthttp.New(h.gitConfig(cfg))))
+	h.t.Cleanup(srv.Close)
+	return srv.URL + "/acme/app.git"
+}
+
+func (h *reviewHost) gitConfig(cfg storageapi.Config) smarthttp.Config {
 	t := h.t
 	t.Helper()
 
@@ -52,13 +59,11 @@ func (h *reviewHost) serveGit(cfg storageapi.Config) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(requestid.Middleware(smarthttp.New(smarthttp.Config{
+	return smarthttp.Config{
 		Guard: cfg.Guard, Names: cfg.Names, Cache: cache.New(dir, h.st, cfg.Guard, cache.Options{}), WAL: cfg.WAL, Hooks: hooks, Git: git, SpoolDir: run,
 		Authn: cfg.Authn, Authz: cfg.Authz, Admit: policy.New(cfg.Authz), Refs: policy.RefChecker{}, Log: cfg.Log,
 		MaxPushes: 1, ReadSlots: cfg.ReadSlots,
-	})))
-	t.Cleanup(srv.Close)
-	return srv.URL + "/acme/app.git"
+	}
 }
 
 // gitClone runs git in a working directory with one person's token.

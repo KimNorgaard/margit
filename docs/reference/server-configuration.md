@@ -29,6 +29,8 @@
 | `-max-reads` | `16` | Concurrent `git` read processes per pod (`>= 1`) |
 | `-sweep-workers` | `16` | Concurrent repositories per maintenance/webhook sweep and concurrent deliveries per webhook (`>= 1`) |
 | `-max-compactions` | `2` | Concurrent compactions on the `maintenance/lease` holder (`>= 1`) |
+| `-push-cert-seed-file` | None | File holding the [shared push certificate seed](../how-to/keys-and-secrets.md#push-certificate-seed), exactly 48 raw bytes |
+| `-push-cert-signatures` | None | Comma-separated [signature formats for signed pushes](#push-certificates) |
 | `-required-ssh-algorithms` | None | Comma-separated [signature formats for branch rules](#required-ssh-signatures) |
 | `-gitea-status` | `false` | Enable `/api/v1/version` and Gitea commit status endpoints under `/api/v1/repos/` |
 
@@ -84,6 +86,14 @@ Either RSA format permits both SHA-2 proofs at registration, but the session mus
 To require a composite signature, list only `ssh-mldsa44-ed25519`.
 Storage rejects unsupported formats including `ssh-rsa` (SHA-1) and `ssh-mldsa87-p384`.
 This list is independent of `-required-ssh-algorithms`.
+
+#### Push certificates
+
+Omit both flags to leave signed pushes off, or set both once for Smart HTTP and Git over SSH.
+`-push-cert-signatures` takes the same [format names](#required-ssh-signatures) as `-required-ssh-algorithms`, without spaces, duplicates or empty entries.
+The lists for push certificates, commits and SSH login are independent.
+A signed push still has to satisfy all branch rules.
+Follow the [upgrade order](../how-to/deploy-storage.md#enable-signed-pushes) before setting either flag.
 
 #### Required SSH signatures
 

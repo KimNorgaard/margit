@@ -12,14 +12,14 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/gitexec"
+	"github.com/KimNorgaard/margit/internal/transport/pushcert"
 )
 
 const (
-	maxFetch    = 10 << 20
-	maxCommands = 10 << 20
-	maxPush     = 2 << 30
-	maxReport   = 10 << 20
-	inputIdle   = 5 * time.Minute
+	maxFetch  = 10 << 20
+	maxPush   = 2 << 30
+	maxReport = 10 << 20
+	inputIdle = 5 * time.Minute
 )
 
 // ErrInputTooLarge means the client exceeded the Git service's input limit.
@@ -27,7 +27,11 @@ var ErrInputTooLarge = errors.New("gitssh: too much Git input")
 
 // Stream connects one Git process to an SSH channel.
 type Stream struct {
-	cmd Command
+	// Certificates enables a fresh push challenge for this command only.
+	Certificates bool
+	cmd          Command
+	nonce        string
+	cert         *pushcert.Certificate
 
 	mu                            sync.Mutex
 	timer                         *time.Timer
@@ -43,13 +47,13 @@ func (c Command) Stream() *Stream {
 }
 
 // PreReceive stops the input deadline before any commit work and returns
-// whether the client requested an atomic push.
-func (s *Stream) PreReceive() bool {
+// the atomic capability and the certificate to verify, if supplied.
+func (s *Stream) PreReceive() (bool, *pushcert.Certificate) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.disarmed = true
 	s.watch()
-	return s.atomic
+	return s.atomic, s.cert
 }
 
 // Run starts a stateful service prepared with the command context.
@@ -58,11 +62,17 @@ func (s *Stream) PreReceive() bool {
 // hook and checking the refs if commands skipped it.
 func (s *Stream) Run(git *gitexec.Cmd, inspect func(io.Reader) bool) (report []byte, commands bool, err error) {
 	out := &gitOutput{stream: s}
+	var ad io.WriteCloser
 	if s.cmd.Action == authz.Write {
 		if inspect == nil {
 			return nil, false, errors.New("gitssh: missing push inspection")
 		}
 		out.report = gitexec.NewBuffer(maxReport)
+		if s.Certificates {
+			s.nonce = pushcert.SSHNonce()
+			ad = pushcert.Advertise(s.cmd.Stdout, s.nonce)
+			s.cmd.Stdout = ad
+		}
 	} else if s.cmd.Action != authz.Read {
 		return nil, false, errors.New("gitssh: unknown Git service")
 	}
@@ -94,6 +104,11 @@ func (s *Stream) Run(git *gitexec.Cmd, inspect func(io.Reader) bool) (report []b
 	}
 	if out.report == nil {
 		return nil, false, nil
+	}
+	if ad != nil {
+		if err := ad.Close(); err != nil {
+			return nil, s.commands, err
+		}
 	}
 	if !out.flushed {
 		return nil, s.commands, io.ErrUnexpectedEOF
@@ -144,20 +159,35 @@ func (s *Stream) input() *gitInput {
 func (in *gitInput) feed(dst io.WriteCloser, inspect func(io.Reader) bool) {
 	defer func() { _ = dst.Close() }()
 	s := in.stream
-	var src io.Reader = in
-	if s.cmd.Action == authz.Write {
-		// Replay all bytes the inspector buffered, including pack read-ahead.
-		var prefix bytes.Buffer
-		atomic := inspect(io.TeeReader(io.LimitReader(in, maxCommands), &prefix))
-		s.mu.Lock()
-		s.atomic = atomic
-		s.commands = !bytes.HasPrefix(prefix.Bytes(), []byte("0000"))
-		s.mu.Unlock()
-		src = io.MultiReader(&prefix, in)
-	}
 	// Git can exit before the next write. Wait reports its status and Read
 	// records channel errors even if Git exits successfully.
-	_, _ = io.Copy(dst, src)
+	if s.cmd.Action != authz.Write {
+		_, _ = io.Copy(dst, in)
+		return
+	}
+	var check func(string) bool
+	if s.nonce != "" {
+		check = func(nonce string) bool { return nonce == s.nonce }
+	}
+	err := pushcert.Copy(dst, in, check, func(prefix []byte, cert *pushcert.Certificate) {
+		atomic := inspect(bytes.NewReader(prefix))
+		s.mu.Lock()
+		s.atomic, s.cert = atomic, cert
+		s.commands = !bytes.HasPrefix(prefix, []byte("0000"))
+		s.mu.Unlock()
+	})
+	if errors.Is(err, pushcert.ErrInvalid) {
+		// EOF before flush is a transfer failure, even if Git exits zero.
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		// Close Git's stdin but leave the channel open to deliver exit 1.
+		s.mu.Lock()
+		if s.inputErr == nil {
+			s.inputErr = err
+		}
+		s.mu.Unlock()
+	}
 }
 
 func (in *gitInput) Read(p []byte) (int, error) {

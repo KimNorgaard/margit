@@ -1940,7 +1940,7 @@ Running admission inside the pod while the `pre-receive` hook waits keeps creden
 
 Admission runs once per push, after Git has received the pack into quarantine and run `fsck` on it, and after the pod has parsed the ref-update lines delivered by `pre-receive` ([Spec 8, Git over HTTP](08-git-http.md)).
 It runs before ref-name validation, object-type checks, connectivity checks, no-op filtering, and any bucket upload or manifest compare-and-swap.
-If a ref-update line is malformed, the push is rejected before admission with `margit: push refused: malformed ref update "<line>"`.
+A malformed ref-update line fails before admission with `margit: push refused: malformed ref update "<line>"` for an unsigned push or `margit: push certificate refused` for a signed one.
 
 The pod passes an `AdmissionRequest` protobuf message to the admission policy.
 
@@ -1970,7 +1970,7 @@ Quarantined Git objects are not passed in `AdmissionRequest`.
 The current admission policy runs one check, authorizing `Write` on `{org, repo, public = (visibility == VISIBILITY_PUBLIC)}` with the same built-in authorizer used at Smart HTTP.
 Admission has three outcomes, and any error that is not an explicit denial MUST fail closed.
 
-- Allowed allows the push to proceed to ref-name validation, connectivity checks, and bucket commit.
+- Allowed lets the push proceed to certificate verification (Section 9.3) when signed, then ref-name validation, connectivity checks and bucket commit.
 - Denied refuses the push, exits the `pre-receive` hook with status 1, and sends the denial text to the Git client as `remote:` lines.
   When the write-access check denies a push, the client receives `margit: push: admission: denied: no write access to <org>/<repo>`.
 - No decision (any other error, including an authorizer error or unknown `schema_version`) refuses the push, exits the hook with status 1, and sends only `margit: the push failed` to the client.
@@ -2076,6 +2076,23 @@ A missing result, or one in any state other than `success`, is a denial, and its
 An unknown result is no decision.
 
 A branch without a rule needs neither Git nor approvals for this check, but the merge must still be a fast-forward of a registered version.
+
+### 9.3. Push certificates
+
+A [signed push](08-git-http.md#611-push-certificates) binds the update lines to the authenticated account.
+The `pusher` and `pushee` headers supply no authority.
+Storage checks the certificate after admission, before dropping any no-op deletes or uploading anything.
+
+- The pod MUST verify the SSH signature in the `git` namespace over the exact certificate bytes before the signature armor and require the signature format on the `-push-cert-signatures` list.
+  The signature rules of [Spec 7, Signatures](07-signatures.md#102-the-signature) apply, including verification of both halves of a composite.
+  This list is independent of the formats allowed for branch rules.
+- On every commit attempt the pod MUST confirm that the human account checked at authentication is active and still owns the registered signing key.
+  Use the live trust reads of Section 9.1 even on a branch without pins.
+- The pod MUST refuse the push if the certificate checks take more than 10 seconds or run past an earlier request or retry deadline.
+  This includes the wait for one of the four slots shared with Section 9.1.
+
+Missing evidence or a failed check refuses the push with `margit: push certificate refused` on the first attempt.
+A failed recheck on a newer manifest leaves the push in conflict ([Spec 5, The write-ahead log and commit protocol](05-wal.md#61-retrying-on-the-newer-manifest)).
 
 ## 10. HTTP status behavior
 

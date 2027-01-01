@@ -121,6 +121,8 @@ type access struct {
 	recorded  recorded
 	tracing   *tracing.Recorder
 
+	certificates func(*smarthttp.Config)
+
 	// store, if set, is the handler's Store in place of the env's.
 	store objectstore.Getter
 
@@ -226,14 +228,18 @@ func (e *env) serve(a access) string {
 	if a.store != nil {
 		store = a.store
 	}
-	h, ssh := smarthttp.NewWithSSH(smarthttp.Config{
+	cfg := smarthttp.Config{
 		Guard: wal.NewGuard(store, signingtest.Verifier(e.t, fake.New(time.Now))), Names: names.NewCache(store), Cache: cache.New(dir, e.s, wal.NewGuard(e.s, signingtest.Verifier(e.t, fake.New(time.Now))), cache.Options{MaxBytes: a.cacheMax}), WAL: e.w, Hooks: hooks, Git: git,
 		SpoolDir: run, Authn: a.authn, Authz: a.authz, Admit: a.admit, Refs: policy.RefChecker{}, Log: log,
 		Committed: a.committed, MaxPushes: max(a.maxPushes, 1), Pushes: a.pushes, Retries: a.retries,
 		ReadSlots:   cmp.Or(a.reads, make(chan struct{}, 16)),
 		PushSeconds: a.recorded.push, FetchSeconds: a.recorded.fetch, Tracing: a.tracing,
 		PushTurns: a.recorded.turns, PushSlots: a.recorded.slots, ReadQueue: a.recorded.reads,
-	}, store)
+	}
+	if a.certificates != nil {
+		a.certificates(&cfg)
+	}
+	h, ssh := smarthttp.NewWithSSH(cfg, store)
 	e.ssh = ssh
 	if a.wrap != nil {
 		h = a.wrap(h)

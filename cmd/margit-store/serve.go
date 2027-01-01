@@ -89,6 +89,7 @@ type config struct {
 	webhooks     []eventbridge.Webhook
 	giteaStatus  bool
 	requiredSSH  []string
+	pushCert     pushCertConfig
 
 	// reviewForgeURL is the forge's origin. Empty turns the approval page off.
 	reviewForgeURL string
@@ -120,6 +121,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	addStoreFlags(fs, &c.storeConfig)
 	addTraceFlags(fs, &c.tracing)
 	addSSHFlags(fs, &c.ssh)
+	c.pushCert.addFlags(fs)
 	fs.StringVar(&c.keyDir, "signing-key-dir", "", "`directory` with the signing private keys (required)")
 	fs.StringVar(&c.tokenKeyDir, "token-key-dir", "", "`directory` with the access token keys (required)")
 	fs.StringVar(&c.cacheDir, "cache-dir", "/var/lib/margit/repos", "`directory` for the repository cache, the same on every pod")
@@ -179,7 +181,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 		return fail("%s", msg)
 	}
 
-	if msg := checkSSHFlags(fs, &c, forgeClients); msg != "" {
+	if msg := cmp.Or(checkSSHFlags(fs, &c, forgeClients), c.pushCert.check()); msg != "" {
 		return fail("%s", msg)
 	}
 
@@ -204,17 +206,21 @@ func (c *config) checkLimits() string {
 }
 
 func (c *config) setRequiredSSHAlgorithms(value string) error {
-	if c.requiredSSH != nil {
+	return setSSHFormats(&c.requiredSSH, value)
+}
+
+func setSSHFormats(dst *[]string, value string) error {
+	if *dst != nil {
 		return errors.New("specify the flag only once")
 	}
 	for format := range strings.SplitSeq(value, ",") {
 		if !sshsig.SupportsFormat(format) {
 			return fmt.Errorf("unsupported SSH signature format %q", format)
 		}
-		if slices.Contains(c.requiredSSH, format) {
+		if slices.Contains(*dst, format) {
 			return fmt.Errorf("duplicate SSH signature format %q", format)
 		}
-		c.requiredSSH = append(c.requiredSSH, format)
+		*dst = append(*dst, format)
 	}
 	return nil
 }
@@ -335,6 +341,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if c.ssh.hostKey, err = loadSSHHostKey(c.ssh.hostFile); err != nil {
 		return err
 	}
+	if err := c.pushCert.load(); err != nil {
+		return err
+	}
 	return servePod(ctx, c, reg, &ready, log)
 }
 
@@ -403,6 +412,7 @@ func servePod(ctx context.Context, c config, reg *metrics.Registry, ready *atomi
 		Authn: authenticator, Authz: setup.repos.authz, Admit: policy.New(setup.repos.authz),
 		MaxPushes: c.maxPushes, ReadSlots: reads, Tracing: traces, Log: log,
 	})
+	c.pushCert.configure(&gitConfig, &setup, refs.Signers)
 	apiConfig := storageapi.Config{GiteaStatus: c.giteaStatus, Store: st, Guard: guard, Names: setup.repos.names, Cache: repos, Git: git, Verifier: signing.NewVerifier(st, c.trusted, c.revoked), Tokens: apiTokens{st, aw, tokenKeys, c.oidc.issueKeyID}, Accounts: setup.lookup, AccountStates: setup.checker, ReviewerSecrets: setup.reviewerSecrets, Admit: policy.New(setup.repos.authz), Refs: refs, AccountAdmin: setup.admin, ActorAccounts: setup.actors, SignerKeys: setup.signerKeys, PublicURL: c.oidc.publicURL, WAL: walWriter, Audit: aw, Authn: authenticator, Authz: setup.repos.authz, Log: log, ReadSlots: reads, ReadQueue: m.reads, DecisionSeconds: m.decisions, Tracing: traces, RunDir: run}
 	setForgeClients(&apiConfig, c.forgeClients)
 	api, sessions, review, err := setup.apiHandlers(provider, st, revs, apiConfig)

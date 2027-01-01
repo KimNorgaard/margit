@@ -19,6 +19,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/tracing"
 	"github.com/KimNorgaard/margit/internal/transport/gitssh"
 	"github.com/KimNorgaard/margit/internal/transport/hook"
+	"github.com/KimNorgaard/margit/internal/transport/pushcert"
 	"github.com/KimNorgaard/margit/internal/usecases/push"
 	"github.com/KimNorgaard/margit/internal/wal"
 )
@@ -76,7 +77,7 @@ func (s *sshCommand) run(ctx context.Context, store objectstore.Getter, dirs cha
 	ctx = metrics.WithWorkload(ctx, workload)
 	var step string
 	defer func() {
-		if step != "" && err != nil && ctx.Err() == nil && !errors.Is(err, errBusy) && !errors.Is(err, errSSHAccess) && !errors.Is(err, gitssh.ErrInputTooLarge) {
+		if step != "" && err != nil && ctx.Err() == nil && !errors.Is(err, errBusy) && !errors.Is(err, errSSHAccess) && !errors.Is(err, gitssh.ErrInputTooLarge) && !errors.Is(err, pushcert.ErrInvalid) {
 			s.logFailure(ctx, step, err)
 		}
 	}()
@@ -175,12 +176,14 @@ func (s *sshCommand) env(env []string) []string {
 
 func (s *sshCommand) receive(ctx context.Context, gitDir string, snap manifest.Snapshot) error {
 	stream := s.Stream()
+	stream.Certificates = s.certificates(s.Principal, s.AccountID) && s.SignersReady(ctx)
 	env, done := s.Hooks.Register(gitDir, func(quarantine string, updates []byte) hook.Response {
-		atomic := stream.PreReceive()
+		atomic, cert := stream.PreReceive()
 		resp, result := s.preReceive(ctx, push.Request{
 			Principal: s.Principal, AccountID: s.AccountID,
 			Org: s.Org, Repo: s.Repo, RepoID: s.repoID,
 			Snapshot: snap, GitDir: gitDir, Quarantine: quarantine, Lines: updates, Atomic: atomic,
+			Certificate: (*push.Certificate)(cert),
 		})
 		s.Pushes.Inc(result)
 		s.committed = result
@@ -231,7 +234,7 @@ func (s *sshCommand) logFailure(ctx context.Context, step string, err error) {
 	} else if errno, ok := errors.AsType[syscall.Errno](err); ok {
 		cause = errno.Error()
 	}
-	for _, known := range []error{errHookNotCalled, cache.ErrCorrupt, wal.ErrStateRefused, objectstore.ErrNotFound, context.DeadlineExceeded, io.ErrClosedPipe} {
+	for _, known := range []error{errHookNotCalled, cache.ErrCorrupt, wal.ErrStateRefused, objectstore.ErrNotFound, context.DeadlineExceeded, io.ErrClosedPipe, io.ErrUnexpectedEOF} {
 		if errors.Is(err, known) {
 			cause = known.Error()
 			break
@@ -247,7 +250,7 @@ func (s *sshCommand) finish(ctx context.Context, tr tracing.Trace, start time.Ti
 		result = s.committed
 	case errors.Is(err, errBusy):
 		result = resultBusy
-	case errors.Is(err, errSSHAccess), errors.Is(err, gitssh.ErrInputTooLarge):
+	case errors.Is(err, errSSHAccess), errors.Is(err, gitssh.ErrInputTooLarge), errors.Is(err, pushcert.ErrInvalid):
 		result = resultRejected
 	case s.Action == authz.Write:
 		result = pushResult(ctx, ctx, "", s.commands, err)

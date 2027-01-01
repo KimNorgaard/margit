@@ -262,6 +262,28 @@ When revoking a leaked user token, check `GET /-/api/v1/audit` for `signer_key_a
 For [protected branches](webhooks-and-checks.md#required-ssh-signatures), check the pins too.
 Removing a registration leaves the pins in place.
 
+## Sign a push
+
+After the operator [enables signed pushes](deploy-storage.md#enable-signed-pushes), use a key [registered for signing](#ssh-commit-signing-keys) to the same account you use for HTTPS or SSH.
+Registering an SSH login key alone does not qualify it for signing.
+Use `--signed` to require a signature for this push.
+
+```sh
+git -c gpg.format=ssh -c user.signingkey="$HOME/.ssh/id_ed25519" push --signed origin main
+```
+
+`push.gpgSign=if-asked` signs only when storage advertises support.
+Git can push unsigned if that advertisement is missing.
+Use `git push --no-signed` to choose an unsigned push explicitly.
+Storage records the authenticated account, key fingerprint and signature format in the WAL.
+It discards the certificate, which can include a private URL, so the signature cannot be checked again from the WAL.
+
+- **No support advertised.** Check that you authenticated as a human with an active account and that storage can verify `auth/signer-keys`.
+- **`margit: push certificate refused`.** Check `margit signer-key list`, the [allowed signature formats](../reference/server-configuration.md#push-certificates) and registry availability.
+- **HTTP 400.** Retry with a fresh challenge and check pod clocks and seed consistency.
+  The [five-minute window](../spec/08-git-http.md#611-push-certificates) includes pre-push hooks, signing, buffered pack preparation and waiting for a push slot.
+  SSH uses a fresh challenge per command and retains its five-minute input idle limit.
+
 ## SSH login registry
 
 The optional SSH login registry is separate from SSH commit signing keys.

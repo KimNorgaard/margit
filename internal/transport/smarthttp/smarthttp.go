@@ -31,8 +31,11 @@ import (
 	"github.com/KimNorgaard/margit/internal/metrics"
 	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/objectstore"
+	"github.com/KimNorgaard/margit/internal/sshsig"
 	"github.com/KimNorgaard/margit/internal/tracing"
 	"github.com/KimNorgaard/margit/internal/transport/hook"
+	"github.com/KimNorgaard/margit/internal/transport/pushcert"
+	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/usecases/push"
 	"github.com/KimNorgaard/margit/internal/wal"
 	"github.com/KimNorgaard/margit/internal/writedeadline"
@@ -93,6 +96,13 @@ type Config struct {
 	Admit    admission.Admitter
 	Refs     admission.RefChecker
 	Log      *slog.Logger
+
+	// Push certificates need all four settings. SignersReady checks the
+	// registry before advertisement. OwnsSigner rechecks at commit.
+	PushCertSeed    []byte
+	PushCertFormats []string
+	SignersReady    func(context.Context) bool
+	OwnsSigner      func(context.Context, string, sshsig.Key) bool
 
 	// MaxPushes is the number of pushes that may run at once.
 	MaxPushes int
@@ -243,7 +253,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	switch {
 	case advertise:
-		h.advertise(w, r, h.recheck(r, p, act, res, repoID), service, repoID, snap)
+		var signingAccount string
+		if service == receivePack && h.certificates(p, accountID) && h.SignersReady(r.Context()) {
+			signingAccount = accountID
+		}
+		h.advertise(w, r, h.recheck(r, p, act, res, repoID), service, repoID, snap, signingAccount)
 	case service == uploadPack:
 		h.uploadPack(w, r, h.recheck(r, p, act, res, repoID), repoID)
 	default:
@@ -405,11 +419,16 @@ func (h *handler) startTrace(r *http.Request, root string) (*http.Request, traci
 	return r, tr
 }
 
+func (h *handler) certificates(p authn.Principal, accountID string) bool {
+	return len(h.PushCertSeed) == 48 && len(h.PushCertFormats) != 0 && h.SignersReady != nil && h.OwnsSigner != nil &&
+		authn.IsHuman(p.Subject) && ulid.Valid(accountID)
+}
+
 // advertise buffers the advertisement and sends it only once git has
 // succeeded. Under v0 a service header with nothing after it is a valid empty
 // repository, and git fetch --prune would delete every remote-tracking ref.
 // receive-pack speaks only v0 and v1.
-func (h *handler) advertise(w http.ResponseWriter, r *http.Request, check func(manifest.Snapshot) error, service, repoID string, snap manifest.Snapshot) { //nolint:revive // argument-limit: the request plus the check, the service and the repository's ID and snapshot
+func (h *handler) advertise(w http.ResponseWriter, r *http.Request, check func(manifest.Snapshot) error, service, repoID string, snap manifest.Snapshot, signingAccount string) { //nolint:revive // argument-limit: the request plus the check, the service and the repository's ID and snapshot
 	root := "fetch.advertise"
 	if service == receivePack {
 		root = "push.advertise"
@@ -423,6 +442,17 @@ func (h *handler) advertise(w http.ResponseWriter, r *http.Request, check func(m
 	err := h.Cache.Read(r.Context(), repoID, snap, func(_ context.Context, gitDir string, snap manifest.Snapshot) error {
 		if err := check(snap); err != nil {
 			return err
+		}
+		var nonce string
+		if signingAccount != "" {
+			nonce = pushcert.HTTPNonce(h.PushCertSeed, repoID, signingAccount, time.Now())
+		}
+		if nonce != "" {
+			ad := pushcert.Advertise(out, nonce)
+			if err := h.git(r, gitDir, nil, ad, service, true, nil); err != nil {
+				return err
+			}
+			return ad.Close()
 		}
 		if service == receivePack {
 			return h.git(r, gitDir, nil, out, service, true, nil)
@@ -609,7 +639,9 @@ func (h *handler) runPush(w http.ResponseWriter, r *http.Request, p authn.Princi
 	defer func() { _ = spool.Close(); _ = os.Remove(spool.Name()) }()
 	rc := http.NewResponseController(w)
 	src := &idleReader{r: http.MaxBytesReader(w, r.Body, maxPush), rc: rc}
-	if _, err := io.Copy(spool, src); err != nil {
+	req := push.Request{Principal: p, AccountID: accountID, Org: org, Repo: repo, RepoID: repoID}
+	commands, err := h.spool(spool, src, &req)
+	if err != nil {
 		// A spool write fails with a *fs.PathError, and a body read never
 		// does. A writer without a read deadline is a server fault too.
 		if _, ok := errors.AsType[*fs.PathError](err); ok || errors.Is(err, http.ErrNotSupported) {
@@ -617,6 +649,10 @@ func (h *handler) runPush(w http.ResponseWriter, r *http.Request, p authn.Princi
 			return false
 		}
 		status := bodyStatus(err)
+		// An invalid command prefix can stop the read before the body limit.
+		if errors.Is(err, pushcert.ErrInvalid) && r.ContentLength > maxPush {
+			status = http.StatusRequestEntityTooLarge
+		}
 		*result = src.result()
 		w.Header().Set("Connection", "close")
 		http.Error(w, http.StatusText(status), status)
@@ -633,18 +669,6 @@ func (h *handler) runPush(w http.ResponseWriter, r *http.Request, p authn.Princi
 		h.fail(w, r, err)
 		return false
 	}
-	atomic := atomicPush(spool)
-
-	// git sends a probe of a bare flush before a large push, and receive-pack
-	// runs no hook for a request without commands.
-	var head [4]byte
-	_, _ = spool.ReadAt(head[:], 0)
-	commands := string(head[:]) != "0000"
-	if _, err := spool.Seek(0, io.SeekStart); err != nil {
-		h.fail(w, r, err)
-		return false
-	}
-
 	w.Header().Set("Content-Type", "application/x-git-receive-pack-result")
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -652,12 +676,8 @@ func (h *handler) runPush(w http.ResponseWriter, r *http.Request, p authn.Princi
 	var committed string
 	err = h.Cache.Write(r.Context(), repoID, func(gitDir string, snap manifest.Snapshot) error {
 		env, done := h.Hooks.Register(gitDir, func(quarantine string, updates []byte) hook.Response {
-			resp, res := h.commit(r.Context(), h.Cache, push.Request{
-				Principal: p, AccountID: accountID,
-				Org: org, Repo: repo, RepoID: repoID,
-				Snapshot: snap, GitDir: gitDir, Quarantine: quarantine, Lines: updates,
-				Atomic: atomic,
-			}, func(message string, err error) {
+			req.Snapshot, req.GitDir, req.Quarantine, req.Lines = snap, gitDir, quarantine, updates
+			resp, res := h.commit(r.Context(), h.Cache, req, func(message string, err error) {
 				h.Log.ErrorContext(r.Context(), message, "repo", repoID, "error", err)
 			})
 			h.Pushes.Inc(res)
@@ -681,6 +701,29 @@ func (h *handler) runPush(w http.ResponseWriter, r *http.Request, p authn.Princi
 	})
 	*result = pushResult(r.Context(), ctx, committed, commands, err)
 	return h.finish(w, r, out, repoID, err)
+}
+
+// spool inspects commands before the pack arrives. The nonce decision
+// stays with this request through pack upload and any CAS retries.
+func (h *handler) spool(dst io.Writer, src *idleReader, req *push.Request) (bool, error) {
+	var check func(string) bool
+	if h.certificates(req.Principal, req.AccountID) {
+		check = func(nonce string) bool {
+			return pushcert.CheckHTTP(h.PushCertSeed, req.RepoID, req.AccountID, nonce, time.Now())
+		}
+	}
+	var commands bool
+	err := pushcert.Copy(dst, src, check, func(prefix []byte, c *pushcert.Certificate) {
+		req.Atomic = atomicPush(bytes.NewReader(prefix))
+		req.Certificate = (*push.Certificate)(c)
+		// Git probes with a bare flush before a large push.
+		commands = !bytes.HasPrefix(prefix, []byte("0000"))
+	})
+	// Framing can fail while processing the last bytes of a limited read.
+	if src.err != nil && errors.Is(err, pushcert.ErrInvalid) {
+		return false, src.err
+	}
+	return commands, err
 }
 
 // pushResult returns the result of a push that git ran with err. committed is what
@@ -845,6 +888,7 @@ const (
 // lines. result is one of pushResults.
 func (h *handler) commit(ctx context.Context, c *cache.Cache, req push.Request, logFailure func(string, error)) (resp hook.Response, result string) {
 	req.Git, req.WAL, req.Admit, req.Refs = h.Git, h.WAL, h.Admit, h.Refs
+	req.CertificateFormats, req.OwnsSigner = h.PushCertFormats, h.OwnsSigner
 	repoID := req.RepoID
 	req.Retried = func() { h.Retries.Inc() }
 	req.AddPacks = func(ctx context.Context, m *margitv1.Manifest) error { return c.AddPacks(ctx, repoID, m) }
@@ -856,6 +900,8 @@ func (h *handler) commit(ctx context.Context, c *cache.Cache, req push.Request, 
 			h.Committed(repoID, req.Org, req.Repo)
 		}
 		return hook.Response{}, resultCommitted
+	case errors.Is(err, push.ErrCertificate):
+		return hook.Response{Exit: 1, Message: "margit: " + push.ErrCertificate.Error()}, resultDenied
 	case errors.Is(err, push.ErrRefused), errors.Is(err, admission.ErrDenied):
 		return hook.Response{Exit: 1, Message: "margit: " + err.Error()}, resultDenied
 	case errors.Is(err, wal.ErrManifestTooLarge):

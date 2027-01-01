@@ -24,7 +24,7 @@ It does not authenticate the client.
 ## 2. Authentication
 
 The host key identifies storage.
-The user signature proves control of a login key, independently of any signatures on Git commits.
+The user signature proves control of a login key, independently of signatures on Git commits or pushes.
 
 - A server MUST require an Ed25519 host key and a nonempty list of distinct supported user signature formats from the table below.
 - A server MUST require public key authentication as `git`, refuse certificates and check the actual signature format against the list.
@@ -82,8 +82,11 @@ A client can keep the input open while it waits for the result.
 For a push, the server needs the client's atomic capability before the hook can run.
 It also needs to withhold Git's report until it can check the result.
 
-- The stream MUST limit inspection to the first 10 MiB of push input and make the result available to the hook before passing the first byte to Git.
-  The stream replays the inspected prefix so Git receives the full input.
+- The stream MUST limit atomic capability inspection to the first 10 MiB of push input and make the result available to the hook before passing the first byte to Git.
+  The stream replays the inspected commands and checks for misplaced certificates one packet at a time through flush even after the cutoff.
+- Signed pushes MUST use the advertisement, framing, translation and hook checks in [Spec 8, Git over HTTP](08-git-http.md#611-push-certificates), with a nonce of 32 fresh random bytes in unpadded base64url unique to this command.
+  SSH requires an exact match and has no separate nonce expiry.
+  A certificate framing or nonce error fails the command before the hook and returns a nonzero exit status (Section 3).
 - The server MUST stream the receive advertisement through its first flush packet and drain the remaining output concurrently without waiting for input EOF.
   A sequence of four zeroes inside a pkt-line does not end the advertisement.
 - The server MUST withhold the report until Git exits successfully and discard it if Git fails, the advertisement lacks a flush or the report exceeds 10 MiB.

@@ -598,6 +598,8 @@ func TestPushBody(t *testing.T) {
 		{"content type", http.Header{"Content-Type": {"application/x-git-upload-pack-request"}}, "0000", http.StatusUnsupportedMediaType},
 		{"encoding", gzipped, "0000", http.StatusUnsupportedMediaType},
 		{"over the limit", pushType, strings.Repeat("0", 17), http.StatusRequestEntityTooLarge},
+		{"certificate disabled", pushType, pkt("push-cert\x00"), http.StatusBadRequest},
+		{"late certificate", pushType, "0004" + pkt("push-cert"), http.StatusRequestEntityTooLarge},
 	} {
 		resp, body := e.do(http.MethodPost, path, tc.header, strings.NewReader(tc.body))
 		if resp.StatusCode != tc.status {

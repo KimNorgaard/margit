@@ -918,7 +918,8 @@ Before a retry, the writer checks the push again on the read-back manifest:
   For a push to a branch with signer pins, admission repeats the signature check within the remaining retry window ([Spec 9, Authentication and authorization](09-auth.md), section 9.1).
   A key can be removed or an account suspended without a policy change.
   A policy with equal rules under a new `revision` also stops the retry.
-- For a signed push, the authenticated account is still active and owns the signing key recorded in `Push.certificate` ([Spec 4, Data formats](04-formats.md#43-push-and-refupdate)).
+- For a signed push, the authenticated account is still active and owns the signing key ([Spec 9, Authentication and authorization](09-auth.md#93-push-certificates)).
+  The signed bytes and the decision about the nonce stay the same.
 - The ref names pass the checks of [Spec 8, Git over HTTP](08-git-http.md) against the newer refs, including directory/file conflicts.
 - No ref that the push deleted while it was absent exists now.
   Spec 8 drops such a line before the commit, so the commit protocol never saw it.
