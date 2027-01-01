@@ -1,7 +1,7 @@
 # Plan for configuration and policy
 
 This is a proposal for discussion alongside the [plan for repository ownership and access](organization-access-plan.md).
-The [feature list](features.md) tracks approved work, and the [architecture](architecture.md#policy) describes current behavior.
+The [release roadmap](features.md#release-roadmap) tracks approved work, and the [architecture](concepts/identity-and-policy.md#branch-protection-and-change-control) describes current behavior.
 This plan adds no features to the roadmap and changes no accepted decisions.
 
 Start with the management API for each resource.
@@ -27,7 +27,8 @@ Storage commits the policy in the repository manifest and records the change in 
 Pushes and merges enforce the policy of the manifest they replace.
 No role bypasses it.
 The [host baseline](https://github.com/KimNorgaard/margit/issues/35) is planned work.
-Declarative configuration and [personal preferences](https://github.com/KimNorgaard/margit/issues/730) are unscheduled.
+The first Crossplane resource targets v0.2.0.
+[Personal preferences](https://github.com/KimNorgaard/margit/issues/730) are unscheduled.
 
 ## Who owns each fact
 
@@ -219,17 +220,22 @@ The decision for [#35](https://github.com/KimNorgaard/margit/issues/35) must spe
   Keep ordinary browser sessions free of `host:admin` and decide elevation separately.
   A UI warning about a controller cannot grant or revoke access.
 
-## Suggested delivery order
+## Delivery order
 
-These are priorities for discussion, independent of the milestones.
+The [Configuration management milestone](https://github.com/KimNorgaard/margit/milestone/10) tracks the first six items.
+The `curl` trial in [#36](https://github.com/KimNorgaard/margit/issues/36) exercised competing policy edits.
+Use that evidence alongside the [restore procedure](how-to/recovery.md#renew-the-ref-policy).
 
-| Priority | Work | Evidence that it works |
+| Target | Work | Evidence |
 |---|---|---|
-| P0 | Exercise the ref policy contract with `curl`, as in the [restore procedure](recovery.md#renew-the-ref-policy) | A stale edit cannot silently replace a concurrent change. An unchanged reconciliation writes nothing |
-| P1 | Add CLI support, web controls and a Crossplane provider in parallel against the same stable API | The UI explains a conflicting change and the provider can adopt an existing policy without rewriting it |
-| P1 | Exercise the database boundary and implement the planned host baseline under its own decision | An outage leaves Git and repository administration available and never weakens protection |
-| P2 | Add creation defaults after owner identity and administration are settled. Add preferences independently in the forge | New repositories use the chosen defaults. A profile outage changes no access decision |
-| Later | Consider mandatory organization constraints and finer delegation | A documented rollout and failure model holds under concurrent writes and restores |
+| v0.1.0 | Check the current management APIs ([#1534](https://github.com/KimNorgaard/margit/issues/1534)) | Document retries, partial updates and compatibility gaps before the final candidate |
+| v0.2.0 | Decide the common contract ([#1533](https://github.com/KimNorgaard/margit/issues/1533)) | Explain stable identity, revisions, conflicts and recovery with worked examples |
+| v0.2.0 | Implement typed ref policy operations and the CLI ([#1535](https://github.com/KimNorgaard/margit/issues/1535)) | An ordinary unchanged reconciliation skips the write. Explicit renewal after restore still works |
+| v0.2.0 | Add branch protection to settings ([#1536](https://github.com/KimNorgaard/margit/issues/1536)) | An authorized administrator can compare competing changes without losing the proposed edit |
+| v0.2.0 | Deliver one ref policy resource in an external Crossplane provider ([#1537](https://github.com/KimNorgaard/margit/issues/1537)) | Adopt without rewriting, detect drift and preserve protection when management stops |
+| v0.2.0 | Exercise memberships and grants ([#1538](https://github.com/KimNorgaard/margit/issues/1538)) with [#31](https://github.com/KimNorgaard/margit/issues/31) and [#32](https://github.com/KimNorgaard/margit/issues/32) | Revoking one grant preserves unrelated access. Storage administration still works without the forge database |
+| v0.3.0 | Apply host policy ([#35](https://github.com/KimNorgaard/margit/issues/35)) and delegate access management ([#1527](https://github.com/KimNorgaard/margit/issues/1527)) | Show which restrictions apply and who can change each setting |
+| Later | Consider creation defaults, personal preferences and mandatory organization constraints separately | Define rollout, outage and restore behavior before enforcing inherited constraints |
 
 Keep providers outside the server repository so the server needs no Kubernetes or Terraform dependency.
 Evaluate a Terraform provider, a native operator or a YAML client for Tekton against actual demand.

@@ -1,7 +1,7 @@
 # Plan for repository ownership and access
 
 This is a proposal for discussion.
-The [feature list](features.md) tracks approved work, and the [architecture](architecture.md#organizations-and-repositories) describes current behavior.
+The [feature list](features.md) tracks approved work, and the [architecture](concepts/storage.md#names-organizations-and-repository-ids) describes current behavior.
 This plan adds no features to the roadmap and changes no accepted decisions.
 
 Start with organization repositories, teams and explicit grants for people and automation.

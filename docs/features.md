@@ -34,6 +34,9 @@ The [review workflow](review-workflow.md) and [storage audit](storage-audit.md#e
 No critical or high finding may remain open.
 If a bucket format, Storage API or configuration change lands after the candidate, cut another candidate.
 The stable tag must point to the exact final candidate commit.
+Before choosing the final candidate, check the existing repository, organization and ref policy APIs against their published contracts ([#1534](https://github.com/KimNorgaard/margit/issues/1534)).
+Record retry and concurrency limits, including partial success when editing two repository settings.
+This review can proceed before the v0.2.0 configuration ADR.
 Resolve the [stable tag check](https://github.com/KimNorgaard/margit/issues/1513) before cutting the final candidate.
 The release workflow runs from the tagged revision, which must already support the stable release process.
 Apply the [compatibility rules](adr/0003-versioning.md#from-v010) from v0.1.0, including checks against the previous release.
@@ -51,9 +54,14 @@ Start with scoped pipeline tokens.
 If the [workload identity proposal](adr/0064-workload-identity.md) is accepted, add readers for its new records ([#593](https://github.com/KimNorgaard/margit/issues/593)).
 Use pilot measurements to decide whether to prioritize further push or queue work.
 
+Use the [Configuration management milestone](https://github.com/KimNorgaard/margit/milestone/10) to agree how clients read settings, detect conflicting edits and recover from lost replies ([#1533](https://github.com/KimNorgaard/margit/issues/1533)).
+Start with ref policy in the Go client and CLI ([#1535](https://github.com/KimNorgaard/margit/issues/1535)), repository settings ([#1536](https://github.com/KimNorgaard/margit/issues/1536)) and a separate Crossplane provider ([#1537](https://github.com/KimNorgaard/margit/issues/1537)).
+Demonstrate that the provider can adopt an existing policy without writing and can detect a competing edit from the UI or CLI.
+Apply the conventions to organization, team and grant operations ([#1538](https://github.com/KimNorgaard/margit/issues/1538)) alongside [#31](https://github.com/KimNorgaard/margit/issues/31) and [#32](https://github.com/KimNorgaard/margit/issues/32).
+
 Make approvals, merge confirmation and SSH key management feel consistent with the rest of the web UI ([#1515](https://github.com/KimNorgaard/margit/issues/1515)).
 Build on the [approval window](https://github.com/KimNorgaard/margit/issues/1349) with consistent styling, navigation and a clear way back to the pull request.
-Link to SSH key management from account settings and start with one repository setting backed by an existing API.
+Link to SSH key management from account settings and use branch protection as the first repository setting.
 Storage still serves SSH key management and sensitive confirmations on its own origin.
 Changes to origins, privileges, confirmation, status disclosure or administration need an accepted ADR first.
 The [configuration plan](configuration-plan.md) proposes which service owns each setting.
@@ -72,6 +80,9 @@ Issue short-lived pipeline credentials under [#593](https://github.com/KimNorgaa
 Apply a host baseline ([#35](https://github.com/KimNorgaard/margit/issues/35)) that repository policies can only tighten.
 Extend branch protection ([#36](https://github.com/KimNorgaard/margit/issues/36)) and SSH signature verification ([#37](https://github.com/KimNorgaard/margit/issues/37)) to let operators require trusted signers.
 Use team membership for code ownership ([#42](https://github.com/KimNorgaard/margit/issues/42)).
+
+Extend the [configuration plan](configuration-plan.md) to cover the source of each effective policy restriction and the behavior of delegated edits.
+Evaluate additional Crossplane resources against the pilot results.
 
 For features that introduce stored fields or entry types, [readers must ship before writers](spec/04-formats.md#62-release-compatibility-policy).
 A target version can therefore deliver only the reader.
@@ -122,7 +133,7 @@ Support for `ssh-mldsa87-p384` in push certificates remains deferred under [ADR 
 | Coverage report and continuous fuzzing | All | Core storage | Merged unit and e2e coverage in CI, gate on exported functions with no coverage, scheduled fuzzing | [#71](https://github.com/KimNorgaard/margit/issues/71) |
 | Signing key revocation | Storage | Core storage | Revoked key IDs in configuration, entries signed before the cut-off endorsed by a current key | [#101](https://github.com/KimNorgaard/margit/issues/101) |
 | Web UI | Forge | Repository access and browsing | Repository pages use only the public APIs, except for storage's session routes, signer handles, the reviewer listing page and the [pull requests waiting on the front page](adr/0120-pull-requests-waiting.md). The forge can show signed-in visitors [verified signers' handles](adr/0104-ssh-commit-signatures.md#web-ui) from local profiles. Pull request pages run the Forge API's code in the same process and offer only its operations and collaboration data. The UI offers forms to open, comment, refresh and close ([ADR 0090](adr/0090-browser-review-actions.md)), to edit the description as the opener ([ADR 0105](adr/0105-pull-request-description.md)) and to list and assign reviewers ([ADR 0095](adr/0095-browser-reviewer-assignment.md)). It links to storage's approval page ([ADR 0091](adr/0091-browser-approval.md)). See [ui.md](ui.md) | [#53](https://github.com/KimNorgaard/margit/issues/53) |
-| Web navigation and settings | Forge | Repository access and browsing | Consistent navigation, styling and return paths for review and SSH key management. Start with account settings and one repository setting. | [#1515](https://github.com/KimNorgaard/margit/issues/1515) |
+| Web navigation and settings | Forge | Repository access and browsing | Consistent navigation, styling and return paths for review and SSH key management. Start with account settings and branch protection ([#1536](https://github.com/KimNorgaard/margit/issues/1536)). | [#1515](https://github.com/KimNorgaard/margit/issues/1515) |
 | Last commits in the file browser | Forge | Repository access and browsing | Message and age of the last commit that changed each file and directory, found by git on each request without an index | [#732](https://github.com/KimNorgaard/margit/issues/732) |
 | Go to file | Forge | Repository access and browsing | Search field that finds a file by any part of its path, over a bounded list of the file paths at a revision, from the Storage API | [#1215](https://github.com/KimNorgaard/margit/issues/1215) |
 | Last commit on the Branches page | Forge | Repository access and browsing | Subject and age of the commit at the tip of each branch, in name order, from the Storage API | [#1216](https://github.com/KimNorgaard/margit/issues/1216) |
@@ -154,6 +165,12 @@ Support for `ssh-mldsa87-p384` in push certificates remains deferred under [ADR 
 | Approval, merge and PostgreSQL metrics | All | Production pilot | In parallel with #1328. Storage and forge results, connection pool and transaction time. The forge serves its metrics on a listener of their own, which is off by default ([ADR 0129](adr/0129-forge-metrics-listener.md)) | [#1329](https://github.com/KimNorgaard/margit/issues/1329) |
 | Tracing | All | Production pilot | After #1328. Optional OpenTelemetry traces, sent to a collector in the operator's cluster ([ADR 0130](adr/0130-optional-request-tracing.md)) | [#1330](https://github.com/KimNorgaard/margit/issues/1330) |
 | Full local development stack | All | Production pilot | Opt-in Compose profile that runs storage with its object store, the forge over HTTPS, PostgreSQL and a local OIDC provider. For development only | [#1343](https://github.com/KimNorgaard/margit/issues/1343) |
+| Management API compatibility baseline | Storage | Configuration management | Record client guarantees and gaps before declaring the Storage API stable | [#1534](https://github.com/KimNorgaard/margit/issues/1534) |
+| Configuration contract | All | Configuration management | Decide how clients identify, compare and update individual resources | [#1533](https://github.com/KimNorgaard/margit/issues/1533) |
+| Ref policy client and CLI | CLI | Configuration management | Inspect and replace the full policy using typed operations and revision checks | [#1535](https://github.com/KimNorgaard/margit/issues/1535) |
+| Branch protection in settings | Forge | Configuration management | Preview the full change and preserve an edit after a conflict | [#1536](https://github.com/KimNorgaard/margit/issues/1536) |
+| Crossplane provider for ref policy | All | Configuration management | Exercise adoption and reconciliation from a separate repository without the forge | [#1537](https://github.com/KimNorgaard/margit/issues/1537) |
+| Organization, team and grant reconciliation | Policy | Configuration management | Test independent updates and document how relationship changes differ from replacing a policy | [#1538](https://github.com/KimNorgaard/margit/issues/1538) |
 | ReBAC via OpenFGA | Policy | Relationship-based access and policy | Behind the `authz` interfaces, contextual tuples for margit-owned facts | [#31](https://github.com/KimNorgaard/margit/issues/31) |
 | Organization members and teams | Policy | Relationship-based access and policy | Manage OpenFGA memberships and grant or revoke predefined repository roles through the Storage API | [#32](https://github.com/KimNorgaard/margit/issues/32) |
 | Memberships and effective access | Forge | Relationship-based access and policy | Show organizations, teams and the sources of repository permissions | [#1525](https://github.com/KimNorgaard/margit/issues/1525) |
@@ -206,7 +223,7 @@ Items with tracking issues stay outside the delivery milestones until scheduled.
 | [Optional display name](https://github.com/KimNorgaard/margit/issues/1529) | Help people identify reviewers while keeping stable handles visible |
 | Quotas and limits | Push size, repository size, per-principal rate limits, enforced at admission |
 | Mirroring | Pull mirrors for migrating off other hosts, push mirrors for DR copies |
-| Declarative configuration | Orgs, repositories, teams and policy as Kubernetes CRDs or a Terraform provider |
+| Additional configuration providers and resources | Consider organizations, repositories and teams for Crossplane, or a Terraform provider, based on demand |
 | [Restrict access by authentication provider](https://github.com/KimNorgaard/margit/issues/722) | Limit grants by sign-in method and keep linked credentials from combining privileges |
 | [Support multiple OIDC issuers](https://github.com/KimNorgaard/margit/issues/723) | Separate trust settings for each issuer and support existing single-issuer deployments |
 | [Administer external identity links](https://github.com/KimNorgaard/margit/issues/724) | Audit binding changes and prevent conflicting ownership |

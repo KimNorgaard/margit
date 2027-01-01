@@ -31,7 +31,7 @@ The [quick start](docs/tutorials/quickstart.md) runs a server on your own machin
 Any release before `v0.1.0` may change formats and APIs, and rolling upgrades are not supported.
 Report what breaks in an [issue](https://github.com/KimNorgaard/margit/issues), and report vulnerabilities as [SECURITY.md](SECURITY.md) describes.
 
-The [release roadmap](docs/features.md#release-roadmap) targets storage compatibility in v0.1.0, a private GitOps pilot with access visibility and web settings in v0.2.0, and repository administration, policy and signing in v0.3.0.
+The [release roadmap](docs/features.md#release-roadmap) targets storage compatibility in v0.1.0, a private GitOps pilot with access controls, web settings and a Crossplane provider for branch protection in v0.2.0, and repository administration, policy and signing in v0.3.0.
 These targets can change as we test each release candidate.
 The milestones below group related work across releases.
 
@@ -45,6 +45,7 @@ Keep browser approvals and merges off in production until the [browser rollout r
 | [Repository access and browsing](https://github.com/KimNorgaard/margit/milestone/7) | Browse private repositories using built-in access controls. Work on repository lifecycle and recovery in parallel with the browser. |
 | [Reviewed changes](https://github.com/KimNorgaard/margit/milestone/4) | Use margit to review its own changes. Protect the target branch, collect approvals and CI results, and merge through the same admission checks as a push. |
 | [Production pilot](https://github.com/KimNorgaard/margit/milestone/9) | Run one private GitOps workload in an air-gapped Kubernetes cluster, with Tekton, a registry, Flux and OpenFGA. Measure how competing writers affect it. |
+| [Configuration management](https://github.com/KimNorgaard/margit/milestone/10) | Manage branch protection through the same API from the CLI, web UI and an external Crossplane provider. Verify that concurrent edits surface as conflicts. |
 | [Relationship-based access and policy](https://github.com/KimNorgaard/margit/milestone/3) | Use OpenFGA for teams and membership. Add workload identity, ownership rules and external admission checks. |
 | [Git compatibility](https://github.com/KimNorgaard/margit/milestone/5) | Support SSH, trusted proxies, signed commits, push certificates and Git LFS. |
 | [Review tooling](https://github.com/KimNorgaard/margit/milestone/6) | Extend the web review workflow to CLI users with pull requests, status and approvals. |
