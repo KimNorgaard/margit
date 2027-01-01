@@ -1,6 +1,6 @@
 # 0070. Release candidates for v0.1.0
 
-- Status: accepted
+- Status: accepted, unconditional refusal of `v0.1.0` superseded by [0140](0140-stable-release-tag.md)
 - Date: 2026-12-19
 - Feature: none, supersedes the tag rule of Versioning and compatibility policy ([#8](https://github.com/KimNorgaard/margit/issues/8)) and Release pipeline ([#9](https://github.com/KimNorgaard/margit/issues/9)), [#669](https://github.com/KimNorgaard/margit/issues/669)
 
