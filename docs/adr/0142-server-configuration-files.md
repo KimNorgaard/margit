@@ -1,6 +1,6 @@
 # 0142. Check server settings before startup
 
-- Status: proposed
+- Status: accepted
 - Date: 2027-01-01
 - Feature: [Server configuration files #1543](https://github.com/KimNorgaard/margit/issues/1543) and [Offline configuration validation #1544](https://github.com/KimNorgaard/margit/issues/1544)
 - Supersedes [0014](0014-server-startup.md#configuration) only for the flags-only input rule and list of commands.
