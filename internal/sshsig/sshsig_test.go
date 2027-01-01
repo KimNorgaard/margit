@@ -79,6 +79,16 @@ func TestVerifyOpenSSH(t *testing.T) {
 		if got, err := sshsig.Verify(sig, []byte(text), namespace); err != nil || got != want {
 			t.Errorf("%s: got %+v, %v, want %+v", name, got, err, want)
 		}
+		wantFormat := algorithm
+		switch name {
+		case "rsa2048":
+			wantFormat = ssh.KeyAlgoRSASHA256
+		case "rsa4096", "rsa8192":
+			wantFormat = ssh.KeyAlgoRSASHA512
+		}
+		if got, format, err := sshsig.VerifyPush([]byte(text), sig); err != nil || got != want || format != wantFormat {
+			t.Errorf("%s: push: got %+v, %q, %v, want %+v, %q", name, got, format, err, want, wantFormat)
+		}
 		if _, err := sshsig.Verify(sig, []byte("another text\n"), namespace); !errors.Is(err, sshsig.ErrInvalid) {
 			t.Errorf("%s: another text: got %v, want ErrInvalid", name, err)
 		}
@@ -88,6 +98,9 @@ func TestVerifyOpenSSH(t *testing.T) {
 	}
 	if _, err := sshsig.Verify(read(t, "namespace.sig"), []byte(text), namespace); !errors.Is(err, sshsig.ErrInvalid) {
 		t.Errorf("signature in another namespace: got %v, want ErrInvalid", err)
+	}
+	if _, format, err := sshsig.VerifyPush([]byte(text), read(t, "namespace.sig")); !errors.Is(err, sshsig.ErrInvalid) || format != "" {
+		t.Errorf("push in another namespace: got %q, %v, want no format and ErrInvalid", format, err)
 	}
 }
 
@@ -209,6 +222,9 @@ func TestVerifyComposite(t *testing.T) {
 		p.Signature[len(p.Signature)-fromEnd] ^= 1
 		if _, err := sshsig.Verify(p.armor(), []byte(text), namespace); !errors.Is(err, sshsig.ErrInvalid) {
 			t.Errorf("broken %s half: got %v, want ErrInvalid", name, err)
+		}
+		if _, format, err := sshsig.VerifyPush([]byte(text), p.armor()); !errors.Is(err, sshsig.ErrInvalid) || format != "" {
+			t.Errorf("push with broken %s half: got %q, %v, want no format and ErrInvalid", name, format, err)
 		}
 	}
 }

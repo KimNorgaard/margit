@@ -1671,8 +1671,8 @@ A reader MUST reject an entry with `certificate` as corrupt unless it meets all 
 - `actor_account_id` is a ULID.
 - The fingerprint length and signature format match the table above.
 
-In release N, a writer MUST NOT sign an entry with `Push.certificate`.
-Every pod needs the reader before the first writer can use the field (Section 6.2).
+For a signed push the writer MUST set `Push.certificate` to the verified key fingerprint and signature format, and for unsigned pushes and merges it MUST leave the field unset.
+Every pod needs the reader in release N before a writer in N+1 can use the field (Section 6.2).
 
 ### 4.4. CreateRepository
 

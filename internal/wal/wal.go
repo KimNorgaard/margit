@@ -62,10 +62,6 @@ func Encode(e *margitv1.Entry, s Signer) ([]byte, error) {
 	if err := checkBody(e); err != nil {
 		return nil, fmt.Errorf("wal: encode entry: %w", err)
 	}
-	// ADR 0139 deploys readers a release before writers.
-	if e.GetPush().GetCertificate() != nil {
-		return nil, errors.New("wal: encode entry: writing push certificates is not enabled")
-	}
 	if err := protorange.Range(e.ProtoReflect(), checkUnknown); err != nil {
 		return nil, fmt.Errorf("wal: encode entry: %w", err)
 	}

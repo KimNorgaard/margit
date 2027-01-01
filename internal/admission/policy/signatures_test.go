@@ -136,6 +136,29 @@ func TestSignerReads(t *testing.T) {
 	wantRefusal(t, check())
 }
 
+func TestSignerOwnership(t *testing.T) {
+	b := newSigningBranch(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	// No commit formats enabled. The push has its own allowlist.
+	owns := policy.NewSignerChecker(b.keys, b.dir, nil).Owns
+	key := b.sig.Key
+	if !owns(ctx, b.alice, key) {
+		t.Fatal("registered owner refused")
+	}
+	wrong := key
+	wrong.Algorithm = "ssh-ed25519"
+	if owns(t.Context(), b.alice, key) || owns(ctx, b.alice, wrong) || owns(ctx, "", key) {
+		t.Fatal("accepted missing deadline, wrong key type or missing owner")
+	}
+	if _, _, err := b.keys.Remove(ctx, b.operator, key.Fingerprint, func(string) (bool, error) { return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if owns(ctx, b.alice, key) {
+		t.Error("removed signer accepted")
+	}
+}
+
 func TestSignerSlots(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newSigningBranch(t)
@@ -154,6 +177,12 @@ func TestSignerSlots(t *testing.T) {
 			})
 		}
 		synctest.Wait()
+		// Push certificates share these four slots with commit checks.
+		cert, cancelCert := context.WithTimeout(t.Context(), time.Second/2)
+		defer cancelCert()
+		if b.checker.Owns(cert, b.alice, b.sig.Key) || cert.Err() == nil {
+			t.Error("push certificate didn't wait for a slot")
+		}
 		short, stop := context.WithTimeout(t.Context(), time.Second)
 		defer stop()
 		wantRefusal(t, check(short))
