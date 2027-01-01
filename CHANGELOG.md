@@ -44,7 +44,7 @@ A refused form could disrupt later requests on the same connection.
 [#1436](https://github.com/KimNorgaard/margit/pull/1436) fixes this on the approval and merge pages.
 The external assessment test cannot be rerun from this repository ([#1427](https://github.com/KimNorgaard/margit/issues/1427)).
 Keep browser approvals off in production until the browser rollout requirements are met.
-Browser merge needs separate verification under B6.
+Browser merge still requires [separate verification before production rollout](https://github.com/KimNorgaard/margit/issues/1510) (B14).
 Leave `-browser-merge` off on both servers until the [browser rollout requirements](https://github.com/KimNorgaard/margit/blob/main/docs/review-workflow.md#production-rollout) are met.
 Leave `-storage-public-url` on the forge and `-review-forge-url` on storage unset.
 If you used `-storage-public-url` for the Clone button, set `-clone-url` to the same URL instead.

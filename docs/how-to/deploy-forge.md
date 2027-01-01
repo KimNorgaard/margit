@@ -585,7 +585,7 @@ COMMIT;
 ## Browser forms, approval links, and reviewers
 
 Use this sequence for an isolated test.
-Keep browser approvals and merges off in production until the [browser rollout requirements](https://github.com/KimNorgaard/margit/blob/main/docs/review-workflow.md#production-rollout) are met, including separate verification of browser merge (B6).
+Keep browser approvals and merges off in production until the [browser rollout requirements](https://github.com/KimNorgaard/margit/blob/main/docs/review-workflow.md#production-rollout) are met, including [verification of browser merge](https://github.com/KimNorgaard/margit/issues/1510) (B14).
 For clone links alone, set `-clone-url` on the forge.
 
 1. Upgrade every storage pod before the forge.
