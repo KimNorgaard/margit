@@ -7,6 +7,25 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 
 ## Unreleased
 
+## v0.1.0-rc.5 (2027-01-01)
+
+This is the reader release for SSH push certificates ([ADR 0139](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.5/docs/adr/0139-ssh-push-certificates.md)).
+It includes the `margit` CLI and the `margit-store` container image.
+[Build the forge from source](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.5/docs/how-to/deploy-forge.md) at the same tag to use the Forge API, web UI and `margit pr`.
+Keep browser approvals and browser merges off in production.
+
+### Buckets
+
+Keep your bucket when upgrading from `v0.1.0-rc.4`.
+If upgrading from `v0.1.0-rc.2` or `v0.1.0-rc.3`, follow the [rc.4 upgrade steps](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.4/CHANGELOG.md#upgrading-from-v010-rc2-v010-rc3-or-a-build-of-main) first.
+Use `Recreate` to upgrade every storage pod to `v0.1.0-rc.5` before deploying a later version that can write push certificate records.
+
+### Changes
+
+`margit-store` validates [SSH push certificate records](https://github.com/KimNorgaard/margit/blob/v0.1.0-rc.5/docs/spec/04-formats.md#43-push-and-refupdate) in the write-ahead log.
+This candidate never writes those records or advertises signed pushes over HTTP or SSH.
+It still enforces existing SSH signer pins on protected branches and permits renewal and removal, but cannot add new pins.
+
 ## v0.1.0-rc.4 (2027-01-01)
 
 This release lets operators enable review, protect branches and require CI checks.
