@@ -260,7 +260,7 @@ The scope names the repository as it was called at sign-in, so after a rename th
 
 `SSHLoginKeysChanged` describes one proposed write of the [SSH login registry](03-bucket-layout.md#411-ssh-login-keys) ([ADR 0135](../adr/0135-ssh-login-grants.md)).
 The event alone proves neither ownership nor a grant, since the write can fail after the event.
-Readers recognize this body, but no action writes it yet.
+Writers use this body for initialization and re-signing.
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -331,6 +331,7 @@ Each host action writes one event per change, with the body named below.
 An event is written before its action, and a failed write stops the action.
 So the log can hold an event for an action that a later failure stopped, but never an action without its event.
 Key publication is the exception, because its event is signed with the key it records.
+A writer MUST stop before writing `auth/ssh-login-keys` if it cannot confirm the signed audit event for this attempt.
 
 | Action | Body | Actor | Order |
 | --- | --- | --- | --- |
@@ -347,6 +348,7 @@ Key publication is the exception, because its event is signed with the key it re
 | Binding a subject to a new account at sign-in, in `automatic` mode ([Spec 9, Authentication and authorization](09-auth.md), section 7.8) | `AccountDirectoryIntent` | The login's subject, with `request_id` | Before the conditional write of `auth/accounts`, and before the token or session is created. A retry after a lost race writes another event. |
 | Adding or removing a signer key through the Storage API | `SignerKeyAdded` or `SignerKeyRemoved` | The caller | Before each conditional write of `auth/signer-keys`. A retry after a lost race writes another event. |
 | Creating, signing or restoring `auth/signer-keys` with the operator tool | `SignerKeysInitialized`, `SignerKeysSigned` or `SignerKeysRestored` | `operator` | Before the conditional write of `auth/signer-keys`. |
+| Initializing or re-signing `auth/ssh-login-keys` | `SSHLoginKeysChanged` | `operator` | Before each conditional write of `auth/ssh-login-keys`. |
 | Creating an organization | `OrganizationCreated` | The caller | After a GET finds no organization, and before the create-only PUT ([Spec 6, Names and repository creation](06-names.md)). |
 | A pod adding its public key to `auth/signing-keys` | `SigningKeyAdded`, one per added key | `pod:<hostname>` | After the key set holds the key, and before the pod opens its listener. |
 | Revoking signing keys with the operator tool | `SigningKeyRevoked` | `operator` | Before the first endorsement is written. A rerun after a failure writes a second event. |
