@@ -179,7 +179,7 @@ The capabilities below are planned parts of margit that do not yet have specific
 
 - Ref policy is not specified yet, except for the format of a repository's rules ([Spec 4, Data formats](04-formats.md), section 3.6), the routes that read and set them ([Spec 13, Storage API](13-storage-api.md), section 6.3), their check on a push and a merge ([Spec 9, Authentication and authorization](09-auth.md), sections 9.1 and 9.2), the commit of a status check's result ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.9), and the routes that report and list results ([Spec 13, Storage API](13-storage-api.md), section 4.9).
   The rest will define host baseline rules, signature checks, and admission webhooks.
-- Running Git over an SSH session is not specified yet ([Spec 15, Git over SSH](15-git-ssh.md)).
+- Repository access and push publication over SSH are not specified yet ([Spec 15, Git over SSH](15-git-ssh.md)).
 - Git LFS is not specified yet.
 
 ## References

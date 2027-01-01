@@ -2191,8 +2191,9 @@ A compromised forge can read whatever its visitors can read while they use it, a
 This document specifies token authentication, revocations, OIDC login and token exchange, browser sessions, visibility and scope authorization, and write-access push admission as they are built today.
 The items below are left for later specifications.
 
-- SSH transport is not specified yet.
-  No deployed server runs the SSH grant check in Section 6.6.
+- Starting the SSH listener in storage is not specified yet.
+  [Spec 15, Git over SSH](15-git-ssh.md) defines SSH sessions and Git streams.
+  Storage does not yet run the grant check in Section 6.6 for Git commands.
 - Organization members and teams are not specified yet.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.
