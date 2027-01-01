@@ -28,7 +28,11 @@ When enabled with `-account-pin-file`, `margit-store` maintains a signed **accou
 
 ## SSH login grants
 
-No deployed server calls the SSH authenticator yet.
+Storage does not yet enable SSH sign-in or call the SSH authenticator.
+The [callback](../spec/09-auth.md#743-sign-in-for-ssh-login-keys) checks fresh authentication, the account and registry epoch, and revocations.
+It records the reduced Git scopes in a signed `SSHLoginIssued` event before final account confirmation.
+The ten-minute cookie and any grant made with it share the same token ID for revocation.
+
 The [SSH grant check](../spec/09-auth.md#66-ssh-login-grants) takes a key after the SSH transport verifies the session signature.
 It reads `auth/ssh-login-keys` at authentication and again before each command, so the next command sees a renewal or key revocation.
 The same revocation and account checks as HTTP apply, but SSH always requires a grant for the key's active owner, even for public reads.

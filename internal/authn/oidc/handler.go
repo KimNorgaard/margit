@@ -73,13 +73,15 @@ type HandlerConfig struct {
 	Approvals *ApprovalConfig
 	// Merges is Approvals for a sign-in for a merge. A nil value disables it.
 	Merges *MergeConfig
-	Now    func() time.Time
-	Log    *slog.Logger
+	// SSH enables sign-in to manage SSH login keys.
+	SSH *SSHConfig
+	Now func() time.Time
+	Log *slog.Logger
 }
 
 type handler struct {
 	HandlerConfig
-	// purpose is set while the callback serves a sign-in for an approval or a merge.
+	// purpose is set while the callback serves a sign-in for a confirmation.
 	// The error page then has no link to the login that shows an access token.
 	purpose purpose
 }

@@ -666,8 +666,8 @@ Both are off by default and turn on together (Section 8.9).
 
 Field 12 binds a sign-in for SSH login keys to the registry epoch at login start ([ADR 0135](../adr/0135-ssh-login-grants.md)).
 It belongs to schema version 4.
-Only the login state and confirmation formats (Appendix D) are specified here.
-The callback refuses version 4.
+Section 7.4.3 specifies the callback.
+Storage does not enable this sign-in yet.
 
 The cookie value is the unpadded base64url encoding of `SignedToken` with no `mgt_` prefix, where `SignedToken.token` is the serialized `LoginState`, `mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.LoginState" || 0x00 || SignedToken.token`.
 Because the domain prefixes `"margit.v1.AccessToken"` and `"margit.v1.LoginState"` differ, an access token never verifies as login state and a login cookie never verifies as an access token.
@@ -735,7 +735,7 @@ These requirements keep the four kinds of sign-in apart.
   A token would give the person every scope they have for 8 hours.
 
 On `GET /-/auth/callback`, the pod runs the following steps in order.
-For a version 2 login state, Section 7.4.1 replaces the last three, and for a version 3 login state, Section 7.4.2 does.
+For versions 2, 3 and 4, Sections 7.4.1, 7.4.2 and 7.4.3 respectively replace the last three steps.
 
 1. If the `__Host-margit-login` cookie is absent, reply with a 400 HTML error page.
 1. If the cookie fails verification, log the failure and reply with a 400 HTML error page.
@@ -763,7 +763,7 @@ For a version 2 login state, Section 7.4.1 replaces the last three, and for a ve
 1. Reply with a 200 HTML page displaying the access token once.
 
 Every HTML page from `GET /-/auth/callback`, and the error page from `GET /-/auth/login`, MUST set all six headers below.
-The login redirect sets only `Cache-Control: no-store`, and the redirects of Sections 7.4.1 and 7.4.2 add `Referrer-Policy: no-referrer`.
+The login redirect sets only `Cache-Control: no-store`, and the redirects of Sections 7.4.1 to 7.4.3 add `Referrer-Policy: no-referrer`.
 
 - `Content-Type: text/html; charset=utf-8`
 - `Cache-Control: no-store`
@@ -773,10 +773,10 @@ The login redirect sets only `Cache-Control: no-store`, and the redirects of Sec
 - `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`
 
 No HTML page displays text returned by the IdP.
-An error page includes a link back to `/-/auth/login`, unless the callback has accepted the cookie as a version 2 or version 3 login state.
-From then on, every error page asks the person to open the link to the approval or the merge again and has no link to that login, because it ends in an access token.
+An error page includes a link back to `/-/auth/login`, unless the callback has accepted the cookie as a version 2, 3 or 4 login state.
+From then on, every error page asks the person to open the link to the approval, merge or SSH login keys again and has no link to that login, because it ends in an access token.
 A callback without an accepted cookie can't tell which kind of sign-in it ends.
-A sign-in for an approval or a merge whose cookie is missing, expired or otherwise refused therefore gets the page with the link, and no credential.
+A sign-in whose cookie is missing, expired or otherwise refused therefore gets the page with the link, and no credential.
 
 #### 7.4.1. Callback of a sign-in for an approval
 
@@ -860,6 +860,29 @@ The name differs from that of an approval, so neither sign-in replaces the confi
 The callback doesn't look up the registration or compute the request digest.
 It can therefore give a cookie to a person other than the one whom the forge named, and Section 8.10 finds that out.
 The cookie alone merges nothing.
+
+#### 7.4.3. Sign-in for SSH login keys
+
+Managing SSH login keys requires fresh authentication, even if the person has a session at the IdP.
+The sign-in uses the cached, verified registry epoch at the start (Section 7.4).
+A pod without this sign-in refuses version 4 as Section 7.4.1 describes for version 2.
+
+- The pod MUST request `max_age=0` and refuse to start the sign-in without an account directory and a verified epoch.
+- Before admission it MUST check that the verified ID token has a JSON number named exactly `auth_time`, between one minute before login start and one minute after callback arrival, inclusive.
+
+Both times are taken before contacting the IdP.
+Login start is the login state's expiry minus ten minutes.
+The callback follows Section 7.4 through ID token verification.
+It checks `auth_time` in seconds since the Unix epoch, keeping fractions for both limits and rounding down to nanoseconds for `signed_in_at`.
+It then asks for admission (Section 7.7) and creates a token ID dated at callback arrival.
+
+- Before issuing a confirmation the pod MUST reread the registry, match its epoch to the login state, obtain the active account and check token and subject revocations.
+- The pod MUST NOT set the confirmation cookie if any check fails, the epoch becomes unavailable or ten minutes have passed since the issue time in the token ID.
+
+The callback seals the confirmation (Appendix D), writes `SSHLoginIssued` ([Spec 11, Audit log](11-audit-log.md), Section 6) and asks for account confirmation (Section 7.7).
+The event remains even if that check fails.
+On success it sets `__Host-margit-ssh` and replies with HTTP 303 to `/-/ssh/keys`.
+The cookie has the attributes in Section 7.4.1 with the remaining lifetime rounded up to whole seconds for `Max-Age`.
 
 ### 7.5. CLI login and refresh
 
@@ -1133,15 +1156,15 @@ There is no page for another person's profile and no list of profiles.
 The identity provider says who a person is.
 Whether that person may use this installation is a separate question, which the [account directory](03-bucket-layout.md#44-account-directory) answers ([ADR 0080](../adr/0080-account-provisioning.md), [ADR 0083](../adr/0083-account-suspension.md)).
 A pod can therefore put two checks around the creation of a credential, admission before it and confirmation after it.
-They are optional, and off unless the pod has an account directory (Section 7.8).
-Without them, a valid ID token is enough to sign in.
+Ordinary logins can run without an account directory (Section 7.8).
+Sign-ins for approvals, merges and SSH login keys require one.
 
 Both checks get the configured issuer, the `sub` claim verbatim, the request ID and the ID token's `iat` without its fraction (Section 7.2).
 Confirmation also gets the issue time in the ULID of the new token, session or confirmation, because later checks of the credential use that time.
 Admission alone is not enough, because an administrator can suspend the person while the pod creates the credential.
 Confirmation reads the account state again, without a cache, so it sees every suspension that was committed before that read.
 
-- A pod MUST run both checks with the same policy in the token exchange (Section 7.3), storage's browser login and sign-in for an approval or a merge (Section 7.4) and session creation (Section 7.6), because a person refused by one could otherwise sign in through another.
+- A pod MUST run both checks with the same policy in the token exchange (Section 7.3), every storage browser sign-in (Section 7.4) and session creation (Section 7.6), because a person refused by one could otherwise sign in through another.
 - A pod MUST ask for admission after the ID token passes every check in Section 7.2 and before it creates a token, a session or a confirmation.
 - A pod MUST ask for confirmation after it has created the credential and MUST NOT return the credential until it is confirmed.
 - A pod MUST NOT return a credential when either check can't reach a decision.
@@ -1152,7 +1175,7 @@ Confirmation reads the account state again, without a cache, so it sees every su
 | Refused | 403 with `access_denied` | 403 HTML error page | 403 |
 | No decision | 500 with `server_error` | 500 HTML error page | 503 |
 
-A failed confirmation leaves the `TokenIssued`, `SessionGrant` or `ReviewGrant` audit event in place, and the session record too.
+A failed confirmation leaves the `TokenIssued`, `SessionGrant`, `ReviewGrant` or `SSHLoginIssued` audit event in place, and the session record too.
 Such an event shows that a credential was created, and does not prove that anyone received it.
 
 Exchanging a session for a token and ending a session are not sign-ins and run neither check.
@@ -2022,7 +2045,7 @@ The table below lists Smart HTTP outcomes in evaluation order.
 OIDC endpoints under `/-/auth/` ignore `Authorization` and return JSON or HTML depending on the endpoint.
 The session routes under `/-/sessions` take the forge's secret there and have their own statuses ([Spec 13, Storage API](13-storage-api.md), section 14).
 The callback rows that don't name a kind of sign-in apply to every kind.
-Once the callback has accepted the cookie of a sign-in for an approval or a merge, its error page asks the person to open that link again, in place of the link to `/-/auth/login` in those rows (Section 7.4).
+Once the callback has accepted the cookie of a sign-in for an approval, merge or SSH login keys, its error page asks the person to open that link again, in place of the link to `/-/auth/login` in those rows (Section 7.4).
 With a missing or refused cookie, the page has the link for every kind.
 
 | Situation | Status | Headers and body |
@@ -2046,6 +2069,9 @@ With a missing or refused cookie, the page has the link for every kind.
 | `GET /-/auth/callback` of a sign-in for an approval, without access to the repository, or with no such repository | 404 | HTML error page with callback security headers, the same for both (cookie cleared) |
 | `GET /-/auth/callback` of a sign-in for an approval, with no account directory or no decision from the access check | 500 | HTML error page with callback security headers (cookie cleared) |
 | `GET /-/auth/callback` valid sign-in for an approval | 303 | `Location: /-/review/confirm`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `Set-Cookie` for `__Host-margit-review` (login cookie cleared) |
+| `GET /-/auth/callback` for SSH login keys with invalid `auth_time`, a mismatched or unavailable epoch, a revoked login or an expired confirmation | 400 | HTML error page with callback security headers (login cookie cleared) |
+| `GET /-/auth/callback` for SSH login keys without an account directory or with a registry read error | 500 | HTML error page with callback security headers (login cookie cleared) |
+| `GET /-/auth/callback` valid sign-in for SSH login keys | 303 | `Location: /-/ssh/keys`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `Set-Cookie` for `__Host-margit-ssh` (login cookie cleared) |
 
 The routes under `/-/review/` (Section 8.8) ignore `Authorization` too.
 Every error page there has the callback's security headers.
@@ -2402,7 +2428,7 @@ It doesn't show either that the form carried the right `form_token`.
 
 An SSH login confirmation binds a fresh sign-in to one storage account and one registry epoch ([ADR 0135](../adr/0135-ssh-login-grants.md)).
 The confirmation is for managing login keys.
-No route issues or accepts it yet.
+Section 7.4.3 describes how the callback issues it.
 
 ### D.1. Message
 

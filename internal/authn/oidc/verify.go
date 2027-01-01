@@ -148,6 +148,8 @@ type Identity struct {
 	Login Login
 	// Email is the ID token's email claim, for the server log only.
 	Email string
+	// Only SSH requires a fresh authentication. Keep the exact, verified claim.
+	authTime json.RawMessage
 }
 
 // claims are the ID token claims go-oidc doesn't check or expose.
@@ -190,16 +192,17 @@ func exactIssuedAt(all map[string]json.RawMessage) (issued, ceil time.Time) {
 	if err := json.Unmarshal(all["iat"], &n); err != nil || n == "" {
 		return time.Time{}, time.Time{}
 	}
-	return parseSeconds(n.String())
+	floor, ceil := parseSeconds(n.String())
+	return floor.Truncate(time.Second), ceil
 }
 
-// parseSeconds reads the JSON number s as seconds since the Unix epoch, without
-// its fraction and rounded up to a nanosecond. Both results are the zero time
+// parseSeconds reads a positive JSON number of seconds since the Unix epoch,
+// rounding down and up to a nanosecond. Both results are the zero time
 // from 1e18 seconds in either direction, which no check accepts. A float64 would
 // round 1760000000.999999999 up.
 //
 // The work is linear in the length of s, whatever its exponent.
-func parseSeconds(s string) (issued, ceil time.Time) {
+func parseSeconds(s string) (floor, ceil time.Time) {
 	mantissa, exponent := s, "0"
 	if i := strings.IndexAny(s, "eE"); i >= 0 {
 		mantissa, exponent = s[:i], s[i+1:]
@@ -234,10 +237,11 @@ func parseSeconds(s string) (issued, ceil time.Time) {
 	if negative {
 		return time.Unix(-sec, 0), time.Unix(-sec, -nsec)
 	}
+	floor = time.Unix(sec, nsec)
 	if rest := digits[min(max(point+9, 0), len(digits)):]; strings.Trim(rest, "0") != "" {
 		nsec++
 	}
-	return time.Unix(sec, 0), time.Unix(sec, nsec)
+	return floor, time.Unix(sec, nsec)
 }
 
 // Verify checks raw as an ID token for clientID and maps it to the claims of
@@ -307,9 +311,10 @@ func (p *Provider) Verify(ctx context.Context, raw, clientID, nonce string) (Ide
 		}
 	}
 	return Identity{
-		Claims: p.claims(subject, groups),
-		Login:  Login{Issuer: p.cfg.Issuer, Subject: c.Subject, RequestID: requestid.FromContext(ctx), IDTokenIssued: c.IssuedAt},
-		Email:  c.Email,
+		Claims:   p.claims(subject, groups),
+		Login:    Login{Issuer: p.cfg.Issuer, Subject: c.Subject, RequestID: requestid.FromContext(ctx), IDTokenIssued: c.IssuedAt},
+		Email:    c.Email,
+		authTime: all["auth_time"],
 	}, nil
 }
 

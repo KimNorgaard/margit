@@ -62,7 +62,7 @@ const (
 )
 
 // openLogin opens the login cookie, and returns the purpose of its sign-in. An approval
-// needs Approvals, and a merge needs Merges.
+// needs Approvals, a merge needs Merges and SSH login keys need SSH.
 func (h *handler) openLogin(v string) (*margitv1.LoginState, purpose, error) {
 	ls, err := h.OpenLogin(v)
 	if err == nil {
@@ -81,6 +81,13 @@ func (h *handler) openLogin(v string) (*margitv1.LoginState, purpose, error) {
 			return ls, purposeMerge, nil
 		}
 		err = fmt.Errorf("%w, and as a sign-in for a merge: %w", err, mergeErr)
+	}
+	if h.SSH != nil {
+		ls, sshErr := h.SSH.OpenLogin(v)
+		if sshErr == nil {
+			return ls, purposeSSH, nil
+		}
+		err = fmt.Errorf("%w, and as a sign-in for SSH login keys: %w", err, sshErr)
 	}
 	return nil, "", err
 }

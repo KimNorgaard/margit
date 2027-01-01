@@ -109,10 +109,10 @@ func TestExactIssuedAt(t *testing.T) {
 	}
 }
 
-// wantIssuedAt returns the times that exactIssuedAt must read from the JSON
-// number n. It uses rational arithmetic, which exactIssuedAt avoids. An exponent
+// wantIssuedAt returns whole seconds and both nanosecond bounds of a JSON
+// number n. It uses rational arithmetic, which parseSeconds avoids. An exponent
 // further from zero than its limit gives the same times as the limit.
-func wantIssuedAt(t *testing.T, n string) (issued, ceil time.Time) {
+func wantIssuedAt(t *testing.T, n string) (issued, floor, ceil time.Time) {
 	t.Helper()
 	mantissa, exponent := n, "0"
 	if i := strings.IndexAny(n, "eE"); i >= 0 {
@@ -129,7 +129,7 @@ func wantIssuedAt(t *testing.T, n string) (issued, ceil time.Time) {
 	}
 	sec := new(big.Int).Quo(r.Num(), r.Denom())
 	if sec.CmpAbs(big.NewInt(1e18)) >= 0 {
-		return time.Time{}, time.Time{}
+		return time.Time{}, time.Time{}, time.Time{}
 	}
 
 	// DivMod rounds down for a positive divisor.
@@ -139,7 +139,12 @@ func wantIssuedAt(t *testing.T, n string) (issued, ceil time.Time) {
 		nanos.Add(nanos, big.NewInt(1))
 	}
 	whole, nsec := new(big.Int).DivMod(nanos, big.NewInt(1e9), new(big.Int))
-	return time.Unix(sec.Int64(), 0), time.Unix(whole.Int64(), nsec.Int64())
+	ceil = time.Unix(whole.Int64(), nsec.Int64())
+	floor = ceil
+	if rest.Sign() > 0 {
+		floor = floor.Add(-time.Nanosecond)
+	}
+	return time.Unix(sec.Int64(), 0), floor, ceil
 }
 
 // FuzzExactIssuedAt checks that the issue time is the number named exactly iat,
@@ -199,8 +204,43 @@ func FuzzExactIssuedAt(f *testing.F) {
 		if len(n) > 4096 {
 			return
 		}
-		if wantIssued, wantCeil := wantIssuedAt(t, n.String()); !issued.Equal(wantIssued) || !ceil.Equal(wantCeil) {
+		if wantIssued, _, wantCeil := wantIssuedAt(t, n.String()); !issued.Equal(wantIssued) || !ceil.Equal(wantCeil) {
 			t.Fatalf("%s: %v and %v, want %v and %v", n, issued, ceil, wantIssued, wantCeil)
+		}
+	})
+}
+
+// FuzzSSHAuthTime checks both limits on auth_time and the time that starts
+// the grant, including fractions between adjacent nanoseconds.
+func FuzzSSHAuthTime(f *testing.F) {
+	start, arrival := time.Unix(1760000060, 1), time.Unix(1760000120, 123456789)
+	for _, s := range []string{
+		`1760000000.0000000009`, `1760000000.000000001`, `1760000000.0000000019`,
+		`17600001199999999999e-10`, `1760000120.123456789`, `1760000120.123456790`,
+		`1760000180.123456789`, `1760000180.1234567891`, `1.760000010E+9`,
+		`1760000060` + strings.Repeat("0", 300) + `e-300`,
+		`1e99999999999999999999`, `1e-99999999999999999999`, `-1`, `"1760000060"`, `null`, `[]`,
+	} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		var raw json.RawMessage
+		if json.Unmarshal(b, &raw) != nil || len(raw) > 4096 {
+			return
+		}
+		var want time.Time
+		if raw[0] == '-' || raw[0] >= '0' && raw[0] <= '9' {
+			_, floor, ceil := wantIssuedAt(t, string(raw))
+			if !floor.Before(start.Add(-time.Minute)) && !ceil.After(arrival.Add(time.Minute)) {
+				want = floor
+				if want.After(arrival) {
+					want = arrival
+				}
+			}
+		}
+		got, err := signedInAt(raw, start, arrival)
+		if !got.Equal(want) || errors.Is(err, ErrInvalid) != want.IsZero() {
+			t.Fatalf("auth_time %s: %v, %v, want %v", raw, got, err, want)
 		}
 	})
 }

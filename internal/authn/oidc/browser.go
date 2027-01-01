@@ -13,6 +13,7 @@ import (
 	"golang.org/x/oauth2"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -112,7 +113,11 @@ func (h *handler) start(w http.ResponseWriter, r *http.Request, ls *margitv1.Log
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	setLoginCookie(w, v, int(loginLifetime.Seconds()))
-	u := h.oauth2().AuthCodeURL(state, oauth2.S256ChallengeOption(verifier), gooidc.Nonce(nonce))
+	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier), gooidc.Nonce(nonce)}
+	if ls.GetSchemaVersion() == sshLoginSchema {
+		opts = append(opts, oauth2.SetAuthURLParam("max_age", "0"))
+	}
+	u := h.oauth2().AuthCodeURL(state, opts...)
 	http.Redirect(w, r, u, http.StatusFound)
 	return nil
 }
@@ -125,8 +130,9 @@ func setLoginCookie(w http.ResponseWriter, value string, maxAge int) {
 }
 
 // callback ends the browser flow. An ordinary login shows the token once, and a
-// sign-in for an approval or a merge gets the cookie that can confirm it.
+// sign-in for an approval, merge or SSH login keys gets only its confirmation.
 func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
+	arrival := h.Now()
 	c, err := r.Cookie(loginCookie)
 	if err != nil {
 		h.page(w, http.StatusBadRequest, "")
@@ -158,9 +164,9 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 		h.refusePage(w, r, http.StatusInternalServerError, err)
 		return
 	}
-	// Without a policy, confirm would pass every approval.
+	// Without a policy, confirm would pass every sign-in.
 	if purpose != "" && h.Provider.cfg.Accounts == nil {
-		h.refusePage(w, r, http.StatusInternalServerError, errors.New("oidc: a sign-in for an approval or a merge needs accounts"))
+		h.refusePage(w, r, http.StatusInternalServerError, errors.New("oidc: a sign-in for a confirmation needs accounts"))
 		return
 	}
 
@@ -175,12 +181,37 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 		h.refusePage(w, r, http.StatusBadRequest, errors.New("oidc: no id_token in the token response"))
 		return
 	}
-	id, err := h.Provider.signIn(r.Context(), raw, h.WebClientID, ls.GetNonce())
+	h.finishLogin(w, r, ls, raw, arrival)
+}
+
+// finishLogin checks every claim for this purpose before admission, which
+// can create an account even if the login later fails.
+func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request, ls *margitv1.LoginState, raw string, arrival time.Time) {
+	id, err := h.Provider.Verify(r.Context(), raw, h.WebClientID, ls.GetNonce())
 	if err != nil {
 		h.refusePage(w, r, loginStatus(err), err)
 		return
 	}
-	switch purpose {
+	var at time.Time
+	if h.purpose == purposeSSH {
+		at, err = signedInAt(id.authTime, ls.GetExpiresAt().AsTime().Add(-loginLifetime), arrival)
+		if err != nil {
+			h.refusePage(w, r, http.StatusBadRequest, err)
+			return
+		}
+	}
+	if err := h.Provider.admit(r.Context(), id.Login); err != nil {
+		h.refusePage(w, r, loginStatus(err), err)
+		return
+	}
+	switch h.purpose {
+	case purposeSSH:
+		// A slow exchange must not move the credential past a revocation cutoff.
+		h.sshLogin(w, r, id.Login, &margitv1.SSHLoginConfirmation{
+			SchemaVersion: 1, Epoch: ls.GetSshEpoch(), Subject: id.Claims.Subject,
+			TokenId: ulid.New(arrival), SignedInAt: timestamppb.New(at), Scopes: id.Claims.Scopes,
+		})
+		return
 	case purposeApproval:
 		h.approve(w, r, ls, id)
 		return

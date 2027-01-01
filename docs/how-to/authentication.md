@@ -224,7 +224,7 @@ If either command exits `1`, inspect stderr before retrying:
 ### End access without accounts
 
 If accounts are not enabled (or while the account directory is unreachable during an emergency), disable the user at the IdP first, gather the user's `sub` across every OIDC client (`-oidc-client-id`, `-oidc-cli-client-id`, `-oidc-forge-client-id`) used in the last 9 hours, compute `SUBJECT` for each, and run `margit admin token revoke --subject "$SUBJECT"` using a **service-account** `host:admin` token (or `margit-store token revoke` in a pod).
-To cut off any in-flight sign-in or clock-skewed token immediately, temporarily fence OIDC sign-ins and `POST /-/api/v1/tokens`, verify from `GET /-/api/v1/audit` that every `token_issued` and `session_grant` event for the user falls before your revocation cutoff (revoking stragglers by `--id`), and revoke any service-account tokens the user knew.
+To cut off any in-flight sign-in or clock-skewed token immediately, temporarily fence OIDC sign-ins and `POST /-/api/v1/tokens`, verify from `GET /-/api/v1/audit` that the ID in every `token_issued`, `session_grant`, `review_grant` and `ssh_login_issued` event for the user predates your revocation cutoff (revoking stragglers by `--id`), and revoke any service-account tokens the user knew.
 
 ## Active-accounts secret for `margit-forge`
 
