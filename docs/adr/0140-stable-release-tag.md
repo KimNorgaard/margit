@@ -1,6 +1,6 @@
 # 0140. Approve the v0.1.0 tag after the final candidate runs
 
-- Status: proposed
+- Status: accepted
 - Date: 2027-01-01
 - Feature: none, [stable tag check #1513](https://github.com/KimNorgaard/margit/issues/1513)
 - Supersedes only the unconditional refusal of `v0.1.0` in [ADR 0070](0070-release-candidates-for-v0.1.0.md#tags).
