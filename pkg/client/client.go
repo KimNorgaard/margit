@@ -37,8 +37,8 @@ var ErrLink = errors.New("client: invalid next link")
 
 // ErrTooLarge reports a response with commits, tags or paths that is over commitsLimit, a list
 // of refs over refsLimit, a page of check results over checksLimit, a WAL entry over
-// walEntryLimit, a patch over PreviewLimit or a pull request response over
-// the limit of ListPullRequests or GetPullRequest.
+// walEntryLimit, a patch over PreviewLimit, a ref policy over refPolicyLimit or a pull
+// request response over the limit of ListPullRequests or GetPullRequest.
 var ErrTooLarge = errors.New("client: response too large")
 
 // Error is a non-2xx response, with the body of Spec 13 section 3.2. From
