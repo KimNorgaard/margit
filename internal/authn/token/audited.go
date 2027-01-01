@@ -175,3 +175,25 @@ func ValidSubject(s string) bool {
 	sub, ok := strings.CutPrefix(s, "oidc:")
 	return authn.IsHuman(s) || ok && sub != ""
 }
+
+// IssueSSHLoginConfirmation reduces the scopes from sign-in, seals c and
+// records the result before the final account check. The token ID dates
+// from callback arrival, even when the exchange or audit takes time.
+func IssueSSHLoginConfirmation(ctx context.Context, aw *audit.Writer, k Key, c *margitv1.SSHLoginConfirmation) (string, error) {
+	c.Scopes = SSHScopes(c.GetScopes())
+	cookie, err := SealSSHLoginConfirmation(k, c)
+	if err != nil {
+		return "", err
+	}
+	err = aw.Write(ctx, &margitv1.AuditEvent{
+		Actor: c.GetSubject(), RequestId: requestid.FromContext(ctx),
+		Body: &margitv1.AuditEvent_SshLoginIssued{SshLoginIssued: &margitv1.SSHLoginIssued{
+			TokenId: c.GetTokenId(), Subject: c.GetSubject(), Scopes: c.GetScopes(),
+			Expires: timestamppb.New(ulid.Time(c.GetTokenId()).Add(SSHConfirmationLifetime)),
+		}},
+	})
+	if err != nil {
+		return "", fmt.Errorf("record SSH login: %w", err)
+	}
+	return cookie, nil
+}

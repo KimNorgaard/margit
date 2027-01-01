@@ -452,3 +452,60 @@ func TestIssueMergeConfirmationFails(t *testing.T) {
 		}
 	}
 }
+
+func TestIssueSSHLoginConfirmation(t *testing.T) {
+	k, keys := newKey(t)
+	now := time.Now()
+	boom := errors.New("down")
+	for _, tc := range []struct {
+		name         string
+		scopes, want []string
+		fault        *fake.Fault
+		err          error
+	}{
+		{"reduced", []string{"host:admin", "acme/*:admin"}, []string{"acme/*:write"}, nil, nil},
+		{"no grant", []string{"host:admin"}, nil, nil, nil},
+		{"bad state", nil, nil, nil, token.ErrInvalid},
+		{"failed", nil, nil, new(fake.Fail(boom)), boom},
+		{"lost reply", nil, nil, new(fake.DropResponse()), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := fake.New(nil)
+			if tc.fault != nil {
+				st.Add(fake.Rule{Op: fake.OpPut, Key: "audit/*", Fault: *tc.fault})
+			}
+			c := &margitv1.SSHLoginConfirmation{
+				SchemaVersion: 1, Epoch: ulid.New(now), AccountId: ulid.New(now),
+				Subject: authn.HumanSubject("https://idp.example", "alice"), TokenId: ulid.New(now),
+				SignedInAt: timestamppb.New(now.Add(-time.Minute)), Scopes: tc.scopes,
+			}
+			if errors.Is(tc.err, token.ErrInvalid) {
+				c.Epoch = ""
+			}
+			aw := audit.NewWriter(st, signingtest.Signer(), time.Now)
+			s, err := token.IssueSSHLoginConfirmation(t.Context(), aw, k, c)
+			events := auditEvents(t, st)
+			if !errors.Is(err, tc.err) || (s == "") != (err != nil) {
+				t.Fatalf("cookie present %v, error %v", s != "", err)
+			}
+			if err != nil {
+				if len(events) != 0 {
+					t.Fatal("unexpected audit event")
+				}
+				return
+			}
+			got, err := token.OpenSSHLoginConfirmation(keys, s, now)
+			if err != nil || !slices.Equal(got.GetScopes(), tc.want) || !proto.Equal(got, c) || len(events) != 1 {
+				t.Fatalf("unexpected confirmation or event count %d: %v", len(events), err)
+			}
+			ev := events[0]
+			want := &margitv1.SSHLoginIssued{
+				Subject: c.GetSubject(), TokenId: c.GetTokenId(), Scopes: tc.want,
+				Expires: timestamppb.New(now.Truncate(time.Millisecond).Add(10 * time.Minute)),
+			}
+			if ev.GetActor() != c.GetSubject() || ev.GetActorTokenId() != "" || !proto.Equal(ev.GetSshLoginIssued(), want) {
+				t.Fatal("wrong actor or SSH login event")
+			}
+		})
+	}
+}

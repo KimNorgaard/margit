@@ -43,21 +43,26 @@ type AccountPolicy interface {
 	Confirm(ctx context.Context, l Login, issued time.Time) error
 }
 
-// signIn verifies raw as Verify does, then asks the account policy to admit the
-// login. Every flow that creates a credential from an ID token calls it, and
-// calls confirm before it returns the credential.
+// signIn combines Verify and admit for flows that need no further claims.
 func (p *Provider) signIn(ctx context.Context, raw, clientID, nonce string) (Identity, error) {
 	id, err := p.Verify(ctx, raw, clientID, nonce)
 	if err != nil {
 		return Identity{}, err
 	}
-	if p.cfg.Accounts == nil {
-		return id, nil
-	}
-	if err := p.cfg.Accounts.Admit(ctx, id.Login); err != nil {
-		return Identity{}, policyError(err)
+	if err := p.admit(ctx, id.Login); err != nil {
+		return Identity{}, err
 	}
 	return id, nil
+}
+
+// admit runs after all ID token checks, including auth_time for SSH.
+func (p *Provider) admit(ctx context.Context, login Login) error {
+	if p.cfg.Accounts != nil {
+		if err := p.cfg.Accounts.Admit(ctx, login); err != nil {
+			return policyError(err)
+		}
+	}
+	return nil
 }
 
 // confirm asks the account policy about a new credential of l. credentialID is

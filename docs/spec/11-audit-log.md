@@ -297,7 +297,7 @@ The token used to revoke a key can differ from the one that granted access.
 
 `SSHLoginIssued` records a sign-in to manage SSH login keys before storage sets the confirmation cookie ([ADR 0135](../adr/0135-ssh-login-grants.md)).
 The header's `actor` is the subject, `actor_token_id` is empty and `request_id` identifies the callback.
-Readers recognize this body, but no sign-in writes it yet.
+The event precedes the final account check, so a refused sign-in can leave an event.
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -348,6 +348,7 @@ An event is written before its action, and a failed write stops the action.
 So the log can hold an event for an action that a later failure stopped, but never an action without its event.
 Key publication is the exception, because its event is signed with the key it records.
 A writer MUST stop before writing `auth/ssh-login-keys` if it cannot confirm the signed audit event for this attempt.
+A pod MUST confirm one signed `SSHLoginIssued` event before it asks for account confirmation and sets the SSH login cookie, because an operator revokes the ID recorded there.
 
 | Action | Body | Actor | Order |
 | --- | --- | --- | --- |
@@ -356,6 +357,7 @@ A writer MUST stop before writing `auth/ssh-login-keys` if it cannot confirm the
 | Issuing a human token in a token exchange or storage's browser login | `TokenIssued` | The login's subject, with `request_id` | Before the token is sent. A failed write fails the login with HTTP 500 ([Spec 9, Authentication and authorization](09-auth.md)). |
 | Completing a sign-in for an approval in the browser | `ReviewGrant` | The login's subject, with `request_id` | After the access check, and before the account is confirmed and the cookie is set. A failed write fails the sign-in with HTTP 500 ([Spec 9, Authentication and authorization](09-auth.md), section 7.4.1). |
 | Completing a sign-in for a merge in the browser | `ReviewGrant` | The login's subject, with `request_id` | After the checks of access, the forge client and the deadline, and before the account is confirmed and the cookie is set. A failed write fails the sign-in with HTTP 500 ([Spec 9, Authentication and authorization](09-auth.md), section 7.4.2). |
+| Completing a sign-in for SSH login keys | `SSHLoginIssued` | The login's subject, with `request_id` | After the registry, account and revocation checks, before final account confirmation and setting the cookie. A failed write fails the sign-in with HTTP 500 ([Spec 9, Authentication and authorization](09-auth.md), Section 7.4.3). |
 | Creating a browser session | `SessionGrant` | The session's subject, with `request_id` | Before `sessions/<id>/record` is written. A failed write fails the login with HTTP 503 ([Spec 13, Storage API](13-storage-api.md)). |
 | Ending a browser session | `SessionEndRequested` | The session's subject, with `request_id` | After a GET finds no logout marker, and before `sessions/<id>/ended` is written. A failed write fails the logout with HTTP 503. |
 | Revoking a token ID or a subject with the operator tool | `TokenRevoked` | `operator` | Before `auth/revocations` changes. |
