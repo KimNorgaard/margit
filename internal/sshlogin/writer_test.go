@@ -18,6 +18,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/signing"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
 	"github.com/KimNorgaard/margit/internal/sshlogin"
+	"github.com/KimNorgaard/margit/internal/sshsig"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -173,10 +174,18 @@ func TestWriteRefused(t *testing.T) {
 func TestWriteFailure(t *testing.T) {
 	st := fake.New(nil)
 	v := signingtest.Verifier(t, fake.New(nil))
-	old := putRegistry(t, st, registryBytes(t, registry(1)))
+	keys := registry(2)
+	keys.GetKeys()[1].Revoked = true
+	old := putRegistry(t, st, registryBytes(t, keys))
 	bad := sshlogin.NewWriter(st, signingtest.NewSigner(t), v, directory)
 	if !errors.Is(bad.Sign(t.Context()), signing.ErrSignature) {
 		t.Error("re-signed with an untrusted key")
+	}
+	if err := bad.RevokeAsOperator(t.Context(), sshsig.Fingerprint(keys.GetKeys()[0].GetFingerprint())); !errors.Is(err, signing.ErrSignature) {
+		t.Errorf("revocation with an untrusted key: %v", err)
+	}
+	if err := bad.Exempt(t.Context(), sshsig.Fingerprint(keys.GetKeys()[1].GetFingerprint())); !errors.Is(err, signing.ErrSignature) {
+		t.Errorf("exemption with an untrusted key: %v", err)
 	}
 	checkEvents(t, st, v, 0, nil)
 	w := sshlogin.NewWriter(st, signingtest.Signer(), v, directory)
@@ -312,4 +321,181 @@ func TestSignRetryTimeout(t *testing.T) {
 			t.Errorf("signing stopped after %v: %v", time.Since(start), err)
 		}
 	})
+}
+
+func TestOperatorChanges(t *testing.T) {
+	st := fake.New(nil)
+	v := signingtest.Verifier(t, fake.New(nil))
+	w := sshlogin.NewWriter(st, signingtest.Signer(), v, directory)
+	r := sshlogin.NewReader(st, v, directory)
+	want := registry(2)
+	k := want.GetKeys()[1]
+	g := grant()
+	k.Grant = g
+	fp := sshsig.Fingerprint(k.GetFingerprint())
+	putRegistry(t, st, registryBytes(t, want))
+	if w.Exempt(t.Context(), fp) == nil || w.RevokeAsOperator(t.Context(), sshsig.Fingerprint{}) == nil {
+		t.Fatal("exempted an active key or revoked a missing one")
+	}
+	refused := errors.New("unavailable")
+	st.Add(fake.Rule{Op: fake.OpPut, Key: "audit/*", Times: 1, Fault: fake.Fail(refused)})
+	if err := w.RevokeAsOperator(t.Context(), fp); !errors.Is(err, refused) {
+		t.Fatalf("revoke without audit: %v", err)
+	}
+	checkEvents(t, st, v, 0, nil)
+	check := func(op margitv1.SSHLoginOperation, n int, revoked *margitv1.SSHGrant) {
+		t.Helper()
+		got, _, err := r.Read(t.Context(), sshlogin.Command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event := got.GetKeys()[1].GetEventId()
+		if event == k.GetEventId() || bytes.Equal(got.GetWriterToken(), want.GetWriterToken()) {
+			t.Error("unchanged event ID or writer token")
+		}
+		k.EventId, k.Revoked, k.Grant = event, true, nil
+		k.Exempt = op == margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_EXEMPT
+		want.Generation++
+		want.WriterToken = got.GetWriterToken()
+		if !proto.Equal(got, want) {
+			t.Fatal("unexpected registry change")
+		}
+		body := &margitv1.SSHLoginKeysChanged{
+			Operation: op, DirectoryId: directory, Generation: got.GetGeneration(), Epoch: got.GetEpoch(),
+			Fingerprint: fp[:], Algorithm: k.GetAlgorithm(), AccountId: k.GetAccountId(),
+			GrantTokenId: revoked.GetTokenId(), GrantExpires: revoked.GetExpiresAt(),
+		}
+		_, e, err := audit.Read(t.Context(), st, v, audit.Prefix+event)
+		if err != nil || !proto.Equal(body, e.GetSshLoginKeysChanged()) {
+			t.Fatalf("wrong event on tombstone: %v", err)
+		}
+		checkEvents(t, st, v, n, body)
+	}
+	st.Add(fake.Rule{Op: fake.OpPut, Key: sshlogin.Key, Cond: fake.CondIfMatch, Times: 1, Fault: fake.DropResponse()})
+	if err := w.RevokeAsOperator(t.Context(), fp); err != nil {
+		t.Fatal(err)
+	}
+	check(margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_REVOKE, 1, g)
+	st.Add(fake.Rule{Op: fake.OpPut, Key: sshlogin.Key, Cond: fake.CondIfMatch, Times: 1, Fault: fake.FailAfter(objectstore.ErrPreconditionFailed)})
+	if err := w.Exempt(t.Context(), fp); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Exempt(t.Context(), fp); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.RevokeAsOperator(t.Context(), fp); err != nil {
+		t.Fatal(err)
+	}
+	check(margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_EXEMPT, 2, nil)
+}
+
+func TestOperatorChangeRetry(t *testing.T) {
+	for _, race := range []string{"other key", "lost reply", "renewal"} {
+		t.Run(race, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				st := fake.New(nil)
+				v := signingtest.Verifier(t, fake.New(nil))
+				w := sshlogin.NewWriter(st, signingtest.Signer(), v, directory)
+				r := sshlogin.NewReader(st, v, directory)
+				keys := registry(2)
+				putRegistry(t, st, registryBytes(t, keys))
+				fp := sshsig.Fingerprint(keys.GetKeys()[0].GetFingerprint())
+				fault := fake.Delay(time.Second)
+				if race == "lost reply" {
+					fault = fake.DropResponse()
+				}
+				st.Add(fake.Rule{Op: fake.OpPut, Key: sshlogin.Key, Cond: fake.CondIfMatch, Times: 1, Fault: fault})
+				done := make(chan error, 1)
+				go func() { done <- w.RevokeAsOperator(t.Context(), fp) }()
+				synctest.Wait()
+				checkEvents(t, st, v, 1, nil)
+				before, _, err := r.Read(t.Context(), sshlogin.Command)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Replace the writer token before read-back, either changing the
+				// same key or preserving it in a later generation.
+				target := before.GetKeys()[1]
+				if race == "renewal" {
+					target = before.GetKeys()[0]
+				}
+				target.Grant = grant()
+				target.EventId = account
+				before.GetWriterToken()[0]++
+				before.Generation++
+				current := putRegistry(t, st, registryBytes(t, before))
+				err = <-done
+				got, version, readErr := r.Read(t.Context(), sshlogin.Command)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				if race == "renewal" {
+					if !errors.Is(err, sshlogin.ErrUnknownOutcome) || version != current {
+						t.Errorf("wrote over a renewal: %v", err)
+					}
+					checkEvents(t, st, v, 1, nil)
+					return
+				}
+				if err != nil || !got.GetKeys()[0].GetRevoked() || got.GetGeneration() != 3 || !proto.Equal(got.GetKeys()[1], target) {
+					t.Fatalf("revocation and concurrent change: %v", err)
+				}
+				if race == "lost reply" {
+					checkEvents(t, st, v, 1, nil)
+					return
+				}
+				checkEvents(t, st, v, 2, &margitv1.SSHLoginKeysChanged{
+					Operation:   margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_REVOKE,
+					DirectoryId: directory, Epoch: got.GetEpoch(), Generation: 3, Fingerprint: fp[:],
+					Algorithm: got.GetKeys()[0].GetAlgorithm(), AccountId: got.GetKeys()[0].GetAccountId(),
+				})
+			})
+		})
+	}
+}
+
+func TestConcurrentOperatorChange(t *testing.T) {
+	for _, race := range []string{"revoke twice", "exempt twice", "exempt after lost revocation"} {
+		t.Run(race, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				st := fake.New(nil)
+				v := signingtest.Verifier(t, fake.New(nil))
+				a := sshlogin.NewWriter(st, signingtest.Signer(), v, directory)
+				b := sshlogin.NewWriter(st, signingtest.Signer(), v, directory)
+				r := sshlogin.NewReader(st, v, directory)
+				keys := registry(1)
+				k := keys.GetKeys()[0]
+				fp := sshsig.Fingerprint(k.GetFingerprint())
+				first, second := a.RevokeAsOperator, b.RevokeAsOperator
+				fault := fake.Delay(time.Second)
+				switch race {
+				case "exempt twice":
+					k.Revoked = true
+					first, second = a.Exempt, b.Exempt
+				case "exempt after lost revocation":
+					fault = fake.DropResponse()
+					second = b.Exempt
+				}
+				putRegistry(t, st, registryBytes(t, keys))
+				st.Add(fake.Rule{Op: fake.OpPut, Key: sshlogin.Key, Cond: fake.CondIfMatch, Times: 1, Fault: fault})
+				done := make(chan error, 1)
+				go func() { done <- first(t.Context(), fp) }()
+				synctest.Wait()
+				if err := second(t.Context(), fp); err != nil {
+					t.Fatal(err)
+				}
+				_, winner, err := r.Read(t.Context(), sshlogin.Command)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := <-done; err != nil {
+					t.Fatalf("requested state already in effect: %v", err)
+				}
+				got, current, err := r.Read(t.Context(), sshlogin.Command)
+				if err != nil || current != winner || !got.GetKeys()[0].GetRevoked() || got.GetKeys()[0].GetExempt() != (race != "revoke twice") {
+					t.Fatalf("concurrent change lost: %v", err)
+				}
+				checkEvents(t, st, v, 2, nil)
+			})
+		})
+	}
 }

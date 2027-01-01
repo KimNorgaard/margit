@@ -763,6 +763,7 @@ The check for absence before initialization is the only exception to the followi
 
 A missing object can mean that the deployment lost its record of revoked keys.
 Each attempt records a new proposal in the audit log before the conditional write under Section 4.2 ([Spec 11, Audit log](11-audit-log.md#6-recorded-host-actions)).
+The following rules apply to initialization and re-signing.
 
 - Initialization MUST require confirmation that the deployment never had a registry and a direct `GET` that reports the object missing.
   The operator runs `margit-store ssh-login-keys init` with `-confirm-fresh-install` and the current account directory pin.
@@ -778,6 +779,23 @@ Each attempt records a new proposal in the audit log before the conditional writ
   The writer backs off before reading again and limits the whole operation to 30 seconds.
 
 The writer remembers each confirmed generation for later reads.
+
+An operator can revoke a key even when its owner is suspended.
+A revocation frees an active slot but still counts toward the owner's limit of 50 keys.
+An exemption frees that place without changing the limit of 8,192 keys in the registry.
+
+- Revocation MUST clear the grant and keep the fingerprint, type and permanent owner in a tombstone.
+- Exemption MUST set `exempt` only on a tombstone and leave it revoked.
+- Each change MUST set the key's `event_id` to the new audit event ID, raise the generation by one and write with a fresh writer token and `If-Match` on the verified version.
+  A missing fingerprint is an error.
+  Repeating a change already in effect writes nothing.
+
+After a failed precondition or lost reply the writer backs off and reads the registry again, within the same 30 seconds as re-signing.
+A concurrent write to another key can replace the writer token while leaving this change intact.
+
+- If the key is already revoked for a revocation or exempt for an exemption, the writer reports success without another write, whoever made the change.
+- If the key is unchanged from the first read, the writer can repeat the change against the latest registry with a fresh event.
+- If the key changed and the requested state is absent, the writer MUST stop and report an unknown outcome.
 
 Other registry changes are not specified yet.
 
