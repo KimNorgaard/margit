@@ -360,3 +360,34 @@ func TestProjectorCursorRestore(t *testing.T) {
 	e.setVisibility(t, margitv1.Visibility_VISIBILITY_PUBLIC)
 	check("newer entries after the restore", "app", projector.Mismatch)
 }
+
+// The list straddles both checkpoints. The head comes from the single-entry
+// route because a list cursor cannot be greater than the head.
+func TestProjectorWALWindow(t *testing.T) {
+	e := newWALEnv(t)
+	storage := client.New(e.srv.URL, func(context.Context) (string, error) { return "reader", nil }, e.srv.Client())
+	changes, err := storage.GetWALWindow(t.Context(), "acme", "app", client.WALWindow{RepositoryID: e.id, End: 5, Limit: 5})
+	if err != nil || len(changes) != 5 {
+		t.Fatalf("got %d entries, %v", len(changes), err)
+	}
+	for i, change := range changes {
+		if change.Seq != uint64(i+1) || change.RepositoryID != e.id || !change.Valid() {
+			t.Fatalf("entry %d: %+v", i+1, change)
+		}
+		if change.Seq != 3 && len(change.Updates) != 0 {
+			t.Errorf("unexpected ref updates at %d", change.Seq)
+		}
+	}
+	u := changes[2].Updates
+	if len(u) != 2 || string(u[0].RefRaw) != "refs/heads/main" || string(u[1].RefRaw) != "refs/heads/x\xff" {
+		t.Errorf("ref updates: %+v", u)
+	}
+	head, err := storage.GetWALHead(t.Context(), "acme", "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := storage.GetWALWindow(t.Context(), "acme", "app", client.WALWindow{RepositoryID: e.id, End: 6, Limit: 1})
+	if err != nil || len(last) != 1 || last[0].WALPosition != *head {
+		t.Errorf("last entry: %+v, %v, want %+v", last, err, head)
+	}
+}

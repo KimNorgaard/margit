@@ -11,7 +11,7 @@ import (
 	"strconv"
 )
 
-// walEntryLimit is the size of the largest response with one WAL entry that the client
+// walEntryLimit is the size of the largest WAL response that the client
 // accepts. It reads one more byte to detect a larger one. A push has at
 // most 8 MiB of ref update lines (Spec 8), and JSON makes them up to 3.9 times as long,
 // because it holds each name twice.
