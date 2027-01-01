@@ -4,6 +4,10 @@ This is a proposal for discussion alongside the [plan for repository ownership a
 The [release roadmap](features.md#release-roadmap) tracks approved work, and the [architecture](concepts/identity-and-policy.md#branch-protection-and-change-control) describes current behavior.
 This plan adds no features to the roadmap and changes no accepted decisions.
 
+For startup settings, see the [server reference](reference/server-configuration.md) and [Deployment and operations](https://github.com/KimNorgaard/margit/milestone/11).
+The planned Helm chart configures the services that run in the cluster.
+The planned Crossplane provider uses the Storage API to manage branch protection in an existing repository.
+
 Start with the management API for each resource.
 Let the CLI, web UI and external controllers use the same operations.
 Keep Git, repository administration and enforcement independent of the forge database.

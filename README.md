@@ -27,11 +27,25 @@ Relationship-based authorization is planned.
 margit is under development and not ready for production.
 Core storage is complete and ready for testing.
 Test it with repositories you can afford to lose, such as copies of repositories hosted elsewhere.
-The [quick start](docs/tutorials/quickstart.md) runs a server on your own machine.
 Any release before `v0.1.0` may change formats and APIs, and rolling upgrades are not supported.
 Report what breaks in an [issue](https://github.com/KimNorgaard/margit/issues), and report vulnerabilities as [SECURITY.md](SECURITY.md) describes.
 
-The [release roadmap](docs/features.md#release-roadmap) targets storage compatibility in v0.1.0, a private GitOps pilot with access controls, web settings and a Crossplane provider for branch protection in v0.2.0, and repository administration, policy and signing in v0.3.0.
+### Try margit
+
+| Goal | Start here |
+|---|---|
+| Push to a private repository locally | Run `just dev` with the [storage quick start](docs/tutorials/quickstart.md). No forge or PostgreSQL required. |
+| Try a pull request locally | Follow the [full stack tutorial](docs/tutorials/full-stack.md) for `just dev-full` with a development identity provider and PostgreSQL. |
+| Test on Kubernetes | [Deploy storage](docs/how-to/deploy-storage.md) first. Add [Git over SSH](docs/how-to/authentication.md#enable-git-over-ssh) or [the forge](docs/how-to/deploy-forge.md) as needed. |
+| Connect a pipeline | Follow the [Flux and Tekton walkthrough](docs/tutorials/gitops.md) with a private repository. |
+
+The local stacks use development credentials.
+For Kubernetes, releases currently provide the storage image.
+Build the forge from source for now.
+
+### Release targets and milestones
+
+The [release roadmap](docs/features.md#release-roadmap) targets storage compatibility in v0.1.0, a private GitOps pilot with a Helm chart, web settings and a Crossplane provider for branch protection in v0.2.0, and repository administration, policy and signing in v0.3.0.
 These targets can change as we test each release candidate.
 The milestones below group related work across releases.
 
@@ -45,6 +59,7 @@ Keep browser approvals and merges off in production until the [browser rollout r
 | [Repository access and browsing](https://github.com/KimNorgaard/margit/milestone/7) | Browse private repositories using built-in access controls. Work on repository lifecycle and recovery in parallel with the browser. |
 | [Reviewed changes](https://github.com/KimNorgaard/margit/milestone/4) | Use margit to review its own changes. Protect the target branch, collect approvals and CI results, and merge through the same admission checks as a push. |
 | [Production pilot](https://github.com/KimNorgaard/margit/milestone/9) | Run one private GitOps workload in an air-gapped Kubernetes cluster, with Tekton, a registry, Flux and OpenFGA. Measure how competing writers affect it. |
+| [Deployment and operations](https://github.com/KimNorgaard/margit/milestone/11) | Choose a tested deployment profile, validate settings before startup and diagnose problems. |
 | [Configuration management](https://github.com/KimNorgaard/margit/milestone/10) | Manage branch protection through the same API from the CLI, web UI and an external Crossplane provider. Verify that concurrent edits surface as conflicts. |
 | [Relationship-based access and policy](https://github.com/KimNorgaard/margit/milestone/3) | Use OpenFGA for teams and membership. Add workload identity, ownership rules and external admission checks. |
 | [Git compatibility](https://github.com/KimNorgaard/margit/milestone/5) | Support SSH, trusted proxies, signed commits, push certificates and Git LFS. |
@@ -113,7 +128,7 @@ Existing projects didn't fit, or I couldn't contribute what was missing:
 
 Details are in [docs/concepts/architecture.md](docs/concepts/architecture.md), and the design of unbuilt features is in [docs/planned-design.md](docs/planned-design.md).
 How to deploy it is in [docs/how-to/deploy-storage.md](docs/how-to/deploy-storage.md).
-The feature list and phases are in [docs/features.md](docs/features.md).
+The feature list and release targets are in [docs/features.md](docs/features.md).
 
 ## Not included
 

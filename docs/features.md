@@ -37,6 +37,9 @@ The stable tag must point to the exact final candidate commit.
 Before choosing the final candidate, check the existing repository, organization and ref policy APIs against their published contracts ([#1534](https://github.com/KimNorgaard/margit/issues/1534)).
 Record retry and concurrency limits, including partial success when editing two repository settings.
 This review can proceed before the v0.2.0 configuration ADR.
+Audit server defaults and record when temporary rollout flags can be retired ([#1540](https://github.com/KimNorgaard/margit/issues/1540)).
+Compare help, argument parsing and exit codes across all three binaries ([#1541](https://github.com/KimNorgaard/margit/issues/1541)).
+Record compatibility blockers before selecting the final candidate.
 Resolve the [stable tag check](https://github.com/KimNorgaard/margit/issues/1513) before cutting the final candidate.
 The release workflow runs from the tagged revision, which must already support the stable release process.
 Apply the [compatibility rules](adr/0003-versioning.md#from-v010) from v0.1.0, including checks against the previous release.
@@ -53,6 +56,24 @@ This first view is read-only.
 Start with scoped pipeline tokens.
 If the [workload identity proposal](adr/0064-workload-identity.md) is accepted, add readers for its new records ([#593](https://github.com/KimNorgaard/margit/issues/593)).
 Use pilot measurements to decide whether to prioritize further push or queue work.
+
+The [Deployment and operations milestone](https://github.com/KimNorgaard/margit/milestone/11) covers getting the services running.
+Publish a verified forge image alongside storage ([#1542](https://github.com/KimNorgaard/margit/issues/1542)).
+Decide how server configuration files, flags and existing environment variables interact before implementing file support ([#1543](https://github.com/KimNorgaard/margit/issues/1543)).
+Use the same rules for offline validation and for showing effective settings without secrets ([#1544](https://github.com/KimNorgaard/margit/issues/1544)).
+
+Provide a first-party Helm chart for connected and air-gapped clusters ([#1545](https://github.com/KimNorgaard/margit/issues/1545)).
+Test three example deployments ([#1546](https://github.com/KimNorgaard/margit/issues/1546)) and guide a new operator through the first private push ([#1547](https://github.com/KimNorgaard/margit/issues/1547)).
+
+| Planned profile | What the example enables |
+|---|---|
+| Storage | Git over HTTPS and the Storage API without the forge or PostgreSQL |
+| Standard | Storage plus OIDC, accounts, repository browsing and Git over SSH with a provisioned host key and login registry |
+| Full | Standard plus PostgreSQL, pull requests, comments and reviewer assignment |
+
+These profiles describe chart examples.
+They leave standalone binary defaults and repository policy unchanged.
+Keep browser approval and merge off in production until the [rollout requirements](review-workflow.md#production-rollout) are met.
 
 Use the [Configuration management milestone](https://github.com/KimNorgaard/margit/milestone/10) to agree how clients read settings, detect conflicting edits and recover from lost replies ([#1533](https://github.com/KimNorgaard/margit/issues/1533)).
 Start with ref policy in the Go client and CLI ([#1535](https://github.com/KimNorgaard/margit/issues/1535)), repository settings ([#1536](https://github.com/KimNorgaard/margit/issues/1536)) and a separate Crossplane provider ([#1537](https://github.com/KimNorgaard/margit/issues/1537)).
@@ -80,6 +101,9 @@ Issue short-lived pipeline credentials under [#593](https://github.com/KimNorgaa
 Apply a host baseline ([#35](https://github.com/KimNorgaard/margit/issues/35)) that repository policies can only tighten.
 Extend branch protection ([#36](https://github.com/KimNorgaard/margit/issues/36)) and SSH signature verification ([#37](https://github.com/KimNorgaard/margit/issues/37)) to let operators require trusted signers.
 Use team membership for code ownership ([#42](https://github.com/KimNorgaard/margit/issues/42)).
+
+Add deployment diagnostics that distinguish live service checks from offline validation ([#1548](https://github.com/KimNorgaard/margit/issues/1548)).
+Use the installation trials to simplify defaults and command help, and retire only rollout controls that meet their compatibility and safety requirements ([#1549](https://github.com/KimNorgaard/margit/issues/1549)).
 
 Extend the [configuration plan](configuration-plan.md) to cover the source of each effective policy restriction and the behavior of delegated edits.
 Evaluate additional Crossplane resources against the pilot results.
@@ -165,6 +189,16 @@ Support for `ssh-mldsa87-p384` in push certificates remains deferred under [ADR 
 | Approval, merge and PostgreSQL metrics | All | Production pilot | In parallel with #1328. Storage and forge results, connection pool and transaction time. The forge serves its metrics on a listener of their own, which is off by default ([ADR 0129](adr/0129-forge-metrics-listener.md)) | [#1329](https://github.com/KimNorgaard/margit/issues/1329) |
 | Tracing | All | Production pilot | After #1328. Optional OpenTelemetry traces, sent to a collector in the operator's cluster ([ADR 0130](adr/0130-optional-request-tracing.md)) | [#1330](https://github.com/KimNorgaard/margit/issues/1330) |
 | Full local development stack | All | Production pilot | Opt-in Compose profile that runs storage with its object store, the forge over HTTPS, PostgreSQL and a local OIDC provider. For development only | [#1343](https://github.com/KimNorgaard/margit/issues/1343) |
+| Server defaults and rollout inventory | All | Deployment and operations | Document prerequisites, defaults and retirement criteria | [#1540](https://github.com/KimNorgaard/margit/issues/1540) |
+| Command compatibility review | CLI | Deployment and operations | Compare syntax, help and exit codes across the three binaries | [#1541](https://github.com/KimNorgaard/margit/issues/1541) |
+| Forge container image | Forge | Deployment and operations | Publish and verify the image for connected and offline installations | [#1542](https://github.com/KimNorgaard/margit/issues/1542) |
+| Server configuration files | All | Deployment and operations | Decide format and precedence, then support files alongside existing flags | [#1543](https://github.com/KimNorgaard/margit/issues/1543) |
+| Offline configuration validation | All | Deployment and operations | Check inputs and show effective settings without exposing secrets | [#1544](https://github.com/KimNorgaard/margit/issues/1544) |
+| First-party Helm chart | All | Deployment and operations | Install and upgrade with existing credentials, external services and private registries | [#1545](https://github.com/KimNorgaard/margit/issues/1545) |
+| Tested deployment profiles | All | Deployment and operations | Exercise Storage, Standard and Full installations | [#1546](https://github.com/KimNorgaard/margit/issues/1546) |
+| Operator onboarding | All | Deployment and operations | Verify the path from prerequisites to a first private push | [#1547](https://github.com/KimNorgaard/margit/issues/1547) |
+| Deployment diagnostics | All | Deployment and operations | Explain failed, disabled and untested capabilities and the effects of active checks | [#1548](https://github.com/KimNorgaard/margit/issues/1548) |
+| Startup and command simplification | All | Deployment and operations | Align command conventions and retire eligible flags without breaking supported inputs | [#1549](https://github.com/KimNorgaard/margit/issues/1549) |
 | Management API compatibility baseline | Storage | Configuration management | Record client guarantees and gaps before declaring the Storage API stable | [#1534](https://github.com/KimNorgaard/margit/issues/1534) |
 | Configuration contract | All | Configuration management | Decide how clients identify, compare and update individual resources | [#1533](https://github.com/KimNorgaard/margit/issues/1533) |
 | Ref policy client and CLI | CLI | Configuration management | Inspect and replace the full policy using typed operations and revision checks | [#1535](https://github.com/KimNorgaard/margit/issues/1535) |
