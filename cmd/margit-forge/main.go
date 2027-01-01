@@ -56,6 +56,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	switch {
 	case len(args) > 0 && args[0] == "serve":
 		return serve(ctx, args[1:], stderr)
+	case len(args) > 0 && args[0] == "project":
+		return project(ctx, args[1:], stdout, stderr)
 	case len(args) > 0 && args[0] == "database":
 		return database(ctx, args[1:], stdout, stderr)
 	case len(args) == 1 && args[0] == renderCommand:
@@ -64,7 +66,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		_, err := fmt.Fprintln(stdout, "margit-forge", version())
 		return err
 	}
-	_, _ = fmt.Fprintln(stderr, "usage: margit-forge serve [flags]\n       margit-forge database bootstrap|migrate|check|bootstrap-projection [flags]\n       margit-forge version")
+	_, _ = fmt.Fprintln(stderr, "usage: margit-forge serve [flags]\n       margit-forge database bootstrap|migrate|check|bootstrap-projection [flags]\n       margit-forge project [flags] org/repo\n       margit-forge version")
 	return errUsage
 }
 

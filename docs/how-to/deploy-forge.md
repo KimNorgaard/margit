@@ -108,9 +108,11 @@ COMMIT;
 
 ### Prepare the projection schema
 
-Skip this step unless testing [WAL projection](../adr/0138-projector-replay.md).
-The replay command is still [planned](../planned-design.md).
-Leave repositories unenrolled until you can replay and verify them.
+[WAL projection](../adr/0138-projector-replay.md) is optional.
+Before enrollment, time a full replay in an isolated restore drill, including pages limited by bytes.
+Checkpoint walks can make replay time grow quadratically.
+Leave a repository unenrolled if the replay exceeds its recovery budget.
+Repeat the drill periodically and alert before replay time reaches the budget.
 
 Before installing the schema, back up PostgreSQL and drain collaboration on every pod.
 The schema and the serving grants take effect separately.
@@ -153,6 +155,66 @@ Keep the expected ID list outside the database backup.
 Set one `-projected-repository` per enrolled repository ID on every serving pod.
 A missing row, an unexpected row or an enrolled repository still rebuilding makes collaboration unavailable for that repository.
 Do not remove an ID to clear a block.
+
+### Replay repository activity
+
+Upgrade all storage pods to serve [WAL entry IDs](../spec/13-storage-api.md#91-entry-ids) and all forge pods to check enrollment.
+Do not roll back to an older forge while any repository is enrolled.
+Use separate PostgreSQL roles without inherited rights.
+Run these grants as the schema owner after the [serving grants](#prepare-the-projection-schema), including after a restore.
+
+```sql
+GRANT USAGE ON SCHEMA margit_projection TO forge_projector, forge_operator;
+GRANT SELECT ON margit_projection.schema_version, margit_projection.control TO forge_projector, forge_operator;
+GRANT EXECUTE ON FUNCTION margit_projection.advance, margit_projection.block_if_current TO forge_projector;
+GRANT EXECUTE ON FUNCTION margit_projection.operate TO forge_operator;
+```
+
+The projector needs no collaboration grants, bucket credentials or direct table writes.
+Give it a [read token](authentication.md) scoped only to the repository, such as `acme/widgets:read`.
+Mount the token string alone in a file and the projector's PostgreSQL URL in another.
+
+1. Drain collaboration and stop projector runs.
+   Set `-projected-repository` to the immutable repository ID on every serving pod.
+   Keep the other enrollments.
+1. As `forge_operator`, use psql variables `repo` for that ID and `fresh` for a new canonical ULID.
+   Never reuse a generation, even after a restore.
+
+   ```sql
+   SELECT margit_projection.operate('enroll', :'repo', NULL, NULL, :'fresh', false);
+   ```
+
+1. Run the command once per repository with its actual ID and current name.
+
+   ```sh
+   margit-forge project -storage-url https://store.example.org \
+     -database-dsn-file /run/secrets/forge-projector-db \
+     -token-file /run/secrets/widgets-read -repository-id "$id" acme/widgets
+   ```
+
+1. Inspect the row as the operator.
+
+   ```sql
+   SELECT * FROM margit_projection.control WHERE repository_id = :'repo';
+   ```
+
+   Confirm reconciliation and check that the state is `rebuilding` with present, equal cursor and target sequences and entry IDs.
+   Set `generation` to the generation you inspected.
+   Only then open collaboration.
+
+   ```sql
+   SELECT margit_projection.operate('open', :'repo', 'rebuilding', :'generation', NULL, true);
+   ```
+
+Schedule subsequent runs externally.
+Each invocation finishes one saved target or captures a new head when caught up.
+Storage requests time out after 30 seconds each.
+A failed run can have committed earlier windows.
+Inspect the control row and retry from PostgreSQL after correcting access or availability problems.
+After a concurrent change, inspect the new generation before retrying.
+A history mismatch blocks collaboration until [recovery](recovery.md#rebuild-repository-activity).
+Alert on repeated failures to persist the block.
+The command keeps trying even after cancellation, so restore database access and verify the block before stopping it.
 
 ## User profiles and handles
 

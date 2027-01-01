@@ -112,7 +112,8 @@ margit draws a strict boundary between storage and collaboration:
 
 ### Reading repository activity
 
-The forge projector library reads up to 100 entries at a time through the [Storage API](../spec/13-storage-api.md#9-write-ahead-log).
+[`margit-forge project`](../how-to/deploy-forge.md#replay-repository-activity) runs once for one repository ID and name with a dedicated database role and a repository-scoped read token.
+It reads up to 100 entries at a time through the [Storage API](../spec/13-storage-api.md#9-write-ahead-log).
 It checks the applied cursor, if present, and the captured target after each fetch.
 A short page contains the newest entries, so the reader halves the window and retries from the same start.
 It reads the target separately and compares its entry ID with the captured ID.
@@ -121,7 +122,6 @@ Each run checks the saved positions first and resumes an unfinished target.
 If the cursor has reached the target, the reader captures one new head and saves it before fetching entries.
 It stops after that target even if new pushes arrive.
 After an uncertain commit, the next run reads the database again.
-No command runs the reader yet.
 These checks cannot prove the whole history after a restore ([ADR 0138](../adr/0138-projector-replay.md)).
 
 The database library can create an optional `margit_projection` schema alongside `margit_collaboration`.
