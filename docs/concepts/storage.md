@@ -51,6 +51,12 @@ The registry is one signed bucket object, independent of PostgreSQL.
 It records a new audit event before each conditional write and checks the full proposal after a lost reply or a failed precondition.
 Initialization writes once.
 Re-signing retries from the latest verified registry within 30 seconds, so it preserves concurrent revocations.
+For owner additions, renewals and revocations, the writer checks the confirmed epoch and key against each fresh read.
+It calls back to check authority before recording the attempt and again before the conditional write.
+A stale confirmation cannot overwrite a concurrent change to that key.
+After a lost reply, the complete key entry and its event ID can confirm any attempt even if another key has changed.
+No browser page calls the writer yet.
+
 The writer also supports operator revocation and exemption.
 Revocation leaves a permanent tombstone, and exemption excludes it only from the owner's total.
 After a lost reply the writer stops if the requested state is already in effect and refuses to overwrite a concurrent renewal.
