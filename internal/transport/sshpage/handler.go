@@ -221,7 +221,7 @@ func (h *handler) refuse(w http.ResponseWriter, r *http.Request, err error) {
 		status, msg = http.StatusConflict, "The key or grant cannot be changed. Check the current list and sign in again."
 	default:
 		if u, ok := errors.AsType[unavailable](err); ok {
-			reason = string(u)
+			reason = u.Error()
 		}
 	}
 	if status == http.StatusServiceUnavailable {
