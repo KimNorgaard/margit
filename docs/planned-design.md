@@ -140,8 +140,10 @@ An admin sets such a rule through the Storage API.
 - A merge to a branch with required checks needs `success` from that account for the exact source commit.
 
 [ADR 0134](adr/0134-required-ssh-signatures.md) specifies required SSH signatures.
-The [wire format, allowed formats and admission checks for pushes and merges](concepts/identity-and-policy.md#required-ssh-signatures) exist.
-Storing and serving pins remain to be built.
+The [wire format, policy hash, API fields and admission checks](concepts/identity-and-policy.md#required-ssh-signatures) exist.
+Storage still refuses all pins.
+Release N needs to allow renewal and removal but refuse a current-revision PUT that adds a pair to any branch.
+Only N+1 or later can add pins, after all pods can enforce them.
 
 Rules for tags and the host baseline need their own decisions.
 

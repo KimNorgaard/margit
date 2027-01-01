@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2026-12-31
+- Updated: 2027-01-01
 
 ## Abstract
 
@@ -1308,8 +1308,9 @@ The rule names the reporter because a check name doesn't show who reported it.
 A branch with a required check moves only through a merge, also if `required_approvals` is `0`.
 
 `RequiredSSHSigner` pairs a human account with a signing key ([ADR 0134](../adr/0134-required-ssh-signatures.md)).
-Pins stay reserved until the policy hash covers them and the Storage API can restrict reads to authenticated callers and preserve pins across updates.
-The hash encoding is defined below, and the Storage API still lacks support for pins.
+The policy hash and [Storage API](13-storage-api.md#63-ref-policy) cover pins, but storage still refuses them.
+Before storage can accept pins, release N needs a check that rejects a current-revision `PUT` adding any account and fingerprint pair to a branch.
+Otherwise a writer could introduce pins while older pods still refuse the whole policy.
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -1354,6 +1355,9 @@ It is an array with one object per rule, in order and without whitespace, such a
 - `required_checks` follows it as an array with one object per check, such as `[{"context":"ci/build","reporter":"serviceaccount:ci"}]`.
   It is absent when the rule has no checks, so the size of such a rule is the same as before the field existed.
   `context` is written like `ref`, and `\` as `\\`.
+- In the reserved encoding, `required_ssh_signers` comes last and is absent for an unpinned rule.
+  Each element of the array has `account_id` followed by `fingerprint`, written as `SHA256:` and the raw fingerprint bytes in standard base64 without padding.
+  The size limit covers the rules array alone, so it excludes `ssh_signers_version`.
 
 Skipping one invalid rule would unprotect its branch without a sign that anything is wrong.
 
@@ -2648,8 +2652,8 @@ message RefPolicyRule {
   // only a merge moves the branch, also at 0 approvals. A policy has at most 100
   // distinct pairs. See docs/adr/0098-required-status-checks.md.
   repeated RequiredCheck required_checks = 3;
-  // Sorted by account ID, then fingerprint. Reject pins until the policy
-  // hash covers them and the API protects and preserves them.
+  // Sorted by account ID, then fingerprint. Reject all pins until release N
+  // can prevent adding a new pair to any branch.
   // See docs/adr/0134-required-ssh-signatures.md.
   repeated RequiredSSHSigner required_ssh_signers = 4;
 }

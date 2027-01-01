@@ -1,7 +1,7 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2026-12-31
+- Updated: 2027-01-01
 
 ## Abstract
 
@@ -1290,6 +1290,7 @@ Each request therefore names the revision that it replaces.
 | --- | --- |
 | `revision` | In a response, the revision of the stored policy, empty if none was ever set. In a request, the revision that the client last read. |
 | `rules` | The rules, at most 100, each for another branch. A response sorts them by the bytes of the branch name, and a request can have them in any order. |
+| `ssh_signers_version` | Optional signed 64-bit integer. Version `1` tells the server that the client understands SSH signer pins. |
 
 Each rule has these fields.
 
@@ -1298,8 +1299,25 @@ Each rule has these fields.
 | `ref_raw`, `ref` | The full branch name, as `name_raw` and `name` of a ref (section 7). A request can leave out `ref`. |
 | `required_approvals` | How many approvals a merge needs, from 0 to 100. |
 | `required_checks` | The checks that a merge needs, each with a `context` and a `reporter`. A response sorts them by `context` and then `reporter`, and a request can have them in any order. A response leaves the field out if there are none. |
+| `required_ssh_signers` | Optional list of 1 to 100 pins, each with an `account_id` and a `fingerprint`. Omit for none. |
 
-A public repository shows its policy to anonymous callers too, because the route needs only `Read`.
+A public repository shows its policy to anonymous callers unless the policy has pins.
+The API reserves the pin fields for [ADR 0134](../adr/0134-required-ssh-signatures.md).
+Storage still refuses every policy with pins ([Spec 4](04-formats.md), section 3.6), so a `PUT` proposing pins returns 422 even with version 1.
+
+A value of `ssh_signers_version` that cannot be decoded as a signed 64-bit integer, such as a string, a fraction or an integer outside that range, gives 400.
+A null value gives 422, as for any other field.
+The server checks a decoded version after repeating the access check and returns 422 for an unsupported version.
+
+A pin names a human account by ULID and a key by `SHA256:` followed by the 32 fingerprint bytes in standard base64 without padding.
+A response sorts pins by account ID and then raw fingerprint bytes.
+A request can give them in any order.
+A rule cannot repeat a pin, a fingerprint can have only one owner, and a policy can have at most 100 distinct pins.
+
+- A server MUST answer an anonymous `GET` or `HEAD` of a pinned policy with 401, even on a public repository.
+  The check follows `Read` because the server learns that the policy has pins from the manifest.
+- A server MUST include `ssh_signers_version: 1` and all pins in a response with pins, and omit the version otherwise.
+- A server MUST refuse an empty pin list or a noncanonical fingerprint with 422.
 
 - A server MUST refuse with 422 a request without `revision` or `rules`, or with a rule that lacks `ref_raw` or `required_approvals`.
   A missing number would otherwise read as 0, which opens the branch to pushes.
@@ -1320,6 +1338,10 @@ With review, a merge into a branch with `required_checks` needs a current `succe
 A client can send the body as slowly as section 3.1 allows, and the caller can lose access in that time.
 
 - After it has read and checked the body of a `PUT`, a server MUST repeat steps 2 to 4 of section 4, and base the commit on the manifest that it reads then.
+- A server MUST refuse a `PUT` with 422 if the version is present and differs from 1, or if it is absent and either the current or the requested policy has pins.
+  The current policy is the one read in this second check, even for a stale revision.
+  An older client can omit a whole rule, so checking only the proposed rules would let it remove the last pin.
+  Version 1 remains valid after removal so the client can retry a lost reply.
 
 The result depends on the revision in the request and on the policy in that manifest ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.1).
 
@@ -2286,7 +2308,8 @@ This table covers the routes under `/-/api/v1/` and `/api/v1/`.
 | Cause | Status |
 | --- | --- |
 | A name, branch or visibility in the body fails its check, or the default branch isn't an existing branch | 422 |
-| A ref policy lacks a field, has a null value, breaks a limit, or has a rule whose `ref` and `ref_raw` differ or that requires a check (section 6.3) | 422 |
+| Anonymous read of a pinned ref policy (section 6.3) | 401 |
+| A ref policy lacks a required field, has a null value, breaks a limit, has mismatched `ref` and `ref_raw`, specifies an unsupported signer version or proposes signer pins (section 6.3) | 422 |
 | A ref policy request names another revision and other rules than the stored ones (section 6.3) | 409 |
 | A ref policy would grow the manifest past its limit (section 6.3) | 409 with the code `manifest_too_large` |
 | The organization or repository already exists | 409 |
@@ -2391,6 +2414,8 @@ A compromised forge can still register versions as anyone whose write token it h
 It can also approve as that person, because an approval needs only their token ([ADR 0086](../adr/0086-approval-attestations.md#consequences)).
 It can merge as that person too, within the ref policy.
 With a token that allows `Admin` on the repository, it can also change that policy, and the log then names the person.
+Signer pins link account IDs to keys, so a policy with pins needs an authenticated reader (section 6.3).
+Once storage accepts pins, a writer could infer a signer's suspension from refusal of an otherwise eligible commit whose signature still shows as `verified` (section 8.8).
 The forge credential on its own approves and merges nothing.
 It does cancel merges of its own client, and a cancelled merge changes no branch.
 It also reads the receipts of its own client, and never those of another client.
@@ -2540,3 +2565,4 @@ The source ref ends in the byte `0xe9` and isn't valid UTF-8.
 - [Spec 11, Audit log](11-audit-log.md).
 - [Spec 12, Operations](12-operations.md).
 - [ADR 0131, Gitea commit statuses for display](../adr/0131-gitea-commit-statuses.md).
+- [ADR 0134, Required SSH signatures on protected branches](../adr/0134-required-ssh-signatures.md).
