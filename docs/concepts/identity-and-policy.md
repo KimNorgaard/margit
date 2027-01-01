@@ -4,10 +4,10 @@ Every request to `margit-store` resolves to an authenticated principal before an
 
 ## Principals, tokens, and visibility
 
-Unauthenticated requests resolve to an anonymous principal, which may only read and list `public` repositories.
+Unauthenticated HTTP requests resolve to an anonymous principal, which may only read and list `public` repositories.
 New repositories start as `private`, and unauthorized requests against private repositories receive the same response as missing ones so callers cannot probe which private repositories exist.
 
-Authenticated callers present an HMAC-SHA-384 access token (`mgt_...`) issued by `margit-store`:
+Authenticated HTTP callers present an HMAC-SHA-384 access token (`mgt_...`) issued by `margit-store`:
 
 - **Service accounts** have subjects of the form `serviceaccount:<name>` and hold tokens valid for up to 366 days, scoped to explicit actions on an organization or single repository (for example, `acme/*:read`, `acme/deploy:write`, `acme/app:check`, or `acme/app:status`).
 - **Human users** sign in through OpenID Connect (via the browser callback or the CLI's OIDC device flow) and receive 8-hour tokens.
@@ -25,6 +25,15 @@ When enabled with `-account-pin-file`, `margit-store` maintains a signed **accou
 - **Anti-rollback archive:** rolling `auth/accounts` back to an older bucket version could silently lift a suspension or erase a binding, which would let a reviewer approve their own commits under a reassigned identity.
   Every generation of `auth/accounts` is therefore paired with an immutable record in a separate S3 recovery bucket protected by Object Lock in `COMPLIANCE` mode.
   Pods verify that the live directory's generation chain connects unbroken back to the operator's pinned epoch start before trusting any human credential.
+
+## SSH login grants
+
+No deployed server calls the SSH authenticator yet.
+The [SSH grant check](../spec/09-auth.md#66-ssh-login-grants) takes a key after the SSH transport verifies the session signature.
+It reads `auth/ssh-login-keys` at authentication and again before each command, so the next command sees a renewal or key revocation.
+The same revocation and account checks as HTTP apply, but SSH always requires a grant for the key's active owner, even for public reads.
+The grant expires eight hours after sign-in.
+Registering a commit signing key grants no SSH access.
 
 ## SSH commit and tag signatures
 
