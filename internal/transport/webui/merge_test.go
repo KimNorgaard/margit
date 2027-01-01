@@ -520,15 +520,18 @@ func TestMergeOrRefresh(t *testing.T) {
 // The page of a pending merge links the visitor who can confirm it to continueMerge, and
 // shows nobody a form for another merge.
 func TestConfirmMergeLink(t *testing.T) {
-	const label = "Confirm merge"
+	const (
+		label  = "Confirm merge"
+		signIn = "Sign in again on storage to confirm the merge. Save any unsent comment first."
+	)
 	e := newContinueEnv(t)
 	e.pulls.details.Registered = true
 	e.pulls.details.State = "merging"
 	page := func(name string, status int, link bool) string {
 		t.Helper()
 		w, body := e.b.get(t, e.pod, secretPull)
-		if w.Code != status || strings.Contains(body, label) != link || strings.Contains(body, "Reserve merge") {
-			t.Errorf("%s: status %d, want %d, a link %v and no form:\n%s", name, w.Code, status, link, body)
+		if w.Code != status || strings.Contains(body, label) != link || strings.Contains(body, signIn) != link || strings.Contains(body, "Reserve merge") {
+			t.Errorf("%s: status %d, want %d, a link with its sign-in text %v and no form:\n%s", name, w.Code, status, link, body)
 		}
 		return body
 	}
@@ -537,6 +540,7 @@ func TestConfirmMergeLink(t *testing.T) {
 	if got := href(t, body, label); got != continueURL {
 		t.Fatalf("the link goes to %q, want %q", got, continueURL)
 	}
+	contains(t, body, label+"</a>. "+signIn+" If you already confirmed, reload this page to check the result.")
 	if got := e.linked[0]; got.Org != "acme" || got.Repo != "secret" || got.PullRequestID != pullID ||
 		got.VersionID != testVersionID || got.Continuation != "" || got.CSRFKey != e.auth.CSRFKey {
 		t.Errorf("asked for a link with %+v", got)
