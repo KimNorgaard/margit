@@ -3088,6 +3088,7 @@ message AuditEvent {
     SignerKeysRestored signer_keys_restored = 28;
     ReviewGrant review_grant = 29;
     SSHLoginKeysChanged ssh_login_keys_changed = 30;
+    SSHLoginIssued ssh_login_issued = 31;
   }
 }
 
@@ -3260,6 +3261,18 @@ enum SSHLoginOperation {
   SSH_LOGIN_OPERATION_REVOKE = 5;
   SSH_LOGIN_OPERATION_EXEMPT = 6;
   SSH_LOGIN_OPERATION_RESTORE = 7;
+}
+
+// SSHLoginIssued records a sign-in to manage SSH login keys, before setting
+// the confirmation cookie. See docs/adr/0135-ssh-login-grants.md.
+message SSHLoginIssued {
+  // The token ID in the cookie, which is the ID to revoke.
+  string token_id = 1;
+  string subject = 2;
+  // Exact reduced Git scopes in the cookie. May be empty.
+  repeated string scopes = 3;
+  // When the cookie expires, even if it never results in a grant.
+  google.protobuf.Timestamp expires = 4;
 }
 ```
 

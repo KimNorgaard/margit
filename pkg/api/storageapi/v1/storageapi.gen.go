@@ -341,6 +341,9 @@ type AuditEvent struct {
 	// SigningKeyRevoked An operator endorsed the messages the revoked keys signed before a time.
 	SigningKeyRevoked *AuditSigningKeyRevoked `json:"signing_key_revoked,omitempty"`
 
+	// SshLoginIssued A sign-in to manage SSH login keys, before the confirmation cookie is set. The scopes are the exact reduced Git scopes and may be empty.
+	SshLoginIssued *AuditSSHLoginIssued `json:"ssh_login_issued,omitempty"`
+
 	// SshLoginKeysChanged A proposed change to the SSH login registry. Only a change to one key includes fingerprint, algorithm and account_id. The event does not prove the write succeeded.
 	SshLoginKeysChanged *AuditSSHLoginKeysChanged `json:"ssh_login_keys_changed,omitempty"`
 
@@ -377,6 +380,15 @@ type AuditReviewGrant struct {
 
 	// TokenId The token ID in the cookie, which is the ID to revoke.
 	TokenId string `json:"token_id"`
+}
+
+// AuditSSHLoginIssued A sign-in to manage SSH login keys, before the confirmation cookie is set. The scopes are the exact reduced Git scopes and may be empty.
+type AuditSSHLoginIssued struct {
+	// Expires When the confirmation cookie expires. RFC 3339 in UTC, or null.
+	Expires *time.Time `json:"expires"`
+	Scopes  []string   `json:"scopes"`
+	Subject string     `json:"subject"`
+	TokenId string     `json:"token_id"`
 }
 
 // AuditSSHLoginKeysChanged A proposed change to the SSH login registry. Only a change to one key includes fingerprint, algorithm and account_id. The event does not prove the write succeeded.
