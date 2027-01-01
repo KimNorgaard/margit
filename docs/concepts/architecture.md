@@ -150,7 +150,9 @@ The API returns 503.
 Requests and jobs already admitted can finish.
 A later read can still return 503 after a write commits.
 Retry with the same key once the repository reopens.
-The front page still lists waiting pull requests across repositories without checking these rows.
+The front page checks availability in one batch for the waiting list before asking storage for the repositories the visitor can read.
+It omits unavailable rows and marks the list incomplete if the visitor can read one of their repositories.
+A database failure replaces only the waiting list with an error.
 No command sets the enrollment list, installs the schema or grants access to these functions yet.
 
 ## HTTP surfaces

@@ -51,7 +51,8 @@ type PullRequest struct {
 type WaitingPull struct {
 	RepositoryID, ID, Title string
 
-	CreatedAt time.Time
+	CreatedAt   time.Time
+	Unavailable bool // Only RepositoryID is set, for the later access check.
 }
 
 // PullDetails is a pull request with the commits of its current version and

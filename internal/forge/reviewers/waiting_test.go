@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/forge/collabdb"
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	"github.com/KimNorgaard/margit/internal/forge/reviewers"
 )
@@ -135,5 +136,20 @@ func TestWaitingRefused(t *testing.T) {
 	defer func() { _ = closed.Close() }()
 	if _, err := reviewers.Waiting(t.Context(), closed, s.client.WithToken("mgt_bob"), 1); err == nil || strings.Contains(err.Error(), "zz_") {
 		t.Errorf("no database: got %v, want an error without its address", err)
+	}
+}
+
+func TestWaitingUnavailable(t *testing.T) {
+	db, _ := newDatabase(t)
+	newAssigned(t, db)
+	s := newSelfAPI(t, db)
+	ctx := t.Context()
+	if err := collabdb.BootstrapProjection(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, db, `SELECT margit_projection.operate('enroll',$1,NULL,NULL,'01JF0000000000000000000002',false)`, repo)
+	got, err := reviewers.Waiting(ctx, db, s.client.WithToken("mgt_bob"), 10)
+	if err != nil || !slices.Equal(got, []reviewers.WaitingPull{{RepositoryID: repo, Unavailable: true}}) {
+		t.Fatalf("waiting: %+v, %v", got, err)
 	}
 }

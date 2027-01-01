@@ -213,3 +213,20 @@ func TestWaitingBusy(t *testing.T) {
 		t.Errorf("anonymous:\n%s", anonymous)
 	}
 }
+
+func TestWaitingUnavailable(t *testing.T) {
+	e := newWaitingEnv(t)
+	e.add("gone", 1)
+	e.prs[0].Unavailable = true
+	if got := e.section(t); got != "" {
+		t.Errorf("unreadable: %q", got)
+	}
+	e.add("secret", 1)
+	e.prs[1].Unavailable = true
+	e.add("app", 1)
+	got := e.section(t)
+	contains(t, got, waitingMissing, "Change 0 of app")
+	if strings.Contains(got, "secret") || strings.Contains(got, "gone") {
+		t.Errorf("unavailable: %s", got)
+	}
+}
