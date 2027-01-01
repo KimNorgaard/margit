@@ -91,7 +91,11 @@ func TestCommitsKeepVersion5(t *testing.T) {
 		t.Run(fmt.Sprintf("policy %t", policy), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, w, snap := decisionSnapshot(t)
-				snap = storeReview(t, s.Store, raise(t, snap.Manifest, policy))
+				m := raise(t, snap.Manifest, policy)
+				if policy {
+					m.RefPolicy.Rules[0].RequiredSshSigners = []*margitv1.RequiredSSHSigner{{AccountId: alice, Fingerprint: make([]byte, 32)}}
+				}
+				snap = storeReview(t, s.Store, m)
 				first := snap
 				for _, step := range steps {
 					if err := step.commit(t.Context(), w, snap); err != nil {

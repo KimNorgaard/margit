@@ -84,6 +84,38 @@ If a concurrent change such as a push causes HTTP `409`, fetch the latest policy
 Once a repository has a ref policy (even an empty one), its manifest uses schema version 4 or 5 and cannot be downgraded to a `margit-store` build older than `v0.1.0-rc.2`.
 If `PUT` returns HTTP `409` with `manifest_too_large`, follow [Make room for a ref policy](recovery.md#make-room-for-a-ref-policy).
 
+### Required SSH signatures
+
+This is release N of the [signer pin rollout](../adr/0134-required-ssh-signatures.md).
+It enforces existing `required_ssh_signers` on each branch.
+You can renew or remove pins on N.
+Adding a pair to any branch at the current revision returns 422, even if another branch already trusts it.
+
+1. Enable accounts and [register the signing keys](authentication.md#ssh-commit-signing-keys).
+   Verify each account ID and fingerprint independently.
+1. Record the [allowed signature formats](../reference/server-configuration.md#required-ssh-signatures) in deployment history.
+   Use `Recreate` with identical `-required-ssh-algorithms` settings on every storage pod.
+   Omission blocks advances on pinned branches.
+1. [Deploy N everywhere](deploy-storage.md#upgrade-storage-for-ssh-signer-pins) before N+1 or later can add pins.
+   Create the branch before pinning it, because a signer rule blocks creation.
+   After the first use of pins, never roll back below N.
+
+Use a token to read a pinned policy, even for public repositories (401 otherwise).
+Keep the top-level `ssh_signers_version: 1` on `PUT` whenever the old or new policy has pins (422 if missing), including when deleting a whole rule.
+To remove the last pin, omit `required_ssh_signers` from that rule.
+An empty list is invalid.
+After a lost reply, retry the same body, including version 1.
+
+Each newly reachable commit must be signed with a pinned key still registered to its active human owner.
+This covers merges and side histories, including commits already on another branch.
+[Limits](../spec/09-auth.md#91-ref-policy-on-a-push) apply per attempt across all branches.
+For bot commits or lost trust, reapply the changes on a fresh branch from the target, sign with a trusted key and repeat review and checks for the new commit IDs.
+
+For rotation on a release that can add pins, overlap the old and new pins and remove the old one before retiring its key.
+On compromise, [remove the key registration](authentication.md#ssh-commit-signing-keys) globally at once and fence affected writes.
+The owner can register the key again, so remove every pin for it.
+Replace a last pin in the same `PUT` or keep writes fenced, including on N if a replacement would add a pair.
+
 ## Native CI check results
 
 Enable review on the repository and give the CI service account `<org>/<repo>:check` scope.

@@ -88,7 +88,8 @@ This list is independent of `-required-ssh-algorithms`.
 #### Required SSH signatures
 
 `-required-ssh-algorithms` configures the [branch signature checker](../concepts/identity-and-policy.md#required-ssh-signatures).
-Storage still refuses policies with signer pins, so setting the flag alone cannot require signed commits.
+It applies only to branches with [SSH signer pins](../how-to/webhooks-and-checks.md#required-ssh-signatures) and does not change SSH login or signature labels.
+Without an allowed format, no push or merge can advance a pinned branch.
 
 Omit the flag to allow no formats, or supply it once with a comma-separated list such as `-required-ssh-algorithms=ssh-ed25519,rsa-sha2-512`.
 Use exact names without spaces, duplicates or empty entries.

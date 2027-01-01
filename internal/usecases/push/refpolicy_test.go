@@ -352,40 +352,42 @@ func TestRecheckRefPolicy(t *testing.T) {
 	}
 }
 
-// The signed tip is only in quarantine. The first attempt passes admission
-// and reaches the WAL, where pins are still refused. The same revision can
-// retry while the signer is active, but not after suspension.
+// The signed tip is only in quarantine. A push to dev wins the CAS,
+// so admission must check the signer again under the same policy.
 func TestRecheckSignatures(t *testing.T) {
 	path, key := signerkeystest.GenerateKey(t)
-	s := signerkeystest.Register(t, fake.New(nil), fake.New(nil), key)
-	e := newEnv(t)
 	const main = "refs/heads/main"
-	base := e.commit()
-	tip := git(t, e.src, "signed", "-c", "gpg.format=ssh", "-c", "user.signingkey="+path, "commit-tree", "-S", base+"^{tree}", "-p", base)
-	e.mustPush(line(zero, base, main), []string{base})
-	snap := e.protect(0, main)
-	snap.Manifest = proto.CloneOf(snap.Manifest)
-	snap.Manifest.RefPolicy.Rules[0].RequiredSshSigners = []*margitv1.RequiredSSHSigner{
-		{AccountId: s.AccountID, Fingerprint: key.Fingerprint[:]},
+	for name, suspend := range map[string]bool{"active": false, "suspended": true} {
+		t.Run(name, func(t *testing.T) {
+			s := signerkeystest.Register(t, fake.New(nil), fake.New(nil), key)
+			e := newEnv(t)
+			e.signers = policy.NewSignerChecker(s.Reader, s.Directory, []string{"rsa-sha2-512"})
+			base := e.commit()
+			tip := git(t, e.src, "signed", "-c", "gpg.format=ssh", "-c", "user.signingkey="+path, "commit-tree", "-S", base+"^{tree}", "-p", base)
+			e.mustPush(line(zero, base, main), []string{base})
+			snap := waltest.SetRefPolicy(t, e.s, signingtest.Signer(), e.id, &margitv1.RefPolicy{Revision: ulid.New(time.Now()), Rules: []*margitv1.RefPolicyRule{
+				{Ref: []byte(main), RequiredSshSigners: []*margitv1.RequiredSSHSigner{{AccountId: s.AccountID, Fingerprint: key.Fingerprint[:]}}},
+			}})
+			e.mustPush(line(zero, base, "refs/heads/dev"), nil)
+			retried := 0
+			e.retried = func() {
+				retried++
+				if suspend {
+					s.Suspend(t)
+				}
+			}
+			err := e.pushOn(snap, line(base, tip, main), []string{tip, "^" + base})
+			if retried != 1 {
+				t.Fatalf("rechecked %d times, want 1: %v", retried, err)
+			}
+			got := e.refs()[main]
+			if suspend {
+				if !errors.Is(err, wal.ErrConflict) || !strings.Contains(err.Error(), "required SSH signatures") || got != base {
+					t.Errorf("Commit = %v, main at %s, want a signature conflict at %s", err, got, base)
+				}
+			} else if err != nil || got != tip {
+				t.Errorf("Commit = %v, main at %s, want a commit at %s", err, got, tip)
+			}
+		})
 	}
-	e.inCache(func(dir string, _ manifest.Snapshot) {
-		req := push.Request{
-			Refs: policy.RefChecker{Signers: policy.NewSignerChecker(s.Reader, s.Directory, []string{"rsa-sha2-512"})},
-			WAL:  e.w, Admit: e.admit, RepoID: e.id, Snapshot: snap, Git: e.runner(), GitDir: dir,
-			Quarantine: e.quarantine(dir, []string{tip, "^" + base}), Lines: []byte(line(base, tip, main)),
-		}
-		if err := push.Commit(t.Context(), req); !errors.Is(err, manifest.ErrRefPolicy) {
-			t.Fatalf("signed push: %v, want the storage refusal", err)
-		}
-		retry := push.Recheck(req, []*margitv1.RefUpdate{update(base, tip, main)}, nil)
-		newer := proto.CloneOf(snap.Manifest)
-		newer.Seq++
-		if err := retry(t.Context(), snap.Manifest, newer); err != nil {
-			t.Fatalf("active signer: %v", err)
-		}
-		s.Suspend(t)
-		if err := retry(t.Context(), snap.Manifest, newer); !errors.Is(err, admission.ErrDenied) {
-			t.Errorf("suspended signer: %v, want denial", err)
-		}
-	})
 }

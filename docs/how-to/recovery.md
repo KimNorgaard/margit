@@ -149,7 +149,11 @@ Rotate `-token-key-dir` to fresh HMAC keys (since `auth/revocations` may predate
 ### Renew the ref policy
 
 A restored manifest carries an older `ref-policy` revision, allowing a delayed pre-restore `PUT` to overwrite rules.
-Before reopening storage on the network, `GET` and `PUT` the policy on every restored repository until its `revision` advances (remember to set `required_approvals` to `0` and `required_checks` to `[]`, because restoring ends review on that repository):
+Keep storage closed to everyone except the administrator and renew the policy on every restored repository.
+Compare the restored rules with your independent record, including [SSH signer pins](webhooks-and-checks.md#required-ssh-signatures).
+Keep `ssh_signers_version: 1` when renewing or removing pins.
+If a required pin is missing, keep writes fenced until a release that allows additions can restore it.
+Restoring ends review on that repository, so rules requiring approvals or checks freeze their branches until an administrator explicitly removes those requirements.
 
 ```sh
 url=http://localhost:8080/-/api/v1/repos/acme/widgets/ref-policy
@@ -158,6 +162,9 @@ curl --fail-with-body -H "Authorization: Bearer $ADMIN_TOKEN" "$url" > policy.js
 curl --fail-with-body -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" -d @policy.json "$url"
 ```
+
+Read the policy back and check both the intended rules and a changed `revision` before reopening.
+If either check fails, start again.
 
 ### Make room for a ref policy
 
@@ -254,7 +261,9 @@ Retain the signed restore event independently.
 ## Restore SSH signer keys
 
 Never run `signer-keys init` to repair a missing or untrusted `auth/signer-keys` object (which would let removed keys be re-added).
-Instead, stop all storage pods, collect every `signer_key_removed` fingerprint from `GET /-/api/v1/audit` since the backup timestamp, and restore from your externally checksummed backup copy:
+A fresh pod can accept an older signed registry, restoring trust in a removed key on a pinned branch.
+Fence writes and collect every `signer_key_removed` fingerprint since the backup from `GET /-/api/v1/audit` and independently retained evidence.
+Stop all storage pods and restore from your externally checksummed backup copy.
 
 ```sh
 margit-store signer-keys restore \
@@ -269,6 +278,7 @@ margit-store signer-keys restore \
 ```
 
 Pass `-confirm-none-removed` instead of `-removed-fingerprints` only when the audit log confirms zero keys were removed after the backup.
+Reconcile removals and any compromised [branch pins](webhooks-and-checks.md#required-ssh-signatures) before reopening writes.
 
 ## Back up and restore the forge database
 

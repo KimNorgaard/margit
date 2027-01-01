@@ -109,7 +109,7 @@ Policy data comes from three places:
   Facts OpenFGA owns (organization members, teams and roles) are managed through the membership API in storage.
 - If OpenFGA is unreachable, pushes and reads that need it are rejected.
 - The host baseline policy can forbid public repositories entirely, which suits internal deployments.
-- Commit signatures and push certificates use whatever keys users choose.
+- Git users choose the keys they sign with, but [branch rules](concepts/identity-and-policy.md#required-ssh-signatures) can restrict which commit signatures count.
   Policy has a per-algorithm allowlist, so an operator can stop accepting `ssh-ed25519` without a release.
 
 ### Ref policy
@@ -127,11 +127,8 @@ An admin sets such a rule through the Storage API.
 - A rule names each required check and the service account that reports it.
 - A merge to a branch with required checks needs `success` from that account for the exact source commit.
 
-[ADR 0134](adr/0134-required-ssh-signatures.md) specifies required SSH signatures.
-The [wire format, policy hash, API fields and admission checks](concepts/identity-and-policy.md#required-ssh-signatures) exist.
-Storage still refuses all pins.
-Release N needs to allow renewal and removal but refuse a current-revision PUT that adds a pair to any branch.
-Only N+1 or later can add pins, after all pods can enforce them.
+[Release N](concepts/identity-and-policy.md#required-ssh-signatures) enforces existing SSH signer pins and allows renewal and removal.
+Adding a pair to a branch waits for N+1 or later, after every storage pod runs N ([ADR 0134](adr/0134-required-ssh-signatures.md)).
 
 Rules for tags and the host baseline need their own decisions.
 
@@ -151,7 +148,7 @@ The forge's merge button moves the ref to the pull request's head commit.
 It never creates a merge or squash commit on the server.
 
 - Approvals and status checks bind to the head commit, so they stay valid at merge time.
-- Commit signatures are the authors', made on their own machines.
+- People sign on their own machines, and the signer can differ from the author.
 - A pull request whose head isn't a descendant of the target tip must be rebased first, and the new head needs fresh approvals and checks.
 
 Server-created merge commits need a margit merge key in the trust root and a rule for matching the merged tree to the approved one.

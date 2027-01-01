@@ -1302,8 +1302,8 @@ Each rule has these fields.
 | `required_ssh_signers` | Optional list of 1 to 100 pins, each with an `account_id` and a `fingerprint`. Omit for none. |
 
 A public repository shows its policy to anonymous callers unless the policy has pins.
-The API reserves the pin fields for [ADR 0134](../adr/0134-required-ssh-signatures.md).
-Storage still refuses every policy with pins ([Spec 4](04-formats.md), section 3.6), so a `PUT` proposing pins returns 422 even with version 1.
+Release N of [ADR 0134](../adr/0134-required-ssh-signatures.md) allows an admin to keep, renew or remove existing pins without checking the keys or accounts.
+Adding pins needs N+1 or later, after every storage pod can enforce them.
 
 A value of `ssh_signers_version` that cannot be decoded as a signed 64-bit integer, such as a string, a fraction or an integer outside that range, gives 400.
 A null value gives 422, as for any other field.
@@ -1330,8 +1330,8 @@ A rule cannot repeat a pin, a fingerprint can have only one owner, and a policy 
 
 Rules that break a limit of Spec 4, section 3.6, such as the one of 60 KiB, are 422 too.
 A pair of `context` and `reporter` that a rule names twice is 422 as well.
-The branch need not exist, but a rule that requires approvals or checks then blocks every push that would create it.
-A merge into the branch needs review, so without review such a rule freezes it until an admin removes both requirements.
+The branch need not exist, but a rule that requires approvals, checks or SSH signatures then blocks every push that would create it.
+A merge needs review, so without review a rule requiring approvals or checks freezes the branch until an admin removes both requirements.
 The server accepts the rule all the same and doesn't warn.
 With review, a merge into a branch with `required_checks` needs a current `success` from each `reporter` for the source commit (section 4.9).
 
@@ -1342,8 +1342,11 @@ A client can send the body as slowly as section 3.1 allows, and the caller can l
   The current policy is the one read in this second check, even for a stale revision.
   An older client can omit a whole rule, so checking only the proposed rules would let it remove the last pin.
   Version 1 remains valid after removal so the client can retry a lost reply.
+- In release N, the server MUST refuse a current-revision `PUT` with 422 if it adds any signer pair to a branch.
+  This includes a pair copied from another branch or placed on a new branch.
+  A stale revision follows the ordinary comparison below.
 
-The result depends on the revision in the request and on the policy in that manifest ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.1).
+For a request that passes these checks, the result depends on the revision in the request and on the policy in that manifest ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.1).
 
 | `revision` in the request | `rules` in the request | Result |
 | --- | --- | --- |
@@ -2313,7 +2316,7 @@ This table covers the routes under `/-/api/v1/` and `/api/v1/`.
 | --- | --- |
 | A name, branch or visibility in the body fails its check, or the default branch isn't an existing branch | 422 |
 | Anonymous read of a pinned ref policy (section 6.3) | 401 |
-| A ref policy lacks a required field, has a null value, breaks a limit, has mismatched `ref` and `ref_raw`, specifies an unsupported signer version or proposes signer pins (section 6.3) | 422 |
+| A ref policy lacks a required field, has a null value, breaks a limit, has mismatched `ref` and `ref_raw`, specifies an unsupported signer version or adds a signer pin to a branch at the current revision in release N (section 6.3) | 422 |
 | A ref policy request names another revision and other rules than the stored ones (section 6.3) | 409 |
 | A ref policy would grow the manifest past its limit (section 6.3) | 409 with the code `manifest_too_large` |
 | The organization or repository already exists | 409 |
@@ -2419,7 +2422,7 @@ It can also approve as that person, because an approval needs only their token (
 It can merge as that person too, within the ref policy.
 With a token that allows `Admin` on the repository, it can also change that policy, and the log then names the person.
 Signer pins link account IDs to keys, so a policy with pins needs an authenticated reader (section 6.3).
-Once storage accepts pins, a writer could infer a signer's suspension from refusal of an otherwise eligible commit whose signature still shows as `verified` (section 8.8).
+A writer could infer a signer's suspension from refusal of an otherwise eligible commit whose signature still shows as `verified` (section 8.8).
 The forge credential on its own approves and merges nothing.
 It does cancel merges of its own client, and a cancelled merge changes no branch.
 It also reads the receipts of its own client, and never those of another client.

@@ -49,25 +49,8 @@ var ErrRefPolicy = errors.New("manifest: invalid ref policy")
 
 // CheckRefPolicy returns ErrRefPolicy unless p is a valid ref policy. One invalid
 // rule refuses the whole policy. A policy without rules is valid, and a nil one
-// isn't. See docs/adr/0093-ref-policy.md and
-// docs/adr/0098-required-status-checks.md.
+// isn't. See ADRs 0093, 0098 and 0134.
 func CheckRefPolicy(p *margitv1.RefPolicy) error {
-	if err := CheckRefPolicyRules(p); err != nil {
-		return err
-	}
-	// Until release N can block adding pairs to a branch, accepting pins
-	// would let a writer create a policy older pods refuse (ADR 0134).
-	for _, r := range p.GetRules() {
-		if len(r.GetRequiredSshSigners()) != 0 {
-			return fmt.Errorf("%w: required SSH signers aren't supported yet", ErrRefPolicy)
-		}
-	}
-	return nil
-}
-
-// CheckRefPolicyRules validates all the rules for admission, including SSH
-// signer pins. Storage must still use CheckRefPolicy.
-func CheckRefPolicyRules(p *margitv1.RefPolicy) error {
 	switch {
 	case p == nil:
 		return fmt.Errorf("%w: missing", ErrRefPolicy)

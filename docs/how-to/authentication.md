@@ -259,6 +259,8 @@ margit signer-key remove SHA256:<fingerprint>
 ```
 
 When revoking a leaked user token, check `GET /-/api/v1/audit` for `signer_key_added` events under that account ID and remove any attacker-added keys as a human `host:admin`.
+For [protected branches](webhooks-and-checks.md#required-ssh-signatures), check the pins too.
+Removing a registration leaves the pins in place.
 
 ## SSH login registry
 

@@ -112,6 +112,8 @@ type env struct {
 	// replaces it.
 	admit admitFunc
 
+	signers *policy.SignerChecker
+
 	// retried, if set, is the pushes' Retried.
 	retried func()
 
@@ -187,7 +189,8 @@ func (e *env) push(lines string, revs []string) error {
 		}
 		return push.Commit(e.ctx, push.Request{
 			Git: e.runner(),
-			WAL: e.w, Admit: e.admit, Refs: policy.RefChecker{}, Principal: alice,
+			WAL: e.w, Admit: e.admit,
+			Refs: policy.RefChecker{Signers: e.signers}, Principal: alice,
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
 		})
@@ -665,7 +668,8 @@ func (e *env) pushOn(snap manifest.Snapshot, lines string, revs []string) error 
 		}
 		return push.Commit(e.ctx, push.Request{
 			Git: e.runner(),
-			WAL: e.w.WithReviewMarkers(map[string]string{e.id: reviewMarker}), Admit: e.admit, Refs: policy.RefChecker{}, Principal: alice,
+			WAL: e.w.WithReviewMarkers(map[string]string{e.id: reviewMarker}), Admit: e.admit,
+			Refs: policy.RefChecker{Signers: e.signers}, Principal: alice,
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
 			Retried: e.retried, AccountID: e.account, AddPacks: e.addPacks,

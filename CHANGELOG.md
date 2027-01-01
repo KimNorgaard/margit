@@ -7,6 +7,17 @@ This includes the release candidates `v0.1.0-rc.N` ([ADR 0070](https://github.co
 
 ## Unreleased
 
+### Required SSH signatures on protected branches
+
+[Release N](https://github.com/KimNorgaard/margit/blob/main/docs/how-to/webhooks-and-checks.md#required-ssh-signatures) enforces existing SSH signer pins and permits renewal and removal.
+Deploy N everywhere before N+1 or later can add pins.
+Use `Recreate` with identical `-required-ssh-algorithms` settings on every storage pod.
+Omission blocks advances on pinned branches.
+After first use of pins, never roll back below N.
+
+A pinned ref policy now requires authentication even for public reads (401).
+When the current or requested policy has pins, `PUT` requires `ssh_signers_version: 1` (422 if missing).
+
 ### Git over SSH
 
 SSH is off by default.

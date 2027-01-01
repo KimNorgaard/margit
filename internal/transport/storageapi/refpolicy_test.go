@@ -545,18 +545,98 @@ func TestRefPolicySignerVersion(t *testing.T) {
 			t.Errorf("unpinned policy: %s", r.body)
 		}
 	}
-	const pinned = `{"ref_raw":"cmVmcy9oZWFkcy9tYWlu","required_approvals":0,"required_ssh_signers":[{"account_id":"01ARYZ6S41TSV4RRFFQ69G5FAW","fingerprint":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}`
 	for _, rev := range []string{"", revision} {
-		body := policyBody(rev, pinned)
+		body := policyBody(rev, pinnedRule("refs/heads/main"))
 		r := e.do("PUT", policyPath, "appadmin", body)
 		if r.status != http.StatusUnprocessableEntity || !bytes.Contains(r.body, []byte("ssh_signers_version")) {
 			t.Errorf("missing version: got %d %s", r.status, r.body)
 		}
-		// Storage still refuses even a well-formed pin.
-		e.refuse(id, "versioned pin", strings.Replace(body, "{", `{"ssh_signers_version":1,`, 1), http.StatusUnprocessableEntity)
+		want := http.StatusUnprocessableEntity
+		if rev != revision {
+			want = http.StatusConflict
+		}
+		e.refuse(id, "versioned pin", withSignerVersion(body), want)
 	}
 	if read(t, e, id).Version != before {
 		t.Error("retry or refused pin changed the manifest")
+	}
+}
+
+func withSignerVersion(body string) string {
+	return strings.Replace(body, "{", `{"ssh_signers_version":1,`, 1)
+}
+
+func pinnedRule(ref string) string {
+	return fmt.Sprintf(`{"ref":%q,"ref_raw":%q,"required_approvals":0,"required_ssh_signers":[{"account_id":"01ARYZ6S41TSV4RRFFQ69G5FAW","fingerprint":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}`,
+		ref, base64.StdEncoding.EncodeToString([]byte(ref)))
+}
+
+// Release N can encounter pins written by N+1. Renewal, removal and replay
+// must work even when no signer keys or accounts are available.
+func TestRefPolicyPinned(t *testing.T) {
+	const revision = "01ARYZ6S41TSV4RRFFQ69G5FAV"
+	const main = "refs/heads/main"
+	e := newEnv(t, builtin.New())
+	e.org("acme")
+	id := e.repo("acme", "app", true)
+	p := mainPolicy(revision, 0)
+	p.GetRules()[0].RequiredSshSigners = []*margitv1.RequiredSSHSigner{
+		{AccountId: "01ARYZ6S41TSV4RRFFQ69G5FAW", Fingerprint: make([]byte, 32)},
+	}
+	waltest.SetRefPolicy(t, e.s, signingtest.Signer(), id, p)
+
+	if r := e.do("GET", policyPath, "", ""); r.status != http.StatusUnauthorized {
+		t.Errorf("anonymous GET: %d, want 401", r.status)
+	}
+	get := e.do("GET", policyPath, "appreader", "")
+	want := withSignerVersion(policyBody(revision, pinnedRule(main)))
+	if get.status != http.StatusOK || !sameJSON(t, string(get.body), want) {
+		t.Fatalf("GET: %d %s, want %s", get.status, get.body, want)
+	}
+
+	e.refuse(id, "unversioned removal", policyBody(revision), http.StatusUnprocessableEntity)
+	e.refuse(id, "stale unversioned removal", policyBody(""), http.StatusUnprocessableEntity)
+	e.refuse(id, "move pin", withSignerVersion(policyBody(revision, pinnedRule("refs/heads/dev"))), http.StatusUnprocessableEntity)
+
+	renew := string(get.body)
+	r := e.do("PUT", policyPath, "appadmin", renew)
+	_, next := policyOf(t, r)
+	if next == revision || !sameJSON(t, string(r.body), strings.Replace(want, revision, next, 1)) {
+		t.Fatalf("renewal: %s", r.body)
+	}
+	backup := read(t, e, id)
+	if again := e.putPolicy(renew, main+"=0"); again != next || read(t, e, id).Version != backup.Version {
+		t.Error("retry of renewal wrote again")
+	}
+
+	remove := withSignerVersion(policyBody(next))
+	removed := e.putPolicy(remove, "")
+	before := read(t, e, id).Version
+	if again := e.putPolicy(remove, ""); again != removed || read(t, e, id).Version != before {
+		t.Error("retry of removal wrote again")
+	}
+	e.refuse(id, "late renewal", renew, http.StatusConflict)
+	if r := e.do("GET", policyPath, "", ""); r.status != http.StatusOK || !sameJSON(t, string(r.body), policyBody(removed)) {
+		t.Errorf("anonymous GET after removal: %d %s", r.status, r.body)
+	}
+	e.replays("admin")
+
+	// Renew the restored pins before reopening. A delayed copy of the
+	// pre-restore removal must no longer match their revision.
+	e.restore(id, backup.Manifest)
+	e = e.withMarker(id, restoredMarker)
+	get = e.do("GET", policyPath, "appadmin", "")
+	if _, got := policyOf(t, get); got != next {
+		t.Fatalf("restored revision %q, want %q", got, next)
+	}
+	renewed := e.putPolicy(string(get.body), main+"=0")
+	if renewed == next {
+		t.Fatal("renewing the restored pins kept their revision")
+	}
+	e.refuse(id, "late removal", remove, http.StatusConflict)
+	get = e.do("GET", policyPath, "appreader", "")
+	if get.status != http.StatusOK || !sameJSON(t, string(get.body), withSignerVersion(policyBody(renewed, pinnedRule(main)))) {
+		t.Errorf("GET after late removal: %d %s", get.status, get.body)
 	}
 }
 

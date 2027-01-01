@@ -382,7 +382,7 @@ This is the window between the compromise and the revocation, and no rule inside
 People sign commits and tags with their own SSH keys, on their own machines.
 margit checks such a signature when a client asks and never stores the result ([ADR 0104](../adr/0104-ssh-commit-signatures.md)).
 A result therefore changes when somebody registers or removes a key.
-No result makes storage refuse a push.
+On a branch with signer pins, storage checks commit signatures again at admission, independently of these display results ([Spec 9, Authentication and authorization](09-auth.md), section 9.1).
 
 ### 10.1. States
 

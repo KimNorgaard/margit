@@ -1259,7 +1259,7 @@ The forge client is no account, so it excludes nobody, and the opener and the in
 ### 3.6. Ref policy
 
 A ref policy protects branches of one repository ([ADR 0093](../adr/0093-ref-policy.md)).
-It is a list of rules, and each rule names one branch, how many approvals a merge to it needs and which checks must succeed first.
+Each rule names one branch, the signing keys it trusts for newly reachable commits, and any approvals and checks it requires for a merge.
 An admin sets it through the Storage API ([Spec 13, Storage API](13-storage-api.md), section 6.3).
 
 `Manifest.ref_policy` holds the policy, and only a version `4` or `5` manifest can have it.
@@ -1296,7 +1296,7 @@ Every other commit and a compaction keep the policy as it is.
 | 1 | `ref` | `bytes` | Full ref name under `refs/heads/`, matched byte for byte. |
 | 2 | `required_approvals` | `uint64` | Number of approvals that a merge needs, `0` to `100`. |
 | 3 | `required_checks` | `repeated RequiredCheck` | Checks that must succeed before a merge, in ascending order. |
-| 4 | `required_ssh_signers` | `repeated RequiredSSHSigner` | SSH signer pins. This field must stay empty. |
+| 4 | `required_ssh_signers` | `repeated RequiredSSHSigner` | SSH signer pins for this branch, in ascending order. |
 
 `RequiredCheck` is one check that a rule requires ([ADR 0098](../adr/0098-required-status-checks.md#rule)).
 
@@ -1309,9 +1309,8 @@ The rule names the reporter because a check name doesn't show who reported it.
 A branch with a required check moves only through a merge, also if `required_approvals` is `0`.
 
 `RequiredSSHSigner` pairs a human account with a signing key ([ADR 0134](../adr/0134-required-ssh-signatures.md)).
-The policy hash and [Storage API](13-storage-api.md#63-ref-policy) cover pins, but storage still refuses them.
-Before storage can accept pins, release N needs a check that rejects a current-revision `PUT` adding any account and fingerprint pair to a branch.
-Otherwise a writer could introduce pins while older pods still refuse the whole policy.
+Release N reads and enforces existing pins.
+The [Storage API](13-storage-api.md#63-ref-policy) allows renewal and removal in N, but adding a pair to a branch needs N+1 or later (Section 6.2).
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -1324,7 +1323,7 @@ An absent `required_approvals` is `0`, because `proto3` decodes both to the same
 
 A policy is valid if it follows these rules.
 
-- It has no unknown field, including in a rule or a required check.
+- It has no unknown field, including in a rule, a required check or a signer pin.
   A newer release can add a condition in such a field, and a reader that ignored it would allow an update that the policy forbids.
 - `revision` is a ULID as Section 3.5.1 spells it.
 - `rules` has at most 100 rules.
@@ -1340,6 +1339,10 @@ A policy is valid if it follows these rules.
   Each is greater than the one before it, first by the bytes of `context` and then by those of `reporter`, so no rule names a pair twice.
   Two checks with the same `context` and different reporters are both required.
 - The rules of a policy name at most 100 distinct pairs of `context` and `reporter` together.
+- A rule has at most 100 `required_ssh_signers`.
+  Each pin has a ULID as in Section 3.5.1 and a 32-byte fingerprint.
+  Each is greater than the one before it, first by account ID and then by raw fingerprint bytes.
+- A policy has at most 100 distinct pins and names at most one owner per fingerprint across all rules.
 - `rules` takes at most 61,440 bytes (60 KiB) in the JSON form below.
 
 A request to the Storage API holds at most 64 KiB ([Spec 13, Storage API](13-storage-api.md), section 3.1).
@@ -1356,15 +1359,13 @@ It is an array with one object per rule, in order and without whitespace, such a
 - `required_checks` follows it as an array with one object per check, such as `[{"context":"ci/build","reporter":"serviceaccount:ci"}]`.
   It is absent when the rule has no checks, so the size of such a rule is the same as before the field existed.
   `context` is written like `ref`, and `\` as `\\`.
-- In the reserved encoding, `required_ssh_signers` comes last and is absent for an unpinned rule.
+- `required_ssh_signers` comes last and is absent for an unpinned rule.
   Each element of the array has `account_id` followed by `fingerprint`, written as `SHA256:` and the raw fingerprint bytes in standard base64 without padding.
   The size limit covers the rules array alone, so it excludes `ssh_signers_version`.
 
 Skipping one invalid rule would unprotect its branch without a sign that anything is wrong.
 
 - A reader MUST refuse a `RefPolicy` that breaks any of these rules as a whole, and MUST NOT apply the rules in it that are valid.
-- A reader MUST refuse the whole `RefPolicy` if any rule has a nonempty `required_ssh_signers` list.
-  This includes policies with a matching hash under the reserved encoding below.
 - A reader MUST refuse a manifest whose stored bytes hold more than 100 `rules` in `ref_policy`, before it decodes the policy.
   An empty rule takes two stored bytes and far more memory once decoded.
   If `ref_policy` occurs more than once, the limit applies to all occurrences together, because decoders join them.
@@ -1388,7 +1389,7 @@ The hash of a policy is SHA-384 over these bytes, in order:
 1. Each rule in order, as the 4-byte big-endian length of `ref`, its bytes, and `required_approvals` as 8 big-endian bytes.
    A rule with `required_checks` continues with four zero bytes, the number of checks as 4 big-endian bytes, and each check in order.
    A check is the 4-byte big-endian length of `context`, its bytes, the 4-byte big-endian length of `reporter` and its bytes.
-   The reserved encoding for a rule with pins appends four `0xff` bytes and the number of pins as 4 big-endian bytes after the checks, or directly after `required_approvals` if there are no checks.
+   The encoding for a rule with pins appends four `0xff` bytes and the number of pins as 4 big-endian bytes after the checks, or directly after `required_approvals` if there are no checks.
    Each pin follows as the 26 ASCII bytes of `account_id` immediately followed by the 32 raw bytes of `fingerprint`, in ascending order by account ID then fingerprint bytes.
 
 An empty list of checks or pins adds no bytes, so existing hashes stay the same.
@@ -2530,9 +2531,11 @@ Every new format, field, or entry body type MUST follow a two-release rollout.
 Release N adds support for reading the new format, and release N+1 is the earliest release that MAY write it.
 Because pods on release N already read the new format or preserve unknown fields through rewrites, release N and release N+1 can share a bucket during a rolling upgrade.
 
-Manifest version `5` is the one exception ([ADR 0114](../adr/0114-version-five-review-hash.md#rolling-upgrade)).
+Two exceptions let release N preserve data that N+1 has already introduced.
+The first is manifest version `5` ([ADR 0114](../adr/0114-version-five-review-hash.md#rolling-upgrade)).
 After N+1 raises a repository to version `5`, a push to that repository can still reach a pod on N, and refusing it would stop pushes until the upgrade ends.
 Release N therefore MAY commit to and compact a manifest that already has version `5`, but it never introduces that version (Section 3.7).
+Release N can also preserve existing signer pins on a branch, or remove some or all of them ([ADR 0134](../adr/0134-required-ssh-signatures.md)).
 Every pod has to run N before the first one runs N+1.
 
 ### 6.3. Formats not specified yet
@@ -2653,8 +2656,8 @@ message RefPolicyRule {
   // only a merge moves the branch, also at 0 approvals. A policy has at most 100
   // distinct pairs. See docs/adr/0098-required-status-checks.md.
   repeated RequiredCheck required_checks = 3;
-  // Sorted by account ID, then fingerprint. Reject all pins until release N
-  // can prevent adding a new pair to any branch.
+  // Sorted by account ID, then fingerprint. Release N enforces existing
+  // pins and permits their removal. Adding a pair to a branch needs N+1.
   // See docs/adr/0134-required-ssh-signatures.md.
   repeated RequiredSSHSigner required_ssh_signers = 4;
 }
