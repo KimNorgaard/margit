@@ -122,7 +122,7 @@ Use `Recreate` to replace all storage pods with identical settings so two pods c
   Supply the pods' `-revoked-key-ids` if set for [audit verification](../how-to/recovery.md#restore-the-ssh-login-registry).
 - **`margit-store ssh-login-keys revoke|exempt [flags] <fingerprint>`** uses the same store, signing and pin flags.
   An operator supplies one [SSH login key fingerprint](../how-to/authentication.md#revoke-an-ssh-login-key) after the flags.
-- **`margit-store review enable`** (development builds only): shared account flags, `-signing-key-dir`, `-pin-file`, `-review-markers-file`, `-repo <org/name>`, `-confirm-never-restored`.
+- **`margit-store review enable`** (from `v0.1.0-rc.4`): shared account flags, `-signing-key-dir`, `-pin-file`, `-review-markers-file`, `-repo <org/name>`, `-confirm-never-restored`.
 - **`margit-store version`**: prints version.
 
 ## `margit-forge` commands

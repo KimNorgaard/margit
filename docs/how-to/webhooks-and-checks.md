@@ -78,7 +78,7 @@ If a concurrent change such as a push causes HTTP `409`, fetch the latest policy
 !!! warning "Approvals and required checks freeze direct pushes"
 
     Setting `required_approvals` above `0` or adding entries to `required_checks` blocks **all** direct `git push` updates to that branch (create the branch first before protecting it).
-    Advancing a branch with either requirement needs [review storage enabled](#review-markers-and-enabling-review) in the repository, which tagged releases do not yet expose.
+    Advancing a branch with either requirement needs [review storage enabled](#review-markers-and-enabling-review) in the repository, available from `v0.1.0-rc.4`.
     Do not set `required_checks` or non-zero `required_approvals` in production until review is enabled on the repository; to unfreeze a branch, `GET` the policy, set `required_approvals` to `0` and `required_checks` to `[]`, and `PUT` it back with the current `revision`.
 
 Once a repository has a ref policy (even an empty one), its manifest uses schema version 4 or 5 and cannot be downgraded to a `margit-store` build older than `v0.1.0-rc.2`.
@@ -169,7 +169,7 @@ echo "0$(LC_ALL=C tr -dc '0-9A-HJKMNP-TV-Z' < /dev/urandom | head -c 25)"
 Keep this file in your deployment configuration **outside** both the bucket and PostgreSQL so restoring either store never rolls a marker backward.
 Every manifest or bucket restore requires stopping storage pods and assigning new `restored-<ULID>` markers even on repositories that never enabled review ([Back up and restore](recovery.md#order-of-a-manifest-bucket-or-database-restore)).
 
-In development builds of `main` (not yet included in tagged releases), `margit-store review enable` activates review storage on a repository that has never been restored, once all storage pods have [accounts enabled](authentication.md#canonical-account-directory), `-review-markers-file` rolled out with an `initial-` marker for the repository's ULID, and [pull request registration](deploy-forge.md#register-pull-requests-in-storage) configured on `margit-forge`:
+Starting with `v0.1.0-rc.4`, `margit-store review enable` activates review storage on a repository that has never been restored, once all storage pods have [accounts enabled](authentication.md#canonical-account-directory), `-review-markers-file` rolled out with an `initial-` marker for the repository's ULID, and [pull request registration](deploy-forge.md#register-pull-requests-in-storage) configured on `margit-forge`:
 
 ```sh
 margit-store review enable -repo=acme/app \
