@@ -391,3 +391,28 @@ func TestProjectorWALWindow(t *testing.T) {
 		t.Errorf("last entry: %+v, %v, want %+v", last, err, head)
 	}
 }
+
+func TestProjectorReplay(t *testing.T) {
+	e := newWALEnv(t)
+	storage := client.New(e.srv.URL, func(context.Context) (string, error) { return "reader", nil }, e.srv.Client())
+	head, err := storage.GetWALHead(t.Context(), "acme", "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay := projector.Replay{RepositoryID: e.id, Target: *head}
+	for _, want := range []int{5, 1, 0} {
+		batch, status, err := replay.Next(t.Context(), storage, "acme", "app")
+		if status != projector.Continue || err != nil || len(batch) != want {
+			t.Fatalf("got %d, %v, %v, want %d", len(batch), status, err, want)
+		}
+		for _, change := range batch {
+			if change.Seq != replay.Cursor.Seq+1 {
+				t.Fatalf("gap after %d", replay.Cursor.Seq)
+			}
+			replay.Cursor = change.WALPosition
+		}
+	}
+	if replay.Cursor != *head {
+		t.Fatalf("stopped at %+v, want %+v", replay.Cursor, *head)
+	}
+}
