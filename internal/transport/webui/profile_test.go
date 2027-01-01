@@ -397,7 +397,7 @@ func TestProfilePageFresh(t *testing.T) {
 }
 
 func TestProfileLink(t *testing.T) {
-	const link = `<a class="account" href="/-/profile">Profile</a>`
+	const link = `<a class="account" href="/-/profile">Account settings</a>`
 	e := newAuthEnv(t)
 	on := e.lookupPod(t, func(context.Context, string) (string, error) { return "kn_netic_dk", nil })
 	b := browser{}
@@ -407,7 +407,10 @@ func TestProfileLink(t *testing.T) {
 	_, body := b.get(t, on, "/")
 	contains(t, body, link)
 	_, body = b.get(t, on, "/-/profile")
-	contains(t, body, `<a class="account" href="/-/profile" aria-current="page">Profile</a>`, `action="/-/logout"`)
+	contains(t, body, `<a class="account" href="/-/profile" aria-current="true">Account settings</a>`, `<a href="/-/profile" aria-current="page">Profile</a>`, `action="/-/logout"`)
+	if strings.Contains(body, "/-/ssh-keys") {
+		t.Errorf("links to SSH keys with SSH login off:\n%s", body)
+	}
 
 	if _, body := (browser{}).get(t, on, "/"); strings.Contains(body, "/-/profile") {
 		t.Errorf("an anonymous visitor gets the link:\n%s", body)
@@ -417,6 +420,112 @@ func TestProfileLink(t *testing.T) {
 	}
 	if w, _ := b.get(t, e.pods[0], "/-/profile"); w.Code != http.StatusNotFound {
 		t.Errorf("profiles off: status %d, want 404", w.Code)
+	}
+}
+
+func TestSSHKeysPage(t *testing.T) {
+	const (
+		page    = "/-/ssh-keys"
+		storage = "https://git.example.com/-/ssh/login"
+		profile = `<a href="/-/profile">Profile</a>`
+	)
+	e := newAuthEnv(t)
+	signedIn := browser{}
+	e.signIn(t, signedIn)
+	e.store.caller = callerStatus(http.StatusServiceUnavailable)
+	e.auth.SSHLoginURL = storage
+	noProfiles := e.pod(e.auth)
+	profiles := e.lookupPod(t, func(context.Context, string) (string, error) { return "kn_netic_dk", nil })
+
+	for name, tt := range map[string]struct {
+		b        browser
+		pod      http.Handler
+		settings string
+	}{
+		"signed in":               {signedIn, profiles, "/-/profile"},
+		"signed in, no database":  {signedIn, noProfiles, page},
+		"signed out":              {browser{}, profiles, page},
+		"signed out, no database": {browser{}, noProfiles, page},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, body := tt.b.get(t, tt.pod, "/acme")
+			contains(t, body, `<a class="account" href="`+tt.settings+`">Account settings</a>`)
+			if strings.Contains(body, storage) {
+				t.Errorf("another page links straight to storage:\n%s", body)
+			}
+
+			e.store.calls = nil
+			w, body := tt.b.get(t, tt.pod, page)
+			if w.Code != http.StatusOK || len(e.store.calls) != 0 {
+				t.Errorf("status %d, session requests %v, want 200 and none", w.Code, e.store.calls)
+			}
+			contains(t, body, `<nav class="tabs" aria-label="Account settings">`, `<a href="/-/ssh-keys" aria-current="page">SSH keys</a>`,
+				`<a href="`+storage+`" rel="noreferrer">`, "eight hours", "sign in again", "margit signer-key add")
+			if got, want := strings.Contains(body, profile), tt.settings == "/-/profile"; got != want {
+				t.Errorf("profile tab: %v, want %v", got, want)
+			}
+		})
+	}
+
+	// The test browser removes the theme form, which leads back to the page.
+	raw := httptest.NewRecorder()
+	noProfiles.ServeHTTP(raw, httptest.NewRequestWithContext(t.Context(), http.MethodGet, page, nil))
+	contains(t, raw.Body.String(), `name="to" value="`+page+`"`)
+
+	// SSH keys stay reachable if the profile can't be read.
+	w, body := signedIn.get(t, profiles, "/-/profile")
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("profile: status %d, want 503", w.Code)
+	}
+	contains(t, body, `<a href="/-/ssh-keys">SSH keys</a>`)
+
+	w, body = signedIn.get(t, e.pods[0], page)
+	if w.Code != http.StatusNotFound || strings.Contains(body, "Account settings") {
+		t.Errorf("SSH login off: status %d\n%s", w.Code, body)
+	}
+}
+
+// TestSSHKeysPageInvalidSession checks that a bad session cookie never gets the
+// page of an anonymous visitor, and that the refusal asks storage nothing.
+func TestSSHKeysPageInvalidSession(t *testing.T) {
+	const (
+		page    = "/-/ssh-keys"
+		storage = "https://git.example.com/-/ssh/login"
+	)
+	e := newAuthEnv(t)
+	signedIn := browser{}
+	e.signIn(t, signedIn)
+	e.auth.SSHLoginURL = storage
+	pod := e.pod(e.auth)
+
+	headers := badCookieHeaders(sessionCookie, signedIn[sessionCookie])
+	id, secret, _ := strings.Cut(signedIn[sessionCookie], ".")
+	for name, value := range map[string]string{
+		"empty":        "",
+		"no secret":    id,
+		"short secret": id + ".AAAA",
+		"bad ID":       "../../x." + secret,
+	} {
+		headers[name] = []string{sessionCookie + "=" + value}
+	}
+
+	e.store.calls = nil
+	for name, cookies := range headers {
+		t.Run(name, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, page, nil)
+			r.Header["Cookie"] = cookies
+			w, body := (browser{}).do(t, pod, r)
+			if w.Code != http.StatusUnauthorized || len(w.Result().Cookies()) != 0 {
+				t.Errorf("status %d, cookies %v, want 401 and none", w.Code, w.Result().Cookies())
+			}
+			contains(t, body, "Session ended", `<a href="/-/login">Sign in again</a>`)
+			if strings.Contains(body, storage) {
+				t.Errorf("the refusal shows the page:\n%s", body)
+			}
+		})
+	}
+	if len(e.store.calls) != 0 || len(e.store.public.requests) != 0 {
+		t.Errorf("session requests %v, %d anonymous requests, want none", e.store.calls, len(e.store.public.requests))
 	}
 }
 

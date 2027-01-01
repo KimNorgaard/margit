@@ -149,7 +149,7 @@ Use `Recreate` to replace all storage pods with identical settings so two pods c
 | `-admin-listen` | `""` (disabled) | Unauthenticated HTTP address serving `/metrics` |
 | `-storage-url` | `""` | **Required.** `https://host[:port]` of `margit-store` |
 | `-clone-url` | `-storage-public-url` | External `https://host[:port]` shown in repository Clone controls |
-| `-ssh-login-storage-url` | Unset (disabled) | Public storage `https://host[:port]` for the SSH login keys link. Requires forge sign-in and a hostname distinct from `-public-url`. Leave unset until storage serves `/-/ssh/login`. |
+| `-ssh-login-storage-url` | Unset (disabled) | Public storage `https://host[:port]` for the link under **Account settings → SSH keys**. Requires forge sign-in and a hostname distinct from `-public-url`. Leave unset until storage serves `/-/ssh/login`. |
 | `-public-url` | `""` | External `https://host[:port]` of `margit-forge` (setting any sign-in flag requires all seven sign-in flags) |
 | `-oidc-issuer` | `""` | Same OIDC issuer URL as `margit-store` |
 | `-oidc-client-id` | `""` | Forge confidential OIDC client ID (matches storage's `-oidc-forge-client-id`) |

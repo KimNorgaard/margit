@@ -1035,7 +1035,8 @@ Every response from the forge carries `Cache-Control: no-store`, so going back a
 
 With sign-in enabled, the forge can also link to storage for SSH login keys ([ADR 0135](../adr/0135-ssh-login-grants.md)).
 The link is off by default and independent of the review pages.
-Setting `-ssh-login-storage-url` puts a link to `/-/ssh/login` on that origin in the header for every visitor.
+Setting `-ssh-login-storage-url` makes the SSH keys page at `/-/ssh-keys` available to every visitor through Account settings.
+That page links to `/-/ssh/login` on the configured storage origin.
 Section 8.14 describes the storage page.
 
 - The forge MUST refuse to start with this link unless both public origins are HTTPS and have different hosts, because cookies ignore ports.
