@@ -2192,7 +2192,7 @@ This document specifies token authentication, revocations, OIDC login and token 
 The items below are left for later specifications.
 
 - Starting the SSH listener in storage is not specified yet.
-  [Spec 15, Git over SSH](15-git-ssh.md) defines SSH sessions and Git streams.
+  [Spec 15, Git over SSH](15-git-ssh.md) defines SSH sessions, Git streams, repository access and push publication.
   Storage does not yet run the grant check in Section 6.6 for Git commands.
 - Organization members and teams are not specified yet.
   They will define how principals belong to organizations and inherit repository permissions.

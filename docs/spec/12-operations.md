@@ -1,7 +1,7 @@
 # 12. Operations
 
 - Status: draft
-- Updated: 2026-12-30
+- Updated: 2027-01-01
 
 ## Abstract
 
@@ -163,6 +163,8 @@ The buckets are 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5 and 10 secon
 
 `margit_pushes_total` counts pushes that reached the commit step of [Spec 8, Git over HTTP](08-git-http.md), plus pushes refused because no push slot was free.
 A push refused earlier, for example for authentication, is not counted.
+For [Git over SSH](15-git-ssh.md#6-pushes), a change since the advertisement counts as `conflict` at the hook.
+Waiting too long for the turn or slot counts as `busy` even though SSH has no HTTP status code.
 
 | `result` | The push |
 | --- | --- |
@@ -194,8 +196,8 @@ Removal loses nothing, because the bucket holds every repository, but the next r
 A pod without a budget reports both as 0.
 An eviction rate close to the request rate means most requests download their repository, and the budget is too small for the repositories this pod serves.
 
-The budget counts cached repositories only.
-Spooled push bodies and the repository a compaction builds can't be removed, so `margit_cache_size_bytes` can exceed the budget.
+The budget counts only repositories in the shared cache.
+Spooled push bodies, private SSH directories and the repository a compaction builds cannot be evicted, so `margit_cache_size_bytes` can exceed the budget.
 
 `margit_cache_corrupt_total` counts the cached files that no longer matched the manifest when the pod checked them ([Spec 8, Git over HTTP](08-git-http.md), section 4.4).
 The pod fetches such a file again, but any increase means that the node's disk or filesystem returned changed data.
@@ -241,7 +243,15 @@ Any increase means something other than margit wrote the manifest, the store ret
 `margit_push_duration_seconds` records each push request, from the moment the client is authorized until the pod has written its answer.
 `margit_fetch_duration_seconds` does the same for each `git-upload-pack` request.
 Both include the transfer from and to the client, so a slow client makes them longer although the pod does no more work.
-Neither includes the ref advertisement that git asks for first, which is a request of its own.
+Over HTTP neither includes the separate request for a ref advertisement.
+Over SSH the duration and trace cover a whole command including its advertisement.
+An SSH upload-pack command counts as one `fetch`, even if it only lists refs.
+A timeout waiting for a fetch directory or read slot counts as `busy`.
+
+An SSH client can send input EOF and still wait for a reply.
+If Git exits unsuccessfully after EOF while the channel stays open, the transfer counts as `error`.
+A disconnect or stall timeout that interrupts the transfer counts as `canceled`.
+A push keeps its hook result in either case.
 
 A push gets one of these results.
 
@@ -250,7 +260,7 @@ A push gets one of these results.
 | `committed`, `conflict`, `denied`, `unknown_outcome`, `error` | ended as described in Section 5.4. `error` also covers a push that failed before the commit step. |
 | `busy` | got `429 Too Many Requests`, or its client left while it waited for its turn or a push slot. |
 | `rejected` | had a body over the size limit, or git refused every ref update before the commit step. |
-| `canceled` | had a client that left, or whose body stalled or ended early, before the commit step. |
+| `canceled` | had a client that left, or whose HTTP body stalled or ended early, before the commit step. |
 
 git sends an empty request ahead of a large push to test its credentials.
 That request is no push, and it is not recorded unless it fails.
@@ -263,14 +273,18 @@ A request whose body the pod refused is always `fetch`, because the body says wh
 | `ok` | was answered. |
 | `busy` | got `429 Too Many Requests` because no read slot was free. |
 | `rejected` | had a body that the pod refuses, or lost its access while the body arrived. |
-| `canceled` | had a client that left, or whose body stalled or ended early. |
+| `canceled` | had a client that left, or whose HTTP body stalled or ended early. |
 | `error` | failed for any other reason. |
 
 ### 5.10. Queues
 
-A request can wait in three queues.
+The pod measures waits in three shared queues.
 Pushes to one repository take turns, and a push whose turn it is then waits for one of the pod's push slots.
 Fetches, their ref advertisements and the requests of [Spec 13, Storage API](13-storage-api.md) that run git wait for a read slot, and so do the approval and merge pages.
+
+An SSH fetch first waits up to 30 seconds for a private directory, separately from its read slot wait.
+This wait counts toward fetch duration but has no queue metric.
+The pod logs which wait timed out.
 
 `queue` is `push_turn`, `push_slot` or `read_slot`.
 `margit_queue_depth` is the number of requests that wait in a queue at the time of the scrape.
@@ -288,6 +302,7 @@ A push that spent most of it on its turn can time out in `push_slot` soon after.
 
 ### 5.11. Cache locks and reconciles
 
+These histograms cover the shared cache.
 Each cached repository has one lock.
 Reads hold it shared, and a push, a reconcile or an eviction holds it exclusive.
 `mode` is `shared` or `exclusive`.

@@ -89,9 +89,48 @@ It also needs to withhold Git's report until it can check the result.
 - The server MUST withhold the report until Git exits successfully and discard it if Git fails, the advertisement lacks a flush or the report exceeds 10 MiB.
   On overflow the server continues draining the output and fails the command.
 
-## 5. Not specified yet
+## 5. Repository access
 
-Starting the SSH listener in storage, authorizing repository access and publishing a push over SSH are not specified yet.
+An SSH client can wait between the advertisement and the transfer.
+A private cache lets the server hold the advertised snapshot throughout that wait without blocking readers of the shared cache.
+
+- The server MUST authorize the action in Section 3 before revealing a lookup failure and again on the snapshot Git will advertise.
+  A failed lookup counts as private, and reads cover the entire repository ([Spec 8, Git over HTTP](08-git-http.md), Sections 3 and 5).
+- Each command MUST use a separate directory under `<cache-dir>/.run`, reconcile through the pod's manifest guard and remove the directory after Git and the hook finish.
+  The directory shares no files with the pod's cache.
+- Fetches MUST limit private directories to the pod's read slot count and take a shared read slot only to run Git, with up to 30 seconds for each wait.
+  Reconciliation precedes the read slot wait.
+- A push MUST take the same repository turn and push slot as HTTP before reconciliation, wait at most 30 seconds in total and hold both through cleanup.
+
+The server runs the service in the Git sandbox with the access mode of the corresponding HTTP transfer.
+It passes the negotiated `GIT_PROTOCOL` when present.
+One process serves the whole command, so the server omits `--stateless-rpc`.
+
+## 6. Pushes
+
+The server uses the receive-pack settings, atomic capability check and one-shot pre-receive callback of [Spec 8, Section 6](08-git-http.md#6-push).
+Another pod can publish while the client prepares its pack.
+
+- At hook entry the server MUST reread the guarded manifest and refuse without publishing if the read fails or the object version differs from the advertised version.
+  Even a change to an unrelated ref invalidates that advertisement.
+- Otherwise the server MUST run the same admission, ref checks and commit protocol as HTTP with the command's principal and checked account ID.
+  A later race can still qualify for a [disjoint retry](05-wal.md#61-retrying-on-the-newer-manifest), which adds any needed packs to the private cache.
+- The server MUST wait for the hook before sending the report, including on a refusal.
+- If Git received commands but skipped the hook, the server MUST discard the report and fail the command unless the local refs still match the advertised snapshot.
+
+The underlying error logging described in [Spec 8, Section 7](08-git-http.md#7-outcomes-a-client-sees) applies to HTTP.
+Git diagnostics can include client input and backend errors can contain credentials.
+When the SSH handler logs a command failure, it records the failed step, the repository ID when known and a safe cause such as Git's exit status.
+Unrecognized causes appear as `internal error`.
+
+The signed entry identifies the account, subject and login grant.
+Its `request_id` is empty because that field identifies an HTTP request ([Spec 11, Audit log](11-audit-log.md#2-actors)).
+Losing the reply after publication leaves the push committed.
+The client can fetch to check the refs.
+
+## 7. Not specified yet
+
+Starting the SSH listener in storage is not specified yet.
 
 ## References
 
