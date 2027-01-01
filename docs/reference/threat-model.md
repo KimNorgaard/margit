@@ -142,6 +142,11 @@ Operators must therefore restrict live bucket write/delete permissions strictly 
 - **XSS and injection defense:** server-side `html/template` escaping, isolated `margit-forge render` child processes with CPU/memory caps, round-trip HTML parsing with a strict tag/attribute allowlist, `sandbox` + `Content-Disposition: attachment` on raw/image routes, and replacement of Unicode bidirectional control characters (`U+FFFD` with reader warning).
 - **Session and CSRF protection:** `__Host-` `Secure` `HttpOnly` `SameSite=Lax` cookies, `Origin` and `Sec-Fetch-Site` checks plus cryptographic form tokens on sign-out and PR forms, and CSRF-keyed `Margit-Write-Intent` / `Margit-Reviewer-Consent` tokens plus `Idempotency-Key` on API mutations so replayed pre-restore requests fail after CSRF key rotation.
 - **Least privilege toward storage (B10):** `margit-forge` receives only 5-minute read-only tokens from `/-/sessions` and uses column-restricted PostgreSQL roles (`forge_serve`) that cannot alter historical versions, comments, or idempotency keys.
+- **Browser approval (B10):** the maintainer accepted the [test report at `e359bf09`](https://github.com/KimNorgaard/margit/issues/1427#issuecomment-8250722137) and the [deadline fix and regression test](https://github.com/KimNorgaard/margit/pull/1436).
+  The external assessment test cannot be rerun from this repository.
+  This evidence covers browser approval only.
+  The [Forge API uses a different trust model](../adr/0086-approval-attestations.md#consequences).
+  Browser merge still needs separate verification under ADR 0092.
 
 ## Accepted risks and operator responsibilities
 

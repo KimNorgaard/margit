@@ -23,12 +23,12 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - The forge can reserve a merge from the browser with `-browser-merge`.
   Storage has its own `-browser-merge` to issue tickets and confirm merges (B6).
   Both flags default to off.
-  Production browser rollout (R6) still needs B6 and B13.
+  Production browser rollout (R6) still needs the release (R5) and browser merge verification (B6).
 - Storage can serve a page on which a person approves a version in the browser, and the forge can link to it.
   Each has its own flag, `-review-forge-url` and `-storage-public-url`, and both are off by default.
   They need review enabled too.
-  The maintainer signed off on the assessment of browser approval (B4).
-  Its additional test still needs to land before production rollout (B13, [#1427]).
+  The maintainer accepted the browser approval report (B13, [#1427]).
+  Its additional test is unavailable in this repository.
 - The code that maintains the review index and the GC of its nodes are merged, and production code reads and writes manifests with review state.
   `margit-store review enable` turns review on for one repository, and no release has the command before R5.
   `serve` turns on that GC for repositories in its marker file.
@@ -73,8 +73,8 @@ These items can proceed at the same time.
 
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
-| Release | R5 and R7 together | R6 after browser verification | B6 and B13 |
-| Browser review and merge | B6 | B7 after B6 | B13 |
+| Release | R5 and R7 together | R6 after browser verification | B6 |
+| Browser review and merge | B6 | B7 after B6 | R5 and R7 |
 
 Releases N (R1) and M (R8) are both `v0.1.0-rc.2`.
 The release after it is the first that may turn on review, set a policy or accept checks, and R5 and R7 list what it needs.
@@ -488,7 +488,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       `TestServeRegistrationForms` in `cmd/margit-forge` covers the wiring with both flags, and `TestServeRegistrationFormsWithoutDatabase` there that the routes don't exist with only one of them.
 - [x] **B4. Approval page.** Storage serves `/-/review/approve` and `/-/review/confirm`, and the forge links to them.
   The forge's approval link ([#53]) is built.
-  [#39] tracks approvals and B13 tracks the remaining verification of ADR [0091].
+  [#39] tracks approvals and B13 records the independent verification of ADR [0091].
     - Needs S13 and B1.
     - Off without `-review-forge-url`:
         - The messages `LoginState` version 2 and `ReviewConfirmation`.
@@ -557,17 +557,18 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
     - Evidence: #1087, #1090 and #1113 cover the browser flow, explicit submission and the changed forge database.
       On `e359bf09`, `TestBrowserOpenedPullApproval`, `TestReviewApprovalOnlyOnSubmit` and `TestReviewApprovalSameCommits` passed with the race detector and PostgreSQL available.
       These tests establish the normal workflow only.
-- [ ] **B13. Independent verification of browser approval.** [#1427], [#39], [#51], ADR [0091].
+- [x] **B13. Independent verification of browser approval.** [#1427], [#39], [#51], ADR [0091].
     - Needs B4.
-    - The maintainer signed off on the [independent assessment](https://github.com/KimNorgaard/margit/issues/1427#issuecomment-8250722137) of browser approval at `e359bf09`.
+    - Evidence: the maintainer signed off on the [test report](https://github.com/KimNorgaard/margit/issues/1427#issuecomment-8250722137) of browser approval at `e359bf09`.
+      The report records the independent coverage review and maintainer sign-off separately.
       [#1436](https://github.com/KimNorgaard/margit/pull/1436) fixed the reported read deadline problem.
       `TestRefusedFormDeadline` in `internal/transport/reviewpage` failed before the fix and passed afterwards on both confirmation routes.
-    - The assessment used an additional test outside the repository.
-      Link the committed test here and in the [forge section of the threat model](reference/threat-model.md#b9-b10-and-b12-browser-and-api-clients-to-margit-forge) for the risk recorded in [the original T10.6](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/threat-model.md#b10-forge-to-pod) before production browser rollout (R6).
-      B6 and B7 can proceed in the meantime.
-    - The requirement covers a compromised forge, including the reviewer service and visitor session, and all credential cases required by ADR 0091.
-      Done when the committed test and independent assessment cover that scope and show that storage records no approval without the reviewer's explicit confirmation on its page.
-      Link the evidence and the resolution of any findings in [#1427].
+    - On 1 January 2027 the maintainer accepted the report and regression test as evidence for ADR 0091.
+      The report covers browser approval with a compromised forge.
+      The assessment used an external test that cannot be rerun from this repository.
+      The regression covers only the deadline finding.
+      See the [threat model](reference/threat-model.md#b9-b10-and-b12-browser-and-api-clients-to-margit-forge).
+      Browser merge requires separate verification under B6.
 - [x] **B12. Approve through the Forge API.** The reviewer supplies the comparison and the forge reserves an operation ID for every [approval](spec/14-forge-api.md#625-approving-a-version).
   [#50], [#51], ADRs [0076], [0078], [0086] and [0087].
     - Needs B1 and S13.
