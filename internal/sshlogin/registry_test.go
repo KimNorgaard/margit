@@ -193,3 +193,34 @@ func TestRegistryCapacity(t *testing.T) {
 	r.Keys = append(r.Keys, extra)
 	checkRegistry(t, r, false)
 }
+
+func TestCanAdd(t *testing.T) {
+	r := registry(50)
+	for i, k := range r.GetKeys() {
+		k.AccountId = account
+		k.Revoked = i >= 5
+	}
+	if sshlogin.CanAdd(r, account) || !sshlogin.CanAdd(r, directory) {
+		t.Fatal("wrong owner count")
+	}
+	r.GetKeys()[5].Exempt = true
+	if sshlogin.CanAdd(r, account) {
+		t.Fatal("five active keys")
+	}
+	r.GetKeys()[5].Exempt = false
+	r.GetKeys()[0].Revoked = true
+	if sshlogin.CanAdd(r, account) {
+		t.Fatal("50 keys including revoked")
+	}
+	r.GetKeys()[0].Exempt = true
+	if !sshlogin.CanAdd(r, account) {
+		t.Fatal("exemption did not free a place")
+	}
+	r = registry(8192)
+	for _, k := range r.GetKeys() {
+		k.Revoked = true
+	}
+	if sshlogin.CanAdd(r, account) || sshlogin.CanAdd(registry(512), account) {
+		t.Fatal("global limit")
+	}
+}

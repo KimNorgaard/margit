@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>SSH login keys - margit</title><style>{{template "style"}}</style></head>
+<body><main><h1>SSH login keys</h1>
+{{if .Message}}<p>{{.Message}}</p>
+{{else}}<p>Storage account <code>{{.Account}}</code><br>Subject <code>{{.Subject}}</code></p>
+{{if .Action}}<h2>{{template "confirm" .Action}}</h2>
+<p>Key <code>{{.Key.Algorithm}} {{.Key.Fingerprint}}</code></p>
+{{if eq .Action "revoke"}}<p>Revoking this key permanently prevents its use for SSH login. You cannot add it again.</p>
+{{if .Grant}}<p>Grant to remove</p>{{template "grant" .Grant}}{{end}}
+{{else}}<p>Git access from this sign-in</p>{{template "grant" .Grant}}{{end}}
+<form method="post" action="/-/ssh/keys" autocomplete="off">
+<input type="hidden" name="action" value="{{.Action}}">
+<input type="hidden" name="fingerprint" value="{{.Key.Fingerprint}}">
+<input type="hidden" name="algorithm" value="{{.Key.Algorithm}}">
+<input type="hidden" name="rsa_bits" value="{{.Key.RSABits}}">
+<input type="hidden" name="event_id" value="{{.Event}}">
+<input type="hidden" name="form_token" value="{{.Token}}">
+<button type="submit">{{template "confirm" .Action}}</button>
+</form>
+{{else}}
+<p>Git access starts when you confirm a key or renewal and ends eight hours after sign-in. To renew, sign in again and select Renew.</p>
+<p><a href="/-/ssh/login">Sign in again</a></p>
+{{if not .Grant}}<p>This sign-in allows only listing and revocation.</p>{{end}}
+{{range .Keys}}<fieldset><legend>{{.Key.Algorithm}}</legend>
+<code>{{.Key.Fingerprint}}</code>
+{{if .Revoked}}<p>Permanently revoked</p>{{else}}
+{{if .Grant}}{{template "grant" .Grant}}{{else}}<p>No current grant</p>{{end}}
+<form method="post" action="/-/ssh/keys">
+<input type="hidden" name="fingerprint" value="{{.Key.Fingerprint}}">
+<input type="hidden" name="event_id" value="{{.Event}}">
+{{if .Renew}}<button name="action" value="renew" type="submit">Renew</button>{{end}}
+<button name="action" value="revoke" type="submit">Revoke</button>
+</form>{{end}}</fieldset>
+{{else}}<p>No keys registered.</p>{{end}}
+{{if .Add}}<h2>Add a key</h2>
+<p>Enabled key types <code>{{.Types}}</code></p>
+<p>Sign this request on your computer. Replace the example path with your private key path. Paste only the corresponding public key (.pub) and signature below. Never paste a private key.</p>
+<pre>printf '%s\n' 'margit-ssh-login-v1' '{{.Origin}}' '{{.Account}}' | ssh-keygen -Y sign -f ~/.ssh/id_ed25519 -n margit-ssh-login</pre>
+<form method="post" action="/-/ssh/keys" autocomplete="off">
+<label for="public_key">OpenSSH public key</label>
+<textarea id="public_key" name="public_key" required rows="3" spellcheck="false"></textarea>
+<label for="proof">Signature, including the BEGIN and END lines</label>
+<textarea id="proof" name="proof" required rows="6" spellcheck="false"></textarea>
+<button name="action" value="add" type="submit">Review key</button>
+</form>
+{{else if .Grant}}<p>The key limit has been reached. You can still renew and revoke keys.</p>{{end}}
+{{end}}{{end}}
+{{if or .Action .Message}}<p><a href="/-/ssh/keys">Back to keys</a> · <a href="/-/ssh/login">Sign in again</a></p>{{end}}
+</main></body></html>
+{{define "confirm"}}{{if eq . "add"}}Confirm new key{{else if eq . "renew"}}Confirm renewal{{else}}Confirm revocation{{end}}{{end}}
+{{define "grant"}}<p>{{if expired .}}Expired{{else}}Expires{{end}} <time datetime="{{until .}}">{{until .}}</time></p>
+<ul>{{range .GetScopes}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}

@@ -782,7 +782,7 @@ The writer remembers each confirmed generation for later reads.
 
 An owner change starts with a verified sign-in and a confirmation bound to the registry epoch and key.
 For an addition the caller checks the proof of possession in [ADR 0135](../adr/0135-ssh-login-grants.md#storage-page).
-The browser page is not specified yet.
+[Spec 9, Authentication and authorization](09-auth.md#814-ssh-login-key-page) defines the browser page and its confirmation checks.
 
 - On each attempt the writer MUST read the registry afresh in the browser slot for addition or renewal and the revocation slot for revocation.
 - The writer MUST require the confirmed epoch and either an absent fingerprint for addition or the owner's active key with the confirmed event ID for renewal or revocation.
