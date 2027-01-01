@@ -59,9 +59,8 @@ flowchart TB
 |---|---|---|
 | SSH | Git compatibility | `golang.org/x/crypto/ssh` server runs the same commands over the session channel |
 
-SSH and Smart HTTP run the same git commands and the same hooks.
-Adding SSH means adding a listener and SSH key authentication, and the push path doesn't change.
-For SSH:
+The [SSH session handler](spec/15-git-ssh.md) still needs a login registry check, a Git backend and startup wiring.
+[ADR 0136](adr/0136-ssh-git-sessions.md) calls for a private cache per command and a fresh snapshot check before committing a push.
 
 - All pods share one host key, loaded from a Kubernetes Secret, so clients never see a host-key change.
 - On pod termination, the server stops accepting new connections and lets running sessions finish within the termination grace period.
