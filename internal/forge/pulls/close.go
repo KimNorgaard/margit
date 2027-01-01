@@ -62,7 +62,7 @@ func Close(ctx context.Context, db *sql.DB, r CloseRequest) (PullRequest, error)
 	v := r.Version
 	k := keyUse{v.RepositoryID, r.Closer.AccountID, r.IdempotencyKey, r.digest()}
 	var pr PullRequest
-	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
+	err := collabdb.WriteRepository(ctx, db, r.Version.RepositoryID, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, closePull, v.RepositoryID, v.PullRequestID, v.VersionID,
 			r.Closer.AccountID, []byte(r.Closer.Subject), k.key, k.digest)
 		if err != nil {

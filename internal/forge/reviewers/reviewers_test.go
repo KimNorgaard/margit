@@ -461,11 +461,21 @@ func TestInvalid(t *testing.T) {
 	_, addRepo := reviewers.AddListing(t.Context(), db, csrfKey, badRepo)
 	_, addSubject := reviewers.AddListing(t.Context(), db, csrfKey, badSubject)
 	for name, err := range map[string]error{
-		"AddListing, repository":      addRepo,
-		"AddListing, subject":         addSubject,
-		"WithdrawListing, repository": reviewers.WithdrawListing(t.Context(), db, csrfKey, badRepo),
-		"WithdrawListing, account":    reviewers.WithdrawListing(t.Context(), db, csrfKey, badAccount),
-		"WithdrawListing, subject":    reviewers.WithdrawListing(t.Context(), db, csrfKey, badSubject),
+		"AddListing":      addRepo,
+		"WithdrawListing": reviewers.WithdrawListing(t.Context(), db, csrfKey, badRepo),
+	} {
+		if !errors.Is(err, collabdb.ErrUnavailable) {
+			t.Errorf("%s, repository: got %v, want ErrUnavailable", name, err)
+		}
+	}
+	// Admission rejects the ID before SQL sees it. Exercise the constraint directly.
+	_, insert := db.ExecContext(t.Context(), `INSERT INTO margit_collaboration.reviewer_listings
+		(repository_id,account_id,acting_subject,expires_at) VALUES ($1,$2,$3,now())`, badRepo.RepositoryID, badRepo.AccountID, []byte(badRepo.Subject))
+	for name, err := range map[string]error{
+		"insert, repository":       insert,
+		"AddListing, subject":      addSubject,
+		"WithdrawListing, account": reviewers.WithdrawListing(t.Context(), db, csrfKey, badAccount),
+		"WithdrawListing, subject": reviewers.WithdrawListing(t.Context(), db, csrfKey, badSubject),
 	} {
 		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != "23514" {
 			t.Errorf("%s: got %v, want check_violation", name, err)

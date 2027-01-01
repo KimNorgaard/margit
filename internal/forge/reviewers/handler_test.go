@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/forge/collabdb"
 	"github.com/KimNorgaard/margit/internal/forge/pulls"
 	"github.com/KimNorgaard/margit/internal/forge/reviewers"
 	"github.com/KimNorgaard/margit/pkg/client"
@@ -671,5 +673,40 @@ func TestHandlerSearchInput(t *testing.T) {
 	}
 	if len(a.batches) != 0 || a.log.Len() != 0 {
 		t.Errorf("%d requests reached storage, log %s", len(a.batches), a.log.String())
+	}
+}
+
+func TestHandlerProjection(t *testing.T) {
+	db, _ := newDatabase(t)
+	if err := collabdb.BootstrapProjection(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, db, `SELECT margit_projection.operate('enroll',$1,NULL,NULL,'01JF0000000000000000000002',false)`, repo)
+	a := newSelfAPI(t, db)
+	a.want(a.search("mgt_bob", "q=zz"), http.StatusServiceUnavailable)
+	if !strings.Contains(a.log.String(), collabdb.ErrUnavailable.Error()) {
+		t.Errorf("missing reason in log: %s", a.log.String())
+	}
+	consent := a.consent("mgt_bob")
+	a.want(a.request(http.MethodPost, "mgt_bob", "list-1", consent), http.StatusServiceUnavailable)
+	wantCounts(t, db, "blocked", 0, 0)
+}
+
+func TestProjectionAssignments(t *testing.T) {
+	db, _ := newDatabase(t)
+	pr := newAssigned(t, db)
+	a := newSelfAPI(t, db)
+	if err := collabdb.BootstrapProjection(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, db, `SELECT margit_projection.operate('enroll',$1,NULL,NULL,'01JF0000000000000000000002',false)`, repo)
+	a.want(a.get("mgt_bob", assignedPath("app", pr.ID), ""), http.StatusServiceUnavailable)
+	if _, _, err := reviewers.StartAssignment(t.Context(), db, assignBob(pr.ID, "assign")); !errors.Is(err, collabdb.ErrUnavailable) {
+		t.Errorf("assign: %v", err)
+	}
+	wantRemove(t, db, "blocked", removeBob(pr.ID, "remove"), collabdb.ErrUnavailable)
+	var count int
+	if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM margit_collaboration.reviewer_assignments").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("assignments: %d, %v", count, err)
 	}
 }

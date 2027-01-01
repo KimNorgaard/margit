@@ -23,7 +23,7 @@ func ListVersions(ctx context.Context, db *sql.DB, repositoryID, pullRequestID, 
 	if before == "" {
 		before = "8" // As in List.
 	}
-	err = collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+	err = collabdb.ReadRepository(ctx, db, repositoryID, func(tx *sql.Tx) error {
 		// One row past limit tells whether more follow, as in List.
 		rows, err := tx.QueryContext(ctx, selectVersions, repositoryID, pullRequestID, before, min(limit, math.MaxInt-1)+1)
 		if err != nil {

@@ -60,7 +60,7 @@ func Remove(ctx context.Context, db *sql.DB, r RemoveRequest) error {
 	if err := r.check(); err != nil {
 		return err
 	}
-	return collabdb.Write(ctx, db, func(tx *sql.Tx) error {
+	return collabdb.WriteRepository(ctx, db, r.RepositoryID, func(tx *sql.Tx) error {
 		// Assign and closing also lock the pull request before the key.
 		if _, err := tx.ExecContext(ctx, lockPull, r.RepositoryID, r.PullRequestID); err != nil {
 			return fmt.Errorf("reviewers: lock pull request: %w", err)

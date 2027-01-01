@@ -136,7 +136,7 @@ type listing struct{ accountID, handle string }
 // listed returns up to searchBatch unexpired listings with handles after the
 // given one.
 func listed(ctx context.Context, db *sql.DB, repositoryID, prefix, after string) (found []listing, err error) {
-	err = collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+	err = collabdb.ReadRepository(ctx, db, repositoryID, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, selectListed, repositoryID, prefix, after, searchBatch)
 		if err != nil {
 			return err
@@ -282,7 +282,7 @@ func searchStorageError(step string, err error) error {
 // searchDatabaseError drops the text of err, which can name the database's host
 // and user, or quote a record.
 func searchDatabaseError(err error) error {
-	for _, state := range []error{collabdb.ErrMissing, collabdb.ErrOutdated, collabdb.ErrIncompatible} {
+	for _, state := range []error{collabdb.ErrMissing, collabdb.ErrOutdated, collabdb.ErrIncompatible, collabdb.ErrUnavailable} {
 		if errors.Is(err, state) {
 			return state
 		}

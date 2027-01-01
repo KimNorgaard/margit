@@ -71,7 +71,7 @@ func readAssigned(ctx context.Context, db *sql.DB, repositoryID string, r Assign
 	if !searchULID.MatchString(r.PullRequestID) {
 		return nil, ErrNotFound
 	}
-	err = collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+	err = collabdb.ReadRepository(ctx, db, repositoryID, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, selectAssigned, repositoryID, r.PullRequestID, r.Cursor, r.Limit+1)
 		if err != nil {
 			return err

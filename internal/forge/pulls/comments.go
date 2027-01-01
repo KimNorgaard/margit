@@ -70,7 +70,7 @@ func AddComment(ctx context.Context, db *sql.DB, r CommentRequest) (Comment, err
 	v := r.Version
 	k := r.keyUse()
 	var c Comment
-	err := collabdb.Write(ctx, db, func(tx *sql.Tx) error {
+	err := collabdb.WriteRepository(ctx, db, r.Version.RepositoryID, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, insertComment,
 			v.RepositoryID, v.PullRequestID, v.VersionID, newID(time.Now()),
 			k.accountID, []byte(r.Author.Subject), k.key, k.digest, r.Body, r.ParentID,
@@ -98,7 +98,7 @@ func (r CommentRequest) keyUse() keyUse {
 // may no longer be available. ErrNotFound leaves the key free for AddComment.
 func replayComment(ctx context.Context, db *sql.DB, r CommentRequest) (Comment, error) {
 	var c Comment
-	err := collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+	err := collabdb.ReadRepository(ctx, db, r.Version.RepositoryID, func(tx *sql.Tx) error {
 		var err error
 		c, err = commentByKey(ctx, tx, r.Version, r.keyUse())
 		return err
@@ -129,7 +129,7 @@ func commentByKey(ctx context.Context, tx *sql.Tx, v VersionRef, k keyUse) (Comm
 // positive. If the schema doesn't match this build, it returns the errors of
 // collabdb.Check.
 func ListComments(ctx context.Context, db *sql.DB, v VersionRef, after string, limit int) (comments []Comment, more bool, err error) {
-	err = collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+	err = collabdb.ReadRepository(ctx, db, v.RepositoryID, func(tx *sql.Tx) error {
 		var found bool
 		if err := tx.QueryRowContext(ctx, versionExists, v.RepositoryID, v.PullRequestID, v.VersionID).Scan(&found); err != nil {
 			return fmt.Errorf("pulls: look up version: %w", err)

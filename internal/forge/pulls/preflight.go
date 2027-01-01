@@ -142,7 +142,7 @@ func (c call) confirmRegistration(ctx context.Context, credential string, want s
 // wanted returns what storage has to answer for the registration of v. Its errors
 // are those of registered.
 func (v VersionRef) wanted(ctx context.Context, db *sql.DB) (want storageapiv1.Registration, err error) {
-	err = collabdb.Read(ctx, db, func(tx *sql.Tx) error {
+	err = collabdb.ReadRepository(ctx, db, v.RepositoryID, func(tx *sql.Tx) error {
 		_, reg, err := v.registered(ctx, tx)
 		if err != nil {
 			return err
