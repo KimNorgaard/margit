@@ -14,7 +14,7 @@ It relies on TLS termination at your ingress, HTTPS on outbound client connectio
 |---|---|---|
 | WAL entries, host audit events, key endorsements, account directory generations, SSH signer-key lists, and the SSH login registry | Hybrid **ML-DSA-87** + **ECDSA P-384** with SHA-384; **both** signatures must verify ([Spec 7](../spec/07-signatures.md)) | `internal/signing` (Go standard library) |
 | Git commit and tag SSH signatures, plus signer-key possession proofs (verification only) | Ed25519, ECDSA (P-256, P-384, P-521), RSA PKCS#1 v1.5 (2048–8192 bits with SHA-256 or SHA-512), hardware-key `sk-` Ed25519 / ECDSA P-256 (touch required), and hybrid ML-DSA-44 + Ed25519 over SHA-256 or SHA-512 | `internal/sshsig` (`golang.org/x/crypto/ssh` + Go stdlib) |
-| Access tokens, browser login state cookies, session records, review observations, approval and SSH login confirmation cookies, and merge tickets/cookies | **HMAC-SHA-384** with key ID selection ([Spec 9](../spec/09-auth.md)) | `internal/authn/token` (Go stdlib) |
+| Access tokens, browser login state cookies, session records, review observations, approval and SSH login confirmation cookies, SSH login form tokens, and merge tickets/cookies | **HMAC-SHA-384** with key ID selection ([Spec 9](../spec/09-auth.md)) | `internal/authn/token` (Go stdlib) |
 | Forge login cookie encryption and CSRF / write-intent / reviewer-consent tokens | Authenticated encryption and HMAC using 32-byte keys | `cmd/margit-forge`, `internal/transport/webui` (Go stdlib) |
 | Outbound webhook payloads | **HMAC-SHA-256** (`X-Hub-Signature-256` and `X-Signature`) ([Spec 10](../spec/10-webhooks.md)) | `internal/eventbridge` (Go stdlib) |
 | OIDC ID token verification | `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES384`, `ES512` by default; `-oidc-algorithms` can enable `ES256` and `EdDSA` | `internal/authn/oidc` (`go-oidc`, `go-jose`) |
@@ -22,7 +22,7 @@ It relies on TLS termination at your ingress, HTTPS on outbound client connectio
 
 Implementation details:
 
-- Every signed or MAC-protected margit structure prepends an explicit ASCII domain-separation prefix followed by a NUL byte (`\0`) before signing or hashing (`margit.v1.Entry`, `margit.v1.AuditEvent`, `margit.v1.Endorsement`, `margit.v1.AccountDirectory`, `margit.v1.SignerKeys`, `margit.v1.SSHLoginKeys`, `margit.v1.AccessToken`, `margit.v1.LoginState`, `margit.v1.BrowserSession`, `margit.v1.ReviewObservation`, `margit.v1.ReviewConfirmation`, `margit.v1.MergeTicket`, `margit.v1.MergeConfirmation`, `margit.v1.SSHLoginConfirmation`), so bytes valid for one structure never verify as another.
+- Every signed or MAC-protected margit structure prepends an explicit ASCII domain-separation prefix followed by a NUL byte (`\0`) before signing or hashing (`margit.v1.Entry`, `margit.v1.AuditEvent`, `margit.v1.Endorsement`, `margit.v1.AccountDirectory`, `margit.v1.SignerKeys`, `margit.v1.SSHLoginKeys`, `margit.v1.AccessToken`, `margit.v1.LoginState`, `margit.v1.BrowserSession`, `margit.v1.ReviewObservation`, `margit.v1.ReviewConfirmation`, `margit.v1.MergeTicket`, `margit.v1.MergeConfirmation`, `margit.v1.SSHLoginConfirmation`, `margit.v1.SSHLoginForm`), so bytes valid for one structure never verify as another.
 - ML-DSA-87 signs with an empty context string and fresh randomness; ECDSA P-384 mixes `crypto/rand` with the private key and message so RNG degradation cannot repeat a nonce.
 - MACs and OIDC state tokens are compared in constant time (`hmac.Equal` and `subtle.ConstantTimeCompare`).
 
