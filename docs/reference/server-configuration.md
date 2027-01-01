@@ -18,7 +18,7 @@ See [server defaults and rollout requirements](server-defaults.md) for minimum c
 | `-admin-listen` | `:8081` | Unauthenticated HTTP address for `/livez`, `/readyz`, and `/metrics` |
 | `-store` | `""` | **Required.** `s3` or `gcs` |
 | `-bucket` | `""` | **Required.** Bucket name |
-| `-s3-endpoint` | `""` (AWS) | S3-compatible endpoint URL; refused when `-store=gcs` |
+| `-s3-endpoint` | `""` ([SDK configuration](#storage-credentials)) | S3-compatible endpoint URL; refused when `-store=gcs` |
 | `-s3-path-style` | `false` | Use path-style S3 URLs; refused when `-store=gcs` |
 | `-signing-key-dir` | `""` | **Required.** Directory holding `ml-dsa-87.pem` and `ecdsa-p384.pem` |
 | `-trusted-key-ids` | `""` | **Required.** Comma-separated 96-char hex SHA-384 key IDs (must include pod's own keys) |
@@ -270,3 +270,39 @@ Every object store HTTP request aborts after **60 seconds without progress**; sh
 | Repository or organization creation | 10 s | 60 s per object | Up to 3 retries per write |
 | Token revocation refresh | 10 s | 10 s | Fails closed if unreachable |
 | Startup probe, signing keys, revocations | 30 s | 30 s each | Pod exits; Kubernetes restarts with backoff |
+
+## Environment variables
+
+Neither server accepts environment variables as aliases for flags.
+For example, the development Compose scripts read `MARGIT_BUCKET`, but `margit-store` requires `-bucket`.
+
+### Storage credentials
+
+- **Live S3 bucket.** The AWS SDK resolves the region and credentials through its default chain.
+  `AWS_REGION` sets the region.
+  Credential sources include EKS Pod Identity, IRSA (`AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`) and environment keys (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, plus `AWS_SESSION_TOKEN` for temporary credentials).
+  For shared files, the SDK recognizes `AWS_PROFILE`, `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE`.
+  Check `AWS_ENDPOINT_URL` and `AWS_ENDPOINT_URL_S3` before deployment.
+  If you omit `-s3-endpoint`, these overrides can send live bucket requests to a different store.
+  `AWS_ENDPOINT_URL_STS` can redirect credential requests that use STS.
+  `AWS_CA_BUNDLE` supplies a custom CA bundle for the SDK.
+- **Live GCS bucket.** Google Application Default Credentials can use workload identity or a credential file named by `GOOGLE_APPLICATION_CREDENTIALS`.
+  See [bucket permissions](../how-to/deploy-storage.md#credentials-and-bucket-policy).
+- **Account archive.** Supply `-archive-region` and separate static keys in the `[default]` profile of `-archive-credentials-file`.
+  The archive bypasses live bucket credential and endpoint discovery.
+
+### Forge PostgreSQL connections
+
+Supply a private `-database-dsn-file` for [PostgreSQL](../how-to/deploy-forge.md#forge-postgresql-database).
+The forge rejects a nonempty `PGSERVICE` when reading the file.
+It takes connection settings from the URL and fixed defaults, ignoring overrides such as `PGHOST`, `PGPASSWORD` and `PGSSLMODE`.
+
+### Inherited environment
+
+Go's default HTTP transport honors `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` or their lowercase equivalents.
+On Linux, `SSL_CERT_FILE` and `SSL_CERT_DIR` can change where Go looks for system trust roots.
+The trace exporter uses its configured CA and ignores proxy and `OTEL_*` variables.
+Storage passes `PATH` to sandboxed Git and builds the rest of its environment explicitly.
+
+`MARGIT_HOST`, `MARGIT_TOKEN`, `MARGIT_FORGE_HOST` and `MARGIT_FORGE_TOKEN` belong to the [CLI](cli.md#global-flags-and-environment-variables).
+`MARGIT_TEST_*` variables such as `MARGIT_TEST_POSTGRES_DSN` control tests and CI only.
