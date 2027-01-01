@@ -24,7 +24,7 @@ func BootstrapProjection(ctx context.Context, db *sql.DB) error {
 }
 
 // A collaboration backup has its own migration history, independent of the index.
-const projectionV1 = projectionTables + projectionOperator
+const projectionV1 = projectionTables + projectionOperator + projectionProgress
 
 const projectionTables = `
 SET LOCAL synchronous_commit = on;

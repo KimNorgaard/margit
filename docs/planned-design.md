@@ -209,8 +209,7 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
   If PostgreSQL is unavailable, affected operations return 503.
   Git and lightweight browsing continue through storage.
 - The planned `margit-forge project` command will validate stored positions at startup.
-  It will apply each batch from the [projector](concepts/architecture.md#reading-repository-activity) and advance the cursor in one transaction.
-  Replaying an entry twice has the same effect as replaying it once.
+  After a lost commit reply it must reload the [projector state](concepts/architecture.md#reading-repository-activity) before continuing.
   After a restore, the same sequence can name a different entry.
   The projector therefore stores the `repository_id`, `seq` and `entry_id` that [WAL read returns](spec/13-storage-api.md#91-entry-ids) with its cursor, and checks the cursor before it applies newer entries ([ADR 0115](adr/0115-wal-entry-id.md)).
   Every storage pod must run a release with both ID fields before the projector is turned on.
