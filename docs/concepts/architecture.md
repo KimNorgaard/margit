@@ -115,6 +115,14 @@ A changed history or an inconclusive check yields no batch.
 No command runs the reader yet.
 These checks cannot prove the whole history after a restore ([ADR 0138](../adr/0138-projector-replay.md)).
 
+The database library can create an optional `margit_projection` schema alongside `margit_collaboration`.
+It takes the same migration lock and commits the projection tables and their version together.
+The collaboration ledger stays unchanged.
+The control row holds the repository ID, generation, state, target and cursor.
+The rebuildable ref index stores raw name bytes and object IDs by repository, WAL sequence and position within the entry.
+The control state and used generations must survive index rebuilds.
+No command installs the schema yet.
+
 ## HTTP surfaces
 
 `margit-store` serves client endpoints on one HTTP listener (`-listen`, default `:8080`) and operational endpoints on a separate unauthenticated listener (`-admin-listen`, default `:8081`):
