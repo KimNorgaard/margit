@@ -1005,6 +1005,15 @@ A visitor without a session cookie browses anonymously.
 
 Every response from the forge carries `Cache-Control: no-store`, so going back after a logout doesn't show a private page from the HTTP cache.
 
+With sign-in enabled, the forge can also link to storage for SSH login keys ([ADR 0135](../adr/0135-ssh-login-grants.md)).
+The link is off by default and independent of the review pages.
+Setting `-ssh-login-storage-url` puts a link to `/-/ssh/login` on that origin in the header for every visitor.
+Storage does not serve the page yet.
+
+- The forge MUST refuse to start with this link unless both public origins are HTTPS and have different hosts, because cookies ignore ports.
+  It compares the hosts as for the [approval link](14-forge-api.md#622-the-approval-link), including alternate spellings of the same host.
+- The forge MUST use `-ssh-login-storage-url` only for this link and MUST NOT attach a query or send a referrer, because the page can name a private repository.
+
 #### 7.6.4. Logout
 
 Another site can make a browser send a form, so a logout has to prove that it came from a page of the forge.

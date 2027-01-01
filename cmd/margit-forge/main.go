@@ -124,6 +124,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		if auth, err = newAuth(ctx, ac, secrets, urls.storage, traces.storage); err != nil {
 			return err
 		}
+		auth.SSHLoginURL = urls.sshLogin
 		if store != nil {
 			store.show(auth)
 		}
@@ -195,18 +196,29 @@ func checkURL(name, v string) string {
 	return ""
 }
 
-type storageURLs struct{ storage, clone string }
+type storageURLs struct{ storage, clone, sshLogin string }
 
 func addStorageFlags(fs *flag.FlagSet) *storageURLs {
 	var urls storageURLs
 	fs.StringVar(&urls.storage, "storage-url", "", "`URL` of the Storage API, https://host[:port] (required)")
 	fs.StringVar(&urls.clone, "clone-url", "", "the store's -public-url, a `URL` https://host[:port] that git clones from, which the page of a repository's root directory shows; the default is -storage-public-url")
+	fs.StringVar(&urls.sshLogin, "ssh-login-storage-url", "", "the store's public `URL` https://host[:port] for the SSH login keys link; needs sign-in, a different host from -public-url and storage pods that serve the page")
 	return &urls
 }
 
 // checkFlags checks the flags and returns whether sign-in is enabled and the clone origin.
 func checkFlags(fs *flag.FlagSet, ac *authConfig, pc profileConfig, prc *pullConfig, urls *storageURLs) (bool, string, error) {
 	signIn, msg := ac.check()
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "ssh-login-storage-url" {
+			target, problem := storageLinkOrigin(f.Name, urls.sshLogin, ac.publicURL)
+			if problem != "" {
+				msg = problem
+			} else {
+				urls.sshLogin = target + "/-/ssh/login"
+			}
+		}
+	})
 	if m := prc.check(fs, pc.dsnFile, ac.publicURL); m != "" {
 		msg = m
 	}
