@@ -32,11 +32,6 @@ ui.md
 
 extra_css = ["stylesheets/extra.css"]
 
-[project.validation.links]
-# docs/spec/ links to excluded repository-only ADRs; just docs rewrites those in built HTML.
-not_found = "ignore"
-anchors = "warn"
-
 nav = [
   { "Overview" = "index.md" },
   { "Tutorials" = [
@@ -88,6 +83,11 @@ nav = [
     ]},
   ]},
 ]
+
+[project.validation.links]
+# docs/spec/ links to excluded repository-only ADRs; just docs rewrites those in built HTML.
+not_found = "ignore"
+anchors = "warn"
 
 [project.theme]
 custom_dir = "website/overrides"
