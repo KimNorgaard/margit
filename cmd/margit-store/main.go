@@ -58,13 +58,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return accountCmd(ctx, args[1:], stdout, stderr)
 	case len(args) > 0 && args[0] == "review":
 		return reviewCmd(ctx, args[1:], stdout, stderr)
-	case len(args) > 0 && args[0] == "signer-keys":
-		return signerKeysCmd(ctx, args[1:], stderr)
+	case len(args) > 0 && (args[0] == "signer-keys" || args[0] == sshLoginKeys):
+		return keyRegistryCmd(ctx, args[0], args[1:], stderr)
 	case len(args) == 1 && args[0] == "version":
 		_, err := fmt.Fprintln(stdout, "margit-store", version())
 		return err
 	}
-	_, _ = fmt.Fprintln(stderr, "usage: margit-store serve [flags]\n       margit-store token issue|revoke [flags]\n       margit-store key revoke [flags]\n       margit-store account init [flags]\n       margit-store account confirm-init [flags]\n       margit-store account recover [flags]\n       margit-store account add [flags]\n       margit-store review enable [flags]\n       margit-store signer-keys init|sign|restore [flags]\n       margit-store version\n       margit-store hook pre-receive\n       margit-store git-sandbox [flags] -- git <args>")
+	_, _ = fmt.Fprintln(stderr, "usage: margit-store serve [flags]\n       margit-store token issue|revoke [flags]\n       margit-store key revoke [flags]\n       margit-store account init [flags]\n       margit-store account confirm-init [flags]\n       margit-store account recover [flags]\n       margit-store account add [flags]\n       margit-store review enable [flags]\n       margit-store signer-keys init|sign|restore [flags]\n       margit-store ssh-login-keys init|sign [flags]\n       margit-store version\n       margit-store hook pre-receive\n       margit-store git-sandbox [flags] -- git <args>")
 	return errUsage
 }
 

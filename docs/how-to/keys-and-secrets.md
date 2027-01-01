@@ -55,6 +55,17 @@ Instead, rotate signing keys across **two rollouts**:
      -pin-file=/etc/margit/account.pin
    ```
 
+1. If you initialized the [SSH login registry](authentication.md#ssh-login-registry), verify and re-sign it from one updated pod while the old and new key IDs are trusted.
+   Skip this step if an attacker could have changed the bucket during a signing key compromise.
+
+   ```sh
+   margit-store ssh-login-keys sign \
+     -store=s3 -bucket=margit-prod \
+     -signing-key-dir=/run/secrets/signing \
+     -trusted-key-ids="$TRUSTED_KEY_IDS" \
+     -pin-file=/etc/margit/account.pin
+   ```
+
 Keep retired key IDs in `-trusted-key-ids` permanently so historical WAL entries, audit events, and account directory archive records signed by those keys remain verifiable.
 
 ## Revoke a compromised signing key
@@ -71,6 +82,9 @@ Revocation uses a current trusted key pair to endorse legitimate messages signed
 
 1. Generate a fresh key pair and rotate all pods onto it using the two-rollout procedure above so no pod signs with the compromised keys.
    **Do not** run `margit-store signer-keys sign` yet if an attacker could have modified `auth/signer-keys`.
+   If the holder of the compromised keys could write to the bucket, never re-sign `auth/ssh-login-keys` from that bucket, even if the signatures verify.
+   Preserve the [backup and independent audit history](recovery.md#back-up-the-bucket) and keep SSH off.
+   Endorsements cannot recover the login registry.
 1. Run `margit-store key revoke` **without `-write`** in a pod to inspect what the compromised pair signed before and after your candidate RFC 3339 cutoff timestamp:
 
    ```sh

@@ -94,6 +94,8 @@ Use `Recreate` to replace all storage pods with identical settings so two pods c
     - *Print new pin (offline):* shared account flags, `-signing-key-dir`, `-parent-pin-file`, `-parent-schema-version <1|2>`, `-parent-epoch`, `-parent-generation`, `-parent-sha384`, `[-client-changes-file]`.
     - *Publish recovered epoch:* all flags above plus `-new-pin-file`, `-confirm-fenced-writers`, `-confirm-independent-evidence`, `-confirm-new-pin-saved`.
 - **`margit-store signer-keys init|sign|restore`**: store flags, `-signing-key-dir`, `-trusted-key-ids`, `-pin-file`; `init` requires `-confirm-fresh-install`; `restore` requires `-copy-file`, `-copy-sha256`, `-confirm-stopped-pods`, and either `-removed-fingerprints` or `-confirm-none-removed`.
+- **`margit-store ssh-login-keys init|sign`** uses the store flags, `-signing-key-dir`, `-trusted-key-ids` and `-pin-file`.
+  Only [initialization](../how-to/authentication.md#ssh-login-registry) requires `-confirm-fresh-install`.
 - **`margit-store review enable`** (development builds only): shared account flags, `-signing-key-dir`, `-pin-file`, `-review-markers-file`, `-repo <org/name>`, `-confirm-never-restored`.
 - **`margit-store version`**: prints version.
 

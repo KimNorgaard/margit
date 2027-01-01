@@ -1,7 +1,7 @@
 # 7. Signatures
 
 - Status: draft
-- Updated: 2026-12-31
+- Updated: 2027-01-01
 
 ## Abstract
 
@@ -292,7 +292,7 @@ Rotation takes two rollouts so every pod trusts the new key IDs before any pod s
 1. If the bucket has `auth/signer-keys`, sign that object again with the new keys, using the operator tool.
    The tool verifies the object with the trusted list first.
 1. If the bucket has `auth/ssh-login-keys`, verify the registry and sign it again with the new trusted keys ([Spec 3, Bucket layout](03-bucket-layout.md#411-ssh-login-keys)).
-   The operator interface for this step is not yet available.
+   Run `margit-store ssh-login-keys sign` while the old and new key IDs are trusted.
 1. Keep the old key IDs in the configured trusted list for as long as WAL entries signed by those keys remain in the bucket.
    Because no pod holds the old private keys anymore, the old keys remain verify-only while their public keys stay in `auth/signing-keys`.
 

@@ -30,6 +30,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/org"
 	"github.com/KimNorgaard/margit/internal/signerkeys"
 	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/sshlogin"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -37,6 +38,9 @@ import (
 // previousRelease is the release that must share a bucket with the current
 // code. docs/releasing.md says when to change it. Empty skips the tests.
 const previousRelease = "v0.1.0-rc.3"
+
+// beforeSSHLoginKeys lacks the registry commands and their audit event.
+const beforeSSHLoginKeys = "v0.1.0-rc.3"
 
 // signingKeyDir has the keys that signed the golden files. They are revoked
 // there, and a second key pair endorses what they signed.
@@ -129,6 +133,13 @@ func (g *golden) readAll() {
 		}
 		if key == signerkeys.Key {
 			g.signerKeys(v)
+		}
+		if key == sshlogin.Key {
+			registry, err := sshlogin.Decode(g.Context(), v, g.pin.DirectoryID, g.objects[key])
+			g.check(key, err, registry)
+			if registry.GetGeneration() != 2 || len(registry.GetKeys()) != 0 {
+				g.Errorf("%s: expected the empty registry after re-signing", key)
+			}
 		}
 		if ids, ok := strings.CutPrefix(key, "auth/endorsements/"); ok {
 			id, scope, _ := strings.Cut(ids, "/")
@@ -374,8 +385,7 @@ func (g *golden) checkSeen() {
 	g.checkAccounts()
 
 	unwritten := map[protoreflect.FullName]bool{
-		// No release writes it before the SSH login registry commands exist.
-		"margit.v1.SSHLoginKeysChanged": true,
+		"margit.v1.SSHLoginKeysChanged": previousRelease == beforeSSHLoginKeys,
 
 		// No release writes it before the browser review sign-in exists.
 		"margit.v1.ReviewGrant": true,
