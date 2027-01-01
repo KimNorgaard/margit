@@ -29,14 +29,24 @@ type forgeTracing struct {
 	stop     func()
 }
 
-func startTracing(ctx context.Context, fs *flag.FlagSet, cfg tracing.Config, log *slog.Logger) (forgeTracing, error) {
+// tracingEnabled reports whether any trace flag is set, even to its default.
+// Every one of them needs a collector.
+func tracingEnabled(fs *flag.FlagSet, cfg tracing.Config) (bool, error) {
 	var enabled bool
 	fs.Visit(func(f *flag.Flag) { enabled = enabled || strings.HasPrefix(f.Name, "trace-") })
+	if enabled && cfg.Collector == "" {
+		return false, errors.New("tracing requires -trace-collector")
+	}
+	return enabled, nil
+}
+
+func startTracing(ctx context.Context, fs *flag.FlagSet, cfg tracing.Config, log *slog.Logger) (forgeTracing, error) {
+	enabled, err := tracingEnabled(fs, cfg)
+	if err != nil {
+		return forgeTracing{}, err
+	}
 	if !enabled {
 		return forgeTracing{stop: func() {}}, nil
-	}
-	if cfg.Collector == "" {
-		return forgeTracing{}, errors.New("tracing requires -trace-collector")
 	}
 	r, err := tracing.New(cfg, log)
 	if err != nil {

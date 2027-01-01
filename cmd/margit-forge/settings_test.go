@@ -142,7 +142,7 @@ func TestSettings(t *testing.T) {
 		fs := flag.NewFlagSet("", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
 		got := addServeFlags(fs)
-		if _, err := parseServe(t.Context(), fs, args, got); err != nil {
+		if _, _, err := parseServe(t.Context(), fs, args, got); err != nil {
 			t.Fatal(err)
 		}
 		expected := addServeFlags(flag.NewFlagSet("", flag.ContinueOnError))

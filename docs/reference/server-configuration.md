@@ -6,6 +6,30 @@ Empty values depend on the flag.
 For example, the forge treats `-clone-url=` as omitted.
 See [server defaults and rollout requirements](server-defaults.md) for minimum configurations, deployment choices and upgrade constraints.
 
+## Check forge settings before rollout
+
+Mount the same files at the same paths and run the checks as the service user, from the same directory as `serve`.
+Use the [forge example](#margit-forge-serve) below as `forge.json`.
+
+```sh
+margit-forge config check --config forge.json
+margit-forge config show --config forge.json --listen=127.0.0.1:8091
+```
+
+Both commands exit 0 on static success, 1 for a local I/O error and 2 for invalid settings or arguments.
+Read the warnings and the list of skipped checks.
+For example, the forge can validate a mounted DSN without establishing that PostgreSQL is reachable, migrations are current or the database role has merge grants.
+
+`config show` performs the same checks and writes one JSON object with `settings` and `skipped`.
+Each setting has a `source` (`default`, `file` or `command line`), a `default` and an `effective` value.
+Only selected booleans and integers are visible.
+Both values are `"[redacted]"` for everything else, including URLs and paths.
+The source is still visible.
+
+Do not copy the output back into a configuration file.
+For example, `trace-percent` resolves to 1 even when tracing is off.
+Explicitly setting it to 1 requires a collector.
+
 ## `margit-store` commands
 
 ### `margit-store serve`

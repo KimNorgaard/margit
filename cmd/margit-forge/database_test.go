@@ -142,6 +142,46 @@ func TestParseDSN(t *testing.T) {
 	}
 }
 
+// The driver's error can hold the password, so it must not be in the returned one.
+func TestReadDSNDropsDriverError(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+	const tlsDSN = "postgres://sentinel:sentinel@db.example.com/sentinel?sslmode=verify-full&sslrootcert="
+	for name, tt := range map[string]struct {
+		dsn        string
+		unreadable bool
+	}{
+		"invalid port":      {"postgres://sentinel:sentinel@127.0.0.1:0/sentinel?sslmode=disable", false},
+		"invalid character": {"postgres://sentinel:sentinel%00@127.0.0.1/sentinel?sslmode=disable", false},
+		"malformed CA":      {tlsDSN + writeFile(t, "sentinel"), false},
+		"missing CA":        {tlsDSN + filepath.Join(t.TempDir(), "sentinel"), true},
+		"directory as CA":   {tlsDSN + t.TempDir(), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := readDSN(writeFile(t, tt.dsn))
+			var last any = err
+			for {
+				wrapper, ok := last.(interface{ Unwrap() error })
+				if !ok {
+					break
+				}
+				last = wrapper.Unwrap()
+			}
+			refused, ok := last.(*dsnError)
+			if !ok {
+				t.Fatalf("the error chain ends in %T, want *dsnError", last)
+			}
+
+			// Comparing the whole struct also fails if it gains a field that holds the cause.
+			if want := (dsnError{unreadable: tt.unreadable}); *refused != want {
+				t.Errorf("unreadable is %v, want %v and no cause", refused.unreadable, tt.unreadable)
+			}
+			if strings.Contains(err.Error(), "sentinel") {
+				t.Errorf("the error shows the DSN: %v", err)
+			}
+		})
+	}
+}
+
 func TestParseDSNEscapes(t *testing.T) {
 	t.Setenv("PGSERVICE", "")
 	cfg, err := parseDSN(`postgres://a%20b:%27%5C%20x%3D+@127.0.0.1:5433/d%27b?sslmode=disable`)

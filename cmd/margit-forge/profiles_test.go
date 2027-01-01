@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/KimNorgaard/margit/internal/forge/collabdb"
@@ -38,6 +39,20 @@ func TestOpenProfilesOff(t *testing.T) {
 	if p, err := openProfiles(profileConfig{}); p != nil || err != nil {
 		t.Errorf("got %v, %v, want profiles off", p, err)
 	}
+}
+
+func TestReadProfilesOpensNoHandle(t *testing.T) {
+	t.Setenv("PGSERVICE", "")
+	c := profileConfig{dsnFile: writeFile(t, "postgres://forge:database-password@127.0.0.1:1/forge?sslmode=disable")}
+
+	// The bubble fails the test if a goroutine is still blocked when it ends, as
+	// that of an open handle is.
+	synctest.Test(t, func(t *testing.T) {
+		handles, cfg, err := readProfiles(c)
+		if err != nil || handles == nil || cfg == nil || cfg.Password != "database-password" {
+			t.Errorf("handles %v, config %v, err %v, want both and the password", handles != nil, cfg != nil, err)
+		}
+	})
 }
 
 func TestOpenProfilesRefuses(t *testing.T) {
