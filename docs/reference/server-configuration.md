@@ -96,6 +96,8 @@ Use `Recreate` to replace all storage pods with identical settings so two pods c
 - **`margit-store signer-keys init|sign|restore`**: store flags, `-signing-key-dir`, `-trusted-key-ids`, `-pin-file`; `init` requires `-confirm-fresh-install`; `restore` requires `-copy-file`, `-copy-sha256`, `-confirm-stopped-pods`, and either `-removed-fingerprints` or `-confirm-none-removed`.
 - **`margit-store ssh-login-keys init|sign`** uses the store flags, `-signing-key-dir`, `-trusted-key-ids` and `-pin-file`.
   Only [initialization](../how-to/authentication.md#ssh-login-registry) requires `-confirm-fresh-install`.
+- **`margit-store ssh-login-keys revoke|exempt [flags] <fingerprint>`** uses the same store, signing and pin flags.
+  An operator supplies one [SSH login key fingerprint](../how-to/authentication.md#revoke-an-ssh-login-key) after the flags.
 - **`margit-store review enable`** (development builds only): shared account flags, `-signing-key-dir`, `-pin-file`, `-review-markers-file`, `-repo <org/name>`, `-confirm-never-restored`.
 - **`margit-store version`**: prints version.
 

@@ -22,7 +22,10 @@ import (
 )
 
 const (
-	sshLoginKeys = "ssh-login-keys"
+	sshLoginKeys           = "ssh-login-keys"
+	sshLoginKeyChangeUsage = "margit-store ssh-login-keys revoke|exempt [flags] <fingerprint>"
+	revokeCommand          = "revoke"
+	exemptCommand          = "exempt"
 
 	// initCommand creates an object that a deployment has once.
 	initCommand = "init"
@@ -51,11 +54,18 @@ func (b accountBootstrap) signerKeys() *signerkeys.Repository {
 
 func keyRegistryCmd(ctx context.Context, registry string, args []string, stderr io.Writer) error {
 	commands := []string{initCommand, signCommand}
-	if registry == "signer-keys" {
+	switch registry {
+	case "signer-keys":
 		commands = append(commands, restoreCommand)
+	case sshLoginKeys:
+		commands = append(commands, revokeCommand, exemptCommand)
 	}
 	if len(args) == 0 || !slices.Contains(commands, args[0]) {
-		_, _ = fmt.Fprintf(stderr, "usage: margit-store %s %s [flags]\n", registry, strings.Join(commands, "|"))
+		if registry == sshLoginKeys {
+			_, _ = fmt.Fprintln(stderr, "usage: margit-store ssh-login-keys init|sign [flags]\n       "+sshLoginKeyChangeUsage)
+		} else {
+			_, _ = fmt.Fprintf(stderr, "usage: margit-store %s %s [flags]\n", registry, strings.Join(commands, "|"))
+		}
 		return errUsage
 	}
 	return changeKeyRegistry(ctx, registry, args[0], args[1:], stderr)
@@ -66,6 +76,7 @@ func keyRegistryCmd(ctx context.Context, registry string, args []string, stderr 
 type signerKeysConfig struct {
 	accountInitConfig
 	login, fresh bool
+	fingerprint  sshsig.Fingerprint
 	copyFile     string
 	sum          [sha256.Size]byte
 	removed      []sshsig.Fingerprint
@@ -91,6 +102,11 @@ func parseSignerKeys(registry, command string, args []string, stderr io.Writer) 
 			what = "an SSH login key registry"
 		}
 		fs.BoolVar(&c.fresh, "confirm-fresh-install", false, "confirm that this deployment never had "+what+" (required)")
+	case revokeCommand, exemptCommand:
+		fs.Usage = func() {
+			_, _ = fmt.Fprintln(stderr, "usage: "+sshLoginKeyChangeUsage)
+			fs.PrintDefaults()
+		}
 	case restoreCommand:
 		fs.StringVar(&c.copyFile, "copy-file", "", "`file` with the copy of auth/signer-keys from a backup (required)")
 		fs.StringVar(&sum, "copy-sha256", "", "the SHA-256 `digest` of the copy in hex, from a record kept outside the bucket (required)")
@@ -106,7 +122,13 @@ func parseSignerKeys(registry, command string, args []string, stderr io.Writer) 
 		fs.Usage()
 		return c, errUsage
 	}
-	if fs.NArg() > 0 {
+	if command == revokeCommand || command == exemptCommand {
+		fps, err := fingerprints(fs.Arg(0))
+		if !c.login || fs.NArg() != 1 || err != nil || len(fps) != 1 || fps[0].String() != fs.Arg(0) {
+			return fail("expected one SHA256: fingerprint with 43 unpadded base64 characters after the flags")
+		}
+		c.fingerprint = fps[0]
+	} else if fs.NArg() > 0 {
 		return fail(fmt.Sprintf("unexpected argument %q", fs.Arg(0)))
 	}
 	if msg := checkStoreFlags(fs, c.storeConfig); msg != "" {
@@ -193,6 +215,10 @@ func (b accountBootstrap) changeSignerKeys(ctx context.Context, command string, 
 			return w.Initialize(ctx, c.fresh)
 		case signCommand:
 			return w.Sign(ctx)
+		case revokeCommand:
+			return w.RevokeAsOperator(ctx, c.fingerprint)
+		case exemptCommand:
+			return w.Exempt(ctx, c.fingerprint)
 		default:
 			return errUsage
 		}

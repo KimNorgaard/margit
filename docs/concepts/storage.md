@@ -56,7 +56,7 @@ Revocation leaves a permanent tombstone, and exemption excludes it only from the
 After a lost reply the writer stops if the requested state is already in effect and refuses to overwrite a concurrent renewal.
 The [audit API](../spec/13-storage-api.md#10-audit-log) can show a proposed registry change to a host administrator.
 A signed `SSHLoginKeysChanged` event cannot prove that the write succeeded.
-Operators use [`margit-store ssh-login-keys init`](../how-to/authentication.md#ssh-login-registry) and [`sign`](../how-to/keys-and-secrets.md#rotate-signing-keys-without-downtime).
+Operators use [`margit-store ssh-login-keys init`](../how-to/authentication.md#ssh-login-registry), [`revoke` and `exempt`](../how-to/authentication.md#revoke-an-ssh-login-key) and [`sign`](../how-to/keys-and-secrets.md#rotate-signing-keys-without-downtime).
 No server starts the registry reader yet.
 
 ## How a push commits
