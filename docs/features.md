@@ -2,16 +2,73 @@
 
 A milestone describes a result that can span several workstreams.
 Workstreams can progress in parallel.
-The [roadmap](../README.md#status) gives the priorities.
+The [milestones](../README.md#status) describe the outcomes and the [release roadmap](#release-roadmap) groups issues by target version.
 Each feature has an issue.
 Follow the [ADR criteria](../CONTRIBUTING.md#when-an-adr-is-required) to decide whether it can move directly to Ready.
 
-Start with repository browsing using the built-in authorizer.
-The [UI design](ui.md) requires accepted decisions on [web UI architecture](adr/0074-web-ui-architecture.md) and browser sessions before implementation.
+## Release roadmap
+
+These are proposed targets.
+An issue can span releases when older pods need to read a format before newer pods write it.
+The [project board](https://github.com/users/KimNorgaard/projects/2) tracks feature progress.
+The [release notes](../CHANGELOG.md) record what shipped.
+
+### v0.1.0 — Storage and API compatibility
+
+The goal is to let operators upgrade without recreating repositories.
+The stability decision covers bucket formats and the Storage API.
 The first review workflow needs protected refs, approvals and CI checks.
-It can use scoped tokens before OpenFGA adds team membership and team-based ownership rules.
-The [review workflow checklist](review-workflow.md) tracks the steps that are left.
-The [storage audit](storage-audit.md#entry-and-exit) keeps its own exit criteria.
+It works with scoped tokens before OpenFGA adds team membership.
+The [review workflow](review-workflow.md) and [storage audit](storage-audit.md#entry-and-exit) track their own acceptance criteria.
+
+| Candidate | Scope |
+|---|---|
+| rc.4 | Enable approval requirements [#39](https://github.com/KimNorgaard/margit/issues/39) and required CI checks [#40](https://github.com/KimNorgaard/margit/issues/40) for protected branches. The [pull request workflow](https://github.com/KimNorgaard/margit/issues/51) is available for testing. |
+| rc.5 | Add readers for [push certificates](adr/0139-ssh-push-certificates.md) under [#38](https://github.com/KimNorgaard/margit/issues/38). Deploy the readers everywhere before enabling writers. |
+| Later candidate | Advertise and record verified signed pushes under [#38](https://github.com/KimNorgaard/margit/issues/38) when enabled. Run this candidate before deciding whether to tag it as v0.1.0. |
+
+[ADR 0070](adr/0070-release-candidates-for-v0.1.0.md#from-rc-to-v010) requires a separate stability ADR recording how long the final candidate ran.
+No critical or high finding may remain open.
+If a bucket format, Storage API or configuration change lands after the candidate, cut another candidate.
+The stable tag must point to the exact final candidate commit.
+Resolve the [stable tag check](https://github.com/KimNorgaard/margit/issues/1513) before cutting the final candidate.
+The release workflow runs from the tagged revision, which must already support the stable release process.
+Apply the [compatibility rules](adr/0003-versioning.md#from-v010) from v0.1.0, including checks against the previous release.
+
+Production browser approval and merge remain gated by [#1510](https://github.com/KimNorgaard/margit/issues/1510) and the other [rollout requirements](review-workflow.md#production-rollout), regardless of the storage version.
+
+### v0.2.0 — Private GitOps pilot
+
+Run a private repository in an air-gapped Kubernetes cluster with Tekton publishing changes and Flux consuming them.
+Use OpenFGA for repository access ([#31](https://github.com/KimNorgaard/margit/issues/31)) and organization and team membership ([#32](https://github.com/KimNorgaard/margit/issues/32)).
+Start with scoped pipeline tokens.
+If the [workload identity proposal](adr/0064-workload-identity.md) is accepted, add readers for its new records ([#593](https://github.com/KimNorgaard/margit/issues/593)).
+Use pilot measurements to decide whether to prioritize further push or queue work.
+
+### v0.3.0 — Policy and signing
+
+Issue short-lived pipeline credentials under [#593](https://github.com/KimNorgaard/margit/issues/593) only after all pods can read the records.
+Apply a host baseline ([#35](https://github.com/KimNorgaard/margit/issues/35)) that repository policies can only tighten.
+Extend branch protection ([#36](https://github.com/KimNorgaard/margit/issues/36)) and SSH signature verification ([#37](https://github.com/KimNorgaard/margit/issues/37)) to let operators require trusted signers.
+Use team membership for code ownership ([#42](https://github.com/KimNorgaard/margit/issues/42)).
+
+For features that introduce stored fields or entry types, [readers must ship before writers](spec/04-formats.md#62-release-compatibility-policy).
+A target version can therefore deliver only the reader.
+
+### No target release yet
+
+Support for `ssh-mldsa87-p384` in push certificates remains deferred under [ADR 0139](adr/0139-ssh-push-certificates.md).
+
+| Area | Issues |
+|---|---|
+| Storage operations | Repository rename and transfer [#33](https://github.com/KimNorgaard/margit/issues/33), point-in-time restore [#34](https://github.com/KimNorgaard/margit/issues/34) and object purge [#147](https://github.com/KimNorgaard/margit/issues/147) |
+| Performance | AWS S3 measurements [#631](https://github.com/KimNorgaard/margit/issues/631), push latency [#1254](https://github.com/KimNorgaard/margit/issues/1254), branch queues [#1395](https://github.com/KimNorgaard/margit/issues/1395) and scheduling across pods [#1396](https://github.com/KimNorgaard/margit/issues/1396) |
+| Integrations | External admission [#43](https://github.com/KimNorgaard/margit/issues/43), trusted proxies [#46](https://github.com/KimNorgaard/margit/issues/46), additional signature formats [#47](https://github.com/KimNorgaard/margit/issues/47), Git LFS [#48](https://github.com/KimNorgaard/margit/issues/48) and additional post-quantum SSH support [#1507](https://github.com/KimNorgaard/margit/issues/1507) |
+| Browser | Consistent navigation and styling for approvals, SSH keys and settings [#1515](https://github.com/KimNorgaard/margit/issues/1515), blame [#1240](https://github.com/KimNorgaard/margit/issues/1240), withdrawing approvals [#1327](https://github.com/KimNorgaard/margit/issues/1327) and retaining the pull request page during approval [#1349](https://github.com/KimNorgaard/margit/issues/1349) |
+| Identity | Provider restrictions [#722](https://github.com/KimNorgaard/margit/issues/722), multiple issuers [#723](https://github.com/KimNorgaard/margit/issues/723), identity links [#724](https://github.com/KimNorgaard/margit/issues/724), migration [#725](https://github.com/KimNorgaard/margit/issues/725), group mapping [#726](https://github.com/KimNorgaard/margit/issues/726), username changes [#727](https://github.com/KimNorgaard/margit/issues/727), self-service linking [#728](https://github.com/KimNorgaard/margit/issues/728), SCIM [#729](https://github.com/KimNorgaard/margit/issues/729) and SAML [#731](https://github.com/KimNorgaard/margit/issues/731) |
+| Profiles | Preferences [#730](https://github.com/KimNorgaard/margit/issues/730) and commit author matching [#733](https://github.com/KimNorgaard/margit/issues/733) |
+
+## Features by milestone
 
 | Feature | Workstream | Milestone | Notes | Issue |
 |---|---|---|---|---|
