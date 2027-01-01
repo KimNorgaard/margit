@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Refuses a release tag that ADR 0015 and ADR 0070 don't allow, and prints the tag object SHA.
+# Refuses a release tag that ADRs 0015, 0070 and 0140 don't allow, and prints the tag object SHA.
 set -euo pipefail
 : "${TAG:?}" "${SHA:?}" "${REPO:?}" "${IMAGE:?}" "${GH_TOKEN:?}"
 
@@ -20,6 +20,10 @@ read -r verified target_type target < <(gh api "repos/$REPO/git/tags/$object" \
 # compare base...head reports "ahead" when base is an ancestor of head.
 status="$(gh api "repos/$REPO/compare/$SHA...main" --jq .status)"
 [[ "$status" == ahead || "$status" == identical ]] || fail "$SHA is not on main"
+
+if [[ "$TAG" == v0.1.0 ]]; then
+	"$(dirname "$0")/check-stability.sh"
+fi
 
 "$(dirname "$0")/check-image-absent.sh"
 

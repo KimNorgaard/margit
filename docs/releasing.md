@@ -11,10 +11,10 @@ The tag message becomes the release notes.
 
 - Every release before `v0.1.0` is `v0.0.0-<pre-release>`, such as `v0.0.0-alpha.2`, or a release candidate `v0.1.0-rc.N`, such as `v0.1.0-rc.1`.
   `N` starts at 1 and has no leading zero.
-- After `v0.1.0-rc.1`, tag only release candidates.
+- After `v0.1.0-rc.1`, tag only release candidates until stability approval.
   The check below still accepts `v0.0.0-` names.
 - `v0.1.0` needs the ADR that declares the bucket formats and the Storage API stable, and tags the commit of the last release candidate.
-  That ADR also widens the tag check and says how the changelog is prepared, because the steps below tag a new commit.
+  Follow [the stable release procedure](#v010-and-later) for the changelog and tag.
 - `.github/scripts/check-tag-name.sh <tag>` checks a name.
 
 ## Before the tag
@@ -39,7 +39,7 @@ The tag message becomes the release notes.
    It says whether a bucket from the last release works or must be recreated.
    Start the last release and then `main` on one bucket, and push to a repository that the last release created.
    `v0.0.0-alpha.1` can't create repositories, so after it, only check that `main` starts on its bucket and serves a new repository.
-1. Open a pull request that prepares `CHANGELOG.md`:
+1. For a candidate, open a pull request that prepares `CHANGELOG.md`:
     - Rename Unreleased to `## <tag> (<date>)`, and add an empty Unreleased section above it.
     - Add a Changes section that summarizes the other changes users notice.
       This lists the candidates:
@@ -62,6 +62,8 @@ No rerun on the release commit is required for R2.
 
 ## Tag
 
+For a candidate only, follow these steps.
+
 1. Write the notes to a file and create a signed, annotated tag on the merge commit of the changelog pull request.
    Name the commit, because `main` can have moved since:
 
@@ -78,7 +80,7 @@ No rerun on the release commit is required for R2.
 
    Without `--cleanup=whitespace`, git removes every line that starts with `#`, which drops the Markdown headings.
 1. Read the tag before you push it, and check its commit and notes: `git tag -v "$tag"`.
-1. Push it: `git push origin "refs/tags/$tag"`.
+1. Push it: `git push --no-follow-tags origin "refs/tags/$tag"`.
 
 ## Watch the run
 
@@ -180,7 +182,7 @@ Before you tag `v0.2.1`, set `previousRelease` to the latest `v0.1.x` locally an
 | Failed | Do |
 |---|---|
 | `verify` | Nothing was published. Delete the tag, fix the cause and tag again. |
-| `release` | Delete the draft release, the image and the tag, then push the tag again. If the fix needs a commit, create the tag again on the new merge commit. |
+| `release` | Delete the draft release, the image and the tag, then push the tag again. If the fix needs a commit, cut a new candidate. For `v0.1.0`, repeat the trial and supersede the old stability ADR before signing again. |
 | `attest-files`, `attest-image` or `publish` | Choose "Re-run failed jobs". Nothing needs to be deleted. |
 | None, but the published release is broken | Release the next version. A published release and its tag can't be replaced. |
 
@@ -236,7 +238,67 @@ Never delete the image of a published release, except as [ADR 0058](adr/0058-ima
 
 ## v0.1.0 and later
 
-- `v0.1.0` declares the bucket formats and the Storage API stable.
-  It needs an ADR, which also widens the rule in `check-tag-name.sh`.
-- From `v0.1.0`, two adjacent minor releases must work on one bucket at the same time ([Spec 4](spec/04-formats.md#62-release-compatibility-policy)).
-  `TestAdjacentReleases` and `TestGolden` in `internal/compat` test it.
+[ADR 0140](adr/0140-stable-release-tag.md) separates preparing the release tooling from declaring stability.
+Before cutting the final candidate, run `.github/scripts/check-stability_test.sh` and `.github/scripts/release-tags_test.sh`.
+The second test builds a small program twice in a temporary Git repository with GoReleaser publishing disabled.
+
+1. Run the final candidate and record the duration.
+   Check the [usual release conditions](#before-the-tag).
+   Check every merge to `main` since the candidate for bucket format, Storage API or configuration changes.
+   Any such change or any fix that must ship requires a new candidate and trial.
+   Resolve all critical and high findings before approval.
+1. Prepare the `## v0.1.0 (<date>)` entry in `CHANGELOG.md` on `main`.
+   Keep the candidate entry intact and exclude changes since the candidate.
+   Merge the reviewed notes before recording acceptance of the stability ADR.
+1. Follow the ADR process for `docs/adr/NNNN-v0.1.0-stability.md`.
+   Record the trial, checks and unresolved findings.
+   Declare the bucket formats and Storage API stable.
+   After maintainer acceptance, the first four lines must have this form, with the actual number, candidate and full commit ID:
+
+   ```text
+   # NNNN. Stability of v0.1.0
+
+   - Status: accepted
+   - Approval: v0.1.0 v0.1.0-rc.N <40-character commit ID>
+   ```
+
+1. In a clean disposable checkout, fetch the latest published candidate and run its check.
+   Use the highest published candidate number even if two tags share a commit.
+
+   ```sh
+   rc=v0.1.0-rc.N
+   git fetch origin main "refs/tags/$rc:refs/tags/$rc"
+   git tag -v "$rc"
+   git switch --detach "refs/tags/$rc"
+   commit=$(git rev-parse HEAD)
+   REPO=KimNorgaard/margit SHA="$commit" .github/scripts/check-stability.sh
+   ```
+
+1. Stop on any failure.
+   Check that the printed revision of `main` contains the reviewed approval and notes.
+   Rebuild with `just image-sources` and `just release --snapshot`.
+   Alpine packages can change since the trial.
+   Recheck the trial conditions and CI before pushing.
+1. Sign the candidate commit with the stable notes from the printed revision.
+   Check the notes are complete and the target matches the approval before pushing the one tag.
+
+   ```sh
+   approval=<printed revision>
+   tag=v0.1.0
+   notes=$(mktemp)
+   git show "$approval:CHANGELOG.md" | awk '/^## / { p = /^## v0[.]1[.]0 /; next } p' > "$notes"
+   test -s "$notes" && git tag -s --cleanup=whitespace -m "margit $tag" -m "$(cat "$notes")" "$tag" "$commit"
+   git tag -v "$tag"
+   ```
+
+   Push with `git push --no-follow-tags origin refs/tags/v0.1.0`.
+   The workflow repeats the approval check and uses the pushed tag for release notes.
+1. [Watch the run](#watch-the-run) and follow the post-release checks.
+   Pin [the previous release](#previous-release) and golden files to `v0.1.0` on `main`.
+   Run `just race` and `just e2e` with that baseline.
+   Two adjacent minor releases must work on one bucket at the same time ([Spec 4](spec/04-formats.md#62-release-compatibility-policy)).
+1. Before each subsequent release, fetch the previous stable tag and run `just breaking <previous-stable-tag>` without exemptions.
+   Stop if `buf.yaml` contains `ignore_only`, even when `just breaking` passes.
+   A failure blocks the release.
+   This supplements the per-change check against `HEAD^1`.
+   Later tag names still need a separate decision.
