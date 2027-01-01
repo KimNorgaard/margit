@@ -1,6 +1,6 @@
 # 0018. Release attestations
 
-- Status: accepted
+- Status: accepted, attestation count and publication dependencies for releases with both images superseded by [0145](0145-forge-release-image.md)
 - Date: 2026-12-11
 - Feature: Release pipeline (phase 1)
 - Supersedes: the attestations in [0015](0015-release-pipeline.md)
