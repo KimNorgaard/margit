@@ -719,7 +719,8 @@ func TestDependencies(t *testing.T) {
 	}
 	allowed := map[string]bool{
 		"cmd/margit-forge": true, "cmd/margit-forge.test": true, "internal/transport/webui": true,
-		"internal/forge/collabdb": true, "internal/forge/profiles": true, "internal/forge/pulls": true, "internal/forge/reviewers": true,
+		"internal/forge/collabdb": true, "internal/forge/profiles": true, "internal/forge/projector": true,
+		"internal/forge/pulls": true, "internal/forge/reviewers": true,
 		"internal/markup": true, "internal/metrics": true, "internal/tracing": true,
 		"pkg/api/margit/v1": true, "pkg/api/reviewdigest": true, "pkg/api/storageapi/v1": true, "pkg/client": true,
 	}
