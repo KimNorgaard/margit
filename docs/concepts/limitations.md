@@ -55,8 +55,10 @@ Adding pods scales read concurrency and availability, not single-repository writ
 - **One branch (~1 update/s):** a single pipeline bot pushing sequentially to a branch succeeds without retries.
   Two concurrent bots sharing one branch begin retrying non-fast-forward rejections; at five or more concurrent writers on the same branch, p95 latency exceeds 15 seconds and bots must back off with jitter.
   Give high-frequency pipelines separate repositories or batch updates per run.
-- **Disjoint branches on one repository (~2.5 to 5 pushes/s on S3):** when writers push to separate branches, `margit-store` retries lost manifest CAS writes server-side (up to 5 retries within 10 s).
-  With 3 pods and 20 concurrent writers on separate branches, repositories without a review index sustain ~4 to 5 pushes/s (p95 ~5.0–5.5 s), and repositories with review enabled sustain ~2.3 to 2.6 pushes/s (p95 ~10–13 s).
+- **Disjoint branches on one repository:** when writers push to separate branches, `margit-store` retries lost manifest CAS writes server-side (up to 5 retries within 10 s).
+  With 3 pods and 20 writers on separate branches, earlier builds measured about 4 to 5 pushes/s without a review index (p95 of 5.0 to 5.5 seconds) and 2.3 to 2.6 pushes/s with review enabled (p95 of 10 to 13 seconds).
+  [Two later runs with review enabled](https://github.com/KimNorgaard/margit/pull/1412) on Alpine with Git 2.56.1 and VersityGW reached about 4.5 updates/s.
+  The p95 for a complete update, including fetch, local commit, push and retries, was 6.9 to 7.1 seconds.
 - **Google Cloud Storage (~1 push/s per repository):** GCS rate-limits overwrites of a single object key to roughly 1 write per second.
   Plan for at most 1 push per second per repository across all branches on GCS, or use an S3 backend for write-heavy repositories.
 - **Slow clone readers:** a fetch holds its repository's shared cache lock on that pod while streaming pack data.

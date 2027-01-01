@@ -73,10 +73,8 @@ These items can proceed at the same time.
 
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
-| Review storage | R2 | None | None |
+| Release | R5 and R7 together | R6 after browser verification | B6 and B13 |
 | Browser review and merge | B6 | B7 after B6 | B13 |
-
-R2 has to finish before release N+1.
 
 Releases N (R1) and M (R8) are both `v0.1.0-rc.2`.
 The release after it is the first that may turn on review, set a policy or accept checks, and R5 and R7 list what it needs.
@@ -917,14 +915,18 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
         - Version 5 stored as version 3 or 4: `TestGuardRefusesVersion5StoredLower` in `internal/wal` covers the current code.
           `TestPreviousReviewReader` passed all six cases against commit `5e569068`, which knows only versions up to 4.
           It runs [by hand](releasing.md#previous-release), and that commit isn't a release.
-- [ ] **R2. Performance gates.** Run them before release N+1.
+- [x] **R2. Performance gates.** Run them before release N+1.
   [#39], [#51], ADRs [0087], [0089] and [0094].
     - Needs S7 and S14.
-    - Done when these `just perf` results are recorded.
+    - Evidence from `just perf`, including [#1412](https://github.com/KimNorgaard/margit/pull/1412) for the burst and merge.
       The measurement links below point to the [benchmark log before the documentation restructure](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md).
         - Pushes from 20 writers, and a push, an approval and a merge of 1,000 commits, with 100,000 introducers, 1,000 pull requests and 20 ms of store latency.
-          Pushes must meet the push criterion, and the merge must finish within 60 seconds.
-          [Two runs with Git 2.56.1 on Alpine](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#burst-on-alpine-with-git-2561) met the merge limit, but the update p95 was 6,889 and 7,079 ms, above the six-second limit.
+          The [release gate](releasing.md#review-performance-gate) applies to the whole update, including retries.
+          [Two runs with Git 2.56.1 on Alpine](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#burst-on-alpine-with-git-2561) measured update p95s of 6,889 and 7,079 ms.
+          Both exceeded the former six-second limit and meet the eight-second limit adopted on 1 January 2027.
+          Neither run abandoned an update, and the slowest of 20 merges took 2,319 ms.
+          The maintainer accepted this latency for the pilot so that production measurements can guide further tuning.
+          [#1254](https://github.com/KimNorgaard/margit/issues/1254) tracks further improvements.
         - Pushes of 5,000 refs without commits, and of 1,000 commits into full leaves.
           [TestPerfReviewRefs](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#creating-5000-branches) measured the first in 2,519 ms.
           [TestPerfReviewFullLeaves](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#splitting-1000-full-leaves) measured the second in 19,118 ms.
@@ -936,7 +938,6 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
           The sampled peak was 121.8 MiB of Go heap objects, and 227 MiB resident for a pod with its git processes.
           At 1 update per second, the p95 from due to accepted was 1,394 ms.
           Other local work overlapped part of the first pass, and no cloud store was measured.
-          The gate for 20 writers stays open.
           `BenchmarkWalk` in `internal/reviewindex` covers only a small tree in memory and doesn't replace this run.
         - The heap under concurrent pushes, and the cost of index hashing and repeated history walks (left open by PRs 892 and 888).
           [One local run](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#heap-during-the-burst) of `TestPerfReview` with 20 writers sampled at most 9.3 MiB of Go heap objects per pod.
@@ -951,7 +952,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
           The benchmarks run one attempt at a time without server traffic and don't measure the heap, so they don't cover the full concurrent burst.
           [Three probed runs](https://github.com/KimNorgaard/margit/blob/c409a4a0f1fe1c7180d3f567eb2893f9f17206be/docs/performance.md#introduced-commits-during-the-burst) of `TestPerfReview` on Linux timed the pack index check and the history walks during the burst.
           The whole search took 59 to 65 ms per push attempt on average, retries included, and no call repeated its history walk.
-          Retry calls hashed 5.16 to 5.22 GB of indexes per run, and the burst still misses the push criterion.
+          Retry calls hashed 5.16 to 5.22 GB of indexes per run, and those runs missed the former six-second limit.
 - [x] **R3. Failure tests and formal model.** Cover the paths that cross several items.
   [#36], [#39], [#51], ADRs [0086], [0087], [0093] and [0094].
     - Needs S9, S14 and P3.
