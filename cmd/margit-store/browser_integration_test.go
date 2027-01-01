@@ -141,7 +141,9 @@ func policyPod(t *testing.T, idp *forgeIdP, st *fake.Store, o podOptions) *httpt
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewTLSServer(requestid.Middleware(withAPI(withReview(withSessions(withAuth(http.NotFoundHandler(), f.authHandler(p, aw, o.log)), sessions), review), api)))
+	auth := f.authHandler(p, aw, revs, o.log)
+	routes := withAPI(withReview(withSessions(withAuth(http.NotFoundHandler(), auth), sessions), review), api)
+	srv := httptest.NewTLSServer(requestid.Middleware(f.withSSHPage(routes, p, aw, revs, o.log)))
 	t.Cleanup(srv.Close)
 	return srv
 }

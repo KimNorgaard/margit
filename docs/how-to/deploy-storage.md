@@ -128,14 +128,24 @@ volumes:
       sizeLimit: 41Gi
 ```
 
+With [Git over SSH](authentication.md#enable-git-over-ssh), add `(-max-reads + -max-pushes) * largest_repo_size` to this estimate.
+Each command downloads a private copy outside the eviction budget, even on a warm pod.
+With the default 16 read and four push slots, the example above needs another 20 GiB.
+Allow for the extra bucket reads and transfer costs.
+
 ## Networking, ingress, and consistent hashing
 
 `margit-store` serves plain HTTP on two ports; terminate TLS at your ingress or gateway:
 
-- **`:8080` (`-listen`):** expose through the ingress for Git Smart HTTP, the Storage API (`/-/api/v1/`), OIDC callbacks (`/-/auth/`), and the optional browser approval page (`/-/review/`).
+- **`:8080` (`-listen`):** expose through the ingress for Git Smart HTTP, the Storage API (`/-/api/v1/`), OIDC callbacks (`/-/auth/`), and the optional review (`/-/review/`) and SSH login (`/-/ssh/`) pages.
   Configure the ingress to accept request bodies up to `2 GiB` (`git push` sends one `POST`) and response timeouts long enough for your largest clone.
   If `margit-forge` reaches `margit-store` over an internal cluster Service, block `/-/sessions` at the public ingress.
 - **`:8081` (`-admin-listen`):** unauthenticated `/livez`, `/readyz`, and `/metrics`; keep off the public ingress and restrict to kubelet probes and Prometheus via `NetworkPolicy`.
+
+For SSH, add a TCP Service and allow that port in the network policy below.
+Forward raw TCP to `-ssh-listen` so clients see the storage host key.
+Allow for five minutes of silence during client push preparation.
+On the HTTPS ingress preserve `Cookie`, `Origin` and `Sec-Fetch-Site` and keep cookies, form bodies and callback queries out of logs.
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -184,8 +194,10 @@ hash_policy:
 
 - `/livez` always returns `200` once the admin listener opens (even while startup probes the object store), so no separate `startupProbe` is required.
 - `/readyz` returns `200` after startup verifies keys, wipes the local cache, passes the conditional-write store probe, publishes signing keys, and discovers the OIDC provider.
+  Test SSH separately because a failed SSH registry check leaves HTTP readiness unchanged.
   Neither probe queries the object store afterwards, preventing a transient S3 blip from dropping every pod out of the Service at once.
 - On `SIGTERM`, the pod releases any held bucket lease, stops accepting new connections, and drains active Git streams.
+  SSH stops taking new commands even on open connections and drains active commands alongside HTTP.
   Add a `preStop` sleep so load balancers stop sending traffic before the listener closes, and set `terminationGracePeriodSeconds` long enough for active clones and pushes:
 
 ```yaml

@@ -128,12 +128,34 @@ Its `request_id` is empty because that field identifies an HTTP request ([Spec 1
 Losing the reply after publication leaves the push committed.
 The client can fetch to check the refs.
 
-## 7. Not specified yet
+## 7. Startup and shutdown
 
-Starting the SSH listener in storage is not specified yet.
+SSH and the [login key page](09-auth.md#814-ssh-login-key-page) are off by default.
+The four settings are `-ssh-listen`, `-ssh-host-key`, `-ssh-user-signatures` and `-ssh-login-forge-url`.
+
+- Setting any of these flags MUST require all four, OIDC and an account directory pin at startup.
+- Storage MUST require an HTTPS origin for `-public-url` and either `none` or an HTTPS origin with a different hostname for `-ssh-login-forge-url`.
+  The comparison ignores ports and a final dot because cookies can cross those boundaries.
+- The host key file MUST contain a single unencrypted Ed25519 OpenSSH private key and fit in 16 KiB.
+
+The operator shares one dedicated host key across pods and distributes the public key independently.
+The value `none` asserts that there is no forge.
+Storage rejects it with a forge OIDC client, review origin, forge clients file or reviewer secret.
+It binds the SSH address before reporting readiness.
+If account settings disagree with the pin, storage closes SSH along with other human access.
+
+- Until the first verified registry epoch, the pod MUST close incoming SSH connections before the handshake without delaying HTTP readiness.
+- After a transient failure the pod MUST retry the initial registry read in the background no more than once a minute.
+
+[Spec 3, Bucket layout](03-bucket-layout.md#411-ssh-login-keys) defines the failures that disable the registry until restart after repair.
+A disabled reader stops SSH and its pages independently of HTTP Git.
+On SIGTERM storage drains SSH commands alongside HTTP under Section 3 and keeps the pre-receive hook available until both finish.
+If the HTTP listener fails outside shutdown, storage allows one minute for SSH commands to finish, then cancels remaining sessions.
+It still waits for Git and the hooks to finish before cleanup.
 
 ## References
 
 - [Spec 6, Names and repository creation](06-names.md).
+- [Spec 9, Authentication and authorization](09-auth.md).
 - [ADR 0135](../adr/0135-ssh-login-grants.md).
 - [ADR 0136](../adr/0136-ssh-git-sessions.md).

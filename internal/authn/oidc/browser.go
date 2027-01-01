@@ -170,6 +170,13 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Admission may create an account. A pod without the login's epoch
+	// must stop before exchanging the code, even if another pod began it.
+	if purpose == purposeSSH && h.SSH.Epoch() != ls.GetSshEpoch() {
+		h.refusePage(w, r, http.StatusBadRequest, errors.New("oidc: SSH login epoch unavailable or changed"))
+		return
+	}
+
 	ctx := context.WithValue(r.Context(), oauth2.HTTPClient, h.Provider.cfg.HTTPClient)
 	t, err := h.oauth2().Exchange(ctx, q.Get("code"), oauth2.VerifierOption(ls.GetCodeVerifier()))
 	if err != nil {

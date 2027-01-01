@@ -28,6 +28,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signerkeys"
+	"github.com/KimNorgaard/margit/internal/sshlogin"
 	"github.com/KimNorgaard/margit/internal/transport/storageapi"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	"github.com/KimNorgaard/margit/internal/usecases/decide"
@@ -185,6 +186,11 @@ type authSetup struct {
 	// browser. While it or approvals is nil, browser merges are off.
 	mergeClients *forgeclient.Clients
 
+	// The SSH listener and its login page share the registry reader and
+	// signature settings. A nil writer leaves both routes and sign-in off.
+	sshLogin      *sshlogin.Writer
+	sshSignatures []string
+
 	// registrar answers the session routes that register.
 	registrar *storageapi.SessionRegistrar
 
@@ -275,7 +281,7 @@ func (f authSetup) handlers(ctx context.Context, revs *token.RevocationCache, aw
 	if p, err = f.provider(ctx, revs, oidc.NewHTTPClient()); err != nil {
 		return nil, nil, err
 	}
-	return f.authHandler(p, aw, log), p, nil
+	return f.authHandler(p, aw, revs, log), p, nil
 }
 
 func (f authSetup) provider(ctx context.Context, revs *token.RevocationCache, client *http.Client) (*oidc.Provider, error) {
@@ -439,8 +445,10 @@ func sessionError(err error) error {
 }
 
 // authHandler returns the /-/auth/ endpoints.
-func (f authSetup) authHandler(p *oidc.Provider, aw *audit.Writer, log *slog.Logger) http.Handler {
-	return oidc.NewHandler(f.handlerConfig(p, aw, log))
+func (f authSetup) authHandler(p *oidc.Provider, aw *audit.Writer, revs *token.RevocationCache, log *slog.Logger) http.Handler {
+	hc := f.handlerConfig(p, aw, log)
+	hc.SSH = f.sshConfig(aw, revs)
+	return oidc.NewHandler(hc)
 }
 
 // handlerConfig returns the configuration of the /-/auth/ endpoints, which

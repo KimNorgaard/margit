@@ -15,6 +15,7 @@ Stock Git clients work without client-side extensions, custom protocols, or stic
 margit speaks Git's Smart HTTP protocol and delegates all pack work to upstream `git upload-pack` and `git receive-pack` invoked with `--stateless-rpc`.
 The server owns HTTP framing, authorization, repository name resolution, local cache reconciliation, pre-commit object and connectivity checks, and the bucket commit protocol.
 Git owns pack negotiation, delta compression, protocol v2, `index-pack`, and object validation.
+[Spec 15, Git over SSH](15-git-ssh.md) uses the same push checks and slots with a private cache and one stateful Git process per command.
 
 We run the `git` binary instead of reimplementing pack handling because pack handling is where earlier object-store Git servers broke.
 Custom `receive-pack` implementations skipped connectivity checks on pushes carrying no objects, letting clients point refs at missing commits.
@@ -584,8 +585,6 @@ Per-principal limits are not specified yet (Section 9).
 
 The capabilities below sit adjacent to Smart HTTP and are left for later specifications in this series:
 
-- Starting the SSH listener in storage is not specified yet.
-  [Spec 15, Git over SSH](15-git-ssh.md) describes sessions, repository access and push publication.
 - Push certificates are not specified yet.
   They will define verifying signed pushes (`git push --signed`) across stateless pods with a shared nonce seed, nonce slop, and identical repository cache paths.
 - Per-principal limits on fetches and pushes are not specified yet.

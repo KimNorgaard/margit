@@ -78,7 +78,13 @@ When `margit_forge_merge_request_duration_seconds` records `pending`, cross-chec
 
 Both servers write JSON log lines to `stderr` and never log `Authorization` headers, bearer tokens, cookies, signing keys, or database DSNs:
 
-- On `margit-store`, `credentials refused` and `request denied` include `route` (the route pattern, not the raw path), `request_id`, and verified `subject` / `token_id`, rate-limited per minute with a `suppressed` counter so bad tokens cannot flood logs.
+- On `margit-store`, `credentials refused` and `request denied` include `route` and, for verified credentials, `subject` and `token_id`.
+  HTTP logs use the route pattern and include `request_id`.
+  SSH credential refusals use `route=SSH` and have no HTTP request ID.
+  The first entry after a rate limit reports the number of `suppressed` lines.
+- Alert on `SSH login registry disabled until restart` and `SSH listener stopped` at `ERROR` level.
+  `/readyz` can still return 200 while SSH is down.
+  Check the logged cause and [repair the registry if needed](recovery.md#restore-the-ssh-login-registry) before restarting the pod.
 - Watch for `ERROR`-level lines starting with `gc:` (indicating corrupt claims or skipped repositories) and `account directory refused until a restart` (indicating a missing or tampered account archive object).
 
 ## Mutual-TLS request tracing

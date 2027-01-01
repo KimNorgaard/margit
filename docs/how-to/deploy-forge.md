@@ -61,10 +61,9 @@ Sessions last 8 hours, store no repository tokens in the browser cookie, and wor
 To rotate the shared session secret without ending active sessions, set `-session-secret-file` to the new secret and `-previous-session-secret-file` to the old secret on `margit-store`, roll out `margit-store`, update `-session-secret-file` on `margit-forge` and roll it out, then remove `-previous-session-secret-file` from `margit-store`.
 To end an active browser session immediately, run `margit admin token revoke --id <session-id>` or revoke the user's subject.
 
-Leave `-ssh-login-storage-url` unset until every storage pod serves `/-/ssh/login`.
-This release has only the forge link ([ADR 0135](../adr/0135-ssh-login-grants.md)).
-The flag takes storage's public HTTPS origin on a different hostname from the forge, even if the ports differ.
-It works independently of PostgreSQL, review links and the clone URL.
+Once every storage pod serves [SSH login](authentication.md#enable-git-over-ssh) at `/-/ssh/login`, add `-ssh-login-storage-url=https://git.example.com` to the signed-in forge to show a link to all visitors.
+Use storage's public HTTPS origin on a different hostname from the forge, even if the ports differ.
+The link works independently of PostgreSQL, review links and the clone URL.
 
 ## Forge PostgreSQL database
 

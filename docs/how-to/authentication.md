@@ -47,11 +47,9 @@ At your identity provider:
 
 ```json
 {
-  "groups": {
-    "platform-admins": ["host:admin", "acme/*:admin"],
-    "app-developers": ["acme/*:write"],
-    "auditors": ["acme/*:read"]
-  }
+  "platform-admins": ["host:admin", "acme/*:admin"],
+  "app-developers": ["acme/*:write"],
+  "auditors": ["acme/*:read"]
 }
 ```
 
@@ -69,7 +67,7 @@ Remove any secondary global or per-repository Git credential helpers for that ho
 
 ## Canonical account directory
 
-Enabling accounts (`-account-pin-file`) binds OIDC subjects to permanent ULID account IDs, allows immediate account suspension across tokens and sessions, and is required for SSH commit signing keys and pull requests.
+Enabling accounts (`-account-pin-file`) binds OIDC subjects to permanent ULID account IDs, applies [suspensions](#suspend-and-reactivate-an-account) to tokens, sessions and SSH grants within ten seconds, and is required for SSH login keys, SSH commit signing keys and pull requests.
 
 Accounts require a **separate S3 archive bucket** (`-archive-bucket`) configured with bucket versioning and a **default S3 Object Lock retention in `COMPLIANCE` mode**, accessed using dedicated static AWS credentials (`-archive-credentials-file`) whose access key differs from the live bucket's.
 Extend Object Lock retention dates on existing archive versions before they expire; pods refuse to confirm an epoch if even one historical archive record has an expired lock.
@@ -195,7 +193,7 @@ If the `sub` contains control characters, the script exits rather than risking s
 
 ## Suspend and reactivate an account
 
-With accounts enabled on all pods, suspending an account blocks all of that person's CLI tokens, browser sessions, and future sign-ins across every pod within 10 seconds:
+With accounts enabled on all pods, suspending an account blocks all of that person's CLI tokens, browser sessions, SSH grants and future sign-ins across every pod within 10 seconds:
 
 ```sh
 margit admin account suspend --subject "$SUBJECT"
@@ -289,6 +287,91 @@ An audit event records an attempt only.
 Never use `init` to replace a lost registry.
 Follow [offline restore](recovery.md#restore-the-ssh-login-registry) instead.
 [Back it up](recovery.md#back-up-the-bucket) and [re-sign it when rotating storage keys](keys-and-secrets.md#rotate-signing-keys-without-downtime).
+
+### Enable Git over SSH
+
+Configure [OIDC](#human-oidc-login-and-scope-mapping) and [accounts](#canonical-account-directory) first.
+The identity provider must honor `max_age=0` and return `auth_time` in the ID token.
+Initialize the registry above, mount the [shared host key](keys-and-secrets.md#ssh-host-key) and [size the cache volume](deploy-storage.md#local-cache-volume-and-sizing).
+Add all four [SSH flags](../reference/server-configuration.md#git-over-ssh) to `margit-store serve` on every pod.
+
+```text
+-ssh-login-forge-url=https://forge.example.com
+-ssh-listen=:2222
+-ssh-host-key=/run/secrets/ssh/host_ed25519
+-ssh-user-signatures=ssh-ed25519,rsa-sha2-256,rsa-sha2-512,ssh-mldsa44-ed25519
+```
+
+Without a forge use `-ssh-login-forge-url=none`.
+With a forge use its public HTTPS origin on a different hostname from storage, even if the ports differ.
+Once storage serves the page, you can [add a forge link](deploy-forge.md#browser-oidc-sign-in).
+Neither server needs browser approvals enabled.
+
+Look for `serving SSH` on each pod.
+Storage retries a transient startup registry failure after one minute without delaying HTTP readiness.
+Until the first verified epoch, SSH closes connections and the pages return 503.
+If a pod detects an invalid or missing registry, a changed epoch or a rollback, SSH stays disabled on that pod until restart after repair.
+A fresh pod can miss a rollback, so follow [offline restore](recovery.md#restore-the-ssh-login-registry) before restarting SSH.
+
+### Register and use a login key
+
+Open `https://git.example.com/-/ssh/login` on storage or follow the SSH login keys link from the forge.
+Check the storage origin, subject and account ID after signing in.
+You have ten minutes to confirm a change.
+Under **Add a key**, run the command shown on the page with your private key path.
+For example, set `ACCOUNT_ID` to the displayed storage account ID and run this locally.
+
+```sh
+printf '%s\n' 'margit-ssh-login-v1' 'https://git.example.com' "$ACCOUNT_ID" |
+  ssh-keygen -Y sign -f ~/.ssh/id_ed25519 -n margit-ssh-login
+ssh-keygen -lf ~/.ssh/id_ed25519.pub
+```
+
+Paste the public key from `~/.ssh/id_ed25519.pub` and the signature including its BEGIN and END lines.
+Never paste the private key.
+Choose **Review key**, check the fingerprint, scopes and expiry, then **Confirm new key**.
+If the page cannot confirm the write, check the list before trying again.
+
+Get the SSH host public key and fingerprint from the operator over a trusted channel.
+Compare `ssh-keygen -lf host_ed25519.pub` with that fingerprint and stop on a mismatch.
+For an SSH service at `git.example.com:2222`, pin the verified key and clone as `git`.
+
+```sh
+printf '[git.example.com]:2222 %s\n' "$(cat host_ed25519.pub)" >> ~/.ssh/known_hosts
+GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -i ~/.ssh/id_ed25519' \
+  git clone ssh://git@git.example.com:2222/acme/widgets.git
+```
+
+Each grant lasts eight hours from the earlier of IdP authentication and callback.
+It keeps repository read and write scopes, including wildcards, reduces repository admin to write and drops other permissions.
+Group changes can take eight hours to take effect.
+Even public reads require a grant over SSH.
+The page allows only listing and revocation if no Git scopes remain, the encoded scopes exceed 2 KiB or the cookie would exceed 4 KiB.
+
+Choose **Sign in again**, then **Renew** and confirm the new grant without uploading the key again.
+To retire a key, check its fingerprint, choose **Revoke** and confirm.
+Revocation permanently bars that fingerprint, including on the next command on an open connection.
+A command already admitted can finish.
+
+Each account can have five active keys and 50 total.
+The registry allows 512 active keys and 8,192 total, including revoked keys.
+Expiry ends the grant but keeps the key active.
+At capacity, additions stop and renewals and revocations remain available.
+The [audit log](../spec/11-audit-log.md#6-recorded-host-actions) records `ssh_login_issued` at sign-in and `ssh_login_keys_changed` before each attempted registry write.
+Operators can revoke the grant by token ID or [revoke the key](#revoke-an-ssh-login-key) by fingerprint.
+
+### Tested SSH clients
+
+Git 2.98.0 and OpenSSH 10.6p1 passed clone, fetch and pull with protocol v2, plus push and `git fsck --strict`.
+The trial covered Ed25519, 3,072-bit RSA (`rsa-sha2-256`), 4,096-bit RSA (`rsa-sha2-512`) and `ssh-mldsa44-ed25519`.
+Two local storage instances used separate caches and one VersityGW bucket on darwin/arm64 with Go 1.27.5 and `x/crypto` v0.62.0.
+The trial enrolled all four keys through the storage page with a local OIDC provider and OpenSSH proofs.
+The pods alternated between starting sign-in, handling the callback, preparing the addition and confirming it.
+The page refused a changed fingerprint at confirmation.
+The client refused an unpinned host, and SSH and HTTP refused the same protected branch update.
+Owner revocation through the page blocked new connections to both pods.
+Operator revocation blocked the next command on an open connection and a fresh connection to the other pod.
+The SSH library lacks `ssh-mldsa87-p384` ([#45](https://github.com/KimNorgaard/margit/issues/45)).
 
 ### Revoke an SSH login key
 

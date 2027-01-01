@@ -10,6 +10,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,8 +27,8 @@ import (
 // writeSignerKeys runs every signer-keys command of bin, and adds and removes a
 // key of alice through the Storage API. It binds alice to an account in the
 // directory that pinFile pins. The restored copy is from before the removal. It
-// stops p, whose accounts are off, and leaves another pod running.
-func (e *env) writeSignerKeys(bin string, p *pod, x *external, pinFile string) {
+// stops p, whose accounts are off, and returns the flags for the last pod.
+func (e *env) writeSignerKeys(bin string, p *pod, x *external, pinFile string) []string {
 	e.Helper()
 	command := func(name string, args ...string) {
 		all := append([]string{"signer-keys", name, "-trusted-key-ids=" + e.trusted, "-pin-file=" + pinFile}, args...)
@@ -62,7 +63,22 @@ func (e *env) writeSignerKeys(bin string, p *pod, x *external, pinFile string) {
 	}
 	sum := sha256.Sum256(backup)
 	command("restore", "-copy-file="+path, "-copy-sha256="+hex.EncodeToString(sum[:]), "-removed-fingerprints="+k.Fingerprint, "-confirm-stopped-pods")
-	e.serve(bin, flags...)
+	return flags
+}
+
+func (e *env) sshFlags(x *external) []string {
+	e.Helper()
+	host := newSSHKey(e.T)
+	block, err := ssh.MarshalPrivateKey(host, "test")
+	if err != nil {
+		e.Fatal(err)
+	}
+	key := string(pem.EncodeToMemory(block))
+	x.secrets = append(x.secrets, key, string(host.Seed()))
+	return []string{
+		"-ssh-listen=127.0.0.1:0", "-ssh-login-forge-url=https://forge.example.com",
+		"-ssh-user-signatures=ssh-ed25519", "-ssh-host-key=" + e.tempFile("host", key),
+	}
 }
 
 func newSSHKey(t *testing.T) ed25519.PrivateKey {

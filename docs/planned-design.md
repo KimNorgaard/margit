@@ -8,7 +8,7 @@ When a feature is built, its text moves to `docs/concepts/` and the [specs](spec
 
 ## Overview
 
-The storage pods gain SSH, OpenFGA and the rest of policy.
+The storage pods gain OpenFGA and the rest of policy.
 The optional forge adds a projector for repository activity.
 The diagram shows the proposed full deployment.
 The forge UI that runs today browses public repositories, and private ones after sign-in ([ADR 0075](adr/0075-browser-sessions.md)).
@@ -55,18 +55,8 @@ flowchart TB
 
 ## SSH transport
 
-| Transport | Milestone | How it works |
-|---|---|---|
-| SSH | Git compatibility | `golang.org/x/crypto/ssh` server runs the same commands over the session channel |
-
-The [SSH handlers](spec/15-git-ssh.md) still need startup and shutdown wiring in storage ([ADR 0136](adr/0136-ssh-git-sessions.md)).
-
-- All pods share one host key, loaded from a Kubernetes Secret, so clients never see a host-key change.
-- On pod termination, the server stops accepting new connections and lets running sessions finish within the termination grace period.
-
-| Client | Credential | Milestone |
-|---|---|---|
-| git over SSH | SSH login key registered to an account on the storage page ([ADR 0135](adr/0135-ssh-login-grants.md)) | Git compatibility |
+[Git over SSH](spec/15-git-ssh.md) supports `ssh-mldsa44-ed25519` for user signatures ([tested clients](how-to/authentication.md#tested-ssh-clients)).
+[Issue #45](https://github.com/KimNorgaard/margit/issues/45) stays open for `ssh-mldsa87-p384`, which the SSH library lacks.
 
 ## Trusted-proxy authentication
 
@@ -225,6 +215,6 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
 
 - The admission contract in detail: inputs, timeouts and webhook payloads.
 - The decision cache TTL for OpenFGA checks, which trades check latency against how fast revocation takes effect.
-- Post-quantum SSH host keys and key exchange, and what `x/crypto/ssh` supports when SSH lands.
+- Post-quantum SSH host keys and key exchange.
 - Whether the Storage API can start a compaction or a GC run on demand.
   Both run on a schedule today, and the API has only verify and usage.

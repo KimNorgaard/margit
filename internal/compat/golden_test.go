@@ -39,7 +39,7 @@ import (
 // code. docs/releasing.md says when to change it. Empty skips the tests.
 const previousRelease = "v0.1.0-rc.3"
 
-// beforeSSHLoginKeys lacks the registry commands and their audit event.
+// beforeSSHLoginKeys lacks the login registry commands and browser sign-in.
 const beforeSSHLoginKeys = "v0.1.0-rc.3"
 
 // signingKeyDir has the keys that signed the golden files. They are revoked
@@ -386,12 +386,10 @@ func (g *golden) checkSeen() {
 
 	unwritten := map[protoreflect.FullName]bool{
 		"margit.v1.SSHLoginKeysChanged": previousRelease == beforeSSHLoginKeys,
+		"margit.v1.SSHLoginIssued":      previousRelease == beforeSSHLoginKeys,
 
 		// No release writes it before the browser review sign-in exists.
 		"margit.v1.ReviewGrant": true,
-
-		// No release writes it before the SSH login sign-in exists.
-		"margit.v1.SSHLoginIssued": true,
 
 		// No release writes it before `margit-store review enable` exists.
 		"margit.v1.EnableReview": true,

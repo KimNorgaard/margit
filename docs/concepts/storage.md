@@ -43,6 +43,11 @@ It pins the first verified epoch and remembers the highest verified generation p
 Replies can arrive out of order, so the reader checks each generation against the highest it knew before sending that request.
 A missing or invalid registry, a changed epoch or a lower generation disables the reader until restart after repair.
 
+With SSH enabled, the pod checks the registry in the background at startup.
+Until the first verified epoch, the listener refuses connections and the login pages are unavailable.
+A transient failure delays the next attempt by a minute.
+Neither this wait nor a disabled reader affects HTTP Git or readiness.
+
 Authentication, commands, browser requests and revocation each have one slot.
 A caller waits at most 30 seconds in all, but the worker holds its slot through verification because another signing key read can block it past that deadline.
 
@@ -55,7 +60,6 @@ For owner additions, renewals and revocations, the writer checks the confirmed e
 It calls back to check authority before recording the attempt and again before the conditional write.
 A stale confirmation cannot overwrite a concurrent change to that key.
 After a lost reply, the complete key entry and its event ID can confirm any attempt even if another key has changed.
-Storage does not serve the SSH login key page yet.
 
 The writer also supports operator revocation and exemption.
 Revocation leaves a permanent tombstone, and exemption excludes it only from the owner's total.
@@ -63,7 +67,6 @@ After a lost reply the writer stops if the requested state is already in effect 
 The [audit API](../spec/13-storage-api.md#10-audit-log) can show a proposed registry change to a host administrator.
 A signed `SSHLoginKeysChanged` event cannot prove that the write succeeded.
 Operators use [`margit-store ssh-login-keys init`](../how-to/authentication.md#ssh-login-registry), [`revoke` and `exempt`](../how-to/authentication.md#revoke-an-ssh-login-key) and [`sign`](../how-to/keys-and-secrets.md#rotate-signing-keys-without-downtime).
-No server starts the registry reader yet.
 
 `sshlogin.PlanRestore` combines a verified backup with [independent audit evidence](../spec/03-bucket-layout.md#4111-planning-a-restore).
 It clears grants and keeps attempted revocations and new fingerprints as tombstones, even if the original writes lost a race.
@@ -75,7 +78,11 @@ The writer sends one conditional write and checks the full proposal after a lost
 ## How a push commits
 
 margit does not reimplement Git pack negotiation or object graph traversal in Go.
-Instead, `margit-store` runs the real `git upload-pack` and `git receive-pack` binaries with `--stateless-rpc`, confined inside a Linux Landlock and seccomp sandbox (`margit-store git-sandbox`) with a clean environment.
+Instead, `margit-store` runs the real `git upload-pack` and `git receive-pack` binaries, confined inside a Linux Landlock and seccomp sandbox (`margit-store git-sandbox`) with a clean environment.
+Smart HTTP uses `--stateless-rpc`.
+[Git over SSH](../spec/15-git-ssh.md#6-pushes) keeps one process from advertisement through transfer.
+If the manifest changed before the hook, SSH refuses the push even for disjoint refs.
+After that check both transports use the same commit protocol.
 
 During a push, `git receive-pack` unpacks incoming objects into a temporary quarantine directory and invokes margit's `pre-receive` hook before updating any local ref.
 The hook communicates back to `margit-store` over a local Unix socket so bucket credentials and signing keys never enter the `git` child process:
@@ -126,7 +133,10 @@ On startup, the pod wipes the cache directory because an earlier crash could hav
 Before running `git` for a fetch, push, or Storage API browse request, the pod reconciles its cached repository with the current manifest: it downloads any missing pack and index files, verifies their byte length and SHA-384 digest, deletes unreferenced files, and writes the manifest's exact refs and `HEAD`.
 Every manifest read passes through `wal.Guard`, which verifies that the manifest's sequence number never moves backward on that pod and that the manifest's refs, visibility, default branch, review state, and ref policy match the SHA-384 state hashes signed inside the head WAL entry.
 
-Within a pod, a per-repository reader/writer lock keeps cached files stable while `git` runs:
+Each SSH command downloads a private copy under `-cache-dir/.run` and removes it after Git and the hook finish.
+A slow client preparing a push holds the push slot and repository turn, but leaves the shared cache available to readers.
+
+Within the shared cache, a per-repository reader/writer lock keeps files stable while `git` runs:
 
 - Concurrent fetches and browse calls share the read lock, and fetches queued behind a push share a single reconciliation pass once the push finishes.
 - Pushes and cache reconciliations take the exclusive lock.

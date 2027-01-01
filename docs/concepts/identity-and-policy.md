@@ -28,7 +28,7 @@ When enabled with `-account-pin-file`, `margit-store` maintains a signed **accou
 
 ## SSH login grants
 
-Storage does not yet enable SSH sign-in or call the SSH authenticator.
+With [SSH enabled](../how-to/authentication.md#enable-git-over-ssh), users sign in directly to storage to manage their keys.
 The [callback](../spec/09-auth.md#743-sign-in-for-ssh-login-keys) checks fresh authentication, the account and registry epoch, and revocations.
 It records the reduced Git scopes in a signed `SSHLoginIssued` event before final account confirmation.
 The ten-minute cookie and any grant made with it share the same token ID for revocation.
@@ -41,7 +41,8 @@ Owners can revoke their keys even when the sign-in carries no Git scopes.
 The [SSH grant check](../spec/09-auth.md#66-ssh-login-grants) takes a key after the SSH transport verifies the session signature.
 It reads `auth/ssh-login-keys` at authentication and again before each command, so the next command sees a renewal or key revocation.
 The same revocation and account checks as HTTP apply, but SSH always requires a grant for the key's active owner, even for public reads.
-The grant expires eight hours after sign-in.
+The grant expires eight hours after sign-in, even on an open connection.
+An admitted command can finish.
 Registering a commit signing key grants no SSH access.
 
 ## SSH commit and tag signatures
@@ -115,7 +116,7 @@ When review storage is enabled on a repository, `margit-store` maintains a persi
 
 ## Cryptographic signing and audit logs
 
-Every WAL entry, host audit event (`audit/<ulid>`), account directory generation, SSH signer-key list, and key endorsement carries a hybrid post-quantum signature combining **ML-DSA-87** and **ECDSA P-384** ([Spec 7, Signatures](../spec/07-signatures.md)).
+Every WAL entry, host audit event (`audit/<ulid>`), account directory generation, SSH signer-key list, SSH login registry, and key endorsement carries a hybrid post-quantum signature combining **ML-DSA-87** and **ECDSA P-384** ([Spec 7, Signatures](../spec/07-signatures.md)).
 Readers verify both signatures against operator-configured `-trusted-key-ids` before decoding the protobuf payload.
 
 Repository-level actions (pushes, visibility and default-branch edits, ref-policy updates, registrations, approvals, check reports, and merges) commit atomically as WAL entries, so a repository's audit trail can never diverge from the change itself.

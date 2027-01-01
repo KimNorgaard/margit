@@ -5,22 +5,24 @@
 
 ## Abstract
 
-This document specifies how margit identifies callers, issues and verifies access tokens, revokes credentials, integrates with an OpenID Connect identity provider, keeps browser sessions for the web UI, authorizes Git over HTTP requests, and runs push admission.
+This document specifies how margit identifies callers, issues and verifies access tokens, revokes credentials, integrates with an OpenID Connect identity provider, keeps browser sessions for the web UI, authorizes Git over HTTP and SSH, and runs push admission.
 Every caller resolves to an anonymous or named principal whose scopes control read and write access to repositories.
 Access tokens are self-contained, HMAC-authenticated protobuf messages checked against one shared revocation object in the bucket, so stateless pods verify requests without a database.
 Every failure path fails closed, and HTTP responses never reveal whether an unauthorized repository exists, with the one exception that [Spec 13, Storage API](13-storage-api.md), section 16, describes.
 
 ## 1. Introduction
 
-A margit deployment serves Git repositories over HTTP ([Spec 8, Git over HTTP](08-git-http.md)) while keeping all durable state in an object-store bucket ([Spec 1, Overview and terminology](01-overview.md)).
+A deployment serves repositories over HTTP ([Spec 8, Git over HTTP](08-git-http.md)) and optionally SSH ([Spec 15, Git over SSH](15-git-ssh.md)).
 Authentication answers who is making a request, and authorization decides whether that caller may read or write a repository.
-Because server pods hold no durable state and share nothing except the bucket, every pod verifies credentials locally from a shared symmetric key set and a cached revocation object in the bucket.
+Pods check HTTP tokens with a shared symmetric key set and SSH grants against a signed registry.
+Both use the same revocation and account checks for human credentials.
 
 Five trust boundaries separate the participants in this protocol.
 
 - The client is untrusted.
-  It sends Git HTTP requests and calls authentication endpoints, and its tokens, headers, and cookies can be forged, stale, or stolen.
+  It sends Git commands and calls authentication endpoints, and its tokens, headers, and cookies can be forged, stale, or stolen.
 - A pod is a stateless server process that holds the token-key directory, the browser OIDC client secret when OIDC is enabled, the forge's session secrets when browser sessions are enabled, the forge's secrets for the active accounts routes when the operator opens them, and the group-to-scope map.
+  Pods serving SSH also hold the shared SSH host key.
   Any pod can verify any access token, complete any browser login callback and serve any browser session without session affinity.
 - The forge is a separate, stateless process that serves the web UI.
   It holds an OIDC client secret, a session secret for storage and two cookie keys of its own, and has no access to the bucket or the token keys.
@@ -667,7 +669,7 @@ Both are off by default and turn on together (Section 8.9).
 Field 12 binds a sign-in for SSH login keys to the registry epoch at login start ([ADR 0135](../adr/0135-ssh-login-grants.md)).
 It belongs to schema version 4.
 Section 7.4.3 specifies the callback.
-Storage does not enable this sign-in yet.
+This sign-in turns on with the routes in Section 8.14.
 
 The cookie value is the unpadded base64url encoding of `SignedToken` with no `mgt_` prefix, where `SignedToken.token` is the serialized `LoginState`, `mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.LoginState" || 0x00 || SignedToken.token`.
 Because the domain prefixes `"margit.v1.AccessToken"` and `"margit.v1.LoginState"` differ, an access token never verifies as login state and a login cookie never verifies as an access token.
@@ -747,6 +749,7 @@ For versions 2, 3 and 4, Sections 7.4.1, 7.4.2 and 7.4.3 respectively replace th
 1. If the query string is malformed anywhere, the `error` query parameter is present, even with an empty value, or `code` is empty, reply with a 400 HTML error page without calling `token_endpoint`.
    A parameter that doesn't decode could be the IdP's `error`, so the pod refuses the whole callback.
 1. If the account pin disagrees with the OIDC settings (Section 7.8), reply with a 500 HTML error page without exchanging the code.
+1. For version 4, check the cached registry epoch (Section 7.4.3).
 1. Exchange `code` at `token_endpoint` with `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier`, and client authentication using the browser client ID and client secret.
    Any exchange failure replies with a 400 HTML error page, even when the IdP is unreachable.
    The pod MUST NOT log text from a failed exchange's response, because that text can hold a token or anything else the IdP put there.
@@ -868,6 +871,8 @@ The sign-in uses the cached, verified registry epoch at the start (Section 7.4).
 A pod without this sign-in refuses version 4 as Section 7.4.1 describes for version 2.
 
 - The pod MUST request `max_age=0` and refuse to start the sign-in without an account directory and a verified epoch.
+- After clearing the matching cookie and checking the account configuration, the pod MUST return 400 before code exchange or account admission if the cached epoch is missing or differs from `ssh_epoch`.
+  Admission can create an account even if the later registry read would refuse the sign-in.
 - Before admission it MUST check that the verified ID token has a JSON number named exactly `auth_time`, between one minute before login start and one minute after callback arrival, inclusive.
 
 Both times are taken before contacting the IdP.
@@ -1316,7 +1321,7 @@ The tokens of a browser session only read, so a compromised forge can't change t
 `ManageSSHKeys` covers a person's own SSH login keys ([ADR 0135](../adr/0135-ssh-login-grants.md)).
 A person who loses repository access still needs to revoke a key.
 The built-in authorizer MUST allow `ManageSSHKeys` if and only if the target is the host and the principal is human, regardless of scopes.
-No route uses this action yet.
+The storage page uses it for the list and both form submissions (Section 8.14).
 
 The built-in authorizer evaluates rules in the exact order below.
 
@@ -1894,7 +1899,7 @@ A refusal or an unknown outcome leaves the merge pending for the forge.
 
 Signing in alone grants no Git access.
 The person sees the exact grant on storage before adding or renewing a key ([ADR 0135](../adr/0135-ssh-login-grants.md)).
-Storage has no setting to serve these routes yet.
+The page and the SSH listener are off by default and turn on together ([Spec 15, Git over SSH](15-git-ssh.md#7-startup-and-shutdown)).
 
 `GET /-/ssh/login` starts the fresh sign-in in Section 7.4.3.
 `GET /-/ssh/keys` redirects there with 303 if the cookie is missing.
@@ -1902,6 +1907,7 @@ Otherwise it lists the account's keys with their types, fingerprints, grant scop
 Neither route takes a query string or a bearer credential.
 The pages forbid caching, framing, scripts and referrers.
 
+- With these routes enabled, storage MUST return 503 for requests under `/-/ssh/` while it has no verified registry epoch.
 - For the list and both form submissions, storage MUST verify the single `__Host-margit-ssh` cookie, check token and subject revocations and require the same active account, registry epoch and host action `ManageSSHKeys`.
 - Storage MUST show and change only keys belonging to that account, even if another account knows their fingerprints and event IDs.
 - Every POST MUST pass the origin check of Section 8.8.1 and supply one `application/x-www-form-urlencoded` body of at most 64 KiB within 30 seconds.
@@ -1929,7 +1935,7 @@ An owner can revoke permanently even without Git scopes or room for another key.
 
 ## 9. Admission
 
-HTTP authorization checks whether a principal may invoke `git-receive-pack` on a repository, while push admission inspects the push itself before any object is uploaded to the bucket.
+Repository authorization checks whether a principal may invoke `git-receive-pack` on a repository, while push admission inspects the push itself before any object is uploaded to the bucket.
 Running admission inside the pod while the `pre-receive` hook waits keeps credentials inside the pod and out of the hook process environment.
 
 Admission runs once per push, after Git has received the pack into quarantine and run `fsck` on it, and after the pod has parsed the ref-update lines delivered by `pre-receive` ([Spec 8, Git over HTTP](08-git-http.md)).
@@ -2184,7 +2190,7 @@ These are their replies once they are on.
 | `POST /-/review/merge/confirm` that merged the version, now or earlier | 200 | HTML page with the sequence of the merge and the link to the pull request |
 | `POST /-/review/merge/confirm` for a merge that was cancelled first | 200 | HTML page that says so, with the sequence of the cancellation and the link to the pull request |
 
-The SSH login key page (Section 8.14) uses the following replies.
+The SSH login key page (Section 8.14) uses the following replies once the pod has a verified epoch.
 
 | Situation | Status | Result |
 | --- | --- | --- |
@@ -2241,9 +2247,6 @@ A compromised forge can read whatever its visitors can read while they use it, a
 This document specifies token authentication, revocations, OIDC login and token exchange, browser sessions, visibility and scope authorization, and write-access push admission as they are built today.
 The items below are left for later specifications.
 
-- Starting the SSH listener in storage is not specified yet.
-  [Spec 15, Git over SSH](15-git-ssh.md) defines SSH sessions, Git streams, repository access and push publication.
-  Storage does not yet run the grant check in Section 6.6 for Git commands.
 - Organization members and teams are not specified yet.
   They will define how principals belong to organizations and inherit repository permissions.
 - An OpenFGA authorizer is not specified yet.

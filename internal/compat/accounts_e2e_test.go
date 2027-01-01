@@ -140,10 +140,14 @@ func (x *external) redeem(w http.ResponseWriter, r *http.Request) {
 // idToken returns an ID token of alice, who is in the group dev.
 func (x *external) idToken(audience, nonce string) (string, error) {
 	now := time.Now()
+	claims := map[string]any{"groups": []string{"dev"}, "nonce": nonce}
+	if audience == "web" {
+		claims["auth_time"] = now.Unix()
+	}
 	return jwt.Signed(x.signer).Claims(jwt.Claims{
 		Issuer: x.URL, Subject: "alice", Audience: jwt.Audience{audience},
 		IssuedAt: jwt.NewNumericDate(now), Expiry: jwt.NewNumericDate(now.Add(5 * time.Minute)),
-	}).Claims(map[string]any{"groups": []string{"dev"}, "nonce": nonce}).Serialize()
+	}).Claims(claims).Serialize()
 }
 
 // archiveBucket serves a bucket with a default Object Lock retention. It checks

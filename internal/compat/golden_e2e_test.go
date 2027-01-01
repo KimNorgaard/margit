@@ -96,11 +96,16 @@ func (e *env) finishGolden(bin string, x *external, path string, loginKeys bool,
 	// The new keys sign the account directory and the signer keys, because no
 	// endorsement covers one that a revoked key signed.
 	pinFile, pin := e.writeAccounts(bin, pod, x)
-	e.writeSignerKeys(bin, pod, x, pinFile)
+	flags := e.writeSignerKeys(bin, pod, x, pinFile)
 	if loginKeys {
 		trust, file := "-trusted-key-ids="+e.trusted, "-pin-file="+pinFile
 		output(e.T, bin, e.storeArgs("ssh-login-keys", "init", trust, file, "-confirm-fresh-install")...)
 		output(e.T, bin, e.storeArgs("ssh-login-keys", "sign", trust, file)...)
+		flags = append(flags, e.sshFlags(x)...)
+	}
+	pod = e.serve(bin, flags...)
+	if loginKeys {
+		e.checkSSHLogin(x, pod)
 	}
 	secrets := append([]string{e.admin, e.token}, x.secrets...)
 
@@ -117,7 +122,7 @@ func (e *env) finishGolden(bin string, x *external, path string, loginKeys bool,
 	e.dump(candidate, pin)
 	g := newGolden(e.T, candidate)
 	g.readAll()
-	if loginKeys && (!g.seen["margit.v1.SSHLoginKeys"] || !g.seen["margit.v1.SSHLoginKeysChanged"]) {
+	if loginKeys && (!g.seen["margit.v1.SSHLoginKeys"] || !g.seen["margit.v1.SSHLoginKeysChanged"] || !g.seen["margit.v1.SSHLoginIssued"]) {
 		e.Error("missing SSH login registry or audit event")
 	}
 	check(g)

@@ -16,6 +16,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn/oidc"
 	"github.com/KimNorgaard/margit/internal/reviewindex"
 	"github.com/KimNorgaard/margit/internal/signing"
+	"github.com/KimNorgaard/margit/internal/sshlogin"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -204,6 +205,9 @@ func (f *authSetup) useAccounts(ctx context.Context, b accountBootstrap, mode ac
 	}
 	f.repo, f.lookup, f.accounts, f.admin, f.actors = repo, repo, accountPolicy{resolver}, accounts.NewAdministrator(repo), repo
 	f.signerKeys = b.signerKeys()
+	if len(f.sshSignatures) != 0 {
+		f.sshLogin = sshlogin.NewWriter(b.live, b.signer, b.verifier, b.config.DirectoryID)
+	}
 
 	// Requests still run after ctx ends, until the server has shut down.
 	f.checker = accounts.NewCredentialChecker(context.WithoutCancel(ctx), repo)
