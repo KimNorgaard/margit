@@ -18,13 +18,7 @@ func (h *handler) git(r *http.Request, gitDir string, stdin io.Reader, stdout io
 	}
 	var args []string
 	if service == receivePack {
-		args = []string{
-			"-c", "core.hooksPath=" + h.Hooks.HooksDir(),
-			"-c", "receive.unpackLimit=1",
-			"-c", "receive.fsckObjects=true",
-			"-c", "receive.denyDeleteCurrent=ignore",
-			"-c", "receive.shallowUpdate=true",
-		}
+		args = h.receiveConfig()
 	}
 	args = append(args, service, "--stateless-rpc")
 	if advertise {
@@ -39,4 +33,14 @@ func (h *handler) git(r *http.Request, gitDir string, stdin io.Reader, stdout io
 	cmd := h.Git.Command(r.Context(), gitDir, access, env, append(args, gitDir)...)
 	cmd.Stdin, cmd.Stdout = stdin, stdout
 	return gitexec.Run(cmd)
+}
+
+func (h *handler) receiveConfig() []string {
+	return []string{
+		"-c", "core.hooksPath=" + h.Hooks.HooksDir(),
+		"-c", "receive.unpackLimit=1",
+		"-c", "receive.fsckObjects=true",
+		"-c", "receive.denyDeleteCurrent=ignore",
+		"-c", "receive.shallowUpdate=true",
+	}
 }
