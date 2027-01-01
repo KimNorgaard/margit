@@ -251,30 +251,58 @@ Start with `0.5` CPU and `512Mi` memory requests and a `2Gi` memory limit per po
 
 ## Bootstrap the first organization and repository
 
+Set `-token-issue-key-id` on every storage pod to the [token key ID](keys-and-secrets.md#generate-and-rotate-token-hmac-keys) before starting this procedure.
+Without it, the Storage API returns HTTP 501 when you request the organization token.
+
 A fresh bucket has no organizations, and the HTTP Storage API never issues `host:admin` tokens.
-Exec into a running `margit-store` pod once to mint an initial `host:admin` service-account token (see [Manage keys and secrets](keys-and-secrets.md) for obtaining `<token-key-id>`):
+Set `TOKEN_KEY_ID` to the same key ID on your workstation.
+Run the following command once in a storage pod to issue the initial `host:admin` service-account token.
 
 ```sh
 kubectl exec deploy/margit-store -- margit-store token issue \
   -store=s3 -bucket=margit-prod -s3-endpoint=https://s3.example.internal -s3-path-style \
   -signing-key-dir=/run/secrets/signing \
   -token-key-dir=/run/secrets/tokens \
-  -key-id=<token-key-id> \
+  -key-id="${TOKEN_KEY_ID:?Set the token key ID first}" \
   -name=bootstrap-admin \
   -scope=host:admin \
   -ttl=24h
 ```
 
-Use that token from your workstation to create your first organization, mint an organization-scoped admin token, and create a repository:
+Load the bootstrap token into `MARGIT_TOKEN` from your secret manager on your workstation.
+Create the organization, issue its admin token and create a private repository.
 
 ```sh
 export MARGIT_HOST=https://git.example.com
-export MARGIT_TOKEN=<bootstrap-admin-token>
+: "${MARGIT_TOKEN:?Load the bootstrap token first}"
+export MARGIT_TOKEN
 
 margit org create acme
 
 ORG_TOKEN=$(margit admin token issue --name acme-admin --scope 'acme/*:admin' --ttl 720h)
 MARGIT_TOKEN="$ORG_TOKEN" margit repo create acme/cluster-config
+```
 
-unset MARGIT_TOKEN
+For the push test, [issue a short-lived service-account token](authentication.md#service-account-tokens) scoped to `acme/cluster-config:write` before clearing the admin tokens.
+
+```sh
+unset MARGIT_TOKEN ORG_TOKEN
+```
+
+### Verify a private push
+
+Run these commands in a new directory.
+At each prompt, enter `margit` as the username and the short-lived write token as the password.
+The empty helper setting keeps Git from saving the token through a configured credential helper.
+
+```sh
+set -e
+url=https://git.example.com/acme/cluster-config.git
+git -c credential.helper= clone "$url" first
+git -C first commit --allow-empty -m 'Verify private push'
+git -C first -c credential.helper= push origin HEAD:refs/heads/main
+git -c credential.helper= clone "$url" second
+pushed=$(git -C first rev-parse HEAD)
+cloned=$(git -C second rev-parse HEAD)
+test "$pushed" = "$cloned"
 ```
