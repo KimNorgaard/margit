@@ -141,7 +141,7 @@ aws s3 cp --recursive "s3://margit-backup/$at/names/" s3://margit-restored/names
 
 Leave `auth/ssh-login-keys` out of a bucket restore.
 An older copy can reinstate revoked access.
-Keep SSH off and preserve the original evidence until a verified registry restore is available.
+Keep SSH off until you [restore the login registry](#restore-the-ssh-login-registry) with the recovered account directory pin, before starting storage.
 Never run `ssh-login-keys init` on a deployment that had a registry.
 
 Rotate `-token-key-dir` to fresh HMAC keys (since `auth/revocations` may predate recent token revocations), point `-bucket` at `margit-restored` with the new `restored-` markers file, run [account directory recovery](#recover-the-account-directory) and [signer-key restore](#restore-ssh-signer-keys) if used, start storage closed, verify all repositories, renew every repository's ref policy, reopen storage, and configure versioning and backups on the new bucket.
@@ -202,6 +202,54 @@ It requires your saved `parent.pin` and external evidence (`-parent-epoch`, `-pa
 
 1. On exit `0`, save `new.evidence` externally, start new pods with `-account-pin-file=new.pin` and fresh archive credentials, wait for `account directory confirmed`, lift the fence, and terminate closed pods.
    If `account recover` fails, **never** generate a second `new.pin` or rerun blindly; inspect `auth/accounts` and the archive versions against external evidence first so you do not overwrite or mask a lost archive record.
+
+## Restore the SSH login registry
+
+Stop every storage pod and keep other registry writers stopped.
+Use a verified backup from the latest epoch that went live, the unchanged current account pin and the backup's SHA-256 digest recorded outside the bucket.
+The external digest authenticates the exact backup even if the old signing keys have been revoked.
+Never add a revoked key to the trust list.
+Supply current trusted signing keys for the replacement.
+After a [signing key compromise](keys-and-secrets.md#revoke-a-compromised-signing-key), write the endorsements and move the leaked IDs to the revoked list before restoring.
+
+Prepare a read-only directory of the independently retained binary `audit/<ulid>` objects, one regular file per event named by its ULID.
+Include every registry attempt from backup through shutdown, including attempts in flight at backup.
+Include the signed event for the backed-up generation even if there were no later writes.
+Never filter the records to the backup epoch.
+If a later epoch appears, use a newer verified backup or keep SSH off.
+Exclude a failed restore attempt from another epoch only with independent proof that it never landed.
+Confirm coverage from the independent records.
+A verified live registry can expose a different epoch, missing key or lost revocation, but cannot prove completeness.
+If restore reports an unsupported registry format, keep SSH off and use a release that understands it.
+
+```sh
+margit-store ssh-login-keys restore \
+  -store=s3 -bucket=margit-restored \
+  -signing-key-dir=/run/secrets/signing \
+  -trusted-key-ids="$TRUSTED_IDS" \
+  -revoked-key-ids="$REVOKED_IDS" \
+  -pin-file=/etc/margit/account.pin \
+  -copy-file=ssh-login-keys.backup -copy-sha256="$BACKUP_SHA256" \
+  -audit-dir=/mnt/independent/audit \
+  -confirm-stopped-pods -confirm-latest-epoch -confirm-complete-audit
+```
+
+If the live epoch differs, restore stops.
+Only if independent records prove the bucket rolled back to that exact earlier epoch, add `-confirm-stale-epoch=<earlier-epoch-ulid>`.
+The order of ULIDs proves nothing.
+Even then the plan must cover every visible fingerprint and revocation.
+
+Audit verification uses the pods' trust list and endorsements for revoked keys.
+The command allows a minute to read the target, a minute per event and a minute for publication and read-back.
+A long audit history can take more than a minute.
+If verification times out before publication, resolve the read failure and rerun with the complete evidence.
+Restore changes the epoch, clears all grants, applies attempted revocations and permanently bars attempted additions absent from the backup.
+Reapply any exemptions granted after backup.
+If evidence is incomplete or the registry would exceed its limits, use a newer verified backup or keep SSH off.
+If the outcome is unknown, check the signed registry and independent records before retrying.
+A restore event alone proves only an attempt.
+After each successful restore, take a fresh backup and record its SHA-256 digest outside the bucket before opening SSH or permitting further registry changes.
+Retain the signed restore event independently.
 
 ## Restore SSH signer keys
 

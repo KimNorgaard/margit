@@ -746,7 +746,7 @@ The restore raises the copy's generation by one, signs it with the current keys,
 
 `auth/ssh-login-keys` holds one signed registry of SSH login keys and expiring grants for the deployment ([ADR 0135](../adr/0135-ssh-login-grants.md)).
 [Spec 4, Data formats](04-formats.md#513-ssh-login-keys) defines its contents and [Spec 7, Signatures](07-signatures.md#33-ssh-login-keys) defines verification.
-The check for absence before initialization is the only exception to the following read rules.
+The probes before initialization and offline restore are exceptions to the following read rules.
 
 - Each read MUST fetch the registry and its version by direct `GET` and verify the signed registry against the configured account directory.
   Reusing a cached grant could hide a revocation.
@@ -840,7 +840,29 @@ A proposed generation cannot tell which attempt won.
 - The planner MUST refuse more than 8,192 distinct fingerprints or an overflow when incrementing the backup generation.
 
 The draft cannot be signed until the registry has a fresh epoch and writer token and each changed key has a new event ID.
-Publishing a restore is not specified yet.
+
+#### 4.11.2. Publishing a restore
+
+An offline restore replaces an absent or damaged registry.
+A damaged object supplies only a write precondition.
+A verified live registry can expose gaps in the evidence, but replay means it cannot establish completeness.
+
+- The command MUST require confirmation that all storage pods have stopped, the backup is from the last epoch that went live and the independent audit evidence covers Section 4.11.1.
+- The backup MUST match the SHA-256 digest recorded outside the bucket and pass the envelope, canonical payload and directory checks.
+  The digest authenticates this copy even after key retirement ([Spec 7, Signatures](07-signatures.md#33-ssh-login-keys)).
+- The command MUST verify every file in the audit directory as a signed audit event with its filename as the event ID.
+  It accepts regular files only and never falls back to the live audit log.
+- If the planner needs a second pass, both passes MUST yield the same sequence of signed event bodies.
+- If both registry signatures verify, the writer MUST refuse unknown envelope or signature fields and any payload it cannot decode and validate.
+  Replacing a newer schema could erase revocations.
+  An envelope without a verifiable payload and signature pair supplies only a write precondition.
+  A read error still stops the restore.
+- The writer MUST refuse a different verified live epoch unless the operator confirms independent proof of rollback to that exact earlier epoch.
+  Refuse a stale epoch confirmation if it does not name a verified live epoch distinct from the backup's.
+- The writer MUST refuse a plan missing a fingerprint or revocation from the verified live registry, even after confirmed rollback.
+- The writer MUST use a fresh epoch and writer token, increment the backup generation and put the restore event ID on each changed or added key.
+- The writer MUST attempt one conditional write, create-only on confirmed absence or `If-Match` on the version read before planning.
+- A lost reply or failed precondition MUST leave the outcome unknown unless a fresh verified read matches the entire proposal.
 
 ## 5. Discovery
 

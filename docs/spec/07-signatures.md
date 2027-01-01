@@ -117,6 +117,11 @@ Section 10 has the signatures that people make with those keys.
 
 The signed message is the ASCII string `margit.v1.SSHLoginKeys`, one zero byte and the exact bytes of `SignedSSHLoginKeys.ssh_login_keys` ([Spec 4, Data formats](04-formats.md#513-ssh-login-keys)).
 A signature over the registry of commit signers cannot authenticate the login registry.
+These rules apply to the live registry, including a replacement written by restore.
+Only for the operator's backup, [offline restore](03-bucket-layout.md#4112-publishing-a-restore) authenticates the exact envelope by its externally recorded SHA-256 digest instead of verifying the old signatures.
+Those keys may have been compromised ([ADR 0104](../adr/0104-ssh-commit-signatures.md#rotation-and-recovery)).
+The envelope, payload and account directory checks still apply.
+Audit events still require signature verification.
 
 - Writers and readers MUST refuse an envelope over 4 MiB or an encoded `Signature` over 5 KiB excluding its tag and length.
 - A writer MUST validate the registry, sign its canonical encoding and verify both signatures before returning the envelope.
@@ -344,8 +349,6 @@ An operator revokes a compromised key pair in three steps.
    Restore it from a copy whose digest you trust ([Spec 3, section 4.10](03-bucket-layout.md#410-signer-keys)).
    In that case, don't re-sign `auth/ssh-login-keys` either, even if its signatures verify.
    Keep SSH off pending recovery under [ADR 0135](../adr/0135-ssh-login-grants.md#persistence).
-   Recovery requires all pods stopped and a backup checked against its SHA-256 digest kept outside the bucket.
-   The operator verifies the independently retained signed audit events and attests to complete coverage from backup through shutdown, including attempts in flight at backup.
 1. Run the operator tool against the bucket, with the pods' trusted and revoked lists, the compromised key IDs, and a cut-off time.
    The tool finds every message the pair signed: the WAL entries of every named repository, through the manifest and its checkpoints, the audit events, and the endorsements of earlier revocations.
    It reads each message's store `LastModified` with a LIST before it reads the message, and endorses the messages stored before the cut-off.
@@ -356,6 +359,8 @@ An operator revokes a compromised key pair in three steps.
    It MUST stop at a `RegisterAutomaticVersion` in the log of a manifest whose `schema_version` is below `5`, whichever pair signed it, because that log is damaged ([Spec 4, Data formats](04-formats.md), section 4.13).
    It first reports what it would endorse and every later message, and writes only when the operator asks it to.
 1. Move the compromised key IDs from the trusted list to the revoked list on every pod and verifier.
+   Only then, if the holder could write to the bucket, stop all storage pods and [restore the SSH login registry](03-bucket-layout.md#4112-publishing-a-restore) with the updated lists.
+   The restore verifies the independently retained signed audit events against these lists and the endorsements from step 2.
 
 The tool judges every object already under `auth/endorsements/<key-id>/` for a compromised key ID as a reader will after step 3.
 It reads each object as a reader does, with the pair revoked.

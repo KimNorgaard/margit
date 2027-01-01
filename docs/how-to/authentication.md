@@ -271,7 +271,7 @@ Run this once in a storage pod that logged `account directory confirmed` at the 
 Use the pod's live store, endpoint and bucket, and pass the unchanged file it loaded with `-account-pin-file` as `-pin-file`.
 Stop if you cannot verify the match.
 Initialization does not check `auth/accounts`.
-A valid pin from another deployment can leave the registry unusable, and there is no registry restore command yet.
+A valid pin from another deployment can leave the registry unusable.
 Use `-confirm-fresh-install` only if you know this deployment has never had a login registry.
 
 ```sh
@@ -287,6 +287,7 @@ The command creates an empty `auth/ssh-login-keys` bound to the directory ID in 
 If the outcome is unknown, check the bucket and independent records before proceeding.
 An audit event records an attempt only.
 Never use `init` to replace a lost registry.
+Follow [offline restore](recovery.md#restore-the-ssh-login-registry) instead.
 [Back it up](recovery.md#back-up-the-bucket) and [re-sign it when rotating storage keys](keys-and-secrets.md#rotate-signing-keys-without-downtime).
 
 ### Revoke an SSH login key
