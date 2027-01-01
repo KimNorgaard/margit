@@ -8,6 +8,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
 
@@ -20,6 +21,8 @@ const (
 	ApprovalLoginSchemaVersion = 2
 	// MergeLoginSchemaVersion is that of a sign-in that ends in a merge.
 	MergeLoginSchemaVersion = 3
+	// SSHLoginSchemaVersion is that of a sign-in to manage SSH login keys.
+	SSHLoginSchemaVersion = 4
 
 	loginPrefix = "margit.v1.LoginState\x00"
 
@@ -28,8 +31,7 @@ const (
 )
 
 // SealLogin returns the state of an ordinary login and its MAC by k as a cookie
-// value. It refuses the state of a sign-in for an approval or a merge, and one
-// that names any part of a version to approve or holds a merge ticket.
+// value. It refuses every other kind of sign-in.
 func SealLogin(k Key, ls *margitv1.LoginState) (string, error) {
 	return sealState(k, ls, checkOrdinaryLogin)
 }
@@ -54,20 +56,39 @@ func SealMergeLogin(k Key, ls *margitv1.LoginState, now time.Time) (string, erro
 	})
 }
 
-func sealState(k Key, ls *margitv1.LoginState, check func(*margitv1.LoginState) error) (string, error) {
-	if !k.valid() {
-		return "", fmt.Errorf("%w: key not made by NewKey", ErrInvalid)
+// SealSSHLogin seals the state of a sign-in to manage SSH login keys. The
+// caller supplies the verified registry epoch. See docs/adr/0135-ssh-login-grants.md.
+func SealSSHLogin(k Key, ls *margitv1.LoginState, now time.Time) (string, error) {
+	s, err := sealState(k, ls, func(ls *margitv1.LoginState) error {
+		if err := checkSSHLogin(ls); err != nil {
+			return err
+		}
+		return checkLoginExpiry(ls, now, LoginLifetime)
+	})
+	if len(s) > maxLogin {
+		return "", fmt.Errorf("%w: login state too large", ErrInvalid)
 	}
+	return s, err
+}
+
+func sealState(k Key, ls *margitv1.LoginState, check func(*margitv1.LoginState) error) (string, error) {
 	if err := check(ls); err != nil {
 		return "", err
 	}
-	body, err := proto.Marshal(ls)
+	return sealCookie(k, loginPrefix, ls)
+}
+
+func sealCookie(k Key, prefix string, msg proto.Message) (string, error) {
+	if !k.valid() {
+		return "", fmt.Errorf("%w: key not made by NewKey", ErrInvalid)
+	}
+	body, err := proto.Marshal(msg)
 	if err != nil {
 		return "", fmt.Errorf("token: %w", err)
 	}
 	b, err := proto.Marshal(&margitv1.SignedToken{
 		Token: body,
-		Mac:   &margitv1.Signature{Algorithm: Algorithm, KeyId: k.ID, Value: k.macWith(loginPrefix, body)},
+		Mac:   &margitv1.Signature{Algorithm: Algorithm, KeyId: k.ID, Value: k.macWith(prefix, body)},
 	})
 	if err != nil {
 		return "", fmt.Errorf("token: %w", err)
@@ -76,9 +97,8 @@ func sealState(k Key, ls *margitv1.LoginState, check func(*margitv1.LoginState) 
 }
 
 // OpenLogin checks a cookie value from SealLogin with one of keys and
-// returns its login state. It refuses a value from SealApprovalLogin or
-// SealMergeLogin, because its caller issues an access token. Every failure wraps
-// ErrInvalid.
+// returns its login state. It refuses every other kind of sign-in because its
+// caller issues an access token. Every failure wraps ErrInvalid.
 func OpenLogin(keys Keys, s string, now time.Time) (*margitv1.LoginState, error) {
 	return openState(keys, s, now, checkOrdinaryLogin)
 }
@@ -96,9 +116,38 @@ func OpenMergeLogin(keys Keys, s string, now time.Time) (*margitv1.LoginState, e
 	return openState(keys, s, now, checkMergeLogin(now))
 }
 
+// OpenSSHLogin opens only a sign-in for SSH login keys. Its caller must recheck
+// the epoch against the registry after sign-in and must never issue an access token.
+func OpenSSHLogin(keys Keys, s string, now time.Time) (*margitv1.LoginState, error) {
+	return openState(keys, s, now, checkSSHLogin)
+}
+
 func openState(keys Keys, s string, now time.Time, check func(*margitv1.LoginState) error) (*margitv1.LoginState, error) {
-	if len(s) > maxLogin || strings.ContainsAny(s, "\r\n") {
-		return nil, fmt.Errorf("%w: login state too large", ErrInvalid)
+	signed, err := verifyCookie(keys, loginPrefix, s, maxLogin)
+	if err != nil {
+		return nil, err
+	}
+	var ls margitv1.LoginState
+	if err := proto.Unmarshal(signed.GetToken(), &ls); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if ls.GetSchemaVersion() == SSHLoginSchemaVersion && unknownEnvelope(signed) {
+		return nil, fmt.Errorf("%w: login state: unknown field", ErrInvalid)
+	}
+	if err := check(&ls); err != nil {
+		return nil, err
+	}
+
+	// The starting pod's clock may run up to MaxSkew ahead of this one.
+	if err := checkLoginExpiry(&ls, now, LoginLifetime+MaxSkew); err != nil {
+		return nil, err
+	}
+	return &ls, nil
+}
+
+func verifyCookie(keys Keys, prefix, s string, limit int) (*margitv1.SignedToken, error) {
+	if len(s) > limit || strings.ContainsAny(s, "\r\n") {
+		return nil, fmt.Errorf("%w: invalid cookie length or line break", ErrInvalid)
 	}
 	raw, err := encoding.DecodeString(s)
 	if err != nil {
@@ -112,26 +161,17 @@ func openState(keys Keys, s string, now time.Time, check func(*margitv1.LoginSta
 	k, ok := keys[mac.GetKeyId()]
 	switch {
 	case mac.GetAlgorithm() != Algorithm:
-		return nil, fmt.Errorf("%w: algorithm %q", ErrInvalid, mac.GetAlgorithm())
+		return nil, fmt.Errorf("%w: cookie MAC algorithm", ErrInvalid)
 	case !ok || !k.valid():
 		return nil, fmt.Errorf("%w: unknown key ID", ErrInvalid)
-	case !hmac.Equal(k.macWith(loginPrefix, signed.GetToken()), mac.GetValue()):
+	case !hmac.Equal(k.macWith(prefix, signed.GetToken()), mac.GetValue()):
 		return nil, fmt.Errorf("%w: MAC", ErrInvalid)
 	}
+	return &signed, nil
+}
 
-	var ls margitv1.LoginState
-	if err := proto.Unmarshal(signed.GetToken(), &ls); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-	if err := check(&ls); err != nil {
-		return nil, err
-	}
-
-	// The starting pod's clock may run up to MaxSkew ahead of this one.
-	if err := checkLoginExpiry(&ls, now, LoginLifetime+MaxSkew); err != nil {
-		return nil, err
-	}
-	return &ls, nil
+func unknownEnvelope(s *margitv1.SignedToken) bool {
+	return len(s.ProtoReflect().GetUnknown())+len(s.GetMac().ProtoReflect().GetUnknown()) > 0
 }
 
 // checkLoginExpiry returns an error that wraps ErrInvalid unless ls expires after
@@ -193,6 +233,18 @@ func checkMergeLogin(now time.Time) func(*margitv1.LoginState) error {
 	}
 }
 
+func checkSSHLogin(ls *margitv1.LoginState) error {
+	if err := checkLogin(ls, SSHLoginSchemaVersion); err != nil {
+		return err
+	}
+	expires := ls.GetExpiresAt()
+	if namesApproval(ls) || ls.GetMergeTicket() != nil || !ulid.Valid(ls.GetSshEpoch()) || !expires.IsValid() ||
+		len(ls.ProtoReflect().GetUnknown())+len(expires.ProtoReflect().GetUnknown()) > 0 {
+		return fmt.Errorf("%w: SSH login state", ErrInvalid)
+	}
+	return nil
+}
+
 // namesApproval reports whether ls holds any part of a version to approve.
 func namesApproval(ls *margitv1.LoginState) bool {
 	return ls.GetOrg() != "" || ls.GetRepo() != "" || ls.GetRepoId() != "" || ls.GetPullRequestId() != "" || ls.GetVersionId() != ""
@@ -203,6 +255,8 @@ func checkLogin(ls *margitv1.LoginState, version uint32) error {
 	switch {
 	case ls.GetSchemaVersion() != version:
 		return fmt.Errorf("%w: login schema version %d", ErrInvalid, ls.GetSchemaVersion())
+	case version != SSHLoginSchemaVersion && ls.GetSshEpoch() != "":
+		return fmt.Errorf("%w: unexpected SSH login epoch", ErrInvalid)
 	case ls.GetState() == "" || ls.GetNonce() == "" || ls.GetCodeVerifier() == "":
 		return fmt.Errorf("%w: empty login state field", ErrInvalid)
 	}

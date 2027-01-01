@@ -40,7 +40,7 @@ The table below maps every bucket object defined in [Spec 3, Bucket layout](03-b
 Every Git object ID in these formats is a 40-character lowercase hexadecimal SHA-1 string, not all zeros.
 SHA-256 Git repositories are not specified yet.
 Appendix A holds the normative `.proto` definitions for every message in this document except `Revocations`.
-`Revocations`, `SubjectRevocation`, and the non-bucket wire formats `AccessToken`, `SignedToken`, `LoginState`, `ReviewConfirmation`, `MergeTicket`, `MergeConfirmation`, `AdmissionRequest`, and `Principal` are defined in [Spec 9, Authentication and authorization](09-auth.md).
+`Revocations`, `SubjectRevocation`, and the non-bucket wire formats `AccessToken`, `SignedToken`, `LoginState`, `ReviewConfirmation`, `MergeTicket`, `MergeConfirmation`, `SSHLoginConfirmation`, `AdmissionRequest`, and `Principal` are defined in [Spec 9, Authentication and authorization](09-auth.md).
 
 ## 2. Common fields
 
@@ -51,14 +51,15 @@ Contended objects share `schema_version` and `writer_token`, and every pointer t
 
 `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` each carry `uint32 schema_version` as field `1`.
 `CommitStatuses` and `SSHLoginKeys` carry `uint64 schema_version` as field `1` so that a version above 32 bits cannot narrow to `1`.
-The non-bucket wire messages `AccessToken`, `LoginState`, `ReviewConfirmation`, `MergeTicket`, `MergeConfirmation`, and `AdmissionRequest` also carry `uint32 schema_version` as field `1` ([Spec 9, Authentication and authorization](09-auth.md)).
-In this specification, `schema_version` is `2`, `3`, `4` or `5` for `Manifest` (Sections 3.4 to 3.7), `1`, `2` or `3` for `LoginState`, and `1` for every other message.
+The non-bucket wire messages `AccessToken`, `LoginState`, `ReviewConfirmation`, `MergeTicket`, `MergeConfirmation`, `SSHLoginConfirmation`, and `AdmissionRequest` also carry `uint32 schema_version` as field `1` ([Spec 9, Authentication and authorization](09-auth.md)).
+In this specification, `schema_version` is `2`, `3`, `4` or `5` for `Manifest` (Sections 3.4 to 3.7), `1`, `2`, `3` or `4` for `LoginState`, and `1` for every other message.
 Version `2` of `LoginState` is for a sign-in that ends in an approval ([Spec 9, Authentication and authorization](09-auth.md), section 7.4).
 The routes that write and accept it are off by default.
 Version `3` is for a sign-in that ends in a merge.
 The routes that write and accept it require browser merges on storage ([Spec 9](09-auth.md), Section 8.9).
+Version `4` carries the SSH login registry epoch for a sign-in to manage login keys.
 
-A writer MUST set `schema_version` to `5` when registering an automatic version or replacing a `Manifest` of version `5` (Section 3.7), to `4` when encoding any other `Manifest` with `ref_policy`, to `3` when encoding any other one with only `review` or the `LoginState` of a sign-in that ends in a merge, to `2` when encoding any other `Manifest` or the `LoginState` of a sign-in that ends in an approval, and to `1` when encoding any other of these messages.
+A writer MUST set `schema_version` to `5` when registering an automatic version or replacing a `Manifest` of version `5` (Section 3.7), to `4` when encoding any other `Manifest` with `ref_policy` or the `LoginState` of a sign-in for SSH login keys, to `3` when encoding any other one with only `review` or the `LoginState` of a sign-in that ends in a merge, to `2` when encoding any other `Manifest` or the `LoginState` of a sign-in that ends in an approval, and to `1` when encoding any other of these messages.
 A reader MUST refuse a message whose `schema_version` is `0` or any value it does not recognize.
 When a pod refuses a repository's manifest for an unknown schema version, it MUST refuse to serve that repository.
 
@@ -2539,7 +2540,7 @@ Every pod has to run N before the first one runs N+1.
 Post-push events are not specified yet.
 Audit events are specified in [Spec 11, Audit log](11-audit-log.md), and their protobuf definitions are in appendix A.8.
 When defined, they will be added as new `margit.v1` messages following the evolution rules in this section.
-Access tokens (`AccessToken`, `SignedToken`), OIDC login state (`LoginState`), approval confirmations (`ReviewConfirmation`), merge tickets (`MergeTicket`), merge confirmations (`MergeConfirmation`), admission requests (`AdmissionRequest`), and token revocations (`Revocations`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
+Access tokens (`AccessToken`, `SignedToken`), OIDC login state (`LoginState`), approval confirmations (`ReviewConfirmation`), merge tickets (`MergeTicket`), merge confirmations (`MergeConfirmation`), SSH login confirmations (`SSHLoginConfirmation`), admission requests (`AdmissionRequest`), and token revocations (`Revocations`) are specified in [Spec 9, Authentication and authorization](09-auth.md).
 
 ## References
 

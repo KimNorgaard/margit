@@ -10,9 +10,8 @@ option go_package = "github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1";
 // between /-/auth/login and /-/auth/callback. See
 // docs/adr/0023-oidc-login.md.
 message LoginState {
-  // 1 for an ordinary login, 2 for a sign-in that ends in an approval, and 3 for
-  // one that ends in a merge. No release writes or accepts 2 or 3 yet. A reader
-  // refuses versions it doesn't know.
+  // 1 for an ordinary login, 2 for an approval, 3 for a merge and 4 for
+  // managing SSH login keys. A reader refuses versions it doesn't know.
   uint32 schema_version = 1;
   // 32 random bytes each, unpadded base64url.
   string state = 2;
@@ -31,6 +30,8 @@ message LoginState {
   // The ticket for the merge, without its own MAC. Set only in version 3. See
   // docs/adr/0092-browser-merge.md.
   MergeTicket merge_ticket = 11;
+  // The SSH login registry's epoch at login start. Set only in version 4.
+  string ssh_epoch = 12;
 }
 
 // ReviewConfirmation lets one signed-in person approve one version on storage's
@@ -104,4 +105,18 @@ message MergeConfirmation {
   string form_token = 6;
   // The only scope, <org>/<repo>:write.
   string scope = 7;
+}
+
+// SSHLoginConfirmation lasts ten minutes from the issue time in token_id.
+// An empty scope list permits only listing and revocation. See
+// docs/adr/0135-ssh-login-grants.md.
+message SSHLoginConfirmation {
+  uint32 schema_version = 1;
+  string epoch = 2;
+  string account_id = 3;
+  string subject = 4;
+  string token_id = 5;
+  // Earlier of the provider's auth_time and the callback time.
+  google.protobuf.Timestamp signed_in_at = 6;
+  repeated string scopes = 7;
 }

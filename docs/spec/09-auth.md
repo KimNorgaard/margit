@@ -647,6 +647,7 @@ message LoginState {
   string pull_request_id = 9;
   string version_id = 10;
   MergeTicket merge_ticket = 11;
+  string ssh_epoch = 12;
 }
 ```
 
@@ -662,6 +663,11 @@ It belongs to schema version 3, and the other versions leave it out.
 A pod that knows only versions 1 and 2 refuses such a sign-in, for the same reason as above.
 Section 8.9 specifies the route that starts such a sign-in, and Section 7.4.2 the callback that completes it.
 Both are off by default and turn on together (Section 8.9).
+
+Field 12 binds a sign-in for SSH login keys to the registry epoch at login start ([ADR 0135](../adr/0135-ssh-login-grants.md)).
+It belongs to schema version 4.
+Only the login state and confirmation formats (Appendix D) are specified here.
+The callback refuses version 4.
 
 The cookie value is the unpadded base64url encoding of `SignedToken` with no `mgt_` prefix, where `SignedToken.token` is the serialized `LoginState`, `mac.algorithm` is `"HMAC-SHA-384"`, `mac.key_id` is the issuing key ID, and `mac.value` is HMAC-SHA-384 over `"margit.v1.LoginState" || 0x00 || SignedToken.token`.
 Because the domain prefixes `"margit.v1.AccessToken"` and `"margit.v1.LoginState"` differ, an access token never verifies as login state and a login cookie never verifies as an access token.
@@ -689,7 +695,7 @@ When verifying the cookie, the pod runs these checks in order.
 1. Decode `LoginState`.
 1. Reject if `schema_version` is not `1`.
 1. Reject if `state`, `nonce`, or `code_verifier` is empty.
-1. Reject if `org`, `repo`, `repo_id`, `pull_request_id`, or `version_id` is not empty, or if `merge_ticket` is present.
+1. Reject if `org`, `repo`, `repo_id`, `pull_request_id`, `version_id` or `ssh_epoch` is not empty, or if `merge_ticket` is present.
 1. Reject if the current time is greater than or equal to `expires_at`.
 1. Reject if `expires_at` is strictly greater than the current time plus 11 minutes.
    The extra minute allows the starting pod's clock to run up to 1 minute ahead of the verifying pod's, as for access tokens.
@@ -715,13 +721,18 @@ These rules apply to its login state.
 The deadline is checked again when the cookie comes back, so a sign-in that outlasts the deadline is refused.
 With the longest names, the cookie value is 943 bytes, which fits the limit of 1024.
 
-These requirements keep the three kinds of sign-in apart.
+An SSH login state follows the ordinary login rules with `schema_version` set to `4` and `ssh_epoch` set to the registry's ULID.
+Its expiry follows the same rules as for a merge.
+No message in the cookie has an unknown field.
+
+These requirements keep the four kinds of sign-in apart.
 
 - A pod MUST NOT seal or accept a version 1 login state that sets any of the five values or `merge_ticket`, because an ordinary login approves and merges nothing.
 - A pod MUST NOT seal or accept a version 2 login state whose five values break these rules or that sets `merge_ticket`, because the approval takes its version from the five values.
 - A pod MUST NOT seal or accept a version 3 login state that breaks the rules for a merge, because the merge takes its values from the ticket there.
-- A pod MUST NOT issue an access token for a version 2 or version 3 login state.
-  The person asked to approve or merge one version, and a token would give them every scope they have for 8 hours.
+- A pod MUST NOT seal or accept a version 4 login state that breaks the SSH login rules, or a login state of any other version with a nonempty `ssh_epoch`.
+- A pod MUST NOT issue an access token for a version 2, 3 or 4 login state.
+  A token would give the person every scope they have for 8 hours.
 
 On `GET /-/auth/callback`, the pod runs the following steps in order.
 For a version 2 login state, Section 7.4.1 replaces the last three, and for a version 3 login state, Section 7.4.2 does.
@@ -2119,8 +2130,8 @@ That covers a rollback to an earlier public state, a losing writer's entry whose
 Operators MUST limit bucket write permissions to margit pods and authorized administrative hosts.
 
 Read access to any file in the token-key directory lets an attacker forge valid `AccessToken`, `BrowserSession` and `LoginState` payloads for any subject and any scope.
-It also lets an attacker forge `ReviewObservation` payloads ([Spec 4, Data formats](04-formats.md), section 3.5.7), `ReviewConfirmation` payloads (Appendix A), `MergeTicket` payloads (Appendix B) and `MergeConfirmation` payloads (Appendix C).
-Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.BrowserSession"`, `"margit.v1.LoginState"`, `"margit.v1.MergeConfirmation"`, `"margit.v1.MergeTicket"`, `"margit.v1.ReviewConfirmation"`, `"margit.v1.ReviewObservation"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
+It also lets an attacker forge `ReviewObservation` payloads ([Spec 4, Data formats](04-formats.md), section 3.5.7), `ReviewConfirmation` payloads (Appendix A), `MergeTicket` payloads (Appendix B), `MergeConfirmation` payloads (Appendix C) and `SSHLoginConfirmation` payloads (Appendix D).
+Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.BrowserSession"`, `"margit.v1.LoginState"`, `"margit.v1.MergeConfirmation"`, `"margit.v1.MergeTicket"`, `"margit.v1.ReviewConfirmation"`, `"margit.v1.ReviewObservation"`, `"margit.v1.SSHLoginConfirmation"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
 
 Clock skew affects both token acceptance and revocation cutoffs.
 Access token verification permits up to 1 minute of forward skew on the ULID issue time, and OIDC ID token verification accepts `iat` between 10 minutes in the past and 1 minute in the future while enforcing `exp` and `nbf` strictly with no leeway.
@@ -2377,6 +2388,54 @@ A pod checks the value in this order.
 
 A valid value doesn't show that the person still has access, that their account is active, that the subject isn't revoked, that the forge client may still use the repository, that the request digest matches or that the version can still be merged.
 It doesn't show either that the form carried the right `form_token`.
+
+## Appendix D. SSHLoginConfirmation
+
+An SSH login confirmation binds a fresh sign-in to one storage account and one registry epoch ([ADR 0135](../adr/0135-ssh-login-grants.md)).
+The confirmation is for managing login keys.
+No route issues or accepts it yet.
+
+### D.1. Message
+
+```protobuf
+message SSHLoginConfirmation {
+  uint32 schema_version = 1;
+  string epoch = 2;
+  string account_id = 3;
+  string subject = 4;
+  string token_id = 5;
+  google.protobuf.Timestamp signed_in_at = 6;
+  repeated string scopes = 7;
+}
+```
+
+The schema version is 1.
+The epoch, account ID and token ID are ULIDs.
+The subject is a human subject (Section 3) with a `sub` of 1 to 255 bytes.
+The issue time in `token_id` is the callback arrival time to the millisecond, captured before the code exchange.
+The account confirmation (Section 7.7) and revocation checks use that time, so a slow exchange cannot move the credential past a cutoff.
+The valid timestamp `signed_in_at` records the earlier of the provider's `auth_time` and the callback time.
+It lies between 11 minutes before issue (login lifetime plus clock skew) and the end of the issue millisecond, inclusive.
+
+A confirmation keeps only repository `read` and `write` scopes from sign-in, including wildcards, with repository `admin` reduced to `write` (Section 8.2).
+They are sorted in increasing byte order with duplicates removed.
+An empty list permits only listing and revocation.
+Keeping the whole list or none avoids silently dropping access to some repositories.
+
+- A writer MUST omit all scopes if they exceed 2 KiB including field tags and lengths, or if the cookie would exceed 4 KiB.
+- A writer MUST refuse to seal an SSH login confirmation that breaks these rules or has unknown fields.
+
+### D.2. Cookie value
+
+The cookie value uses the encoding and MAC verification of Section 7.4 with `SignedToken.token` holding the serialized `SSHLoginConfirmation`.
+The MAC covers `"margit.v1.SSHLoginConfirmation" || 0x00 || SignedToken.token`.
+The value limit is 4025 bytes, leaving 71 bytes for `__Host-margit-ssh=` and the attributes of Section 7.4.
+Even the longest subject and 2 KiB of scopes together fit.
+
+- A reader MUST refuse a cookie that fails decoding or MAC verification, has unknown fields in any message or breaks the rules of Appendix D.1.
+- A reader MUST refuse a confirmation issued more than one minute ahead of its clock or at least ten minutes ago.
+
+A valid MAC says nothing about a subsequent change of epoch, suspension or revocation.
 
 ## References
 

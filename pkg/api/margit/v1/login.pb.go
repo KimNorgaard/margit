@@ -27,9 +27,8 @@ const (
 // docs/adr/0023-oidc-login.md.
 type LoginState struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 1 for an ordinary login, 2 for a sign-in that ends in an approval, and 3 for
-	// one that ends in a merge. No release writes or accepts 2 or 3 yet. A reader
-	// refuses versions it doesn't know.
+	// 1 for an ordinary login, 2 for an approval, 3 for a merge and 4 for
+	// managing SSH login keys. A reader refuses versions it doesn't know.
 	SchemaVersion uint32 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	// 32 random bytes each, unpadded base64url.
 	State        string `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
@@ -47,7 +46,9 @@ type LoginState struct {
 	VersionId     string `protobuf:"bytes,10,opt,name=version_id,json=versionId,proto3" json:"version_id,omitempty"`
 	// The ticket for the merge, without its own MAC. Set only in version 3. See
 	// docs/adr/0092-browser-merge.md.
-	MergeTicket   *MergeTicket `protobuf:"bytes,11,opt,name=merge_ticket,json=mergeTicket,proto3" json:"merge_ticket,omitempty"`
+	MergeTicket *MergeTicket `protobuf:"bytes,11,opt,name=merge_ticket,json=mergeTicket,proto3" json:"merge_ticket,omitempty"`
+	// The SSH login registry's epoch at login start. Set only in version 4.
+	SshEpoch      string `protobuf:"bytes,12,opt,name=ssh_epoch,json=sshEpoch,proto3" json:"ssh_epoch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -157,6 +158,13 @@ func (x *LoginState) GetMergeTicket() *MergeTicket {
 		return x.MergeTicket
 	}
 	return nil
+}
+
+func (x *LoginState) GetSshEpoch() string {
+	if x != nil {
+		return x.SshEpoch
+	}
+	return ""
 }
 
 // ReviewConfirmation lets one signed-in person approve one version on storage's
@@ -541,11 +549,107 @@ func (x *MergeConfirmation) GetScope() string {
 	return ""
 }
 
+// SSHLoginConfirmation lasts ten minutes from the issue time in token_id.
+// An empty scope list permits only listing and revocation. See
+// docs/adr/0135-ssh-login-grants.md.
+type SSHLoginConfirmation struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SchemaVersion uint32                 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
+	Epoch         string                 `protobuf:"bytes,2,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	AccountId     string                 `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	Subject       string                 `protobuf:"bytes,4,opt,name=subject,proto3" json:"subject,omitempty"`
+	TokenId       string                 `protobuf:"bytes,5,opt,name=token_id,json=tokenId,proto3" json:"token_id,omitempty"`
+	// Earlier of the provider's auth_time and the callback time.
+	SignedInAt    *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=signed_in_at,json=signedInAt,proto3" json:"signed_in_at,omitempty"`
+	Scopes        []string               `protobuf:"bytes,7,rep,name=scopes,proto3" json:"scopes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SSHLoginConfirmation) Reset() {
+	*x = SSHLoginConfirmation{}
+	mi := &file_margit_v1_login_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SSHLoginConfirmation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SSHLoginConfirmation) ProtoMessage() {}
+
+func (x *SSHLoginConfirmation) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_login_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SSHLoginConfirmation.ProtoReflect.Descriptor instead.
+func (*SSHLoginConfirmation) Descriptor() ([]byte, []int) {
+	return file_margit_v1_login_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *SSHLoginConfirmation) GetSchemaVersion() uint32 {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return 0
+}
+
+func (x *SSHLoginConfirmation) GetEpoch() string {
+	if x != nil {
+		return x.Epoch
+	}
+	return ""
+}
+
+func (x *SSHLoginConfirmation) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *SSHLoginConfirmation) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *SSHLoginConfirmation) GetTokenId() string {
+	if x != nil {
+		return x.TokenId
+	}
+	return ""
+}
+
+func (x *SSHLoginConfirmation) GetSignedInAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.SignedInAt
+	}
+	return nil
+}
+
+func (x *SSHLoginConfirmation) GetScopes() []string {
+	if x != nil {
+		return x.Scopes
+	}
+	return nil
+}
+
 var File_margit_v1_login_proto protoreflect.FileDescriptor
 
 const file_margit_v1_login_proto_rawDesc = "" +
 	"\n" +
-	"\x15margit/v1/login.proto\x12\tmargit.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x80\x03\n" +
+	"\x15margit/v1/login.proto\x12\tmargit.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x9d\x03\n" +
 	"\n" +
 	"LoginState\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x14\n" +
@@ -561,7 +665,8 @@ const file_margit_v1_login_proto_rawDesc = "" +
 	"\n" +
 	"version_id\x18\n" +
 	" \x01(\tR\tversionId\x129\n" +
-	"\fmerge_ticket\x18\v \x01(\v2\x16.margit.v1.MergeTicketR\vmergeTicket\"\xbb\x03\n" +
+	"\fmerge_ticket\x18\v \x01(\v2\x16.margit.v1.MergeTicketR\vmergeTicket\x12\x1b\n" +
+	"\tssh_epoch\x18\f \x01(\tR\bsshEpoch\"\xbb\x03\n" +
 	"\x12ReviewConfirmation\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x10\n" +
 	"\x03org\x18\x02 \x01(\tR\x03org\x12\x12\n" +
@@ -600,7 +705,17 @@ const file_margit_v1_login_proto_rawDesc = "" +
 	"\tissued_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\bissuedAt\x12\x1d\n" +
 	"\n" +
 	"form_token\x18\x06 \x01(\tR\tformToken\x12\x14\n" +
-	"\x05scope\x18\a \x01(\tR\x05scopeB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\x05scope\x18\a \x01(\tR\x05scope\"\xfd\x01\n" +
+	"\x14SSHLoginConfirmation\x12%\n" +
+	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x14\n" +
+	"\x05epoch\x18\x02 \x01(\tR\x05epoch\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x03 \x01(\tR\taccountId\x12\x18\n" +
+	"\asubject\x18\x04 \x01(\tR\asubject\x12\x19\n" +
+	"\btoken_id\x18\x05 \x01(\tR\atokenId\x12<\n" +
+	"\fsigned_in_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"signedInAt\x12\x16\n" +
+	"\x06scopes\x18\a \x03(\tR\x06scopesB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_login_proto_rawDescOnce sync.Once
@@ -614,26 +729,28 @@ func file_margit_v1_login_proto_rawDescGZIP() []byte {
 	return file_margit_v1_login_proto_rawDescData
 }
 
-var file_margit_v1_login_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_margit_v1_login_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_margit_v1_login_proto_goTypes = []any{
 	(*LoginState)(nil),            // 0: margit.v1.LoginState
 	(*ReviewConfirmation)(nil),    // 1: margit.v1.ReviewConfirmation
 	(*MergeTicket)(nil),           // 2: margit.v1.MergeTicket
 	(*MergeConfirmation)(nil),     // 3: margit.v1.MergeConfirmation
-	(*timestamppb.Timestamp)(nil), // 4: google.protobuf.Timestamp
+	(*SSHLoginConfirmation)(nil),  // 4: margit.v1.SSHLoginConfirmation
+	(*timestamppb.Timestamp)(nil), // 5: google.protobuf.Timestamp
 }
 var file_margit_v1_login_proto_depIdxs = []int32{
-	4, // 0: margit.v1.LoginState.expires_at:type_name -> google.protobuf.Timestamp
+	5, // 0: margit.v1.LoginState.expires_at:type_name -> google.protobuf.Timestamp
 	2, // 1: margit.v1.LoginState.merge_ticket:type_name -> margit.v1.MergeTicket
-	4, // 2: margit.v1.ReviewConfirmation.issued_at:type_name -> google.protobuf.Timestamp
-	4, // 3: margit.v1.MergeTicket.deadline:type_name -> google.protobuf.Timestamp
+	5, // 2: margit.v1.ReviewConfirmation.issued_at:type_name -> google.protobuf.Timestamp
+	5, // 3: margit.v1.MergeTicket.deadline:type_name -> google.protobuf.Timestamp
 	2, // 4: margit.v1.MergeConfirmation.merge_ticket:type_name -> margit.v1.MergeTicket
-	4, // 5: margit.v1.MergeConfirmation.issued_at:type_name -> google.protobuf.Timestamp
-	6, // [6:6] is the sub-list for method output_type
-	6, // [6:6] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	5, // 5: margit.v1.MergeConfirmation.issued_at:type_name -> google.protobuf.Timestamp
+	5, // 6: margit.v1.SSHLoginConfirmation.signed_in_at:type_name -> google.protobuf.Timestamp
+	7, // [7:7] is the sub-list for method output_type
+	7, // [7:7] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_login_proto_init() }
@@ -647,7 +764,7 @@ func file_margit_v1_login_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_login_proto_rawDesc), len(file_margit_v1_login_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   4,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
