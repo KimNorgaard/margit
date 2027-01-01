@@ -20,6 +20,9 @@ func TestWorkerConfig(t *testing.T) {
 		if err != nil || r != nil || r.Stop() != nil || r.Drops() != (DropCounts{}) {
 			t.Fatal("enabled tracing by default")
 		}
+		if err := Validate(cfg); err != nil {
+			t.Errorf("refused disabled tracing: %v", err)
+		}
 	}
 	for _, cfg := range []Config{
 		{Percent: 100},
@@ -28,10 +31,27 @@ func TestWorkerConfig(t *testing.T) {
 		{Collector: "https://private"},
 		{Collector: "https://private", Percent: 1},
 	} {
-		if r, err := New(cfg, nil); r != nil || err == nil || strings.Contains(err.Error(), "private") {
-			t.Error("accepted or disclosed incomplete settings")
+		r, err := New(cfg, nil)
+		if r != nil || err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatal("accepted or disclosed incomplete settings")
+		}
+		if got := Validate(cfg); got == nil || got.Error() != err.Error() {
+			t.Errorf("Validate returned %v, New %v", got, err)
 		}
 	}
+}
+
+func TestValidateStartsNoWorker(t *testing.T) {
+	client := makeIdentity(t, false, time.Now().Add(time.Hour))
+	ca := makeIdentity(t, true, time.Now().Add(time.Hour))
+	cfg := Config{Collector: "https://collector.invalid", CAFile: ca.cert, CertFile: client.cert, KeyFile: client.key, Percent: 1}
+
+	// The bubble fails the test if a goroutine is still blocked when it ends.
+	synctest.Test(t, func(t *testing.T) {
+		if err := Validate(cfg); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 func TestWorkerDrain(t *testing.T) {
