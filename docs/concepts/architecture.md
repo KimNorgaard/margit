@@ -113,6 +113,10 @@ It checks the applied cursor, if present, and the captured target after each fet
 A short page contains the newest entries, so the reader halves the window and retries from the same start.
 It reads the target separately and compares its entry ID with the captured ID.
 A changed history or an inconclusive check yields no batch.
+Each run checks the saved positions first and resumes an unfinished target.
+If the cursor has reached the target, the reader captures one new head and saves it before fetching entries.
+It stops after that target even if new pushes arrive.
+After an uncertain commit, the next run reads the database again.
 No command runs the reader yet.
 These checks cannot prove the whole history after a restore ([ADR 0138](../adr/0138-projector-replay.md)).
 
@@ -131,7 +135,7 @@ Confirmed removal deletes the control row and index together and retains used ge
 The projector can set a target or apply a batch only if the entire control row still matches the one it read.
 The database locks that row and commits ref updates and the new cursor together, even for a batch without ref changes.
 A confirmed history change blocks the observed generation even if another worker advanced the cursor.
-A new generation supersedes that evidence.
+The worker logs failed block attempts and retries even after cancellation until the block commits or a new generation supersedes the evidence.
 No command installs the schema or grants access to these functions yet.
 
 ## HTTP surfaces

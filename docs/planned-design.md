@@ -208,14 +208,9 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
   Back up these records separately from the bucket.
   If PostgreSQL is unavailable, affected operations return 503.
   Git and lightweight browsing continue through storage.
-- The planned `margit-forge project` command will validate stored positions at startup.
-  After a lost commit reply it must reload the [projector state](concepts/architecture.md#reading-repository-activity) before continuing.
-  After a restore, the same sequence can name a different entry.
-  The projector therefore stores the `repository_id`, `seq` and `entry_id` that [WAL read returns](spec/13-storage-api.md#91-entry-ids) with its cursor, and checks the cursor before it applies newer entries ([ADR 0115](adr/0115-wal-entry-id.md)).
-  Every storage pod must run a release with both ID fields before the projector is turned on.
-  After `Continue`, the projector applies the newer entries.
-  After `Mismatch` or `Rewind`, block affected collaboration operations and reconcile with storage before rebuilding the projection.
-  After an error, the projector keeps its cursor, applies nothing and reports the failure.
+- The planned `margit-forge project` command will run the [projector](concepts/architecture.md#reading-repository-activity) for one enrolled repository.
+  Before enrollment every storage pod must return [WAL entry IDs](spec/13-storage-api.md#91-entry-ids).
+  Every forge pod must enforce the collaboration block in [ADR 0138](adr/0138-projector-replay.md).
 - Before restoring either store, even one repository manifest, stop affected collaboration writes and drain in-flight operations.
   After the restore, reconcile identities, versions and operation outcomes before reopening affected records.
   Keep disputed results blocked.
