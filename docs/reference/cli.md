@@ -51,6 +51,11 @@ Under the user's OS configuration directory (`~/.config/margit/` on Linux, `~/Li
 | `margit repo list <org>` | Read on visible repos | List repositories in `<org>` that the caller may read. |
 | `margit repo view <org>/<repo>` | Read on `<org>/<repo>` | Show repository ID, default branch, and visibility. |
 | `margit repo edit <org>/<repo> [--default-branch <ref>] [--visibility public\|private]` | `<org>/<repo>:admin` | Change default branch, visibility, or both (at least one flag is required). |
+| `margit repo ref-policy view <org>/<repo>` | Read on `<org>/<repo>` | Show the stored branch rules and policy revision. Sign in to read a policy with SSH signer pins. |
+
+Use `margit repo ref-policy view netic/gitops --json` to read the complete [ref policy](../spec/13-storage-api.md#63-ref-policy) directly from storage.
+An empty revision means no policy has been set.
+An empty rule list with a revision means an administrator explicitly stored an empty policy.
 
 ## SSH commit signing keys (`margit signer-key`)
 
