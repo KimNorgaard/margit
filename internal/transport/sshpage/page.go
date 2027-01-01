@@ -117,7 +117,26 @@ func (h *handler) prepare(cookie string, c *margitv1.SSHLoginConfirmation, regis
 //go:embed page.html
 var pageHTML string
 
-const style = `body{font:1rem/1.5 sans-serif;max-width:48rem;margin:2rem auto;padding:0 1rem}code,pre{white-space:pre-wrap;overflow-wrap:anywhere}textarea{width:100%;box-sizing:border-box}button{font:inherit;margin:.3rem 0;padding:.3rem .6rem}fieldset{min-width:0;margin:1rem 0}`
+// The colors and sizes are those of internal/transport/webui/assets/style.css, which this
+// page can't load from the forge. The security policy names the style's hash, so
+// html/template must have nothing to change in it, such as a comment.
+const style = `:root{color-scheme:light dark;--bg:light-dark(#fff,#0f1829);--soft:light-dark(#f6f8fc,#152544);` +
+	`--line:light-dark(#dce2ec,#2a3a58);--control:light-dark(#7a869c,#7486a8);--text:light-dark(#152544,#eef2f8);` +
+	`--muted:light-dark(#56627a,#a3b0c8);--link:light-dark(#1f4f9c,#9cc0ff);--error:light-dark(#a32232,#ffa3ad)}` +
+	`*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/20px system-ui,sans-serif}` +
+	`header{display:flex;align-items:center;gap:8px;min-height:48px;padding:0 24px;border-bottom:1px solid var(--line);background:var(--soft)}` +
+	`.tag{display:inline-block;padding:0 8px;font-size:12px;line-height:18px;font-weight:500;color:var(--muted);border:1px solid var(--line);border-radius:10px}` +
+	`main{padding:16px 24px 48px}main>*{max-width:80ch}p,ul{margin:12px 0}ul{padding-left:24px}.error{color:var(--error)}` +
+	`h1{margin:0;font-size:20px;line-height:28px;font-weight:600}h2{margin:0;padding:12px 0 0;font-size:16px;line-height:24px;font-weight:600}` +
+	`a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}:focus-visible{outline:2px solid var(--link);outline-offset:2px;border-radius:3px}` +
+	`code,pre{font:12px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}` +
+	`pre,.identity,fieldset{margin:12px 0;padding:8px 12px;border:1px solid var(--line);border-radius:6px}.identity{background:var(--soft)}` +
+	`fieldset{min-width:0}legend{padding:0 4px;font-weight:500}` +
+	`form{display:flex;flex-wrap:wrap;align-items:center;gap:8px}label{width:100%}` +
+	`textarea{width:100%;padding:8px 12px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--control);border-radius:5px;resize:vertical}` +
+	`button{min-height:32px;padding:0 12px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--control);border-radius:5px;cursor:pointer}button:hover{background:var(--soft)}` +
+	`.primary{font-weight:500;color:var(--bg);background:var(--text);border-color:var(--text)}.primary:hover{background:var(--text);opacity:.85}` +
+	`@media(max-width:600px){header,main{padding-inline:16px}}`
 
 var (
 	pageTemplate = template.Must(template.Must(template.New("page").Funcs(template.FuncMap{

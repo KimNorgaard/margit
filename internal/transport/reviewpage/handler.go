@@ -424,7 +424,7 @@ func (h *handler) signInAgain(w http.ResponseWriter, r *http.Request) {
 
 // messagePage is in the template set of page, for its escapes of the refs in a reason.
 var messagePage = template.Must(page.New("message").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>{{.Title}} - margit</title></head><body>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light dark"><title>{{.Title}} - margit</title></head><body>
 <p>{{.Text}}{{with .Refusal}} Reason: {{template "text" escape (reason .)}}.{{end}}</p>
 </body></html>
 `))

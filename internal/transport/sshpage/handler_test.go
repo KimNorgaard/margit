@@ -161,6 +161,11 @@ func fields(page string) url.Values {
 func TestSSHPage(t *testing.T) {
 	f := setup(t)
 	list := f.page(t, nil, 200)
+
+	// The policy allows only the hash of this style.
+	if !strings.Contains(list, "<style>"+style+"</style>") {
+		t.Error("the template changed the style")
+	}
 	for _, s := range []string{"ssh-ed25519", "ssh-mldsa44-ed25519", "3072 or 4096", "'margit-ssh-login-v1' '" + storage + "' '" + account + "'", "-n margit-ssh-login"} {
 		if !strings.Contains(list, s) {
 			t.Errorf("missing help %q", s)

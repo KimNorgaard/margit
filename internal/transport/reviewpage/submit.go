@@ -107,7 +107,7 @@ func (h *handler) submit(w http.ResponseWriter, r *http.Request) {
 
 // The receipt of a repeated request can be of an approval that no longer counts.
 var approvedPage = template.Must(template.New("approved").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Approval recorded - margit</title></head><body>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light dark"><title>Approval recorded - margit</title></head><body>
 <h1>Approval recorded</h1>
 <p>Storage recorded your approval of this version as entry {{.Seq}} of the repository's log. This page doesn't show whether the approval still counts.</p>
 <p><a href="{{.PullURL}}">Back to the pull request</a></p>

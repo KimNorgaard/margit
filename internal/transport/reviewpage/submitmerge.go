@@ -66,7 +66,7 @@ func (h *handler) submitMerge(w http.ResponseWriter, r *http.Request) {
 
 // mergedPage says only what the receipt does, because it can be that of an earlier request.
 var mergedPage = template.Must(template.New("merged").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>{{if .Canceled}}Merge canceled{{else}}Merge committed{{end}} - margit</title></head><body>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light dark"><title>{{if .Canceled}}Merge canceled{{else}}Merge committed{{end}} - margit</title></head><body>
 {{if .Canceled}}<h1>Merge canceled</h1>
 <p>This merge was canceled before it could commit, and it moved no branch. Storage recorded the cancellation as entry {{.Seq}} of the repository's log. To merge the version, start a new merge on the pull request.</p>
 {{else}}<h1>Merge committed</h1>
