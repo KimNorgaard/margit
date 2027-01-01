@@ -8,7 +8,7 @@
 </p>
 
 margit is a self-hosted Git server built on object storage.
-Stateless `margit-store` pods serve Git over Smart HTTP and optional SSH and keep all durable state in an S3-compatible bucket or Google Cloud Storage.
+Stateless `margit-store` pods serve Git over Smart HTTP and optional SSH and keep all durable Git state in an S3-compatible bucket or Google Cloud Storage.
 There is no shared filesystem to run and no database on the Git read or write path.
 
 Every repository change is recorded in a signed write-ahead log (WAL) inside the bucket and published by a conditional write on a small manifest.
@@ -19,9 +19,11 @@ When configured with PostgreSQL, it stores user handles, pull requests, and revi
 
 !!! warning "Development status"
 
-    margit is pre-release software (`0.0.0-*`) and is not ready for production workloads.
-    Core Git storage works and is ready for testing against repositories you can afford to lose.
-    Storage formats and APIs may still change before `v0.1.0`, and rolling upgrades across breaking pre-releases are not supported.
+    margit is not ready for production workloads.
+    Test only with repositories you can afford to lose.
+    Before `v0.1.0`, any release, including a release candidate (`v0.1.0-rc.N`), may change bucket formats, APIs, flags or configuration.
+    Check the [release notes](https://github.com/KimNorgaard/margit/releases) for required upgrade steps and whether you must recreate the bucket.
+    Use `Recreate` for upgrades because rolling upgrades are unsupported.
 
 ## When margit fits
 
@@ -38,22 +40,25 @@ See [Limitations and scale](concepts/limitations.md) for architectural bounds an
 
 ## Explore the documentation
 
-### Tutorials
+### Choose a deployment
 
-Hands-on walkthroughs you can run on a laptop or a disposable Kubernetes cluster:
+| Goal | What you need | Steps |
+|---|---|---|
+| Disposable local trial | [Local tools](tutorials/quickstart.md#prerequisites) including Docker Compose | Try a [private push](tutorials/quickstart.md) or [review a pull request](tutorials/full-stack.md) with development credentials |
+| Git and the Storage API on Kubernetes | [Linux sandbox](how-to/deploy-storage.md#git-sandbox-requirements), a dedicated [bucket with conditional writes](how-to/deploy-storage.md#object-store-backend), per-pod cache and HTTPS ingress | [Prepare keys](how-to/keys-and-secrets.md), [deploy storage](how-to/deploy-storage.md), [check readiness](how-to/deploy-storage.md#health-probes-shutdown-and-resource-sizing) and [push to a private repository](how-to/deploy-storage.md#bootstrap-the-first-organization-and-repository) |
+| Full forge on Kubernetes | Storage plus a separate HTTPS hostname, OIDC, an S3 Object Lock archive for accounts and PostgreSQL | [Build the forge](how-to/deploy-forge.md) from the same release tag as storage, [initialize accounts](how-to/authentication.md#canonical-account-directory), [enable sign-in](how-to/deploy-forge.md#browser-oidc-sign-in), [prepare PostgreSQL](how-to/deploy-forge.md#forge-postgresql-database) and [enable pull requests](how-to/deploy-forge.md#pull-request-api) |
 
-- [Run margit locally](tutorials/quickstart.md) starts `margit-store` with Docker Compose, creates a repository, pushes a commit, replaces the container to show stateless recovery, and verifies the signed WAL.
-- [Review a change end-to-end](tutorials/full-stack.md) runs storage alongside `margit-forge`, PostgreSQL, and a local OIDC provider to walk through branches, pull requests, and approvals.
-- [GitOps with Flux and Tekton](tutorials/gitops.md) connects Flux receivers and Tekton triggers to signed push webhooks and exercises pod loss.
+For private browsing alone, [enable browser sign-in](how-to/deploy-forge.md#browser-oidc-sign-in) without setting up accounts or PostgreSQL.
+Git works without the forge or PostgreSQL.
+Keep browser approvals and merges off in production until the [rollout requirements](https://github.com/KimNorgaard/margit/blob/main/docs/review-workflow.md#production-rollout) are met.
 
 ### How-to guides
 
 Task-oriented procedures for deploying and operating margit:
 
-- [Deploy storage on Kubernetes](how-to/deploy-storage.md) covers containers, the Linux Landlock and seccomp sandbox, object store backends, cache sizing, networking, and probes.
 - [Manage keys and secrets](how-to/keys-and-secrets.md) covers generating, rotating, and revoking signing keys and token HMAC keys.
 - [Configure authentication and accounts](how-to/authentication.md) covers service-account tokens, OIDC login, Git credential helpers, canonical accounts, account suspension, SSH commit signing keys and [Git over SSH](how-to/authentication.md#enable-git-over-ssh).
-- [Deploy the web UI and forge](how-to/deploy-forge.md) covers `margit-forge`, browser sessions, PostgreSQL schema management and least-privilege SQL grants, profiles, and pull requests.
+- [GitOps with Flux and Tekton](tutorials/gitops.md) connects Flux receivers and Tekton triggers to signed push webhooks and exercises pod loss.
 - [Configure webhooks, branch rules, and checks](how-to/webhooks-and-checks.md) covers webhook delivery, protected branches, required CI checks, and Gitea-compatible commit statuses.
 - [Monitor metrics, logs, and traces](how-to/observability.md) covers Prometheus metrics, diagnostic PromQL queries, structured logs, and OpenTelemetry tracing.
 - [Back up and restore](how-to/recovery.md) covers bucket versioning, backups, object and manifest restores, PostgreSQL recovery, and clearing full manifests.
@@ -73,6 +78,6 @@ How margit is put together and why:
 
 Exact command syntax, configuration schemas, security mappings, and protocol specifications:
 
-- [CLI (`margit`)](reference/cli.md) and [Server flags and config files](reference/server-configuration.md).
+- [CLI (`margit`)](reference/cli.md) and [Server configuration](reference/server-configuration.md).
 - [Cryptography and FIPS 140-3](reference/cryptography.md), [Threat model](reference/threat-model.md), and [NIST SP 800-53 mapping](reference/nist-800-53.md).
 - [Specifications 1 to 15](spec/01-overview.md) define wire formats, bucket keys, HTTP and SSH protocols, and durability rules.
