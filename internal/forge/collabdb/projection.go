@@ -24,7 +24,9 @@ func BootstrapProjection(ctx context.Context, db *sql.DB) error {
 }
 
 // A collaboration backup has its own migration history, independent of the index.
-const projectionV1 = `
+const projectionV1 = projectionTables + projectionOperator
+
+const projectionTables = `
 SET LOCAL synchronous_commit = on;
 CREATE SCHEMA margit_projection;
 REVOKE ALL ON SCHEMA margit_projection FROM PUBLIC;
@@ -73,4 +75,58 @@ CREATE TABLE margit_projection.ref_updates (
  CHECK (old_oid <> '' OR new_oid <> ''),
  PRIMARY KEY (repository_id, seq, position)
 );
+`
+
+// Only forge_operator gets EXECUTE. Callers need no direct table writes.
+const projectionOperator = `
+CREATE FUNCTION margit_projection.operate(
+ action text, repo text, expected_state text, expected_generation text,
+ fresh_generation text, confirmed boolean
+) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+ current_row margit_projection.control%ROWTYPE;
+BEGIN
+ SET LOCAL synchronous_commit = on;
+ IF action IN ('enroll','block','rebuild') THEN
+  INSERT INTO margit_projection.generations VALUES (fresh_generation);
+ ELSIF fresh_generation IS NOT NULL THEN
+  RAISE EXCEPTION 'unexpected generation';
+ END IF;
+
+ IF action = 'enroll' AND expected_state IS NULL AND expected_generation IS NULL THEN
+  INSERT INTO margit_projection.control (repository_id,generation,state)
+   VALUES (repo,fresh_generation,'rebuilding');
+  RETURN;
+ END IF;
+
+ SELECT * INTO STRICT current_row FROM margit_projection.control
+  WHERE repository_id = repo FOR UPDATE;
+ IF current_row.state IS DISTINCT FROM expected_state
+    OR current_row.generation IS DISTINCT FROM expected_generation THEN
+  RAISE EXCEPTION 'projection state changed';
+ END IF;
+
+ CASE
+ WHEN action = 'block' THEN
+  UPDATE margit_projection.control SET generation = fresh_generation, state = 'blocked'
+   WHERE repository_id = repo;
+ WHEN action = 'rebuild' AND current_row.state = 'blocked' AND confirmed THEN
+  DELETE FROM margit_projection.ref_updates WHERE repository_id = repo;
+  UPDATE margit_projection.control SET generation = fresh_generation, state = 'rebuilding',
+   target_seq = NULL, target_id = NULL, cursor_seq = NULL, cursor_id = NULL
+   WHERE repository_id = repo;
+ WHEN action = 'open' AND current_row.state = 'rebuilding' AND confirmed
+    AND current_row.cursor_seq = current_row.target_seq AND current_row.cursor_id = current_row.target_id THEN
+  UPDATE margit_projection.control SET state = 'open' WHERE repository_id = repo;
+ WHEN action = 'remove' AND confirmed THEN
+  DELETE FROM margit_projection.ref_updates WHERE repository_id = repo;
+  DELETE FROM margit_projection.control WHERE repository_id = repo;
+ ELSE
+  RAISE EXCEPTION 'invalid or unconfirmed projection transition';
+ END CASE;
+END
+$$;
+REVOKE ALL ON FUNCTION margit_projection.operate FROM PUBLIC;
 `
