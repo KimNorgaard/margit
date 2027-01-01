@@ -780,6 +780,27 @@ The following rules apply to initialization and re-signing.
 
 The writer remembers each confirmed generation for later reads.
 
+An owner change starts with a verified sign-in and a confirmation bound to the registry epoch and key.
+For an addition the caller checks the proof of possession in [ADR 0135](../adr/0135-ssh-login-grants.md#storage-page).
+The browser page is not specified yet.
+
+- On each attempt the writer MUST read the registry afresh in the browser slot for addition or renewal and the revocation slot for revocation.
+- The writer MUST require the confirmed epoch and either an absent fingerprint for addition or the owner's active key with the confirmed event ID for renewal or revocation.
+  A tombstone counts as present.
+- Addition and renewal MUST install the sign-in's unexpired grant for the same subject and token ID within the [registry limits](04-formats.md#513-ssh-login-keys).
+  Revocation needs no Git scopes.
+- To replace an existing grant, the new `signed_in_at` MUST be strictly later.
+  A restored active key can have no grant.
+- Before recording the attempt and again before each conditional write, the writer MUST recheck the epoch and any new grant's expiry and obtain fresh authorization from the caller.
+  The caller checks sign-in expiry, `ManageSSHKeys`, revocations and the same active account.
+
+Owner changes use the same event, generation, writer token and `If-Match` rules as operator changes.
+An unrelated change can replace the writer token, and an earlier attempt can land after the writer starts a retry.
+
+- After a lost reply or failed precondition, the writer MUST recognize success if a fresh verified read matches the complete key entry from any attempt, including its event ID.
+- Otherwise the writer can retry within 30 seconds if the confirmation still applies.
+  If the writer cannot confirm or complete the change, it MUST report an unknown outcome even if the confirmation is now stale.
+
 An operator can revoke a key even when its owner is suspended.
 A revocation frees an active slot but still counts toward the owner's limit of 50 keys.
 An exemption frees that place without changing the limit of 8,192 keys in the registry.
@@ -790,7 +811,7 @@ An exemption frees that place without changing the limit of 8,192 keys in the re
   A missing fingerprint is an error.
   Repeating a change already in effect writes nothing.
 
-After a failed precondition or lost reply the writer backs off and reads the registry again, within the same 30 seconds as re-signing.
+For operator revocation and exemption, the writer backs off after a failed precondition or lost reply and reads the registry again within the same 30 seconds as re-signing.
 A concurrent write to another key can replace the writer token while leaving this change intact.
 
 - If the key is already revoked for a revocation or exempt for an exemption, the writer reports success without another write, whoever made the change.
@@ -819,7 +840,7 @@ A proposed generation cannot tell which attempt won.
 - The planner MUST refuse more than 8,192 distinct fingerprints or an overflow when incrementing the backup generation.
 
 The draft cannot be signed until the registry has a fresh epoch and writer token and each changed key has a new event ID.
-Publishing a restore and other registry changes are not specified yet.
+Publishing a restore is not specified yet.
 
 ## 5. Discovery
 

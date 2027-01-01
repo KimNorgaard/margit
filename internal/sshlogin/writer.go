@@ -24,7 +24,7 @@ import (
 // ErrUnknownOutcome means the registry write may have landed.
 var ErrUnknownOutcome = errors.New("sshlogin: registry write outcome unknown")
 
-// Writer changes the registry on behalf of the operator.
+// Writer changes the registry on behalf of the operator or a key owner.
 type Writer struct {
 	reader *Reader
 	store  objectstore.Putter
@@ -74,7 +74,7 @@ func (w *Writer) Initialize(ctx context.Context, neverInitialized bool) error {
 	next := &margitv1.SSHLoginKeys{
 		SchemaVersion: 1, DirectoryId: w.reader.directoryID, Epoch: ulid.New(time.Now()), Generation: 1,
 	}
-	err = w.publish(ctx, next, margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_INIT, nil, objectstore.CreateOnly())
+	err = w.publish(ctx, next, proposal{op: margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_INIT}, objectstore.CreateOnly())
 	if !errors.Is(err, ErrUnknownOutcome) {
 		return err
 	}
@@ -89,41 +89,45 @@ func (w *Writer) Initialize(ctx context.Context, neverInitialized bool) error {
 // Sign verifies the current registry and signs it again without changing
 // the epoch or any key, grant or tombstone.
 func (w *Writer) Sign(ctx context.Context) error {
-	return w.change(ctx, margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_SIGN, sshsig.Fingerprint{})
+	return w.change(ctx, margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_SIGN, sshsig.Fingerprint{}, nil)
 }
 
 // RevokeAsOperator permanently bars the fingerprint, even if its owner is
 // suspended. It leaves an existing tombstone alone.
 func (w *Writer) RevokeAsOperator(ctx context.Context, fp sshsig.Fingerprint) error {
-	return w.change(ctx, margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_REVOKE, fp)
+	return w.change(ctx, margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_REVOKE, fp, nil)
 }
 
 // Exempt excludes a tombstone from its owner's total. The fingerprint
 // remains barred and still counts toward the registry limit.
 func (w *Writer) Exempt(ctx context.Context, fp sshsig.Fingerprint) error {
-	return w.change(ctx, margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_EXEMPT, fp)
+	return w.change(ctx, margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_EXEMPT, fp, nil)
 }
 
-func (w *Writer) change(ctx context.Context, op margitv1.SSHLoginOperation, fp sshsig.Fingerprint) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.used = true
+func (w *Writer) change(ctx context.Context, op margitv1.SSHLoginOperation, fp sshsig.Fingerprint, request *ownerChange) error {
+	r := w.Reader()
+	owner, purpose := request.caller(op)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var previous *margitv1.SSHLoginKeys
 	var original *margitv1.SSHLoginKey
 	var pending error
 	for attempt := 0; ; attempt++ {
-		next, version, err := w.reader.Read(ctx, Command)
+		next, version, err := r.Read(ctx, purpose)
 		if err != nil {
 			return errors.Join(pending, fmt.Errorf("sshlogin: read before change: %w", err))
 		}
 		// Another writer can propose the same generation.
-		if previous != nil && proto.Equal(next, previous) {
+		if previous != nil && (proto.Equal(next, previous) || request.confirmed(next, fp)) {
 			return nil
 		}
 		var key *margitv1.SSHLoginKey
-		if op != margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_SIGN {
+		if request != nil {
+			key, err = request.apply(next, op, fp)
+			if err != nil {
+				return changeError(pending, err)
+			}
+		} else if op != margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_SIGN {
 			key = find(next, fp)
 			if key == nil {
 				return errors.Join(pending, errors.New("sshlogin: key not found"))
@@ -147,12 +151,15 @@ func (w *Writer) change(ctx context.Context, op margitv1.SSHLoginOperation, fp s
 			return errors.Join(pending, errors.New("sshlogin: registry generation exhausted"))
 		}
 		next.Generation++
-		err = w.publish(ctx, next, op, key, objectstore.IfMatch(version))
+		err = w.publish(ctx, next, proposal{op: op, key: key, owner: owner}, objectstore.IfMatch(version))
 		if err == nil {
 			return nil
 		}
 		if !errors.Is(err, ErrUnknownOutcome) {
-			return errors.Join(pending, err)
+			return changeError(pending, err)
+		}
+		if request != nil {
+			request.attempts = append(request.attempts, key)
 		}
 		previous, pending = next, err
 		if err := wal.WaitResend(ctx, attempt); err != nil {
@@ -170,7 +177,14 @@ func find(keys *margitv1.SSHLoginKeys, fp sshsig.Fingerprint) *margitv1.SSHLogin
 	return nil
 }
 
-func (w *Writer) publish(ctx context.Context, next *margitv1.SSHLoginKeys, op margitv1.SSHLoginOperation, key *margitv1.SSHLoginKey, cond objectstore.Condition) error {
+type proposal struct {
+	op    margitv1.SSHLoginOperation
+	key   *margitv1.SSHLoginKey
+	owner *Owner
+}
+
+func (w *Writer) publish(ctx context.Context, next *margitv1.SSHLoginKeys, p proposal, cond objectstore.Condition) error {
+	op, key, owner := p.op, p.key, p.owner
 	next.WriterToken = make([]byte, 16)
 	_, _ = rand.Read(next.GetWriterToken())
 	r := w.reader
@@ -185,22 +199,34 @@ func (w *Writer) publish(ctx context.Context, next *margitv1.SSHLoginKeys, op ma
 		if err := r.verifier.VerifyTrusted(ctx, msg, sigs); err != nil {
 			return fmt.Errorf("sshlogin: check signing keys: %w", err)
 		}
-		if err := w.record(ctx, next, op, key); err != nil {
+		if owner != nil {
+			if err := owner.check(ctx, r); err != nil {
+				return err
+			}
+		}
+		if err := w.record(ctx, next, p); err != nil {
 			return err
 		}
-		key.Revoked, key.Grant = true, nil
-		key.Exempt = op == margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_EXEMPT
+		if op == margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_REVOKE || op == margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_EXEMPT {
+			key.Revoked, key.Grant = true, nil
+			key.Exempt = op == margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_EXEMPT
+		}
 	}
 	b, err := Encode(ctx, w.signer, r.verifier, r.directoryID, next)
 	if err != nil {
 		return err
 	}
 	if key == nil {
-		if err := w.record(ctx, next, op, nil); err != nil {
+		if err := w.record(ctx, next, p); err != nil {
 			return err
 		}
 	}
 
+	if owner != nil {
+		if err := owner.check(ctx, r); err != nil {
+			return err
+		}
+	}
 	putCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	_, err = w.store.Put(putCtx, Key, bytes.NewReader(b), int64(len(b)), cond)
@@ -219,13 +245,20 @@ func (w *Writer) publish(ctx context.Context, next *margitv1.SSHLoginKeys, op ma
 	return fmt.Errorf("%w: %w", ErrUnknownOutcome, err)
 }
 
-func (w *Writer) record(ctx context.Context, next *margitv1.SSHLoginKeys, op margitv1.SSHLoginOperation, key *margitv1.SSHLoginKey) error {
+func (w *Writer) record(ctx context.Context, next *margitv1.SSHLoginKeys, p proposal) error {
+	op, key, owner := p.op, p.key, p.owner
 	change := &margitv1.SSHLoginKeysChanged{
 		Operation: op, DirectoryId: next.GetDirectoryId(), Epoch: next.GetEpoch(), Generation: next.GetGeneration(),
 		Fingerprint: key.GetFingerprint(), Algorithm: key.GetAlgorithm(), AccountId: key.GetAccountId(),
 		GrantTokenId: key.GetGrant().GetTokenId(), GrantExpires: key.GetGrant().GetExpiresAt(),
 	}
 	e := &margitv1.AuditEvent{Actor: "operator", Body: &margitv1.AuditEvent_SshLoginKeysChanged{SshLoginKeysChanged: change}}
+	if owner != nil {
+		e.Actor, e.ActorTokenId, e.RequestId = owner.Actor.Subject, owner.Actor.TokenID, owner.Actor.RequestID
+		if op != margitv1.SSHLoginOperation_SSH_LOGIN_OPERATION_REVOKE {
+			change.Scopes = key.GetGrant().GetScopes()
+		}
+	}
 	if err := w.audit.Write(ctx, e); err != nil {
 		return fmt.Errorf("sshlogin: record registry change: %w", err)
 	}
