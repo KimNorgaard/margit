@@ -85,9 +85,9 @@ See [authorization](spec/13-storage-api.md#4-authorization) and [status codes](s
   The trial used a temporary harness.
 - The reviewed operations need no incompatible change before v0.1.0.
   This finding assumes clients accept separate field commits and no conditional PATCH.
-  Test client-side adoption after an ambiguous create and concurrent same-field edits under [#1533](https://github.com/KimNorgaard/margit/issues/1533).
-  Consider an optional identity or revision precondition before [rename and transfer](https://github.com/KimNorgaard/margit/issues/33), since a GET followed by a path-based write cannot bind the write to the ID just read.
-- [#1513](https://github.com/KimNorgaard/margit/issues/1513) still tracks the stable tag check.
+  Apply [ADR 0141](adr/0141-configuration-reconciliation.md) to ambiguous creation and concurrent edits.
+  Require server-side ID preconditions before [rename and transfer](https://github.com/KimNorgaard/margit/issues/33), since a GET followed by a path-based write cannot bind the write to the ID just read.
+- [#1513](https://github.com/KimNorgaard/margit/issues/1513) resolved the stable tag check under [ADR 0140](adr/0140-stable-release-tag.md).
   Recheck the baseline against the final candidate and record any blockers in the [stability decision](adr/0070-release-candidates-for-v0.1.0.md#from-rc-to-v010).
   A change to the API after that candidate requires another candidate.
 
@@ -159,38 +159,71 @@ Warn before removing protection or blocking creation of a branch.
 Show the full change before saving, because editing one row submits the entire policy.
 The CLI and browser should use the same validation and authorization as an external provider.
 
+### Identify the repository
+
+Under [ADR 0141](adr/0141-configuration-reconciliation.md), bind each resource to its storage instance, repository ID and resource kind.
+Suppose the reply to a request to create `netic/gitops` never arrives.
+Read that exact name.
+If the controller never received an ID, even a private repository with the expected default branch could belong to someone else.
+Require explicit adoption before managing it.
+Check the ID before each edit and stop on a mismatch, denied access or unavailable data.
+
+Before enabling name reuse, require servers to check the expected ID as part of the write.
+Upgrade servers first because older versions reject unknown fields.
+
 ### Reconcile a ref policy
 
 Suppose Crossplane manages the policy of `netic/gitops`.
 The same sequence should work for a Terraform provider, a Kubernetes operator or a script.
 
-1. Read the policy and compare the rules with the desired rules in canonical order.
+1. Read the policy with repository read access and compare all rules and signer pins in canonical order.
+   Authenticate even on a public repository when pins are present.
+   Stop if the client cannot preserve a field.
+   On first takeover, require explicit adoption or replacement even if the rules match.
    If they agree, record the observed rules and revision in the controller and skip the write.
    A successful PUT with the current revision writes a new revision even when the rules are equal.
-1. If they differ, compare the live rules with those from the last successful reconciliation.
-   If the rules changed unexpectedly, require an explicit choice to adopt or replace them.
-   Do the same when taking over an existing policy for the first time.
-1. To apply a change, send the complete desired policy with the revision just read.
+1. If they differ, compare the live revision and rules with those from the last successful reconciliation.
+   If either changed unexpectedly, require an explicit choice to adopt or replace them.
+1. As repository administrator, send the complete desired policy with the revision just read.
+   Include `ssh_signers_version: 1` when either policy has pins, even when removing the last pin.
+   To clear protection explicitly, send empty rules.
    After a lost reply, resend the identical request.
    An old revision with matching rules succeeds without another write.
 1. On a 409 with `manifest_too_large`, [make room in the manifest](adr/0119-check-and-policy-manifest-cap.md) before retrying.
    An earlier copy of the request could still succeed.
 1. On any other 409, read the policy again.
    A push or compaction can win the conditional write without changing the policy.
-   If the revision is unchanged, retry with bounded backoff.
-   If the revision changed, compare the rules before writing again.
+   If the rules now match the desired rules, record the observation without claiming authorship.
+   Otherwise retry only if both the revision and the rules match the original observation.
+   Even a new revision with the old rules requires explicit adoption or replacement.
 
-| Rules after rereading | Controller action |
-|---|---|
-| Already match the desired rules | Record the new revision and rules without writing |
-| Still match the rules read before the edit | Retry with the new revision after backoff |
-| Differ from both | Stop writing and show the competing edit for resolution |
-
+Bound all retries with backoff and a deadline.
+Report an unresolved outcome on exhaustion.
 A browser form should preserve the administrator's edit for comparison.
 
 During a [restore](adr/0093-ref-policy.md#restore), suspend reconciliation.
 The administrator must renew the policy revision even when the rules match, then verify the result before reopening access.
-An ordinary reconciliation that skips unchanged values cannot perform that step.
+After a size refusal, reread and verify both the new revision and the desired rules.
+Discard pre-restore retries before resuming reconciliation.
+
+### Change the default branch
+
+Suppose the controller observes `refs/heads/main` and wants an existing branch named `refs/heads/release`.
+Send only `{"default_branch":"refs/heads/release"}` in the repository PATCH.
+Omitting the field leaves it unchanged.
+The default of `refs/heads/main` on creation does not reset an existing repository.
+
+After a conflict or lost response, reread the repository.
+Stop if the branch is already `release`.
+If it is now `stable`, show the competing edit.
+If it remains `main`, retry with bounded backoff and a deadline.
+Report any uncertainty if the original request could still commit.
+
+A second writer can change the branch between that read and the retry, losing its edit.
+Keep one writer per field until the server can check a revision on PATCH.
+If a request also changed visibility, reread both fields.
+The branch may have committed while visibility stayed private.
+Reconcile the remaining field separately.
 
 ## Several managers
 
