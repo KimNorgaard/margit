@@ -1309,6 +1309,7 @@ A branch with a required check moves only through a merge, also if `required_app
 
 `RequiredSSHSigner` pairs a human account with a signing key ([ADR 0134](../adr/0134-required-ssh-signatures.md)).
 Pins stay reserved until the policy hash covers them and the Storage API can restrict reads to authenticated callers and preserve pins across updates.
+The hash encoding is defined below, and the Storage API still lacks support for pins.
 
 | Field | Name | Type | Description |
 | --- | --- | --- | --- |
@@ -1358,7 +1359,7 @@ Skipping one invalid rule would unprotect its branch without a sign that anythin
 
 - A reader MUST refuse a `RefPolicy` that breaks any of these rules as a whole, and MUST NOT apply the rules in it that are valid.
 - A reader MUST refuse the whole `RefPolicy` if any rule has a nonempty `required_ssh_signers` list.
-  Even a well-formed pin has no hash in this version of the format.
+  This includes policies with a matching hash under the reserved encoding below.
 - A reader MUST refuse a manifest whose stored bytes hold more than 100 `rules` in `ref_policy`, before it decodes the policy.
   An empty rule takes two stored bytes and far more memory once decoded.
   If `ref_policy` occurs more than once, the limit applies to all occurrences together, because decoders join them.
@@ -1382,9 +1383,11 @@ The hash of a policy is SHA-384 over these bytes, in order:
 1. Each rule in order, as the 4-byte big-endian length of `ref`, its bytes, and `required_approvals` as 8 big-endian bytes.
    A rule with `required_checks` continues with four zero bytes, the number of checks as 4 big-endian bytes, and each check in order.
    A check is the 4-byte big-endian length of `context`, its bytes, the 4-byte big-endian length of `reporter` and its bytes.
+   The reserved encoding for a rule with pins appends four `0xff` bytes and the number of pins as 4 big-endian bytes after the checks, or directly after `required_approvals` if there are no checks.
+   Each pin follows as the 26 ASCII bytes of `account_id` immediately followed by the 32 raw bytes of `fingerprint`, in ascending order by account ID then fingerprint bytes.
 
-A rule without checks adds nothing after `required_approvals`, so a policy without any has the hash it had before the field existed.
-The four zero bytes can't be the start of another rule, because the length of a `ref` is never zero.
+An empty list of checks or pins adds no bytes, so existing hashes stay the same.
+Neither marker can start another rule because the length of a `ref` is positive and the whole policy fits in 60 KiB.
 Two different policies therefore never give the same bytes.
 
 The hash covers the decoded fields and not the stored bytes, because protobuf can encode one policy in several ways.

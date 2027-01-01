@@ -52,10 +52,12 @@ They never satisfy `required_checks`.
 ### Required SSH signatures
 
 A signer pin pairs a human account ID with an SSH key fingerprint for one branch ([ADR 0134](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0134-required-ssh-signatures.md)).
-The policy hash and Storage API do not yet support pins.
-Until they do, `manifest.CheckRefPolicy` refuses every policy with pins, even on a branch the write leaves alone.
+The Storage API cannot yet protect and preserve pins.
+Until it can, `manifest.CheckRefPolicy` refuses every policy with pins, even on a branch the write leaves alone.
 
-[Spec 4, section 3.6](../spec/04-formats.md#36-ref-policy) reserves the wire format.
+[Spec 4, section 3.6](../spec/04-formats.md#36-ref-policy) reserves the wire format and the policy hash encoding.
+The hash includes each pin after the rule's checks, leaving the hash of a policy without pins unchanged.
+`wal.RefPolicyHash` still checks the storage rules before hashing, so even a matching hash cannot admit pins in a manifest or WAL entry.
 Before decoding, manifest and WAL readers count at most 2,000 pins per policy, separately for the old and new policies in a WAL entry.
 `manifest.CheckRefPolicyRules` checks up to 100 pins per rule and 100 distinct pins per policy, sorted by account ID then raw fingerprint.
 One fingerprint can name only one account.
