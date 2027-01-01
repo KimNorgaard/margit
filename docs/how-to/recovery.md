@@ -67,6 +67,7 @@ aws s3 sync s3://margit s3://margit-backup/objects \
 If you use [SSH commit signer keys](authentication.md#ssh-commit-signing-keys), copy `auth/signer-keys` into `$at/auth/signer-keys` and record its `sha256sum` outside both buckets.
 If you initialized the [SSH login registry](authentication.md#ssh-login-registry), copy `auth/ssh-login-keys` into `$at/auth/ssh-login-keys` and record that copy's SHA-256 digest outside both buckets.
 Retain the signed audit events independently, including attempts in flight at backup and all later attempts through shutdown.
+Keep the signed event for the backed-up generation too, so [restore planning](../spec/03-bucket-layout.md#4111-planning-a-restore) has evidence even if there are no later writes.
 The bucket alone cannot reveal missing final events ([ADR 0135](../adr/0135-ssh-login-grants.md#persistence)).
 
 ### Schedule `margit admin verify`

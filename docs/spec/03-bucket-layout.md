@@ -797,7 +797,29 @@ A concurrent write to another key can replace the writer token while leaving thi
 - If the key is unchanged from the first read, the writer can repeat the change against the latest registry with a fresh event.
 - If the key changed and the requested state is absent, the writer MUST stop and report an unknown outcome.
 
-Other registry changes are not specified yet.
+#### 4.11.1. Planning a restore
+
+A restore starts with a verified backup and independently retained, verified audit events ([Spec 11, Audit log](11-audit-log.md)).
+Only the operator can attest that the events cover all attempts from backup through shutdown, including those in flight at backup ([ADR 0135](../adr/0135-ssh-login-grants.md)).
+A proposed generation cannot tell which attempt won.
+
+- The planner MUST refuse a failed evidence read or a stream without an `SSHLoginKeysChanged` event.
+  If there were no later writes, the operator can include the proposal for the backed-up generation.
+- The planner MUST refuse a different directory or epoch, an unknown operation, conflicting key types or a new fingerprint without an attempted add by its recorded owner.
+- Owners named in the backup, renewals, revocations and exemptions for a fingerprint MUST agree.
+  Adds can race, and a losing add can still be in flight at backup.
+  If only adds name the fingerprint, the planner labels the exempt tombstone with the lexicographically smallest proposed account ID.
+  The label gives no rights, consumes no owner quota and does not identify a winner.
+- If an exemption names a fingerprint without a tombstone in the backup, the planner MUST require evidence of a revocation for that fingerprint.
+  An exemption can only follow revocation.
+- The plan MUST preserve the backup's owners, tombstones and exemptions, clear every grant and apply every attempted revocation.
+  Neither renewal nor exemption attempts confer rights.
+- The planner MUST tombstone every attempted addition absent from the backup and exempt every tombstone it creates from the owner's limit.
+  This includes tombstones created by revocation.
+- The planner MUST refuse more than 8,192 distinct fingerprints or an overflow when incrementing the backup generation.
+
+The draft cannot be signed until the registry has a fresh epoch and writer token and each changed key has a new event ID.
+Publishing a restore and other registry changes are not specified yet.
 
 ## 5. Discovery
 

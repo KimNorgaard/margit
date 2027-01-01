@@ -59,6 +59,10 @@ A signed `SSHLoginKeysChanged` event cannot prove that the write succeeded.
 Operators use [`margit-store ssh-login-keys init`](../how-to/authentication.md#ssh-login-registry) and [`sign`](../how-to/keys-and-secrets.md#rotate-signing-keys-without-downtime).
 No server starts the registry reader yet.
 
+`sshlogin.PlanRestore` combines a verified backup with [independent audit evidence](../spec/03-bucket-layout.md#4111-planning-a-restore).
+It clears grants and keeps attempted revocations and new fingerprints as tombstones, even if the original writes lost a race.
+No command publishes the draft yet.
+
 ## How a push commits
 
 margit does not reimplement Git pack negotiation or object graph traversal in Go.
