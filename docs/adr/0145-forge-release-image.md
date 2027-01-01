@@ -1,6 +1,6 @@
 # 0145. Publish the forge image alongside storage
 
-- Status: proposed
+- Status: accepted
 - Date: 2027-01-01
 - Feature: Forge container image [#1542](https://github.com/KimNorgaard/margit/issues/1542)
 - Supersedes only the count of two attestations and the corresponding job dependencies in [ADR 0018](0018-release-attestations.md) for releases with both images.
