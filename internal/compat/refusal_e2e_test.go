@@ -34,6 +34,10 @@ import (
 // previousRelease moves to one that reads versions 3 and 4.
 const beforeVersion3 = "v0.1.0-rc.1"
 
+// This release reads schema 4 but predates SSH signer pins (ADR 0134).
+// Keep it fixed when previousRelease changes.
+const beforeRequiredSSHSigners = "v0.1.0-rc.3"
+
 const reviewMarker = "initial-01ARYZ6S41TSV4RRFFQ69G5FAV"
 
 // The only check that the protected branch requires.
@@ -163,6 +167,66 @@ func TestOlderReleaseRefuses(t *testing.T) {
 				e.merges(pod, m, snap.Manifest.GetSeq())
 			}
 		})
+	}
+}
+
+func TestOlderReleaseRefusesSSHSigners(t *testing.T) {
+	older := install(t, beforeRequiredSSHSigners)
+	current := buildCurrent(t)
+	setStoreEnv(t)
+	e := newEnv(t)
+	p := e.serve(current)
+	e.issueAdmin(current)
+	e.token = e.admin
+	e.call(p, "POST", "/orgs", map[string]any{"name": "two"}, nil)
+	e.call(p, "POST", "/orgs/two/repos", map[string]any{"name": "app"}, nil)
+	e.push(p, "two")
+	var r storageapiv1.Repository
+	e.call(p, "GET", "/repos/two/app", nil, &r)
+	p.stop(t)
+
+	// The older pod can clone and push with the same rule before pinning.
+	signer, err := signing.LoadSigner(e.signingKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := &margitv1.RefPolicyRule{Ref: []byte("refs/heads/main")}
+	policy := &margitv1.RefPolicy{Revision: ulid.New(time.Now()), Rules: []*margitv1.RefPolicyRule{rule}}
+	if snap := waltest.SetRefPolicy(t, e.store, signer, r.Id, policy); snap.Manifest.GetSchemaVersion() != 4 {
+		t.Fatal("expected a version 4 manifest")
+	}
+	p = e.serve(older)
+	e.clone(p, "two")
+	m := move{repoID: r.Id}
+	e.propose(p, &m)
+	p.stop(t)
+
+	// A later writer adds the first pin, without changing the schema version.
+	policy.Revision = ulid.New(time.Now())
+	rule.RequiredSshSigners = []*margitv1.RequiredSSHSigner{{AccountId: ulid.New(time.Now()), Fingerprint: make([]byte, sha256.Size)}}
+	snap := waltest.SetRefPolicy(t, e.store, signer, r.Id, policy)
+	before := e.repoObjects(r.Id)
+	p = e.serve(older)
+	if status := e.refsStatus(p, e.token); status != http.StatusInternalServerError {
+		t.Errorf("advertisement on %s: %d, want 500", beforeRequiredSSHSigners, status)
+	}
+	if status, _ := e.pushMain(p, "two/app", m); status != http.StatusInternalServerError {
+		t.Errorf("push to main on %s: %d, want 500", beforeRequiredSSHSigners, status)
+	}
+	if n := p.logged(t, `"msg":"smart http request failed"`, "rule 0: unknown field"); n != 2 {
+		t.Errorf("%d refusals for the unknown rule field, want 2", n)
+	}
+	p.stop(t)
+	if !maps.Equal(before, e.repoObjects(r.Id)) {
+		t.Errorf("%s changed the pinned repository", beforeRequiredSSHSigners)
+	}
+
+	p = e.serve(current)
+	e.clone(p, "two")
+	var rep storageapiv1.VerifyReport
+	e.call(p, "POST", "/repos/two/app/verify", nil, &rep)
+	if len(rep.Problems) != 0 || rep.Entries != snap.Manifest.GetSeq() || rep.ReplayStoppedAt != nil {
+		t.Errorf("incomplete replay of pinned policy: %+v", rep)
 	}
 }
 

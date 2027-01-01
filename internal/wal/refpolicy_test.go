@@ -137,6 +137,8 @@ func TestRefPolicyHashInvalid(t *testing.T) {
 	slices.Reverse(unsorted.GetRules())
 	unsortedChecks := checkedRules()
 	slices.Reverse(unsortedChecks.GetRules()[0].GetRequiredChecks())
+	badPin := pinnedRules()
+	badPin.Rules[0].RequiredSshSigners[0].Fingerprint = nil
 	large := threeRules()
 	large.Rules[0].Ref = append(large.GetRules()[0].GetRef(), bytes.Repeat([]byte("a"), 60<<10)...)
 	for name, p := range map[string]*margitv1.RefPolicy{
@@ -146,7 +148,7 @@ func TestRefPolicyHashInvalid(t *testing.T) {
 		"unknown field in rule": inRule,
 		"unsorted":              unsorted,
 		"unsorted checks":       unsortedChecks,
-		"signer pin":            pinnedRules(),
+		"bad signer pin":        badPin,
 		"over 60 KiB":           large,
 	} {
 		if got, err := wal.RefPolicyHash(p); got != nil || !errors.Is(err, manifest.ErrRefPolicy) {
@@ -167,9 +169,9 @@ func FuzzRefPolicy(f *testing.F) {
 		f.Fatal(err)
 	}
 	f.Add(checked)
+	f.Add(marshal(f, pinnedRules()))
 
 	// The rest are invalid.
-	f.Add(marshal(f, pinnedRules()))
 	f.Add([]byte{})
 	f.Add([]byte{0xff})
 	f.Add(append(bytes.Clone(three), three[28:]...))
@@ -344,6 +346,8 @@ func TestSetRefPolicy(t *testing.T) {
 		"checks set": func(set *margitv1.SetRefPolicy) {
 			set.New.Rules = checkedRules().GetRules()
 		},
+		"pins set":       func(set *margitv1.SetRefPolicy) { set.New.Rules = pinnedRules().GetRules() },
+		"pins removed":   func(set *margitv1.SetRefPolicy) { set.Old = pinnedRules() },
 		"checks removed": func(set *margitv1.SetRefPolicy) { set.Old = checkedRules() },
 		"emptied":        func(set *margitv1.SetRefPolicy) { set.New.Rules = nil },
 		"after emptied":  func(set *margitv1.SetRefPolicy) { set.Old.Rules = nil },
@@ -395,8 +399,11 @@ func TestSetRefPolicyInvalid(t *testing.T) {
 			set.Old = checkedRules()
 			set.GetOld().GetRules()[0].GetRequiredChecks()[0].ProtoReflect().SetUnknown(varintField(99))
 		},
-		"pin in old": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) { set.Old = pinnedRules() },
-		"pin in new": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) {
+		"unknown field in old pin": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) {
+			set.Old = pinnedRules()
+			set.GetOld().GetRules()[0].GetRequiredSshSigners()[0].ProtoReflect().SetUnknown(varintField(99))
+		},
+		"unsigned pin in new": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) {
 			set.New.Rules[0].RequiredSshSigners = pinnedRules().GetRules()[0].GetRequiredSshSigners()
 		},
 		"invalid check": func(_ *margitv1.Entry, set *margitv1.SetRefPolicy) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"google.golang.org/protobuf/encoding/protowire"
 
@@ -34,12 +35,6 @@ func RefPolicyHash(p *margitv1.RefPolicy) ([]byte, error) {
 	if err := manifest.CheckRefPolicy(p); err != nil {
 		return nil, err
 	}
-	return hashValidatedPolicy(p)
-}
-
-// hashValidatedPolicy relies on canonical order and fixed pin field sizes.
-// Storage callers go through RefPolicyHash, which still refuses pins.
-func hashValidatedPolicy(p *margitv1.RefPolicy) ([]byte, error) {
 	h := sha512.New384()
 	h.Write([]byte(refPolicyPrefix))
 	if err := writeField(h, []byte(p.GetRevision()), math.MaxUint32); err != nil {
@@ -82,6 +77,32 @@ func hashValidatedPolicy(p *margitv1.RefPolicy) ([]byte, error) {
 		}
 	}
 	return h.Sum(nil), nil
+}
+
+// Release N may keep or remove pins from the policy it replaces. Check
+// the exact branch and both parts of the pin, including during rotation.
+// Signed history can already contain additions from N+1 (ADR 0134).
+func addsSSHSigner(old, next *margitv1.RefPolicy) bool {
+	for _, rule := range next.GetRules() {
+		if len(rule.GetRequiredSshSigners()) == 0 {
+			continue
+		}
+		i, found := slices.BinarySearchFunc(old.GetRules(), rule.GetRef(), func(r *margitv1.RefPolicyRule, ref []byte) int {
+			return bytes.Compare(r.GetRef(), ref)
+		})
+		if !found {
+			return true
+		}
+		pins := old.GetRules()[i].GetRequiredSshSigners()
+		for _, pin := range rule.GetRequiredSshSigners() {
+			if !slices.ContainsFunc(pins, func(p *margitv1.RequiredSSHSigner) bool {
+				return p.GetAccountId() == pin.GetAccountId() && bytes.Equal(p.GetFingerprint(), pin.GetFingerprint())
+			}) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // CheckRefPolicyHash returns an error unless e, the entry at m's seq, signs the

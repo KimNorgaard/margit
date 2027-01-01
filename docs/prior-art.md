@@ -908,7 +908,7 @@ SSH-signed commits skipped the check that the signer is a trusted collaborator (
 
 **Covered for SSH signatures on commits and tags.**
 Only a key that an account registered counts, and a valid signature by another key is `unknown_key` (`internal/transport/storageapi/signatures.go` `result`, `TestCommitSignatures`).
-No rule requires a signature yet.
+[Signer rules](concepts/identity-and-policy.md#required-ssh-signatures) also check the exact key and its active owner on pushes and merges (`internal/admission/policy/signatures_test.go` `TestSignerAdmission`).
 
 **Covered for margit's own signatures.**
 The WAL verifier accepts only key IDs from its configuration (`internal/signing/verifier.go:43-52`, `internal/signing/verifier.go:86`).

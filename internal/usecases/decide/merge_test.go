@@ -822,33 +822,40 @@ func TestMergeUnknownOutcome(t *testing.T) {
 	}
 }
 
-// Until storage accepts pins, check the real merge update with a rule
-// supplied in memory. The signer is neither the pusher nor the merger.
+// The signer is neither the pusher nor the merger. A concurrent push
+// makes the merge check the signer's account again before moving side.
 func TestMergeSignatures(t *testing.T) {
 	path, key := signerkeystest.GenerateKey(t)
-	s := signerkeystest.Register(t, fake.New(nil), fake.New(nil), key)
-	e := newEnv(t)
-	tip := git(t, e.src, "signed", "-c", "user.name=t", "-c", "user.email=t@example.com",
-		"-c", "gpg.format=ssh", "-c", "user.signingkey="+path, "commit-tree", "-S", e.base+"^{tree}", "-p", e.base)
-	e.move(carol, []string{tip}, devRef, e.source, tip)
-	e.source = tip
-	e.openSide(alice)
-	e.protect(0)
-	snap := e.snapshot()
-	snap.Manifest = proto.CloneOf(snap.Manifest)
-	snap.Manifest.RefPolicy.Rules[0].RequiredSshSigners = []*margitv1.RequiredSSHSigner{
-		{AccountId: s.AccountID, Fingerprint: key.Fingerprint[:]},
-	}
-	m := merger(e.pod(nil))
-	m.Refs = policy.RefChecker{Signers: policy.NewSignerChecker(s.Reader, s.Directory, []string{"rsa-sha2-512"})}
-	check := func() error {
-		return decide.CheckRules(m, t.Context(), mergeBy(alice, e.binding(nil)), snap, m.Decider.WAL.ReviewReads())
-	}
-	if err := check(); err != nil {
-		t.Fatalf("active signer: %v", err)
-	}
-	s.Suspend(t)
-	if err := check(); !errors.Is(err, admission.ErrDenied) {
-		t.Errorf("suspended signer: %v, want denial", err)
+	for name, suspend := range map[string]bool{"active": false, "suspended": true} {
+		t.Run(name, func(t *testing.T) {
+			s := signerkeystest.Register(t, fake.New(nil), fake.New(nil), key)
+			e := newEnv(t)
+			tip := git(t, e.src, "signed", "-c", "user.name=t", "-c", "user.email=t@example.com",
+				"-c", "gpg.format=ssh", "-c", "user.signingkey="+path, "commit-tree", "-S", e.base+"^{tree}", "-p", e.base)
+			e.move(carol, []string{tip}, devRef, e.source, tip)
+			e.source = tip
+			e.openSide(alice)
+			waltest.SetRefPolicy(t, e.s, signingtest.Signer(), repoID, &margitv1.RefPolicy{Revision: ulid.New(time.Now()), Rules: []*margitv1.RefPolicyRule{
+				{Ref: []byte(sideRef), RequiredSshSigners: []*margitv1.RequiredSSHSigner{{AccountId: s.AccountID, Fingerprint: key.Fingerprint[:]}}},
+			}})
+			cas := 0
+			m := merger(e.pod(func() {
+				if cas++; cas == 1 {
+					e.move(dave, nil, mainRef, e.target, e.base)
+					if suspend {
+						s.Suspend(t)
+					}
+				}
+			}))
+			m.Refs = policy.RefChecker{Signers: policy.NewSignerChecker(s.Reader, s.Directory, []string{"rsa-sha2-512"})}
+			got, err := e.merge(m)
+			if suspend {
+				if cas != 1 || !errors.Is(err, admission.ErrDenied) || !strings.Contains(err.Error(), "required SSH signatures") || e.side() != e.base {
+					t.Errorf("Merge = %v, %v after %d CASes, want a signature denial after 1", got, err, cas)
+				}
+			} else if cas != 2 || err != nil || got.Operation.GetOutcome() != committed || e.side() != tip {
+				t.Errorf("Merge = %v, %v after %d CASes, want a commit after 2", got, err, cas)
+			}
+		})
 	}
 }

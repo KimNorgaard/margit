@@ -1,7 +1,7 @@
 # 5. The write-ahead log and commit protocol
 
 - Status: draft
-- Updated: 2026-12-31
+- Updated: 2027-01-01
 
 ## Abstract
 
@@ -138,6 +138,10 @@ A `SetRefPolicy` entry replaces all rules, so the caller names the `revision` it
 - If the snapshot's policy has another `revision` than the caller names, the writer MUST NOT write anything.
   It succeeds if the stored rules equal the requested ones, because the caller may be repeating a request whose reply was lost, and otherwise reports a conflict.
 - The writer MUST report a conflict when a `SetRefPolicy` entry loses its compare-and-swap, and MUST NOT retry on the newer manifest.
+
+After the revision check, release N refuses any addition to a branch's SSH signer pins, even a pair already on another branch ([ADR 0134](../adr/0134-required-ssh-signatures.md)).
+Preserving or removing pins needs no live signer evidence, so an admin can renew a restored policy even if a key has been removed.
+Replaying a signed `SetRefPolicy` uses its recorded policies without consulting today's keys.
 
 For commits after creation, the writer MUST refuse a snapshot that carries no object-store version.
 Before uploading anything, the writer MUST also validate the constructed next manifest, checking ref names, OID form, and ref name prefixes.
@@ -911,8 +915,8 @@ Before a retry, the writer checks the push again on the read-back manifest:
   Its other inputs, the principal, the repository, and the ref updates, can't change.
 - The ref policy has the same `revision`, or both manifests have no `ref_policy` ([Spec 4, Data formats](04-formats.md), section 3.6).
   Every policy write takes a new `revision`, so the same one means the same rules.
-  For the policies Spec 4 accepts, which have no SSH signer pins, the push decision in [Spec 9, Authentication and authorization](09-auth.md), section 9.1, still holds.
-  With pins supplied in memory, admission repeats the check within the remaining retry window because a key can be removed or an account suspended without a policy change ([ADR 0134](../adr/0134-required-ssh-signatures.md)).
+  For a push to a branch with signer pins, admission repeats the signature check within the remaining retry window ([Spec 9, Authentication and authorization](09-auth.md), section 9.1).
+  A key can be removed or an account suspended without a policy change.
   A policy with equal rules under a new `revision` also stops the retry.
 - The ref names pass the checks of [Spec 8, Git over HTTP](08-git-http.md) against the newer refs, including directory/file conflicts.
 - No ref that the push deleted while it was absent exists now.

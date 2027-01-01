@@ -1041,7 +1041,7 @@ func FuzzDecode(f *testing.F) {
 		f.Add(b)
 	}
 
-	// Encode refuses pins. Exercise the wire checks for each policy separately.
+	// Exercise the wire checks for pins in each policy separately.
 	for _, old := range []bool{true, false} {
 		e := setPolicy(f)
 		set := e.GetSetRefPolicy()
@@ -1049,6 +1049,10 @@ func FuzzDecode(f *testing.F) {
 			set.Old = pinnedRules()
 		} else {
 			set.New.Rules = pinnedRules().GetRules()
+			var err error
+			if e.RefPolicySha384, err = wal.RefPolicyHash(set.GetNew()); err != nil {
+				f.Fatal(err)
+			}
 		}
 		f.Add(signedBytes(f, marshal(f, e)))
 	}

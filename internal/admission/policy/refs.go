@@ -22,7 +22,7 @@ func (checker RefChecker) CheckRefs(ctx context.Context, p *margitv1.RefPolicy, 
 	if p == nil {
 		return nil
 	}
-	if err := manifest.CheckRefPolicyRules(p); err != nil {
+	if err := manifest.CheckRefPolicy(p); err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}
 	rules := make(map[string]*margitv1.RefPolicyRule, len(p.GetRules()))
@@ -64,7 +64,7 @@ func (checker RefChecker) CheckMerge(ctx context.Context, p *margitv1.RefPolicy,
 	if p == nil {
 		return nil
 	}
-	if err := manifest.CheckRefPolicyRules(p); err != nil {
+	if err := manifest.CheckRefPolicy(p); err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}
 	i := slices.IndexFunc(p.GetRules(), func(r *margitv1.RefPolicyRule) bool { return bytes.Equal(r.GetRef(), u.GetRef()) })

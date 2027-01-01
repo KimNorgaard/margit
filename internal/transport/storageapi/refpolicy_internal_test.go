@@ -140,7 +140,7 @@ func FuzzRefPolicyBody(f *testing.F) {
 		}
 		slices.SortStableFunc(wantRules, func(a, b *margitv1.RefPolicyRule) int { return bytes.Compare(a.GetRef(), b.GetRef()) })
 		policy := &margitv1.RefPolicy{Revision: revision, Rules: rules}
-		if manifest.CheckRefPolicyRules(policy) != nil {
+		if manifest.CheckRefPolicy(policy) != nil {
 			// Two rules for one branch have no order.
 			return
 		}
@@ -161,8 +161,6 @@ func FuzzRefPolicyBody(f *testing.F) {
 	})
 }
 
-// Until storage accepts pins, use the same validated policy in memory to
-// check the read guard and the complete GET to PUT conversion.
 func TestRefPolicySignerPins(t *testing.T) {
 	h := &handler{Config: Config{Log: slog.New(slog.DiscardHandler)}}
 	const revision = "01ARYZ6S41TSV4RRFFQ69G5FAV"
@@ -175,7 +173,7 @@ func TestRefPolicySignerPins(t *testing.T) {
 			{AccountId: other, Fingerprint: bytes.Repeat([]byte{1}, 32)},
 		}},
 	}}
-	if err := manifest.CheckRefPolicyRules(p); err != nil {
+	if err := manifest.CheckRefPolicy(p); err != nil {
 		t.Fatal(err)
 	}
 	c := &call{snap: manifest.Snapshot{Manifest: &margitv1.Manifest{RefPolicy: p}}}

@@ -51,19 +51,20 @@ Users with active accounts can register their public SSH signing keys (`margit s
 `margit-store` stores registered keys in `auth/signer-keys` and verifies SSH signatures on commits and annotated tags independently of author name or email headers, which anyone can forge in Git.
 
 In the Storage API and web UI, a signature by a registered key shows as **Verified** (alongside the owner's forge handle for signed-in viewers) or **Signed**, while unknown or malformed signatures show as **Unverified**.
-Commit signatures are currently informational; branch policies do not yet reject unsigned commits.
+A `verified` result can belong to a suspended account, so [branch protection](#required-ssh-signatures) checks trust separately.
 
 ## Branch protection and change control
 
 Each repository manifest can carry a **ref policy** (`PUT /-/api/v1/repos/<org>/<repo>/ref-policy`) with rules targeting exact branch names such as `refs/heads/main`.
 
 A rule always forbids deletion and non-fast-forward force pushes on its branch.
-It can also set two change-control requirements:
+A rule can combine three requirements.
 
 - **`required_approvals`:** when set to `1` or higher, all direct `git push` updates to the branch are refused.
   The branch can advance only through a fast-forward merge in `margit-store` backed by at least that many valid, independent approvals.
 - **`required_checks`:** lists `(reporter, context)` pairs.
   Direct pushes are refused, and a merge succeeds only when every required service account (authorized with the `check` scope) has recorded a `success` check result for the exact source commit OID.
+- **`required_ssh_signers`** pins the signing keys trusted for new commits, independent of who pushes or merges.
 
 Note that Gitea-compatible commit statuses (`-gitea-status`, reported with the `status` scope) are unsigned display records capped at 30 per commit.
 They never satisfy `required_checks`.
@@ -71,21 +72,20 @@ They never satisfy `required_checks`.
 ### Required SSH signatures
 
 A signer pin pairs a human account ID with an SSH key fingerprint for one branch ([ADR 0134](https://github.com/KimNorgaard/margit/blob/main/docs/adr/0134-required-ssh-signatures.md)).
-The [Storage API](../spec/13-storage-api.md#63-ref-policy) reserves `required_ssh_signers` for these pins.
+The [Storage API](../spec/13-storage-api.md#63-ref-policy) exposes these pins in `required_ssh_signers`.
 A pinned policy needs an authenticated reader and carries `ssh_signers_version: 1`.
 After rechecking access, PUT requires that version if either policy has pins, so an older client cannot drop an entire pinned rule.
-Storage still refuses every policy with pins, even on a branch the write leaves alone.
+[Release N](../how-to/webhooks-and-checks.md#required-ssh-signatures) permits renewal and removal.
+On a write at the current revision, `wal` refuses any pair the branch did not already have.
 
-[Spec 4, section 3.6](../spec/04-formats.md#36-ref-policy) reserves the wire format and the policy hash encoding.
+[Spec 4, section 3.6](../spec/04-formats.md#36-ref-policy) defines the wire format and the policy hash encoding.
 The hash includes each pin after the rule's checks, leaving the hash of a policy without pins unchanged.
-`wal.RefPolicyHash` still checks the storage rules before hashing, so even a matching hash cannot admit pins in a manifest or WAL entry.
+`wal.RefPolicyHash` validates the stored rules before hashing, without consulting the current key registry.
 Before decoding, manifest and WAL readers count at most 2,000 pins per policy, separately for the old and new policies in a WAL entry.
-`manifest.CheckRefPolicyRules` checks up to 100 pins per rule and 100 distinct pins per policy, sorted by account ID then raw fingerprint.
+`manifest.CheckRefPolicy` checks up to 100 pins per rule and 100 distinct pins per policy, sorted by account ID then raw fingerprint.
 One fingerprint can name only one account.
 The 60 KiB JSON limit includes the pins with `SHA256:` and unpadded standard base64 fingerprints.
 
-Admission can check pins supplied in memory.
-No stored policy can reach this path yet.
 [`-required-ssh-algorithms`](../reference/server-configuration.md#required-ssh-signatures) sets the allowed signature formats for these checks at startup.
 Without the flag, no format qualifies.
 The flag leaves signature labels and SSH login unchanged.
@@ -97,6 +97,7 @@ The flag leaves signature labels and SSH login unchanged.
   It checks the actual signature format and requires each signing key to be pinned and still registered to the listed active account.
   It reads `auth/signer-keys` afresh and requires its version to stay the same across a confirmed read of `auth/accounts`.
   Four slots bound concurrent trust reads.
+  A key removal or suspension after the corresponding read can let that attempt finish.
 
 Each attempt allows at most 10 seconds for signature verification and trust reads together, including waits and within the caller's deadline.
 After a lost compare-and-swap, a push can keep its decision for a policy without pins if the policy revision is unchanged.

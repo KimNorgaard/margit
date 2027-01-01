@@ -1746,7 +1746,7 @@ The data also says whether the person may confirm the merge, and holds the reaso
 - A pod MUST NOT say that this merge has ended if the digest in that receipt differs from the one in the ticket.
   The forge used the operation ID for another merge, so the reason is a conflict, as for the merge itself ([Spec 13, Storage API](13-storage-api.md), section 4.7).
 - A pod MUST NOT say that the person may merge if a rule for merges refuses it on the manifest that the data comes from.
-  The rules are those of a new merge, which are admission, the ref policy with its approvals and required checks (Section 9.2), and a fast-forward of a registered version that isn't stale ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.7).
+  The rules are those of a new merge, which are admission, the ref policy with its approvals, required checks and signer pins (Section 9.2), and a fast-forward of a registered version that isn't stale ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 3.7).
 - A pod MUST NOT say that the person may merge unless the data holds the whole patch.
   The limits of Section 8.6 apply, and there is no patch if a branch isn't at its registered tip.
 - A pod MUST NOT return data for the page if it can't read the registration or decide whether the person may merge.
@@ -1988,13 +1988,12 @@ An administrator has to change the policy, and that leaves an entry in the log.
   Updates include deletes of refs that don't exist.
 - A rule applies to the ref whose name equals its `ref` byte for byte, and a ref without a rule needs no check.
 
-This table covers policies without SSH signer pins.
-Spec 4 requires readers to refuse any stored policy with pins.
+A branch with SSH signer pins also needs the signature checks below.
 
 | Update of a branch with a rule | `required_approvals` is `0` and `required_checks` is empty | `required_approvals` is `1` or more, or `required_checks` isn't empty |
 | --- | --- | --- |
 | Fast-forward | Allowed | Refused |
-| Create | Allowed | Refused |
+| Create | Allowed without signer pins | Refused |
 | Not a fast-forward | Refused | Refused |
 | Delete, also of a branch that doesn't exist | Refused | Refused |
 
@@ -2017,10 +2016,22 @@ A policy that makes the manifest unreadable fails the request before this check 
 
 For a policy without pins, a push that loses its compare-and-swap keeps the answer only while the policy has the same `revision` ([Spec 5, The write-ahead log and commit protocol](05-wal.md), section 6.1).
 
-With pins supplied in memory, admission also refuses creation of a pinned branch ([ADR 0134](../adr/0134-required-ssh-signatures.md)).
-Each commit newly reachable on that branch needs a signature in an allowed SSH format by a pinned key still registered to the listed account.
-The account must still be active.
-A retry repeats the check even at the same revision because key registration and account status can change independently.
+A signer pin names a key and the human account that owns it ([ADR 0134](../adr/0134-required-ssh-signatures.md)).
+Who pushes or merges has no bearing on which signatures qualify.
+
+- The pod MUST refuse creation of a branch with signer pins.
+- For each branch with pins, the pod MUST verify a signature by a pinned key still registered to the listed active account on every newly reachable commit.
+  Walk from the new tip, excluding only commits reachable from this branch's old tip.
+  Include merges, their side histories and commits already on another ref.
+  Read the complete commits and verify their signatures as in [Spec 7, Signatures](07-signatures.md), section 10, ignoring dates and any displayed result.
+- The pod MUST refuse the update if signature work exceeds 1,000 branch and commit pairs, 8 MiB of `git cat-file --batch` output or 10 seconds per attempt.
+  The limits cover all branches together and include waiting for one of four slots per pod for the trust reads.
+  An earlier request or retry deadline still applies.
+- The pod MUST repeat the live trust checks on every attempt, even at the same policy revision.
+  Read and verify `auth/signer-keys` afresh, confirm `auth/accounts` for the same directory and check that the signer registry still has the same object version.
+  Removal or suspension after the corresponding read can let that attempt finish.
+
+Missing evidence or a failed check refuses the entire update without identifying a signer.
 
 `-required-ssh-algorithms` takes a comma-separated list of [SSH signature formats](../adr/0104-ssh-commit-signatures.md#algorithms).
 For example, `rsa-sha2-256` and `rsa-sha2-512` are distinct formats even though both use `ssh-rsa` keys.
@@ -2043,8 +2054,7 @@ No role passes a rule here either.
 
 - The pod MUST check a merge against the `ref_policy` of the manifest that the merge replaces, in every attempt and before it uploads anything.
 
-This table also covers policies without signer pins.
-With pins supplied in memory for the target branch, each new merge attempt also checks signatures as in Section 9.1.
+When the target branch has signer pins, each new merge attempt also has to pass the signature checks of Section 9.1.
 Replaying a receipt makes no new admission decision.
 
 | Merge into a branch with a rule | Result |

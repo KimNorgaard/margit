@@ -390,7 +390,9 @@ func (w *Writer) SetVisibility(ctx context.Context, a Actor, repoID string, snap
 // manifest.CheckRefPolicy requires, or it returns manifest.ErrRefPolicy before any
 // write. expected is the revision that the caller has seen, or "" if it saw no
 // policy. If snap has another one, SetRefPolicy writes nothing, and returns snap if
-// its rules equal rules and ErrConflict if they don't. A change that would grow the
+// its rules equal rules and ErrConflict if they don't. At the current revision,
+// adding a signer to any branch gives manifest.ErrRefPolicy (ADR 0134).
+// A change that would grow the
 // manifest past MaxManifestSize gives ErrManifestTooLarge and uploads nothing. See
 // docs/adr/0093-ref-policy.md and docs/adr/0119-check-and-policy-manifest-cap.md.
 func (w *Writer) SetRefPolicy(ctx context.Context, a Actor, repoID string, snap manifest.Snapshot, expected string, rules []*margitv1.RefPolicyRule) (manifest.Snapshot, error) { //nolint:revive // argument-limit: as SetVisibility, ADR 0093 adds the expected revision.
@@ -489,6 +491,9 @@ func (w *Writer) attempt(ctx context.Context, a Actor, repoID string, snap manif
 	if next.GetRefPolicy() != nil {
 		if e.RefPolicySha384, err = RefPolicyHash(next.GetRefPolicy()); err != nil {
 			return manifest.Snapshot{}, manifest.Snapshot{}, fmt.Errorf("wal: commit %s: %w", repoID, err)
+		}
+		if addsSSHSigner(snap.Manifest.GetRefPolicy(), next.GetRefPolicy()) {
+			return manifest.Snapshot{}, manifest.Snapshot{}, fmt.Errorf("%w: this release cannot add required SSH signers to a branch", manifest.ErrRefPolicy)
 		}
 	}
 	eb, err := Encode(e, w.signer)

@@ -49,25 +49,18 @@ func TestRefPolicyHashPins(t *testing.T) {
 			{Ref: []byte("refs/heads/main"), RequiredApprovals: 2, RequiredChecks: tc.checks, RequiredSshSigners: tc.pins},
 			{Ref: []byte("refs/heads/next")},
 		}}
-		if err := manifest.CheckRefPolicyRules(p); err != nil {
-			t.Fatal(err)
-		}
-		hash, err := hashValidatedPolicy(p)
+		hash, err := RefPolicyHash(p)
 		if err != nil || hex.EncodeToString(hash) != tc.want {
 			t.Errorf("%s: hash = %x, %v, want %s", name, hash, err, tc.want)
 		}
 
-		// A matching hash still cannot make pins valid in storage.
-		var want error
-		if len(tc.pins) != 0 {
-			want = manifest.ErrRefPolicy
-		}
+		// A signed entry from a later writer may introduce pins.
 		e := &margitv1.Entry{RefPolicySha384: hash, Body: &margitv1.Entry_SetRefPolicy{SetRefPolicy: &margitv1.SetRefPolicy{New: p}}}
-		if err := checkSetRefPolicy(e); !errors.Is(err, want) {
-			t.Errorf("%s: SetRefPolicy: got %v, want %v", name, err, want)
+		if err := checkSetRefPolicy(e); err != nil {
+			t.Errorf("%s: SetRefPolicy: %v", name, err)
 		}
-		if err := CheckRefPolicyHash(&margitv1.Manifest{RefPolicy: p}, e); !errors.Is(err, want) {
-			t.Errorf("%s: CheckRefPolicyHash: got %v, want %v", name, err, want)
+		if err := CheckRefPolicyHash(&margitv1.Manifest{RefPolicy: p}, e); err != nil {
+			t.Errorf("%s: CheckRefPolicyHash: %v", name, err)
 		}
 	}
 }
@@ -372,6 +365,20 @@ func TestAttemptInvalidRefPolicy(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A non-policy write also compares the candidate with the actual base.
+func TestAttemptRefusesNewSigner(t *testing.T) {
+	s, w, snap := reviewSnapshot(t)
+	next := withPolicy(t, snap.Manifest, false, 1)
+	next.RefPolicy.Rules[0].RequiredSshSigners = []*margitv1.RequiredSSHSigner{
+		{AccountId: next.GetRefPolicy().GetRevision(), Fingerprint: make([]byte, 32)},
+	}
+	e := &margitv1.Entry{Body: &margitv1.Entry_SetVisibility{SetVisibility: &margitv1.SetVisibility{}}}
+	_, _, err := w.attempt(t.Context(), Actor{}, reviewRepo, snap, next, time.Now(), e, newEntryKey(reviewRepo, next.GetSeq(), time.Now()), nil, nil, true)
+	if !errors.Is(err, manifest.ErrRefPolicy) || countObjects(t, s) != 1 {
+		t.Errorf("attempt: %v, want ErrRefPolicy and no uploads", err)
 	}
 }
 

@@ -23,6 +23,13 @@ gh attestation verify "oci://ghcr.io/kimnorgaard/margit-store:$tag" -R KimNorgaa
   --source-ref "refs/tags/$tag"
 ```
 
+### Upgrade storage for SSH signer pins
+
+Deploy [release N](webhooks-and-checks.md#required-ssh-signatures) on every storage pod before N+1 or later can add signer pins.
+Use `Recreate` with identical [signature settings](../reference/server-configuration.md#required-ssh-signatures) across pods.
+After the first use of pins, never roll back below N, even if you have removed every pin.
+Earlier readers refuse policies with pins, including in WAL history.
+
 ## Pod security context and Git sandbox
 
 `margit-store` writes only inside `-cache-dir`, so run the container with a read-only root filesystem, all capabilities dropped, and the container runtime's default seccomp profile:

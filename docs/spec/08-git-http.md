@@ -416,7 +416,9 @@ The pod MUST run these steps in order:
 1. Run the pod's own connectivity check on the new objects, using `git rev-list --objects --stdin --not --all` with the new tips on stdin (excluding everything already reachable), the same object directory and alternate, and `GIT_NO_REPLACE_OBJECTS=1`.
    Every reachable object MUST be present, which refuses pushes from shallow clones that lack parent commits and prevents `refs/replace/` entries from masking missing parents or non-commit objects.
 1. Check every update against the ref policy of the snapshot ([Spec 9, Authentication and authorization](09-auth.md), section 9.1).
-   The check runs `git merge-base --is-ancestor` with the same object directory and alternate, because the new commit can still be in quarantine.
+   The ancestry check (`git merge-base --is-ancestor`) and any required SSH signature checks use the same object directory and alternate, because the new commits can still be in quarantine.
+   For signatures, only the old tip of the branch excludes commits.
+   The connectivity check's exclusion of objects already on other refs would skip commits newly reaching a protected branch.
    It comes before the next step, because a rule also refuses to delete a branch that doesn't exist.
 1. Drop any line whose old and new OIDs are both all zeros when the ref does not exist in the snapshot (a delete of a ref that does not exist).
    If the ref exists in the snapshot, the line stays and is refused as stale in step 9.
@@ -431,6 +433,7 @@ The pod MUST run these steps in order:
    Before uploading any object, the commit protocol checks every ref's old OID against the snapshot and refuses a stale push without writing to the bucket.
    Otherwise, when the push has a pack, it uploads `.pack` and `.idx` create-only, then uploads the signed WAL entry create-only and issues the manifest compare-and-swap.
    When another write wins the compare-and-swap, the commit protocol may commit again on the newer manifest, after the pod checks the visibility, the ref policy revision, the ref names of step 3 and the deletes dropped in step 7 against it (Section 6.1 of Spec 5).
+   A retry repeats any required SSH signature checks, even with an unchanged policy revision.
 
 These checks run `git` on the pack the client sent, and they are only as honest as `git` is.
 A pack that gives code execution in `git receive-pack` or `index-pack` can plant objects outside the quarantine, where the checks find them, or rewrite the pack and its index after the checks.
@@ -480,7 +483,8 @@ Otherwise the client must inspect the new remote state and push again.
 | No-op push (only deletes of non-existent refs) | `0` | none | Unchanged, nothing written |
 | Admission denied | `1` | `margit: push: admission: denied: no write access to <org>/<repo>` | Unchanged, nothing written |
 | Admission error without a decision | `1` | `margit: the push failed` | Unchanged, nothing written (underlying error logged on the pod, not sent to the client) |
-| Refused by the ref policy | `1` | `margit: push: admission: denied: the ref policy refuses the push, because "<ref>" <reason>` | Unchanged, nothing written |
+| Required SSH signature check failed before upload | `1` | `margit: push: admission: denied: could not verify required SSH signatures` | Unchanged, nothing written |
+| Other refusal by the ref policy | `1` | `margit: push: admission: denied: the ref policy refuses the push, because "<ref>" <reason>` | Unchanged, nothing written |
 | Ref policy check without a decision | `1` | `margit: the push failed` | Unchanged, nothing written (underlying error logged on the pod, not sent to the client) |
 | Refused by pre-commit checks | `1` | `margit: push refused: <reason>` | Unchanged, nothing written |
 | Invalid hook callback (unknown push ID, second callback for the same push, or bad quarantine path) | `1` | `margit: push refused` | Unchanged, nothing written |

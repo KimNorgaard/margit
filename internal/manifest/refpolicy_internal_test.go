@@ -284,6 +284,7 @@ func FuzzDecodeRefPolicy(f *testing.F) {
 		func(m *margitv1.Manifest) { m.Review = nil },
 		func(m *margitv1.Manifest) { m.RefPolicy.Rules = nil },
 		func(m *margitv1.Manifest) { m.RefPolicy = protectedChecked().GetRefPolicy() },
+		func(m *margitv1.Manifest) { m.RefPolicy.Rules[0].RequiredSshSigners = pins(1) },
 		func(m *margitv1.Manifest) { m.ProtoReflect().SetUnknown(unknownField()) },
 
 		// The rest are invalid.
@@ -291,7 +292,6 @@ func FuzzDecodeRefPolicy(f *testing.F) {
 		func(m *margitv1.Manifest) { m.SchemaVersion = 3 },
 		func(m *margitv1.Manifest) { m.RefPolicy = nil },
 		func(m *margitv1.Manifest) { m.RefPolicy.Revision = "" },
-		func(m *margitv1.Manifest) { m.RefPolicy.Rules[0].RequiredSshSigners = pins(1) },
 		func(m *margitv1.Manifest) { m.GetRefPolicy().GetRules()[1].ProtoReflect().SetUnknown(unknownField()) },
 		func(m *margitv1.Manifest) { m.Review.Root = nil },
 		func(m *margitv1.Manifest) { m.DefaultBranch = nil },
@@ -375,11 +375,8 @@ func TestRequiredSSHSignerSize(t *testing.T) {
 	if n, err := rulesJSONSize(p.GetRules()); err != nil || n != 61440 {
 		t.Fatalf("rulesJSONSize = %d, %v", n, err)
 	}
-	if err := CheckRefPolicyRules(p); err != nil {
+	if err := CheckRefPolicy(p); err != nil {
 		t.Fatal(err)
-	}
-	if err := CheckRefPolicy(p); err == nil || !strings.HasSuffix(err.Error(), "required SSH signers aren't supported yet") {
-		t.Errorf("at limit: %v", err)
 	}
 	r.RequiredApprovals = 10
 	if err := CheckRefPolicy(p); err == nil || !strings.HasSuffix(err.Error(), "over 61440 bytes as JSON") {
@@ -387,10 +384,24 @@ func TestRequiredSSHSignerSize(t *testing.T) {
 	}
 }
 
-// Storage refuses even well-formed pins until the hash and API support them.
-func TestRefPolicyPinsRefused(t *testing.T) {
+func TestStoredSSHSigners(t *testing.T) {
 	for _, m := range []*margitv1.Manifest{protected(), automaticProtected()} {
-		m.RefPolicy.Rules[1].RequiredSshSigners = pins(1)
-		checkRefused(t, "signer pin", m, ErrRefPolicy)
+		m.RefPolicy.Rules[0].RequiredSshSigners = pins(100)
+		m.RefPolicy.Rules[1].RequiredSshSigners = pins(100)
+		b, err := Encode(reviewRepo, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Decode(reviewRepo, b); err != nil || !proto.Equal(got, m) {
+			t.Errorf("version %d: signer round trip: %v", m.GetSchemaVersion(), err)
+		}
+		list := m.GetRefPolicy().GetRules()[1].GetRequiredSshSigners()
+		list[0], list[1] = list[1], list[0]
+		checkRefused(t, "unsorted signers", m, ErrRefPolicy)
+		list[0], list[1] = list[1], list[0]
+		list[99].AccountId = "01ARYZ6S41TSV4RRFFQ69G5FAW"
+		checkRefused(t, "conflicting owners", m, ErrRefPolicy)
+		list[99].Fingerprint[0]++
+		checkRefused(t, "101 distinct signers", m, ErrRefPolicy)
 	}
 }

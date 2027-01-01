@@ -12,7 +12,7 @@ margit focuses on a narrow set of guarantees:
 
 - Stateless storage pods backed solely by S3, Google Cloud Storage, or a compatible object store that honors conditional writes.
 - Git reads, Git writes, authentication, authorization, and branch protection keep working even when the web UI or its database is down.
-- Protected branch rules, required approvals, and required status checks are evaluated on the storage write path from signed records in the bucket.
+- Storage enforces protected branch rules, including [SSH signer pins](identity-and-policy.md#required-ssh-signatures), required approvals and status checks, from signed records in the bucket.
 - Cryptographically signed, attributable ref updates in each repository's write-ahead log (WAL).
 - Browser actions have corresponding HTTP API routes and CLI commands, except for SSH login key management, which requires a fresh browser sign-in to storage.
 

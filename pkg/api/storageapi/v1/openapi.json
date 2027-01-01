@@ -1883,7 +1883,7 @@
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
           "422": {
-            "description": "A field is missing or null, the signer version is unsupported, a rule is invalid or has signer pins that storage cannot yet accept, or the rules are over a limit.",
+            "description": "A field is missing or null, the signer version is unsupported, a rule is invalid, the rules are over a limit, or the current revision was named and a branch would gain a signer pin.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5605,7 +5605,7 @@
             "items": {
               "$ref": "#/components/schemas/RequiredSSHSigner"
             },
-            "description": "Distinct signer pins, at most 100 distinct pairs per policy. Omit for none. A response sorts by account ID then raw fingerprint bytes. Storage still refuses policies with pins."
+            "description": "Distinct signer pins, at most 100 distinct pairs per policy. Omit for none. A response sorts by account ID then raw fingerprint bytes. This release can retain or remove existing pins. It refuses to add a pin to a branch."
           }
         },
         "required": [

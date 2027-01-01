@@ -104,6 +104,71 @@ func TestSetRefPolicyRevisions(t *testing.T) {
 	}
 }
 
+// A later writer may have pinned a key before a rollback to release N.
+func TestWriteRefPolicySigners(t *testing.T) {
+	s := fake.New(nil)
+	snap := setup(t, s)
+	w := wal.NewWriter(s, guard(t, s), signingtest.Signer(), clock)
+	p := pinnedRules()
+	refuse := func(t *testing.T, expected string, rules []*margitv1.RefPolicyRule, want error) {
+		t.Helper()
+		before := len(keys(t, s))
+		_, err := w.SetRefPolicy(t.Context(), wal.Actor{}, repo, snap, expected, rules)
+		if !errors.Is(err, want) || len(keys(t, s)) != before || read(t, s).Version != snap.Version {
+			t.Fatalf("SetRefPolicy: %v, want %v and no writes", err, want)
+		}
+	}
+	refuse(t, "", p.GetRules(), manifest.ErrRefPolicy)
+	refuse(t, nextRevision, p.GetRules(), wal.ErrConflict)
+	snap = waltest.SetRefPolicy(t, s, signingtest.Signer(), repo, p)
+	for name, edit := range map[string]func([]*margitv1.RefPolicyRule){
+		"transfer": func(r []*margitv1.RefPolicyRule) { r[0].RequiredSshSigners[0].AccountId = nextRevision },
+		"replace":  func(r []*margitv1.RefPolicyRule) { r[0].RequiredSshSigners[0].Fingerprint[0]++ },
+		"copy":     func(r []*margitv1.RefPolicyRule) { r[1].RequiredSshSigners = r[0].GetRequiredSshSigners() },
+		"move": func(r []*margitv1.RefPolicyRule) {
+			r[2].RequiredSshSigners, r[0].RequiredSshSigners = r[0].GetRequiredSshSigners(), nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rules := proto.CloneOf(p).GetRules()
+			edit(rules)
+			refuse(t, p.GetRevision(), rules, manifest.ErrRefPolicy)
+			refuse(t, nextRevision, rules, wal.ErrConflict)
+		})
+	}
+
+	// Renew under a new revision, even if the successful CAS loses its reply.
+	s.Add(fake.Rule{Op: fake.OpPut, Key: manifest.Key(repo), Times: 1, Fault: fake.DropResponse()})
+	renewed, err := w.SetRefPolicy(t.Context(), wal.Actor{}, repo, snap, p.GetRevision(), p.GetRules())
+	if err != nil || renewed.Version == snap.Version || renewed.Manifest.GetRefPolicy().GetRevision() == p.GetRevision() || !sameRules(renewed.Manifest, p.GetRules()) {
+		t.Fatalf("renewal: %v, %v", renewed.Manifest, err)
+	}
+	snap = renewed
+	retry, err := w.SetRefPolicy(t.Context(), wal.Actor{}, repo, snap, p.GetRevision(), p.GetRules())
+	if err != nil || retry.Version != snap.Version {
+		t.Fatalf("stale equal: %v, %v", retry, err)
+	}
+
+	snap, err = w.SetRefPolicy(t.Context(), wal.Actor{}, repo, snap, snap.Manifest.GetRefPolicy().GetRevision(), threeRules().GetRules())
+	if err != nil || !sameRules(snap.Manifest, threeRules().GetRules()) {
+		t.Fatalf("remove: %v, %v", snap, err)
+	}
+	refuse(t, snap.Manifest.GetRefPolicy().GetRevision(), p.GetRules(), manifest.ErrRefPolicy)
+	refuse(t, p.GetRevision(), p.GetRules(), wal.ErrConflict)
+
+	// A later writer starts a rotation. N can retain the second pin alone.
+	both := pinnedRules()
+	both.Revision = nextRevision
+	p.Rules[0].RequiredSshSigners[0].Fingerprint[0]++
+	both.Rules[0].RequiredSshSigners = append(both.GetRules()[0].GetRequiredSshSigners(), p.GetRules()[0].GetRequiredSshSigners()[0])
+	snap = waltest.SetRefPolicy(t, s, signingtest.Signer(), repo, both)
+	snap, err = w.SetRefPolicy(t.Context(), wal.Actor{}, repo, snap, nextRevision, p.GetRules())
+	if err != nil || !sameRules(snap.Manifest, p.GetRules()) {
+		t.Fatalf("partial removal: %v, %v", snap, err)
+	}
+	refuse(t, snap.Manifest.GetRefPolicy().GetRevision(), both.GetRules(), manifest.ErrRefPolicy)
+}
+
 // A commit from an older schema version raises it to 4, also from version 1.
 func TestSetRefPolicyRaisesVersion(t *testing.T) {
 	for _, version := range []uint32{1, manifest.SchemaVersion} {
@@ -120,7 +185,6 @@ func TestSetRefPolicyRaisesVersion(t *testing.T) {
 func TestSetRefPolicyRefused(t *testing.T) {
 	for name, rules := range map[string][]*margitv1.RefPolicyRule{
 		"tag":                ruleFor("refs/tags/v1", 1),
-		"signer pin":         pinnedRules().GetRules(),
 		"too many approvals": ruleFor("refs/heads/main", 101),
 		"duplicate":          append(ruleFor("refs/heads/main", 1), ruleFor("refs/heads/main", 1)...),
 		"unsorted":           append(ruleFor("refs/heads/b", 1), ruleFor("refs/heads/a", 1)...),

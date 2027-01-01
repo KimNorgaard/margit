@@ -1017,7 +1017,7 @@ type RefPolicyRule struct {
 	// RequiredChecks The checks that must succeed before a merge. Absent if there are none. At most 20 distinct pairs per rule and 100 per policy. A response has them in byte order of context and then reporter, and a request can have any order. A rule with any refuses every push to its branch, also at 0 required_approvals.
 	RequiredChecks *[]RequiredCheck `json:"required_checks,omitempty"`
 
-	// RequiredSshSigners Distinct signer pins, at most 100 distinct pairs per policy. Omit for none. A response sorts by account ID then raw fingerprint bytes. Storage still refuses policies with pins.
+	// RequiredSshSigners Distinct signer pins, at most 100 distinct pairs per policy. Omit for none. A response sorts by account ID then raw fingerprint bytes. This release can retain or remove existing pins. It refuses to add a pin to a branch.
 	RequiredSshSigners *[]RequiredSSHSigner `json:"required_ssh_signers,omitempty"`
 }
 
