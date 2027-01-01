@@ -1,6 +1,10 @@
 # Server flags and config files
 
-`margit-store` and `margit-forge` use Go's standard `flag` package (`-flag value` or `-flag=value`) and refuse unknown, empty, or conflicting settings at startup.
+`margit-store` and `margit-forge` use Go's standard `flag` package and reject unknown flags.
+Use `-flag value` or `-flag=value` for values and `-flag` or `-flag=false` for booleans.
+Empty values depend on the flag.
+For example, the forge treats `-clone-url=` as omitted.
+See [server defaults and rollout requirements](server-defaults.md) for minimum configurations, deployment choices and upgrade constraints.
 
 ## `margit-store` commands
 
@@ -21,7 +25,7 @@
 | `-revoked-key-ids` | `""` | Comma-separated 96-char hex SHA-384 key IDs (disjoint from `-trusted-key-ids`) |
 | `-token-key-dir` | `""` | **Required.** Directory holding 32–128 byte HMAC key files |
 | `-token-issue-key-id` | `""` | Key ID in `-token-key-dir` used to sign human and API-issued tokens (required with `-oidc-issuer`) |
-| `-cache-dir` | `/var/lib/margit/repos` | Local bare repository cache directory (wiped on startup; must allow `exec`) |
+| `-cache-dir` | `/var/lib/margit/repos` | Dedicated local directory allowing `exec`. Startup removes `<ULID>.git` entries and recreates `.run`. |
 | `-cache-max-bytes` | `0` | LRU eviction threshold in bytes (`0` disables eviction) |
 | `-git-max-cpu` | `1h` | `RLIMIT_CPU` per `git` process (`>= 1s`) |
 | `-git-max-memory` | `4294967296` | `RLIMIT_DATA` bytes per `git` process (`>= 1`) |
@@ -155,16 +159,16 @@ Use `Recreate` to replace all storage pods with identical settings so two pods c
 | `-session-secret-file` | `""` | Shared 32-byte base64url session secret matching `margit-store` |
 | `-login-key-file` | `""` | 32-byte base64url key encrypting 10-minute OIDC login cookies |
 | `-csrf-key-file` | `""` | 32-byte base64url key protecting HTML forms and API write-intent / reviewer-consent values |
-| `-database-dsn-file` | `""` | File holding `postgres://...` URL (requires sign-in; enables user profiles) |
+| `-database-dsn-file` | `""` | PostgreSQL URL file for profiles. Requires sign-in. Run `database check` separately to verify migrations. |
 | `-profile-assign-handles` | `false` | Create permanent handles on sign-in for accounts without a profile |
-| `-profile-handle-claim` | `""` | Optional ID token claim to derive handles from |
+| `-profile-handle-claim` | `""` | Optional ID token claim to derive handles from. All profile flags need `-database-dsn-file`. |
 | `-profile-handle-format` | `""` | `full` or `local-part` (required with `-profile-handle-claim`) |
-| `-profile-reserved-handles` | `""` | Comma-separated reserved handles in addition to `admin` and `margit` |
+| `-profile-reserved-handles` | `""` | Comma-separated reserved handles in addition to `admin` and `margit`. Requires `-profile-handle-claim`. |
 | `-projected-repository` | None | Expected enrolled repository ID as a canonical ULID. Repeat once per ID on every pod. Keep during restores. See [projection setup](../how-to/deploy-forge.md#prepare-the-projection-schema) |
 | `-reviewer-secret-file` | `""` | Enables `/-/forge/v1/` Pull Request API and PR web pages (requires `-database-dsn-file`; matches storage's `-reviewer-secret-file`) |
 | `-forge-credential-file` | `""` | File containing `<client-id>:<secret>` for registering pull requests in storage (requires `-reviewer-secret-file`) |
-| `-browser-pull-requests` | `false` | Enables web UI forms for PR comments, descriptions, closing, reviewers, and (with `-forge-credential-file`) opening/refreshing |
-| `-automatic-versions` | `false` | Poll storage every 30 s for source-branch moves on open registered PRs (requires `-forge-credential-file`) |
+| `-browser-pull-requests` | `false` | Requires `-reviewer-secret-file`. Enables web UI forms for PR comments, descriptions, closing, reviewers, and (with `-forge-credential-file`) opening/refreshing |
+| `-automatic-versions` | `false` | Poll storage every 30 s for source-branch moves on open registered PRs. Requires `-forge-credential-file`, storage permission `automatic_versions` and [database grants](../how-to/deploy-forge.md#automatic-pull-request-versions). |
 | `-recover-merges` | `false` | Background settlement and post-deadline cancellation of pending merges (requires `-forge-credential-file`) |
 | `-api-merges` | `false` | Enable `POST .../merge` in the Forge API (requires `-recover-merges`) |
 | `-browser-merge` | `false` | Enable browser merge reservation and confirmation links on storage (requires `-browser-pull-requests`, `-recover-merges`, `-forge-credential-file`, and `-storage-public-url`) |
