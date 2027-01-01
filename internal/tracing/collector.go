@@ -23,6 +23,17 @@ import (
 
 const protobufType = "application/x-protobuf"
 
+// ErrRead matches errors from New and Validate when a PEM file can't be read.
+// Invalid settings, including malformed PEM data, don't match it.
+var ErrRead = errors.New("tracing: cannot read collector file")
+
+// readError matches ErrRead without wrapping the os error, which holds the path.
+type readError string
+
+func (e readError) Error() string { return string(e) }
+
+func (readError) Is(target error) bool { return target == ErrRead }
+
 type collectorTransport struct {
 	endpoint string
 	address  string
@@ -51,16 +62,25 @@ func newCollector(origin, caFile, certFile, keyFile string) (*collectorTransport
 	}
 	roots := x509.NewCertPool()
 	cas, err := os.ReadFile(caFile) // #nosec G304 -- Only the operator supplies this path at startup.
-	if err != nil || !certificates(cas, roots) {
+	if err != nil {
+		return nil, readError("tracing: invalid collector CA file")
+	}
+	if !certificates(cas, roots) {
 		return nil, errors.New("tracing: invalid collector CA file")
 	}
 	chain, err := os.ReadFile(certFile) // #nosec G304 -- Only the operator supplies this path at startup.
-	if err != nil || !certificates(chain, nil) {
+	if err != nil {
+		return nil, readError("tracing: invalid collector client certificate file")
+	}
+	if !certificates(chain, nil) {
 		return nil, errors.New("tracing: invalid collector client certificate file")
 	}
 	key, err := os.ReadFile(keyFile) // #nosec G304 -- Only the operator supplies this path at startup.
+	if err != nil {
+		return nil, readError("tracing: invalid collector client key file")
+	}
 	block, rest := decodeBlock(bytes.TrimSpace(key))
-	if err != nil || block == nil || len(rest) != 0 || (block.Type != "PRIVATE KEY" && block.Type != "RSA PRIVATE KEY" && block.Type != "EC PRIVATE KEY") {
+	if block == nil || len(rest) != 0 || (block.Type != "PRIVATE KEY" && block.Type != "RSA PRIVATE KEY" && block.Type != "EC PRIVATE KEY") {
 		return nil, errors.New("tracing: invalid collector client key file")
 	}
 	pair, err := tls.X509KeyPair(chain, key)

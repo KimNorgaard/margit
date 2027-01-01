@@ -9,7 +9,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"io"
+	"io/fs"
 	"log"
 	"math/big"
 	"net/http"
@@ -108,6 +110,60 @@ func TestCollectorSettings(t *testing.T) {
 		if c, err := newCollector("https://collector", files[0], files[1], files[2]); c != nil || err == nil || strings.Contains(err.Error(), "private") {
 			t.Error("accepted or disclosed invalid files")
 		}
+	}
+}
+
+func TestCollectorReadErrors(t *testing.T) {
+	ca := makeIdentity(t, true, time.Now().Add(time.Hour))
+	client := makeIdentity(t, false, time.Now().Add(time.Hour))
+	malformed := writeFile(t, []byte("private"))
+	missing := filepath.Join(t.TempDir(), "private")
+	// A directory exists but can't be read as a file, even by root.
+	directory := t.TempDir()
+
+	const (
+		badCA   = "tracing: invalid collector CA file"
+		badCert = "tracing: invalid collector client certificate file"
+		badKey  = "tracing: invalid collector client key file"
+	)
+	for _, tt := range []struct {
+		name   string
+		change func(*Config)
+		want   string
+		read   bool
+	}{
+		{"missing CA", func(c *Config) { c.CAFile = missing }, badCA, true},
+		{"unreadable CA", func(c *Config) { c.CAFile = directory }, badCA, true},
+		{"malformed CA", func(c *Config) { c.CAFile = malformed }, badCA, false},
+		{"missing certificate", func(c *Config) { c.CertFile = missing }, badCert, true},
+		{"unreadable certificate", func(c *Config) { c.CertFile = directory }, badCert, true},
+		{"malformed certificate", func(c *Config) { c.CertFile = malformed }, badCert, false},
+		{"missing key", func(c *Config) { c.KeyFile = missing }, badKey, true},
+		{"unreadable key", func(c *Config) { c.KeyFile = directory }, badKey, true},
+		{"malformed key", func(c *Config) { c.KeyFile = malformed }, badKey, false},
+		{"mismatched key", func(c *Config) { c.KeyFile = ca.key }, "tracing: invalid collector client certificate and key pair", false},
+		{"percentage before files", func(c *Config) { c.Percent, c.CAFile = 101, missing }, "tracing: sample percentage must be between 1 and 100", false},
+		{"origin before files", func(c *Config) { c.Collector, c.CAFile = "http://private", missing }, "tracing: collector must be an HTTPS origin", false},
+		{"unset key before files", func(c *Config) { c.CAFile, c.KeyFile = missing, "" }, "tracing: collector requires CA, client certificate and key files", false},
+		{"malformed CA before missing certificate", func(c *Config) { c.CAFile, c.CertFile = malformed, missing }, badCA, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Config{Collector: "https://collector", CAFile: ca.cert, CertFile: client.cert, KeyFile: client.key, Percent: 1}
+			tt.change(&cfg)
+			r, err := New(cfg, nil)
+			if r != nil {
+				_ = r.Stop()
+				t.Fatal("accepted invalid settings")
+			}
+			for _, err := range []error{err, Validate(cfg)} {
+				if err == nil || err.Error() != tt.want || errors.Is(err, ErrRead) != tt.read {
+					t.Errorf("got %v, want %q with ErrRead %t", err, tt.want, tt.read)
+				}
+				if _, ok := errors.AsType[*fs.PathError](err); ok {
+					t.Error("exposed the file error")
+				}
+			}
+		})
 	}
 }
 

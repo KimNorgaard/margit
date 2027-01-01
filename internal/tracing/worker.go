@@ -14,22 +14,38 @@ type Config struct {
 	Percent                              int
 }
 
-// New checks local settings and starts one worker. An empty Config or just
-// the default percentage (1) disables tracing and returns a nil recorder.
-func New(cfg Config, log *slog.Logger) (*Recorder, error) {
+// Validate makes the checks of New without starting a worker. It reads the PEM
+// files but doesn't contact the collector.
+func Validate(cfg Config) error {
+	_, _, err := prepare(cfg)
+	return err
+}
+
+// prepare returns a nil recorder and transport if cfg disables tracing.
+func prepare(cfg Config) (*Recorder, *collectorTransport, error) {
 	if cfg == (Config{}) || cfg == (Config{Percent: 1}) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	r, err := newRecorder(cfg.Percent)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	c, err := newCollector(cfg.Collector, cfg.CAFile, cfg.CertFile, cfg.KeyFile)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if c == nil {
-		return nil, errors.New("tracing: sampling requires a collector")
+		return nil, nil, errors.New("tracing: sampling requires a collector")
+	}
+	return r, c, nil
+}
+
+// New checks local settings and starts one worker. An empty Config or just
+// the default percentage (1) disables tracing and returns a nil recorder.
+func New(cfg Config, log *slog.Logger) (*Recorder, error) {
+	r, c, err := prepare(cfg)
+	if err != nil || r == nil {
+		return nil, err
 	}
 	if log == nil {
 		log = slog.Default()
