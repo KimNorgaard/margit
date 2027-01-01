@@ -53,8 +53,8 @@ func (s *signedUpdates) check(ctx context.Context, checker *SignerChecker, git a
 	return checker.Check(ctx, s.pins, batch)
 }
 
-// SignerChecker checks the live trust behind verified commit signatures.
-// One checker serves all pushes and merges on a storage pod (ADR 0134).
+// SignerChecker checks the live trust behind verified commit and push signatures.
+// One checker serves all pushes and merges on a storage pod (ADRs 0134 and 0139).
 type SignerChecker struct {
 	keys      *signerkeys.Repository
 	directory *accounts.Repository
@@ -62,7 +62,8 @@ type SignerChecker struct {
 	slots     chan struct{}
 }
 
-// NewSignerChecker allows only the configured SSH signature formats.
+// NewSignerChecker uses formats for branch rules. Push certificates have
+// their own format list and share the same slots for live trust reads.
 func NewSignerChecker(keys *signerkeys.Repository, directory *accounts.Repository, formats []string) *SignerChecker {
 	return &SignerChecker{keys: keys, directory: directory, formats: slices.Clone(formats), slots: make(chan struct{}, 4)}
 }
@@ -79,7 +80,7 @@ type signer struct {
 // pins covers exactly the moving branches with signer rules. The caller passes
 // the complete verified batch and the deadline shared with verification.
 func (c *SignerChecker) Check(ctx context.Context, pins SignerPins, batch []admission.CommitSignature) error {
-	if _, ok := ctx.Deadline(); !ok || c == nil || c.keys == nil || c.directory == nil || len(pins) == 0 || ctx.Err() != nil {
+	if len(pins) == 0 || !c.ready(ctx) {
 		return errSignatures
 	}
 	seen := make(map[string]bool)
@@ -96,27 +97,38 @@ func (c *SignerChecker) Check(ctx context.Context, pins SignerPins, batch []admi
 		}
 		want[fp], seen[s.Ref] = who, true
 	}
-	if len(seen) != len(pins) {
+	if len(seen) != len(pins) || !c.confirm(ctx, want) {
 		return errSignatures
 	}
+	return nil
+}
 
+// Owns checks whether accountID is active and still owns the verified push
+// signing key. The caller supplies the deadline shared with verification.
+func (c *SignerChecker) Owns(ctx context.Context, accountID string, key sshsig.Key) bool {
+	return c.ready(ctx) && c.confirm(ctx, map[sshsig.Fingerprint]signer{key.Fingerprint: {accountID, key.Algorithm}})
+}
+
+func (c *SignerChecker) ready(ctx context.Context) bool {
+	_, bounded := ctx.Deadline()
+	return bounded && c != nil && c.keys != nil && c.directory != nil && ctx.Err() == nil
+}
+
+func (c *SignerChecker) confirm(ctx context.Context, want map[sshsig.Fingerprint]signer) bool {
 	select {
 	case c.slots <- struct{}{}:
 		defer func() { <-c.slots }()
 	case <-ctx.Done():
-		return errSignatures
+		return false
 	}
-	if !c.keys.Confirm(ctx, func(keys *margitv1.SignerKeys) bool {
+	return c.keys.Confirm(ctx, func(keys *margitv1.SignerKeys) bool {
 		ids := registeredSigners(keys, want)
 		if len(ids) != len(want) {
 			return false
 		}
 		s, err := c.directory.Load(ctx)
 		return err == nil && s.Directory().GetDirectoryId() == keys.GetDirectoryId() && s.AllActive(ids)
-	}) {
-		return errSignatures
-	}
-	return nil
+	})
 }
 
 func registeredSigners(keys *margitv1.SignerKeys, want map[sshsig.Fingerprint]signer) []string {

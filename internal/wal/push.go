@@ -121,6 +121,9 @@ type Actor struct {
 	// principal. Never look one up to fill an empty one. Only WAL entries
 	// record it.
 	AccountID string
+	// PushCertificate is the verified verdict for a signed Git push only.
+	// Other operations, including merges, ignore it.
+	PushCertificate *margitv1.PushCertificate
 }
 
 // Writer commits WAL entries. See docs/adr/0010-wal-write-path.md.
@@ -192,7 +195,7 @@ func (w *Writer) PushReview(ctx context.Context, a Actor, repoID string, snap ma
 	if err := manifest.Validate(repoID, next); err != nil {
 		return manifest.Snapshot{}, fmt.Errorf("wal: push %s: %w", repoID, err)
 	}
-	body := &margitv1.Push{Updates: updates}
+	body := &margitv1.Push{Updates: updates, Certificate: a.PushCertificate}
 	e := &margitv1.Entry{Body: &margitv1.Entry_Push{Push: body}}
 	reads := &reviewReads{g: w.guard.g}
 

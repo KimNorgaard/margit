@@ -640,6 +640,9 @@ func TestPushRecordsActor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if entry.GetPush().GetCertificate() != nil {
+		t.Error("unsigned push has a certificate")
+	}
 	id := requestid.FromContext(e.ctx)
 	if entry.GetActor() != alice.Subject || entry.GetActorTokenId() != alice.TokenID || entry.GetRequestId() != id || id == "" {
 		t.Errorf("entry = %v, want actor %s, token %s and request %s", entry, alice.Subject, alice.TokenID, id)

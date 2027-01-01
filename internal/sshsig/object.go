@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-// gitNamespace is the namespace that git signs commits and tags in.
+// gitNamespace is the namespace Git uses for commits, tags and push certificates.
 const gitNamespace = "git"
 
 // ErrUnsigned means a git object has no signature.
@@ -18,6 +18,12 @@ var signatureLines = [][]byte{
 	[]byte("-----BEGIN PGP SIGNATURE-----"),
 	[]byte("-----BEGIN PGP MESSAGE-----"),
 	[]byte("-----BEGIN SIGNED MESSAGE-----"),
+}
+
+// VerifyPush checks an SSH push certificate over the exact bytes preceding
+// its signature armor. It returns the signing key and actual signature format.
+func VerifyPush(payload, armor []byte) (Key, string, error) {
+	return verifyWithFormat(armor, payload, gitNamespace)
 }
 
 // VerifyCommit checks the signature in the bytes of a git commit and returns the

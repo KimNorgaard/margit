@@ -18,6 +18,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/refname"
 	"github.com/KimNorgaard/margit/internal/requestid"
+	"github.com/KimNorgaard/margit/internal/sshsig"
 	"github.com/KimNorgaard/margit/internal/wal"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -49,7 +50,7 @@ type Request struct {
 	// Principal sent the push.
 	Principal authn.Principal
 	// AccountID is the account ID that authentication returned with Principal,
-	// or empty. Only the WAL entry gets it, and admission doesn't.
+	// or empty. The certificate check and WAL use it. Admission does not.
 	AccountID string
 	Org, Repo string
 	RepoID    string
@@ -59,6 +60,11 @@ type Request struct {
 	GitDir, Quarantine string
 	// Lines are the ref update lines git gave pre-receive.
 	Lines []byte
+	// Certificate is nil for an unsigned push. Signed pushes need both
+	// the configured signature formats and fresh confirmation of ownership.
+	Certificate        *Certificate
+	CertificateFormats []string
+	OwnsSigner         func(context.Context, string, sshsig.Key) bool
 	// Atomic is true when the client asked receive-pack for an atomic push.
 	Atomic bool
 	// Retried, if set, is called each time the push lost the manifest CAS to
@@ -75,6 +81,9 @@ type Request struct {
 func Commit(ctx context.Context, req Request) error {
 	updates, err := parse(req.Lines)
 	if err != nil {
+		if req.Certificate != nil {
+			return ErrCertificate
+		}
 		return err
 	}
 
@@ -82,6 +91,17 @@ func Commit(ctx context.Context, req Request) error {
 	// objects, so a refused client learns nothing about which refs exist.
 	if err := Admit(ctx, req, updates); err != nil {
 		return fmt.Errorf("push: %w", err)
+	}
+
+	a := wal.Actor{Subject: req.Principal.Subject, TokenID: req.Principal.TokenID, RequestID: requestid.FromContext(ctx), AccountID: req.AccountID}
+	var signer *sshsig.Key
+	if req.Certificate != nil {
+		key, format, err := req.Certificate.Verify(ctx, req, req.CertificateFormats, req.OwnsSigner)
+		if err != nil {
+			return err
+		}
+		signer = &key
+		a.PushCertificate = &margitv1.PushCertificate{Fingerprint: key.Fingerprint[:], SignatureFormat: format}
 	}
 
 	snap, gitDir, quarantine := req.Snapshot, req.GitDir, req.Quarantine
@@ -123,8 +143,7 @@ func Commit(ctx context.Context, req Request) error {
 		return err
 	}
 	defer closePack()
-	a := wal.Actor{Subject: req.Principal.Subject, TokenID: req.Principal.TokenID, RequestID: requestid.FromContext(ctx), AccountID: req.AccountID}
-	_, err = req.WAL.PushReview(ctx, a, req.RepoID, snap, changes, pack, recheck(req, updates, dropped), review(req))
+	_, err = req.WAL.PushReview(ctx, a, req.RepoID, snap, changes, pack, recheck(req, updates, dropped, signer), review(req))
 	return err
 }
 
@@ -147,8 +166,8 @@ func review(req Request) wal.Review {
 // recheck refuses a retry on a newer manifest that the checks above could
 // judge differently. The visibility, policy revision and objects of the
 // push must stay the same, but trust in a signing key can change even then
-// (ADRs 0043, 0093 and 0134).
-func recheck(req Request, updates, dropped []*margitv1.RefUpdate) wal.Recheck {
+// (ADRs 0043, 0093, 0134 and 0139).
+func recheck(req Request, updates, dropped []*margitv1.RefUpdate, signer *sshsig.Key) wal.Recheck {
 	visibility, policy := req.Snapshot.Manifest.GetVisibility(), req.Snapshot.Manifest.GetRefPolicy()
 	return func(ctx context.Context, _, newer *margitv1.Manifest) error {
 		if req.Retried != nil {
@@ -168,6 +187,11 @@ func recheck(req Request, updates, dropped []*margitv1.RefUpdate) wal.Recheck {
 			if exists[string(u.GetRef())] {
 				return fmt.Errorf("%q was created", u.GetRef())
 			}
+		}
+		// Only trust can change for the same signed bytes. The WAL bounds
+		// the entire retry window to ten seconds.
+		if signer != nil && !req.OwnsSigner(ctx, req.AccountID, *signer) {
+			return ErrCertificate
 		}
 		// Check the newer policy against the same tips, locked packs and
 		// quarantine. A retry that changes an old tip fails in wal.apply.
