@@ -224,6 +224,9 @@ type view struct {
 	Reviewers    *reviewerPage
 	ReviewerForm *reviewerForm
 
+	// Protection belongs to the branch protection page.
+	Protection *protection
+
 	// Changes belongs to the pages of a version's changes.
 	Changes *changes
 
@@ -557,6 +560,7 @@ func (h *handler) repoRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /{org}/{repo}/compare", h.page((*handler).compare))
 	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}", h.page((*handler).commit))
 	mux.HandleFunc("GET /{org}/{repo}/commit/{oid}/diff", h.oldDiff)
+	mux.HandleFunc("GET /{org}/{repo}/settings/branch-protection", h.page((*handler).branchProtection))
 }
 
 // page adapts fn, which builds the page of an organization or a repository. It
@@ -1767,6 +1771,9 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, errReviewersDenied):
 		status = http.StatusForbidden
 		v.Title, v.Message = "Write access needed", "Seeing or finding the reviewers of a pull request needs an account with write access to the repository. If you have both, sign out and sign in again."
+	case errors.Is(err, errPinnedPolicy):
+		status = http.StatusUnauthorized
+		v.Title, v.Message, v.Hidden = "Sign-in required", "This branch protection policy names SSH signing keys, so only signed-in users can see it, also in a public repository.", true
 	case errors.Is(err, errHandlePrefix):
 		status = http.StatusUnprocessableEntity
 		v.Title, v.Message = "Search refused", "Enter the start of a handle, with at most 64 characters from a-z, 0-9, _ and -."

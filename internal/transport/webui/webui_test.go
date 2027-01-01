@@ -84,6 +84,11 @@ type storage struct {
 	listsAll, incomplete bool
 	slow                 time.Duration
 
+	// policies maps "<org>/<repo>" to its ref policy, and a repository that isn't there
+	// never had one. policyStatus, when set, answers every request for a policy.
+	policies     map[string]storageapiv1.RefPolicy
+	policyStatus int
+
 	// link, when set, is the Link header of every history and list of refs.
 	link string
 
@@ -164,6 +169,7 @@ func (s *storage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/compare", s.compare)
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/refs", s.listRefs)
+	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/ref-policy", s.refPolicy)
 	mux.HandleFunc("GET /-/api/v1/repos/{org}/{repo}/tags", func(w http.ResponseWriter, r *http.Request) {
 		if s.tagsStatus != 0 {
 			s.error(w, s.tagsStatus)
@@ -195,6 +201,26 @@ func (s *storage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.listRefs(w, r)
 	})
 	mux.ServeHTTP(w, r)
+}
+
+// refPolicy refuses an anonymous caller if the policy has SSH signer pins.
+func (s *storage) refPolicy(w http.ResponseWriter, r *http.Request) {
+	repo := s.public(w, r)
+	if repo == nil {
+		return
+	}
+	p, ok := s.policies[repo.Org+"/"+repo.Name]
+	if !ok {
+		p = storageapiv1.RefPolicy{Revision: new(string), Rules: []storageapiv1.RefPolicyRule{}}
+	}
+	switch {
+	case s.policyStatus != 0:
+		s.error(w, s.policyStatus)
+	case p.SshSignersVersion != nil && !s.signedIn:
+		s.error(w, http.StatusUnauthorized)
+	default:
+		s.write(w, p)
+	}
 }
 
 func (s *storage) listRefs(w http.ResponseWriter, r *http.Request) {
@@ -1078,6 +1104,7 @@ func TestHostileRefs(t *testing.T) {
 
 			// Only the ref the visitor came from is selected.
 			_, list := get(t, h, refsPage(t, page, route))
+			_, list, _ = strings.Cut(list, "<main>") // Skip the tabs.
 			if n := strings.Count(list, `aria-current="true"`); n != 1 {
 				t.Errorf("%s: %d selected refs, want 1", link, n)
 			}
@@ -1379,7 +1406,8 @@ func TestDiffExpansion(t *testing.T) {
 			if w.Code != http.StatusOK || len(body) > 8*client.PreviewLimit {
 				t.Errorf("status %d, %d bytes of HTML", w.Code, len(body))
 			}
-			if n := strings.Count(body, "<"); n > 100 {
+			_, content, _ := strings.Cut(body, "<main>")
+			if n := strings.Count(content, "<"); n == 0 || n > 100 {
 				t.Errorf("%d tags", n)
 			}
 			if strings.Contains(body, "too many separate changes") != tt.uncolored {

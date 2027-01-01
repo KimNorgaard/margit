@@ -28,9 +28,13 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
   The five oldest are shown, and "Show all" opens the rest.
   An approval doesn't take one off the list, because the forge can't see approvals, and the section says that a comment does.
   There is no section if nothing waits, and a message if the pull requests can't be read or some can be missing.
-- With the pull request API on, every page of a repository except an error page has two tabs, Files and Pull requests.
-  Files keeps the branch, tag or commit of the page, and opens the default branch from a pull request page.
-  Without that API there are no tabs, because Files would be the only one.
+- Repository pages except error pages have Files and Settings tabs.
+  Enabling the pull request API adds Pull requests.
+  Files keeps the selected branch, tag or commit and opens the default branch from a pull request or settings page.
+- Settings opens a read-only view of [branch protection](spec/13-storage-api.md#63-ref-policy).
+  It shows the stored rules and their revision, including required approvals, checks and SSH signer pins.
+  A policy with pins requires sign-in even on a public repository.
+  The page reads directly from storage and works without PostgreSQL.
 - Directory, file and history pages link to the pages of branches and tags.
   Where they have the menu below, they say how many there are, up to "100+".
 - An icon and its tooltip say whether a page shows a branch, a tag or a commit.
