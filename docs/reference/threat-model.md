@@ -146,7 +146,10 @@ Operators must therefore restrict live bucket write/delete permissions strictly 
   The external assessment test cannot be rerun from this repository.
   This evidence covers browser approval only.
   The [Forge API uses a different trust model](../adr/0086-approval-attestations.md#consequences).
-  Browser merge still needs separate verification under ADR 0092.
+- **Browser merge (B10):** [ADR 0092](../adr/0092-browser-merge.md) requires explicit confirmation on the storage origin before the target branch moves.
+  The [browser merge evidence review](https://github.com/KimNorgaard/margit/issues/51#issuecomment-8279538118) records the tests and trials covering reservations, confirmation, cancellation and recovery.
+  Those results do not establish that the confirmation requirement holds with a compromised forge.
+  Keep browser merge off in production pending [verification](https://github.com/KimNorgaard/margit/issues/1510) and the [rollout gates](https://github.com/KimNorgaard/margit/blob/main/docs/review-workflow.md#production-rollout).
 
 ## Accepted risks and operator responsibilities
 

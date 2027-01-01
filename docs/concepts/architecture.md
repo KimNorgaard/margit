@@ -169,7 +169,12 @@ See [preparing the projection schema](../how-to/deploy-forge.md#prepare-the-proj
 - `/-/auth/`: OIDC browser login and token exchange endpoints.
 - `/-/ssh/` for [SSH login key management](../how-to/authentication.md#register-and-use-a-login-key) when SSH is enabled.
 - `/-/sessions/`: internal session routes called only by `margit-forge`, authenticated with a shared session secret.
-- `/-/review/`: optional browser confirmation pages where a human reviewer signs directly into `margit-store` to record an approval.
+- `/-/review/`: optional browser confirmation pages where a person signs directly into `margit-store` to approve a version or confirm a merge.
+  For a [browser merge](../adr/0092-browser-merge.md), the forge reserves the pull request.
+  The person then follows a link that [redirects the browser to storage with a ticket](../adr/0113-browser-merge-handoff.md).
+  The reservation and sign-in leave the target branch unchanged.
+  Storage handles the [confirmation form](../spec/09-auth.md#812-route-of-the-merge-page) on its own origin and checks access and branch policy before advancing the target.
+  The forge uses the storage receipt to settle the reservation.
 - `/livez`, `/readyz`, `/metrics` (on `-admin-listen`): Kubernetes liveness and readiness probes and Prometheus metrics.
 
 `margit-forge` runs on its own origin (`-listen`, default `:8090`), rendering HTML pages for browsers and serving the JSON Pull Request API under `/-/forge/v1/`.

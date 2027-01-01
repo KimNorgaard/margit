@@ -23,7 +23,7 @@ Checked items were verified against `main` at `b05409e` (2026-12-25), unless the
 - The forge can reserve a merge from the browser with `-browser-merge`.
   Storage has its own `-browser-merge` to issue tickets and confirm merges (B6).
   Both flags default to off.
-  Production browser rollout (R6) still needs the release (R5) and browser merge verification (B6).
+  Production browser rollout (R6) still needs the release (R5) and browser merge verification (B14).
 - Storage can serve a page on which a person approves a version in the browser, and the forge can link to it.
   Each has its own flag, `-review-forge-url` and `-storage-public-url`, and both are off by default.
   They need review enabled too.
@@ -73,8 +73,8 @@ These items can proceed at the same time.
 
 | Lane | Next | Then | Overlaps with |
 |---|---|---|---|
-| Release | R5 and R7 together | R6 after browser verification | B6 |
-| Browser review and merge | B6 | B7 after B6 | R5 and R7 |
+| Release | R5 and R7 together | R6 after browser verification | B14 |
+| Browser merge verification | B14 | R6 after R5 and B14 | R5 and R7 |
 
 Releases N (R1) and M (R8) are both `v0.1.0-rc.2`.
 The release after it is the first that may turn on review, set a policy or accept checks, and R5 and R7 list what it needs.
@@ -568,7 +568,7 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       The assessment used an external test that cannot be rerun from this repository.
       The regression covers only the deadline finding.
       See the [threat model](reference/threat-model.md#b9-b10-and-b12-browser-and-api-clients-to-margit-forge).
-      Browser merge requires separate verification under B6.
+      Browser merge requires separate verification under B14.
 - [x] **B12. Approve through the Forge API.** The reviewer supplies the comparison and the forge reserves an operation ID for every [approval](spec/14-forge-api.md#625-approving-a-version).
   [#50], [#51], ADRs [0076], [0078], [0086] and [0087].
     - Needs B1 and S13.
@@ -676,10 +676,10 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
         - A branch name has no NUL (`TestOpenInvalid`).
         - A refresh keeps the refs (`TestRefresh`, `TestStartRefreshRegistration` and `TestPublishRefusesOtherRefs`).
         - A registration starts with its key, and each send and its result count once (`TestConcurrentRegistrationStart`, `TestSends`, `TestCopiedSend` and `TestSendRacesRefusal`).
-- [ ] **B6. Browser merge.** Tickets, storage's confirmation page and the merge form.
+- [x] **B6. Browser merge implementation.** Tickets, storage's confirmation page and the merge form.
   [#51], ADRs [0092], [0110](adr/0110-merge-ticket-credential.md) and [0113](adr/0113-browser-merge-handoff.md).
     - Needs B4 and B5.
-    - Built so far: the message `MergeTicket`, and the code that seals and opens a ticket under the token keys ([Spec 9](spec/09-auth.md#appendix-b-mergeticket)).
+    - Evidence: the message `MergeTicket`, and the code that seals and opens a ticket under the token keys ([Spec 9](spec/09-auth.md#appendix-b-mergeticket)).
       `TestMergeTicket`, `TestMergeTicketDeadline`, `TestMergeTicketFormat`, `TestMergeTicketFields`, `TestOpenMergeTicketRefused` and `TestMergeTicketNotInterchangeable` in `internal/authn/token` cover them.
       The code also seals and opens the `LoginState` of a sign-in for a merge, schema version 3, which holds the ticket ([Spec 9](spec/09-auth.md#74-browser-login-and-loginstate-cookie)).
       `TestMergeLogin`, `TestMergeLoginDeadline`, `TestMergeLoginLifetime`, `TestMergeLoginFields`, `TestLoginWithMergeTicket`, `TestLoginFormat` and `TestLoginKindsNotInterchangeable` there cover it, and `TestMergeCallbackOff` in `internal/authn/oidc` checks that the callback refuses it while merges are off.
@@ -759,7 +759,20 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       No operation existed before reservation.
       The operation ID and deadline stayed the same across replacements after reservation.
       These trials kept storage and PostgreSQL running and interrupted the forge between requests.
-    - Done when the tests of ADR 0092 pass, and storage refuses to start with `-browser-merge` unless it enforces ref policy on every merge.
+    - [#1439](https://github.com/KimNorgaard/margit/pull/1439) wires the storage confirmation route.
+      `TestCheckMergeRules` covers the refusal to start without ref policy enforcement.
+      `TestServeBrowserMerge` in `cmd/margit-store` checks that valid flags reach the bucket probe.
+      The Compose trial in #1439 covers a successful start.
+      On 1 January 2027 the maintainer separated functional acceptance from [mandatory verification in B14](https://github.com/KimNorgaard/margit/issues/1510).
+- [ ] **B14. Verify browser merge confirmation before production.** [#1510](https://github.com/KimNorgaard/margit/issues/1510), ADR [0092].
+    - Needs B6.
+    - The [coverage review](https://github.com/KimNorgaard/margit/issues/51#issuecomment-8279538118) records the available evidence and its limits.
+      The review predates the split.
+      Its outstanding B6 requirement is now B14.
+      B13 covers browser approval only.
+    - Done when the remaining ADR 0092 verification establishes that storage requires explicit confirmation on its own page even with a compromised forge.
+      Record the evidence, resolution of any findings and maintainer decision in #1510 and link them in the [threat model](reference/threat-model.md#b9-b10-and-b12-browser-and-api-clients-to-margit-forge).
+      R6 waits for this evidence.
 - [x] **D1. Reviewer search and assignment API.** Opt-in listings, search and assignment by exact handle in the Forge API, with the two reviewer tables.
   [#721], ADRs [0084], [0097] and [0099].
     - Needs B10, only for the two assignment routes.
@@ -825,10 +838,11 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
       All nine sent the expected request.
       The run had no forge process or database, so it shows only what the browser sends.
       The tests above cover how the forge answers.
-- [ ] **B7. End-to-end run.** Show the result that the [Reviewed changes milestone](../README.md#status) describes.
+- [x] **B7. End-to-end run.** Show the result that the [Reviewed changes milestone](../README.md#status) describes.
   [#51], [#721], ADRs [0076] and [0084].
     - Needs B2, B3, B6, B9, C2, C3, C5, P3 and S9.
-    - Built so far: `TestReviewWorkflow` in `cmd/margit-store` takes one pull request through the whole workflow, on PostgreSQL and the real handlers.
+    - Evidence: [#1466](https://github.com/KimNorgaard/margit/pull/1466) keeps the two-approval rule through the final clone.
+      `TestReviewWorkflow` in `cmd/margit-store` takes one pull request through the whole workflow, on PostgreSQL and the real handlers.
         - An account other than the opener and both reviewers pushes the initial commits of `main` and `dev` with `git`, then pushes a file to `dev` after the admin protects `main`.
         - A rule on `main` requires two approvals and a check, and the opener's direct `git push` to `main` is refused.
         - The opener opens the pull request with the form, at the pushed commit, and can approve it neither on storage's page nor through the Storage API.
@@ -862,12 +876,9 @@ Release M is the first that reads and enforces required checks, and M+1 is the f
           Storage refused her submission with 409 and neither ref moved.
         - After the rerun passed, Alice confirmed the merge on storage.
           A fresh clone had the expected commit and file, and the forge showed Merged.
-    - The trial exercised the steps below.
-      `TestReviewWorkflow` provides regression coverage within the limits above.
-      B7 still waits for B6.
-    - Done when an end-to-end test protects a branch, opens a pull request as one account, finds and assigns a listed reviewer in the browser, approves as that reviewer, reports the required check and merges it in the browser.
-      The same test must see a direct push, a self-approval and a merge without the check refused.
-      It also assigns and approves through two logins of one account, and expects one assignment and one counted reviewer.
+    - The trial covered the direct push and self-approval refusals, reviewer search and assignment, two logins counted once, refusal without the check and confirmation in the browser.
+      [`TestReviewWorkflow`](https://github.com/KimNorgaard/margit/issues/51) passed again locally under the race detector with PostgreSQL 17 at `49dfc624`.
+      Neither the trial nor the test establishes B14.
 
 ## Production rollout
 
@@ -1036,7 +1047,7 @@ Before `v0.1.0`, upgrades also follow the [release candidate rules](adr/0070-rel
       The run with a published N+1 is outstanding.
 - [ ] **R6. Browser rollout.** Turn on the flags in the order of ADRs [0090], [0091] and [0092], and the reviewer routes of ADR [0084].
   [#51], [#721].
-    - Needs R5, B3, B4, B6, B9 and B13.
+    - Needs R5, B3, B4, B6, B9, B13 and B14.
     - Done when [the forge deployment guide](how-to/deploy-forge.md) has the order, the ingress routes and how to turn merging off, and one deployment has followed it.
       Storage pods come before the forge, also for the reviewer routes, and approval before merge.
       The forge client keeps its credential and repositories while an operation is pending.
