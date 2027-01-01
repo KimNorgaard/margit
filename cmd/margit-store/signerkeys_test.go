@@ -23,12 +23,14 @@ import (
 	"github.com/KimNorgaard/margit/internal/admission"
 	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/signerkeys"
 	"github.com/KimNorgaard/margit/internal/signerkeys/signerkeystest"
 	"github.com/KimNorgaard/margit/internal/sshlogin"
 	"github.com/KimNorgaard/margit/internal/sshsig"
 	"github.com/KimNorgaard/margit/internal/wal"
+	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 	"github.com/KimNorgaard/margit/pkg/api/signerproof"
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
 	"github.com/KimNorgaard/margit/pkg/client"
@@ -63,6 +65,8 @@ func TestSignerKeysUsage(t *testing.T) {
 	for name, args := range map[string][]string{
 		"no command":            {"signer-keys"},
 		"unknown command":       {"signer-keys", "delete"},
+		"login revoke":          signerKeysArgs(t, "revoke", noFingerprint),
+		"login exempt":          signerKeysArgs(t, "exempt", noFingerprint),
 		"unknown flag":          signerKeysArgs(t, "sign", "-force"),
 		"argument":              signerKeysArgs(t, "sign", "x"),
 		"no bucket":             signerKeysArgs(t, "sign", "-bucket="),
@@ -161,24 +165,36 @@ func TestSSHLoginKeysUsage(t *testing.T) {
 		return a
 	}
 	for name, a := range map[string][]string{
-		"no command":     {"ssh-login-keys"},
-		"no restore":     args("restore"),
-		"no pin":         args("sign", "-pin-file="),
-		"unconfirmed":    args("init", "-confirm-fresh-install=false"),
-		"sign confirms":  args("sign", "-confirm-fresh-install"),
-		"extra argument": args("init", "extra"),
+		"no command":          {"ssh-login-keys"},
+		"no restore":          args("restore"),
+		"no pin":              args("sign", "-pin-file="),
+		"unconfirmed":         args("init", "-confirm-fresh-install=false"),
+		"sign confirms":       args("sign", "-confirm-fresh-install"),
+		"extra argument":      args("init", "extra"),
+		"missing fingerprint": args("revoke"),
+		"two fingerprints":    args("exempt", noFingerprint, noFingerprint),
+		"list":                args("revoke", noFingerprint+","+noFingerprint),
+		"no prefix":           args("exempt", strings.TrimPrefix(noFingerprint, "SHA256:")),
+		"short":               args("revoke", "SHA256:AAAA"),
+		"noncanonical":        args("exempt", noFingerprint+"\n"),
+		"padded":              args("revoke", noFingerprint+"="),
 	} {
 		var stderr strings.Builder
 		if err := run(t.Context(), a, io.Discard, &stderr); !errors.Is(err, errUsage) || !strings.Contains(stderr.String(), "ssh-login-keys") || strings.Contains(stderr.String(), "restore") {
 			t.Errorf("%s: %v, usage %q", name, err, stderr.String())
 		}
 	}
-	for want, a := range map[string][]string{
-		"unchanged pin":             args("init", "-pin-file="+writeFile(t, "pin", "invalid")),
-		"isn't in -trusted-key-ids": args("sign", "-trusted-key-ids="+strings.Repeat("a", 96)),
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{args("init", "-pin-file="+writeFile(t, "pin", "invalid")), "unchanged pin"},
+		{args("sign", "-trusted-key-ids="+strings.Repeat("a", 96)), "isn't in -trusted-key-ids"},
+		{args("revoke", "-trusted-key-ids="+strings.Repeat("a", 96), noFingerprint), "isn't in -trusted-key-ids"},
+		{args("exempt", "-pin-file="+writeFile(t, "pin", "invalid"), noFingerprint), "unchanged pin"},
 	} {
-		if err := run(t.Context(), a, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("run = %v, want %q", err, want)
+		if err := run(t.Context(), tc.args, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: run = %v, want %q", tc.args[1], err, tc.want)
 		}
 	}
 }
@@ -219,6 +235,50 @@ func TestSSHLoginKeysCommands(t *testing.T) {
 	keys, _, err := sshlogin.NewReader(live, b.verifier, id).Read(t.Context(), sshlogin.Command)
 	if err != nil || keys.GetGeneration() != 2 || len(keys.GetKeys()) != 0 {
 		t.Errorf("registry after re-signing: %v", err)
+	}
+}
+
+func TestSSHLoginKeyRevocation(t *testing.T) {
+	live := fake.New(nil)
+	b, _ := newBootstrap(t, live)
+	fp := sshsig.Fingerprint{0xff, 0xee}
+	id := b.config.DirectoryID
+	keys := &margitv1.SSHLoginKeys{
+		SchemaVersion: 1, WriterToken: make([]byte, 16), DirectoryId: id, Epoch: b.config.Epoch, Generation: 1,
+		Keys: []*margitv1.SSHLoginKey{{Fingerprint: fp[:], Algorithm: ssh.KeyAlgoED25519, AccountId: "01JF000000000000000000000A", EventId: "01JF000000000000000000000B"}},
+	}
+	data, err := sshlogin.Encode(t.Context(), b.signer, b.verifier, id, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := live.Put(t.Context(), sshlogin.Key, bytes.NewReader(data), int64(len(data)), objectstore.CreateOnly()); err != nil {
+		t.Fatal(err)
+	}
+	change := func(command, fingerprint string) error {
+		t.Helper()
+		c, err := parseSignerKeys("ssh-login-keys", command, signerKeysArgs(t, command, fingerprint)[2:], io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b.changeSignerKeys(t.Context(), command, c, nil, io.Discard)
+	}
+	if change("exempt", fp.String()) == nil || change("revoke", noFingerprint) == nil {
+		t.Fatal("exempted an active key or revoked a missing key")
+	}
+	// Lose both the write reply and the read-back. A new invocation should see the tombstone.
+	live.Add(fake.Rule{Op: fake.OpPut, Key: sshlogin.Key, Times: 1, Fault: fake.DropResponse()})
+	live.Add(fake.Rule{Op: fake.OpGet, Key: sshlogin.Key, Skip: 1, Times: 1, Fault: fake.DropResponse()})
+	if err := change("revoke", fp.String()); !errors.Is(err, sshlogin.ErrUnknownOutcome) {
+		t.Fatalf("lost reply: %v", err)
+	}
+	for _, command := range []string{"revoke", "exempt", "exempt", "revoke"} {
+		if err := change(command, fp.String()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _, err := sshlogin.NewReader(live, b.verifier, id).Read(t.Context(), sshlogin.Command)
+	if err != nil || got.GetGeneration() != 3 || len(got.GetKeys()) != 1 || !got.GetKeys()[0].GetRevoked() || !got.GetKeys()[0].GetExempt() {
+		t.Fatalf("expected one revocation and one exemption: %v", err)
 	}
 }
 

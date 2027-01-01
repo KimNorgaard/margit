@@ -288,3 +288,35 @@ If the outcome is unknown, check the bucket and independent records before proce
 An audit event records an attempt only.
 Never use `init` to replace a lost registry.
 [Back it up](recovery.md#back-up-the-bucket) and [re-sign it when rotating storage keys](keys-and-secrets.md#rotate-signing-keys-without-downtime).
+
+### Revoke an SSH login key
+
+These commands are for storage operators with the live bucket, signing keys and account directory pin used above.
+Both `revoke` and `exempt` re-sign the entire registry when they change a key.
+If the holder of a compromised signing key could write to the bucket, do not run either command against that registry.
+Keep SSH off and follow the [signing key compromise procedure](keys-and-secrets.md#revoke-a-compromised-signing-key).
+
+Verify the owner's login key fingerprint first.
+Use the complete `SHA256:` fingerprint printed by `ssh-keygen -lf` on the public key.
+
+```sh
+margit-store ssh-login-keys revoke \
+  -store=s3 -bucket=margit-prod \
+  -signing-key-dir=/run/secrets/signing \
+  -trusted-key-ids="$TRUSTED_IDS" \
+  -pin-file=/etc/margit/account.pin \
+  "$FINGERPRINT"
+```
+
+Revocation works even for a suspended owner.
+It clears the grant, frees an active slot and permanently bars the fingerprint from SSH login.
+It leaves any commit signing registration unchanged.
+The tombstone counts toward the owner's 50 keys and the registry's 8,192 keys.
+To exclude it from the owner's limit only, replace `revoke` with `exempt` in the same command.
+An exemption never reactivates a key.
+
+If the command reports an unknown outcome, do not assume the change took effect.
+A concurrent renewal can win and leave the key active.
+Check the fingerprint and confirm that the change still applies before running the same command again.
+A new revocation can revoke the renewed grant.
+Both commands succeed without writing if the requested state is already in effect.
