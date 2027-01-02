@@ -367,13 +367,22 @@ func TestSSHPageUnavailable(t *testing.T) {
 	r := f.request(t, nil)
 	r.URL.Path = loginPath
 	f.serve(t, r, 503)
+	const empty = "No keys registered."
+	if !strings.Contains(f.page(t, nil, 200), empty) {
+		t.Fatal("missing empty list message")
+	}
 	if err := f.store.Delete(t.Context(), sshlogin.Key); err != nil {
 		t.Fatal(err)
 	}
-	f.page(t, nil, 503)
+	read := f.page(t, nil, 503)
 	// Once the first failed read disables the registry, the cached epoch
 	// is unavailable on every subsequent request.
-	f.page(t, nil, 503)
+	epoch := f.page(t, nil, 503)
+	for reason, body := range map[string]string{"registry read": read, "registry epoch": epoch} {
+		if !strings.Contains(body, "SSH login keys are unavailable.") || strings.Contains(body, empty) {
+			t.Errorf("%s: page must report unavailable keys, not an empty list", reason)
+		}
+	}
 	for _, s := range []string{"sign-in", "registry read", "registry epoch"} {
 		if !strings.Contains(log.String(), s) {
 			t.Errorf("missing reason %q", s)
