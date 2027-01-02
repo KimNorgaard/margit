@@ -1,6 +1,6 @@
 # 0144. Organization membership and repository access
 
-- Status: accepted
+- Status: accepted, the list of host actions only for `ReadMemberships` superseded by [0148](0148-inspecting-organization-access.md)
 - Date: 2027-01-01
 - Feature: [OpenFGA #31](https://github.com/KimNorgaard/margit/issues/31) and [organization members and teams #32](https://github.com/KimNorgaard/margit/issues/32)
 - Used by: [access explanations #1525](https://github.com/KimNorgaard/margit/issues/1525) and [reconciliation #1538](https://github.com/KimNorgaard/margit/issues/1538)
