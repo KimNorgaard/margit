@@ -2290,8 +2290,8 @@ That covers a rollback to an earlier public state, a losing writer's entry whose
 Operators MUST limit bucket write permissions to margit pods and authorized administrative hosts.
 
 Read access to any file in the token-key directory lets an attacker forge valid `AccessToken`, `BrowserSession` and `LoginState` payloads for any subject and any scope.
-It also lets an attacker forge `ReviewObservation` payloads ([Spec 4, Data formats](04-formats.md), section 3.5.7), `ReviewConfirmation` payloads (Appendix A), `MergeTicket` payloads (Appendix B), `MergeConfirmation` payloads (Appendix C), `SSHLoginConfirmation` payloads and SSH login form tokens (Appendix D), and `RefPolicyConfirmation` payloads (Appendix E).
-Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.BrowserSession"`, `"margit.v1.LoginState"`, `"margit.v1.MergeConfirmation"`, `"margit.v1.MergeTicket"`, `"margit.v1.RefPolicyConfirmation"`, `"margit.v1.ReviewConfirmation"`, `"margit.v1.ReviewObservation"`, `"margit.v1.SSHLoginConfirmation"`, `"margit.v1.SSHLoginForm"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
+It also lets an attacker forge `ReviewObservation` payloads ([Spec 4, Data formats](04-formats.md), section 3.5.7), `ReviewConfirmation` payloads (Appendix A), `MergeTicket` payloads (Appendix B), `MergeConfirmation` payloads (Appendix C), `SSHLoginConfirmation` payloads and SSH login form tokens (Appendix D), `RefPolicyConfirmation` payloads (Appendix E) and branch protection form tokens (Appendix F).
+Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.BrowserSession"`, `"margit.v1.LoginState"`, `"margit.v1.MergeConfirmation"`, `"margit.v1.MergeTicket"`, `"margit.v1.RefPolicyConfirmation"`, `"margit.v1.RefPolicyForm"`, `"margit.v1.ReviewConfirmation"`, `"margit.v1.ReviewObservation"`, `"margit.v1.SSHLoginConfirmation"`, `"margit.v1.SSHLoginForm"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
 
 Clock skew affects both token acceptance and revocation cutoffs.
 Access token verification permits up to 1 minute of forward skew on the ULID issue time, and OIDC ID token verification accepts `iat` between 10 minutes in the past and 1 minute in the future while enforcing `exp` and `nbf` strictly with no leeway.
@@ -2650,6 +2650,31 @@ No message in the cookie may contain unknown fields.
 | 9 | `expires_at` | `google.protobuf.Timestamp` | Valid timestamp exactly ten minutes after issue and strictly later than the reader's clock. |
 
 A reader MUST refuse a branch protection confirmation that fails any check in Appendix E.
+
+## Appendix F. Branch protection form token
+
+The reader binds each step of an edit to the exact cookie from Appendix E.
+This release has no writer or route for these tokens.
+The token is a strict unpadded base64url encoding of a `Signature` with algorithm `HMAC-SHA-384`, a known key ID and the MAC.
+The reader rejects values over 256 bytes and line breaks before decoding, and rejects decoding errors and unknown fields.
+The cookie and form may use different keys during rotation.
+
+The MAC input starts with `"margit.v1.RefPolicyForm" || 0x00`.
+It continues with five fields separated by one zero byte.
+
+1. The encoded cookie, still valid under Appendix E.
+1. The action, `preview` or `replace`.
+1. The repository ULID from the cookie.
+1. The original revision ULID, empty when the policy has never been set.
+1. For `preview`, an empty field.
+   For `replace`, the complete canonical replacement request, 1 to 65536 bytes, including every rule and the signer version.
+
+Only the last field may contain zero bytes.
+The caller supplies the validated request bytes for the same revision.
+The reader checks their size and compares the MAC in constant time.
+It does not interpret the rules or decide whether the caller may replace them.
+
+A reader MUST verify the cookie and reject a malformed token, an invalid field or a MAC mismatch under Appendix F.
 
 ## References
 
