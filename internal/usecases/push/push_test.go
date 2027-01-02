@@ -20,6 +20,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/cache"
 	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/gitexec/gitexectest"
@@ -122,6 +123,10 @@ type env struct {
 	account  string
 	addPacks func(context.Context, *margitv1.Manifest) error
 
+	// org and final are the OrgID and FinalAuthz of pushes through pushOn.
+	org   string
+	final authz.Authorizer
+
 	// git, if set, runs git in place of the sandbox.
 	git *gitexec.Runner
 
@@ -132,8 +137,36 @@ type env struct {
 
 type admitFunc func(context.Context, *margitv1.AdmissionRequest) error
 
-func (f admitFunc) Admit(ctx context.Context, req *margitv1.AdmissionRequest) error {
+func (f admitFunc) Admit(ctx context.Context, req *margitv1.AdmissionRequest, _, _ string) error {
 	return f(ctx, req)
+}
+
+// The push stops at admission, which gets the IDs of the request unchanged, also
+// when they are empty.
+func TestCommitChecksIDs(t *testing.T) {
+	for _, ids := range []struct{ account, org string }{
+		{},
+		{"01ARYZ6S41TSV4RRFFQ69G5FA1", "01ARYZ6S41TSV4RRFFQ69G5FR6"},
+	} {
+		const repoID = "01ARYZ6S41TSV4RRFFQ69G5FAV"
+		checks := 0
+		deny := authz.Func(func(_ context.Context, _ authn.Principal, accountID string, act authz.Action, res authz.Resource) (bool, error) {
+			checks++
+			want := authz.Resource{Org: "acme", Repo: "widgets", OrgID: ids.org, RepoID: repoID}
+			if accountID != ids.account || act != authz.Write || res != want {
+				t.Errorf("checked account %q, action %d on %+v, want %q and Write on %+v", accountID, act, res, ids.account, want)
+			}
+			return false, nil
+		})
+		err := push.Commit(t.Context(), push.Request{
+			Admit: policy.New(deny), Principal: alice, AccountID: ids.account,
+			Org: "acme", Repo: "widgets", OrgID: ids.org, RepoID: repoID,
+			Lines: []byte(line(zero, strings.Repeat("a", 40), "refs/heads/main")),
+		})
+		if !errors.Is(err, admission.ErrDenied) || checks != 1 {
+			t.Errorf("Commit = %v after %d checks, want ErrDenied after 1", err, checks)
+		}
+	}
 }
 
 var alice = authn.Principal{Subject: "alice", Groups: []string{"dev"}, Scopes: []string{"acme/widgets:write"}, TokenID: "t1"}
@@ -676,6 +709,7 @@ func (e *env) pushOn(snap manifest.Snapshot, lines string, revs []string) error 
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
 			Retried: e.retried, AccountID: e.account, AddPacks: e.addPacks,
+			OrgID: e.org, FinalAuthz: e.final,
 		})
 	})
 }

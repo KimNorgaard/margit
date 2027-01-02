@@ -342,13 +342,16 @@ func TestPushNonUTF8Ref(t *testing.T) {
 func TestPushAccess(t *testing.T) {
 	var mu sync.Mutex
 	var seen []authz.Action
-	record := authz.Func(func(_ context.Context, _ authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
+	var checked []authz.Resource
+	const account = "01JF000000000000000000000B"
+	record := authz.Func(func(_ context.Context, _ authn.Principal, accountID string, act authz.Action, res authz.Resource) (bool, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		if res != (authz.Resource{Org: "acme", Repo: "widgets"}) {
-			t.Errorf("checked %+v", res)
+		if accountID != account {
+			t.Errorf("action %d checked account %q, want %q", act, accountID, account)
 		}
 		seen = append(seen, act)
+		checked = append(checked, res)
 		return true, nil
 	})
 	actions := func() []authz.Action {
@@ -358,7 +361,7 @@ func TestPushAccess(t *testing.T) {
 		seen = nil
 		return a
 	}
-	e := newEnv(t, access{authn: authn.Anonymous, authz: record, admit: policy.New(record)})
+	e := newEnv(t, access{authn: accountAuthn(account), authz: record, admit: policy.New(record)})
 	w := work(t, e.url+"/acme/widgets")
 	git(t, w, "checkout", "-q", "-b", "main")
 	commitFile(t, w, "a", []byte("a"))
@@ -372,6 +375,14 @@ func TestPushAccess(t *testing.T) {
 	git(t, w, "fetch", "-q")
 	if got := actions(); len(got) == 0 || slices.ContainsFunc(got, func(a authz.Action) bool { return a != authz.Read }) {
 		t.Errorf("fetch checked %v, want only Read", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := authz.Resource{Org: "acme", Repo: "widgets", RepoID: e.id}
+	for _, res := range checked {
+		if res != want {
+			t.Errorf("checked %+v, want %+v", res, want)
+		}
 	}
 }
 

@@ -80,7 +80,7 @@ func TestGiteaCreateAccess(t *testing.T) {
 	}
 	checkCode(t, "anonymous", e.do("POST", giteaPost, "", "malformed"), 401, "")
 
-	allow := authz.Func(func(_ context.Context, _ authn.Principal, a authz.Action, _ authz.Resource) (bool, error) {
+	allow := authz.Func(func(_ context.Context, _ authn.Principal, _ string, a authz.Action, _ authz.Resource) (bool, error) {
 		return a == authz.ReportStatus, nil
 	})
 	e = newEnvWith(t, allow, func(c *storageapi.Config) {

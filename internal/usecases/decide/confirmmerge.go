@@ -56,7 +56,7 @@ func (m Merger) ConfirmMerge(ctx context.Context, access BrowserAccess, r Browse
 		}
 
 		// If the merge has ended, the writer answers from the receipt.
-		if ended, err := m.checkMerge(ctx, r, snap, b, reads); err != nil || ended {
+		if ended, err := m.checkMerge(ctx, by, r, snap, b, reads); err != nil || ended {
 			return nil, err
 		}
 		_, err = d.approvalPatch(ctx, repoID, snap, merged(b), b.GetMergeBase(), reviewindex.ErrMergeRefused)

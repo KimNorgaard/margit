@@ -241,8 +241,20 @@ func (w *Writer) PushReview(ctx context.Context, a Actor, repoID string, snap ma
 		return retryWindow - Elapsed(pub.entry, w.now())
 	}
 	for retries := 0; ; retries++ {
+		if review.Authorize != nil {
+			pub.authorize = func(ctx context.Context, m *margitv1.Manifest) error {
+				remaining := left
+				if retries == 0 {
+					remaining = w.countdown(requestTimeout)
+				}
+				return authorizeWithin(ctx, remaining, repoID, m, review.Authorize)
+			}
+		}
 		got, back, err := w.attempt(ctx, a, repoID, snap, next, now, e, newEntryKey(repoID, next.GetSeq(), now), nodes, pub, true)
-		if recheck == nil || !errors.Is(err, ErrConflict) || retries == conflictRetries {
+
+		// Only a snapshot read back after the CAS proves a conflict. An error from
+		// Authorize can wrap ErrConflict too.
+		if recheck == nil || back.Manifest == nil || retries == conflictRetries {
 			return got, err
 		}
 		window := left()
@@ -264,6 +276,39 @@ func (w *Writer) PushReview(ctx context.Context, a Actor, repoID string, snap ma
 		}
 		snap = back
 	}
+}
+
+// countdown returns a func that reports how much of limit is left from now, measured
+// with Elapsed.
+func (w *Writer) countdown(limit time.Duration) func() time.Duration {
+	start := w.now()
+	return func() time.Duration { return limit - Elapsed(start, w.now()) }
+}
+
+// authorizeWithin runs authorize on m with at most the time remaining reports. It
+// returns an error of authorize unchanged, and refuses an answer past the deadline or
+// with no time remaining even if it allows the push.
+func authorizeWithin(ctx context.Context, remaining func() time.Duration, repoID string, m *margitv1.Manifest, authorize func(context.Context, *margitv1.Manifest) error) error {
+	ctx, cancel := context.WithTimeout(ctx, remaining())
+	defer cancel()
+	if err := authorize(ctx, m); err != nil {
+		return err
+	}
+
+	// The timer behind ctx can fire late, so Err can still be nil past the deadline.
+	err := ctx.Err()
+	if d, ok := ctx.Deadline(); err == nil && ok && !time.Now().Before(d) {
+		err = context.DeadlineExceeded
+	}
+
+	// ctx runs on the monotonic clock, which stops during a VM suspend.
+	if err == nil && remaining() <= 0 {
+		err = context.DeadlineExceeded
+	}
+	if err != nil {
+		return fmt.Errorf("wal: authorize push %s: %w", repoID, err)
+	}
+	return nil
 }
 
 // checkSize refuses next when it is above MaxManifestSize and larger than
@@ -548,6 +593,13 @@ func (w *Writer) publish(ctx context.Context, repoID string, snap manifest.Snaps
 	next.Entries = append(next.Entries, entry)
 	if capped {
 		if err := checkSize(snap.Manifest, next); err != nil {
+			return manifest.Snapshot{}, err
+		}
+	}
+
+	// commit resends an identical CAS itself, so the check stays outside it.
+	if pub.authorize != nil {
+		if err := pub.authorize(ctx, snap.Manifest); err != nil {
 			return manifest.Snapshot{}, err
 		}
 	}

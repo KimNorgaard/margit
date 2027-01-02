@@ -14,6 +14,7 @@ import (
 
 	"github.com/KimNorgaard/margit/internal/admission"
 	"github.com/KimNorgaard/margit/internal/authn"
+	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/gitexec"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/refname"
@@ -45,16 +46,24 @@ type Request struct {
 	Git   *gitexec.Runner
 	WAL   *wal.Writer
 	Admit admission.Admitter
+	// FinalAuthz, if set, decides Write again just before each commit attempt. It
+	// must be the authorizer behind Admit. Set it from the pod's configuration if
+	// writes need a current grant, never from what the client sent. The built-in
+	// authorizer needs no second check. See docs/adr/0147-checked-write-access.md.
+	FinalAuthz authz.Authorizer
 	// Refs checks the ref policy. Commit refuses every push without it.
 	Refs admission.RefChecker
 	// Principal sent the push.
 	Principal authn.Principal
 	// AccountID is the account ID that authentication returned with Principal,
-	// or empty. The certificate check and WAL use it. Admission does not.
+	// or empty. The certificate check, admission and WAL use it.
 	AccountID string
 	Org, Repo string
-	RepoID    string
-	Snapshot  manifest.Snapshot
+	// OrgID is the permanent ID of Org from storage's own records, or empty if
+	// the caller doesn't know it. Only admission uses it.
+	OrgID    string
+	RepoID   string
+	Snapshot manifest.Snapshot
 	// GitDir is the cache repository that Snapshot describes, and Quarantine
 	// is empty for a push without objects.
 	GitDir, Quarantine string
@@ -147,11 +156,34 @@ func Commit(ctx context.Context, req Request) error {
 	return err
 }
 
-// review finds the commits that each attempt of the push introduces. The first
-// attempt replaces req.Snapshot, whose packs GitDir holds, so only a retry adds
-// packs.
+// finalCheck repeats only the Write check of admission, with the visibility of the
+// manifest that the attempt replaces. It returns nil without a FinalAuthz.
+func finalCheck(req Request) func(context.Context, *margitv1.Manifest) error {
+	if req.FinalAuthz == nil {
+		return nil
+	}
+	return func(ctx context.Context, m *margitv1.Manifest) error {
+		ok, err := req.FinalAuthz.Check(ctx, req.Principal, req.AccountID, authz.Write, authz.Resource{
+			Org: req.Org, Repo: req.Repo,
+			OrgID: req.OrgID, RepoID: req.RepoID,
+			Public: manifest.Public(m.GetVisibility()),
+		})
+		if err != nil {
+			return fmt.Errorf("push: authorize: %w", err)
+		}
+		if !ok {
+			return fmt.Errorf("push: %w to %s/%s", admission.ErrNoAccess, req.Org, req.Repo)
+		}
+		return nil
+	}
+}
+
+// review authorizes each attempt of the push and finds the commits it introduces.
+// The first attempt replaces req.Snapshot, whose packs GitDir holds, so only a
+// retry adds packs.
 func review(req Request) wal.Review {
 	return wal.Review{
+		Authorize: finalCheck(req),
 		Introduced: func(ctx context.Context, m *margitv1.Manifest, updates []*margitv1.RefUpdate) ([]wal.IntroducedCommit, error) {
 			if m != req.Snapshot.Manifest && req.AddPacks != nil {
 				if err := req.AddPacks(ctx, m); err != nil {
@@ -205,10 +237,10 @@ func recheck(req Request, updates, dropped []*margitv1.RefUpdate, signer *sshsig
 }
 
 // Admit asks admission about updates to the repository in req. It reads only the
-// admitter, the principal, the repository and the snapshot of req, so a merge uses it
-// too. The error is that of the admitter.
+// admitter, the principal and its account, the repository and organization, and the
+// snapshot of req, so a merge uses it too. The error is that of the admitter.
 func Admit(ctx context.Context, req Request, updates []*margitv1.RefUpdate) error {
-	return req.Admit.Admit(ctx, admissionRequest(req, updates))
+	return req.Admit.Admit(ctx, admissionRequest(req, updates), req.AccountID, req.OrgID)
 }
 
 func admissionRequest(req Request, updates []*margitv1.RefUpdate) *margitv1.AdmissionRequest {

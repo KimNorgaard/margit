@@ -419,11 +419,11 @@ func TestReviewMergeConfirm(t *testing.T) {
 	var lacks authz.Action
 	f, cfg := h.mergeSetup(h.b, func(c *storageapi.Config) {
 		allowed := c.Authz
-		c.Authz = authz.Func(func(ctx context.Context, by authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
+		c.Authz = authz.Func(func(ctx context.Context, by authn.Principal, accountID string, act authz.Action, res authz.Resource) (bool, error) {
 			if lacks != 0 && act == lacks {
 				return false, nil
 			}
-			return allowed.Check(ctx, by, act, res)
+			return allowed.Check(ctx, by, accountID, act, res)
 		})
 	})
 	b := h.aliceMerge("web-1")

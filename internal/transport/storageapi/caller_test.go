@@ -243,7 +243,7 @@ func TestCallerAuthorizer(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := &directory{}
-			e := newCallerEnv(t, authz.Func(func(_ context.Context, p authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
+			e := newCallerEnv(t, authz.Func(func(_ context.Context, p authn.Principal, _ string, act authz.Action, res authz.Resource) (bool, error) {
 				if p.Subject != alice || act != authz.ReadSelf || res != (authz.Resource{}) {
 					t.Errorf("checked %s, action %d on %+v, want ReadSelf on the host", p.Subject, act, res)
 				}

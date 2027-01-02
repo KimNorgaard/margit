@@ -340,7 +340,7 @@ func (f authSetup) sessionsHandler(p *oidc.Provider, st store, revs *token.Revoc
 		if !authn.IsHuman(p.Subject) || accountID == "" {
 			return wal.Actor{}, "", fmt.Errorf("%w: session %s has no human account", oidc.ErrWriteDenied, id)
 		}
-		repoID, err := f.repos.writable(ctx, p, org, repo)
+		repoID, err := f.repos.writable(ctx, p, accountID, org, repo)
 		return wal.Actor{Subject: p.Subject, TokenID: p.TokenID, RequestID: requestid.FromContext(ctx), AccountID: accountID}, repoID, err
 	}
 	return oidc.NewSessionsHandler(oidc.SessionsConfig{
@@ -407,12 +407,12 @@ type repoAccess struct {
 	authz authz.Authorizer
 }
 
-// writable returns the ID of org/repo if p may write to it. As in the Storage
-// API, the check comes before any answer about the repository, so a refusal
-// doesn't tell whether it exists.
-func (a repoAccess) writable(ctx context.Context, p authn.Principal, org, repo string) (string, error) {
-	res := authz.Resource{Org: org, Repo: repo}
+// writable returns the ID of org/repo if p, with the checked accountID, may write
+// to it. As in the Storage API, the check comes before any answer about the
+// repository, so a refusal doesn't tell whether it exists.
+func (a repoAccess) writable(ctx context.Context, p authn.Principal, accountID, org, repo string) (string, error) {
 	id, lookupErr := a.names.Resolve(ctx, org, repo)
+	res := authz.Resource{Org: org, Repo: repo, RepoID: id}
 	missing := errors.Is(lookupErr, objectstore.ErrNotFound)
 	if lookupErr == nil {
 		// A repository whose manifest can't be read is checked as private.
@@ -421,7 +421,7 @@ func (a repoAccess) writable(ctx context.Context, p authn.Principal, org, repo s
 			res.Public = manifest.Public(snap.Manifest.GetVisibility())
 		}
 	}
-	allowed, err := a.authz.Check(ctx, p, authz.Write, res)
+	allowed, err := a.authz.Check(ctx, p, accountID, authz.Write, res)
 	switch {
 	case err != nil:
 		return "", fmt.Errorf("check write access: %w", err)

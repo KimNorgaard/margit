@@ -86,8 +86,8 @@ func forge() decide.Forge {
 }
 
 func merger(d decide.Decider) decide.Merger {
-	write := authz.Func(func(_ context.Context, _ authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
-		return act == authz.Write && res == authz.Resource{Org: "acme", Repo: "app"}, nil
+	write := authz.Func(func(_ context.Context, _ authn.Principal, _ string, act authz.Action, res authz.Resource) (bool, error) {
+		return act == authz.Write && res == authz.Resource{Org: "acme", Repo: "app", RepoID: repoID}, nil
 	})
 	return decide.Merger{
 		Decider: d, Admit: policy.New(write), Refs: policy.RefChecker{},
@@ -321,7 +321,9 @@ func TestMergeReplay(t *testing.T) {
 	e.move(wal.Actor{}, nil, devRef, e.source, "")
 
 	m := merger(e.pod(nil))
-	m.Admit = policy.New(authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) { return false, nil }))
+	m.Admit = policy.New(authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
+		return false, nil
+	}))
 	m.Decider.Git = nil
 	e.unchanged("replay", func() {
 		if got, err := e.merge(m); err != nil || !equal(got, first) {
@@ -592,7 +594,10 @@ func TestMergeCopiesBinding(t *testing.T) {
 
 type admitFunc func(*margitv1.AdmissionRequest)
 
-func (f admitFunc) Admit(_ context.Context, r *margitv1.AdmissionRequest) error { f(r); return nil }
+func (f admitFunc) Admit(_ context.Context, r *margitv1.AdmissionRequest, _, _ string) error {
+	f(r)
+	return nil
+}
 
 // changingRefs changes the update after the policy judged it.
 type changingRefs struct{ policy.RefChecker }

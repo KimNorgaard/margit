@@ -144,7 +144,7 @@ func (h *handler) recheck(ctx context.Context, c *call, snap manifest.Snapshot) 
 	if !manifest.Public(c.snap.Manifest.GetVisibility()) || manifest.Public(snap.Manifest.GetVisibility()) {
 		return nil
 	}
-	allowed, err := h.Authz.Check(ctx, c.principal, authz.Read, authz.Resource{Org: c.org, Repo: c.repo})
+	allowed, err := h.Authz.Check(ctx, c.principal, c.accountID, authz.Read, authz.Resource{Org: c.org, Repo: c.repo, RepoID: c.repoID})
 	switch {
 	case err != nil:
 		return fmt.Errorf("%w: %w", errRecheck, err)

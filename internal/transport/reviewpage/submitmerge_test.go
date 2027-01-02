@@ -320,7 +320,9 @@ func TestSubmitMergeRefused(t *testing.T) {
 	const nothing = "This request merged nothing"
 	admit := func(err error) func(*pod) {
 		return func(p *pod) {
-			p.cfg.Merge.Merger.Admit = policy.New(authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) { return false, err }))
+			p.cfg.Merge.Merger.Admit = policy.New(authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
+				return false, err
+			}))
 		}
 	}
 	for name, tc := range map[string]struct {

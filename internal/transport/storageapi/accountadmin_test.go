@@ -146,7 +146,7 @@ func TestAccountAdminRefused(t *testing.T) {
 
 	// No authorizer can let an anonymous caller in, because the audit event has
 	// to name somebody.
-	open := newEnvWith(t, authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
+	open := newEnvWith(t, authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
 		return true, nil
 	}), func(c *storageapi.Config) { c.Authn, c.AccountAdmin = hostAdmins, a })
 	for path, body := range accountRequests {

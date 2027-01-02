@@ -94,6 +94,9 @@ type publication struct {
 	// retries tells that the caller makes several attempts and needs entry.
 	retries bool
 
+	// authorize is the current attempt's final check, or nil.
+	authorize func(context.Context, *margitv1.Manifest) error
+
 	// upload is the time before the first upload, and entry the time on the writer's
 	// clock before the first entry upload. Both are zero until then.
 	upload, entry time.Time

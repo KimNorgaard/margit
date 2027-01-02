@@ -226,8 +226,18 @@ func (w *Writer) register(ctx context.Context, a Actor, repoID string, snap mani
 	return w.commitEntry(ctx, a, repoID, snap, next, w.now(), e, &reads.reviewReads)
 }
 
-// Review is what a push needs to advance a review index.
+// Review is what each commit attempt of a push asks its caller.
 type Review struct {
+	// Authorize, if set, decides whether an attempt may replace m. It runs once
+	// per attempt, after the uploads and before the first manifest CAS, and not
+	// again when that CAS is resent. An error ends the push without a CAS for the
+	// attempt, and PushReview returns it unwrapped. It is never retried, even if it
+	// wraps ErrConflict, because only a manifest read back after a CAS proves a conflict.
+	// The context bounds it to 10 seconds, or to what is left of the retry window, and
+	// an answer at or past that deadline refuses the push.
+	// See docs/adr/0147-checked-write-access.md.
+	Authorize func(ctx context.Context, m *margitv1.Manifest) error
+
 	// Introduced returns every commit that updates introduce on m, the
 	// manifest that one commit attempt replaces. It must not change either.
 	// The attempt reads the root of the review index while it runs.

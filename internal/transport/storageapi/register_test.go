@@ -436,7 +436,7 @@ func TestRegisterReauthorized(t *testing.T) {
 // Access is decided on the repository as it is during the attempt, and not as the
 // request found it, also when the registration exists.
 func TestRegisterTurnedPrivate(t *testing.T) {
-	publicOnly := authz.Func(func(_ context.Context, p authn.Principal, _ authz.Action, res authz.Resource) (bool, error) {
+	publicOnly := authz.Func(func(_ context.Context, p authn.Principal, _ string, _ authz.Action, res authz.Resource) (bool, error) {
 		return res.Public && !p.Anonymous(), nil
 	})
 	for _, again := range []bool{false, true} {

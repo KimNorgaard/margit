@@ -141,7 +141,7 @@ type access struct {
 	reads chan struct{}
 }
 
-var allowAll = authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
+var allowAll = authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
 	return true, nil
 })
 
@@ -157,7 +157,7 @@ func (f authnFunc) Authenticate(r *http.Request) (authn.Principal, string, error
 
 type admitFunc func(context.Context, *margitv1.AdmissionRequest) error
 
-func (f admitFunc) Admit(ctx context.Context, req *margitv1.AdmissionRequest) error {
+func (f admitFunc) Admit(ctx context.Context, req *margitv1.AdmissionRequest, _, _ string) error {
 	return f(ctx, req)
 }
 
@@ -432,7 +432,7 @@ func TestAuthorize(t *testing.T) {
 	broken := authnFunc(func(*http.Request) (authn.Principal, error) {
 		return authn.Principal{}, errors.New("revocations unreadable")
 	})
-	fails := authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
+	fails := authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
 		return true, errors.New("openfga unreachable")
 	})
 	big := strings.Repeat("x", 11<<20)
@@ -492,7 +492,7 @@ func TestCredentialsNotLogged(t *testing.T) {
 	broken := authnFunc(func(*http.Request) (authn.Principal, error) {
 		return authn.Principal{}, errors.New("revocations unreadable")
 	})
-	fails := authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
+	fails := authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
 		return true, errors.New("openfga unreachable")
 	})
 	for _, tc := range []struct {
@@ -841,7 +841,7 @@ func TestFetchBodyBeforeLock(t *testing.T) {
 				return authn.Principal{Subject: r.Header.Get("X-Test-User")}, nil
 			})
 			reading := make(chan struct{})
-			signal := authz.Func(func(_ context.Context, p authn.Principal, _ authz.Action, _ authz.Resource) (bool, error) {
+			signal := authz.Func(func(_ context.Context, p authn.Principal, _ string, _ authz.Action, _ authz.Resource) (bool, error) {
 				if p.Subject == "staller" {
 					close(reading)
 				}
@@ -1191,6 +1191,51 @@ func (a *afterRead) Get(ctx context.Context, key string, v objectstore.Version) 
 	return &objectstore.Object{Body: io.NopCloser(bytes.NewReader(b)), Size: o.Size, Version: o.Version}, nil
 }
 
+// accountAuthn authenticates everyone as alice with this account ID.
+type accountAuthn string
+
+func (a accountAuthn) Authenticate(*http.Request) (authn.Principal, string, error) {
+	return authn.Principal{Subject: "alice"}, string(a), nil
+}
+
+// The first check and the recheck of the served snapshot both get the account ID
+// from authentication, even if it is empty.
+func TestCheckedAccount(t *testing.T) {
+	for _, want := range []string{"", "01JF000000000000000000000B"} {
+		var mu sync.Mutex
+		var checked []authz.Resource
+		a := access{authn: accountAuthn(want), admit: policy.New(allowAll)}
+		a.authz = authz.Func(func(_ context.Context, _ authn.Principal, accountID string, _ authz.Action, res authz.Resource) (bool, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if accountID != want {
+				t.Errorf("checked account %q, want %q", accountID, want)
+			}
+			checked = append(checked, res)
+			return res.Public, nil
+		})
+		e := newEnv(t, a)
+		public, err := e.w.SetVisibility(t.Context(), wal.Actor{}, e.id, e.snap, margitv1.Visibility_VISIBILITY_PUBLIC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.store = &afterRead{Getter: e.s, fn: func() {
+			if _, err := e.w.SetVisibility(t.Context(), wal.Actor{}, e.id, public, margitv1.Visibility_VISIBILITY_PRIVATE); err != nil {
+				t.Error(err)
+			}
+		}}
+		e.url = e.serve(a)
+		if resp, _ := e.do(http.MethodGet, "/acme/widgets/info/refs?service=git-upload-pack", nil, nil); resp.StatusCode != http.StatusForbidden {
+			t.Errorf("status %d, want 403", resp.StatusCode)
+		}
+		mu.Lock()
+		if res := (authz.Resource{Org: "acme", Repo: "widgets", RepoID: e.id}); len(checked) != 2 || !checked[0].Public || checked[1] != res {
+			t.Errorf("checked %+v, want the public repository and then %+v", checked, res)
+		}
+		mu.Unlock()
+	}
+}
+
 // TestTurnedPrivate checks that a fetch authorized while the repository was
 // public isn't served what was pushed after it turned private.
 func TestTurnedPrivate(t *testing.T) {
@@ -1203,7 +1248,7 @@ func TestTurnedPrivate(t *testing.T) {
 	}
 
 	// failing allows a public repository and fails for a private one.
-	failing := authz.Func(func(_ context.Context, _ authn.Principal, _ authz.Action, res authz.Resource) (bool, error) {
+	failing := authz.Func(func(_ context.Context, _ authn.Principal, _ string, _ authz.Action, res authz.Resource) (bool, error) {
 		if res.Public {
 			return true, nil
 		}
@@ -1213,7 +1258,7 @@ func TestTurnedPrivate(t *testing.T) {
 
 	// publicOnly lets anyone write to a public repository, so the
 	// receive-pack advertisement passes the first check.
-	publicOnly := authz.Func(func(_ context.Context, _ authn.Principal, _ authz.Action, res authz.Resource) (bool, error) {
+	publicOnly := authz.Func(func(_ context.Context, _ authn.Principal, _ string, _ authz.Action, res authz.Resource) (bool, error) {
 		return res.Public, nil
 	})
 	const (

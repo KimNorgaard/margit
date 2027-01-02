@@ -109,7 +109,9 @@ func TestConfirmMergeRefused(t *testing.T) {
 		}, want: refused},
 		"failed check": {setup: func(b *browser) { b.protect(0, ciCheck); b.report(ciCheck, b.source, failed) }, want: denied},
 		"admission": {edit: func(_ *browser, m *decide.Merger, _ *decide.BrowserMerge) {
-			m.Admit = policy.New(authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) { return false, nil }))
+			m.Admit = policy.New(authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
+				return false, nil
+			}))
 		}, want: denied},
 		"source moved": {setup: func(b *browser) { b.move(carol, nil, devRef, b.source, b.base) }, want: refused},
 		"target moved": {setup: func(b *browser) { b.move(carol, nil, sideRef, b.base, b.target) }, want: refused},
@@ -356,7 +358,7 @@ func TestConfirmMergeInFlightAtDeadline(t *testing.T) {
 func TestConfirmMergeEndedWithoutReceipt(t *testing.T) {
 	for name, edit := range map[string]func(*decide.Merger){
 		"admission": func(m *decide.Merger) {
-			m.Admit = policy.New(authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
+			m.Admit = policy.New(authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
 				return false, decide.ErrMergeEnded
 			}))
 		},

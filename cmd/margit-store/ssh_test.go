@@ -257,7 +257,7 @@ func TestSSHServe(t *testing.T) {
 	cfg := smarthttp.Config{
 		ReadSlots: make(chan struct{}, 1), MaxPushes: 1, SpoolDir: t.TempDir(),
 		Log: slog.New(slog.NewJSONHandler(lines, nil)), Names: names.NewCache(live),
-		Authz: authz.Func(func(ctx context.Context, p authn.Principal, a authz.Action, r authz.Resource) (bool, error) {
+		Authz: authz.Func(func(ctx context.Context, p authn.Principal, _ string, a authz.Action, r authz.Resource) (bool, error) {
 			if p.Subject != authn.HumanSubject(b.config.Issuer, "alice") || a != authz.Read || r.Org != "acme" || r.Repo != "app" {
 				t.Error("wrong principal, action or repository")
 			}

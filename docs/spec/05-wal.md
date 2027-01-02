@@ -1,7 +1,7 @@
 # 5. The write-ahead log and commit protocol
 
 - Status: draft
-- Updated: 2027-01-01
+- Updated: 2027-01-02
 
 ## Abstract
 
@@ -186,6 +186,14 @@ Uploading every new review node before the signed entry means that the entry exi
 This does not cover the nodes that the new root keeps from the old index, because the writer doesn't read all of them and one can already be missing ([Spec 4, Data formats](04-formats.md), section 3.5.6).
 The writer picks the entry's key before it uploads the nodes, because a record in them can name that key.
 Uploading the signed entry before the manifest compare-and-swap means every object the writer uploaded for the commit is already durable at the instant the manifest becomes visible.
+
+Write access can change during an upload.
+The optional final write check for a push runs once per attempt, after step 4 and before the deadline checks for step 5.
+It repeats only admission's `Write` check with the original principal, account ID, organization and repository names and IDs, and the visibility of the manifest the attempt would replace.
+The check has up to 10 seconds on the first attempt and only the time left in the retry window on a newer manifest (Section 6.1).
+The commit deadline still applies (Section 4).
+A denial, error or timeout stops the push before the manifest compare-and-swap and leaves the uploads for garbage collection.
+Read-back and identical resends resolve the same attempt without another check (Section 5).
 
 A commit that adds no objects, such as a ref deletion, a ref update to an existing commit, a default-branch change, a visibility change, a ref policy change, a registration, an approval, a withdrawal, a merge, a merge cancellation, or a check report, skips steps 1 and 2.
 A commit that adds no node to the review index skips step 3.

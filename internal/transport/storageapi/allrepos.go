@@ -9,7 +9,6 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/manifest"
 	"github.com/KimNorgaard/margit/internal/names"
@@ -43,7 +42,7 @@ func (h *handler) listAllRepos(w http.ResponseWriter, r *http.Request, c *call) 
 	if r.ContentLength != 0 && !h.decode(w, r, &struct{}{}) {
 		return
 	}
-	list, err := h.allRepos(r, c.principal)
+	list, err := h.allRepos(r, c)
 	switch {
 	case r.Context().Err() != nil:
 		// The client is gone.
@@ -60,7 +59,7 @@ func (h *handler) listAllRepos(w http.ResponseWriter, r *http.Request, c *call) 
 // allRepos makes the list while it holds a slot of h.lists, so a client that
 // reads the answer slowly doesn't hold one. It returns errBusy if none came free
 // within listWait.
-func (h *handler) allRepos(r *http.Request, p authn.Principal) (*storageapiv1.HostRepositoryList, error) {
+func (h *handler) allRepos(r *http.Request, c *call) (*storageapiv1.HostRepositoryList, error) {
 	timer := time.NewTimer(listWait)
 	defer timer.Stop()
 	select {
@@ -87,8 +86,8 @@ func (h *handler) allRepos(r *http.Request, p authn.Principal) (*storageapiv1.Ho
 			}
 			id, snap, missing, lookupErr := h.lookup(r.WithContext(ctx), n.org, n.repo)
 			// As for a single repository, one that can't be read is checked as private.
-			ok, err := h.Authz.Check(ctx, p, authz.Read, authz.Resource{
-				Org: n.org, Repo: n.repo, Public: manifest.Public(snap.Manifest.GetVisibility()),
+			ok, err := h.Authz.Check(ctx, c.principal, c.accountID, authz.Read, authz.Resource{
+				Org: n.org, Repo: n.repo, RepoID: id, Public: manifest.Public(snap.Manifest.GetVisibility()),
 			})
 			switch {
 			case err != nil:
