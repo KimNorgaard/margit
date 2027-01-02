@@ -37,6 +37,7 @@ jobs:
           persist-credentials: false
       - run: .github/scripts/check-tag-name_test.sh
       - run: .github/scripts/check-stability_test.sh
+      - run: bash .github/scripts/verify-tag_test.sh
       - uses: ./.github/actions/setup-release
       - run: .github/scripts/release-tags_test.sh
       - run: just image-sources

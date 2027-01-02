@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Refuses a release tag that ADRs 0015, 0070 and 0140 don't allow, and prints the tag object SHA.
+# Refuses a release tag that ADRs 0015, 0070, 0140 and 0150 don't allow, and prints the tag object SHA.
 set -euo pipefail
 : "${TAG:?}" "${SHA:?}" "${REPO:?}" "${IMAGE:?}" "${GH_TOKEN:?}"
 
@@ -17,9 +17,17 @@ read -r verified target_type target < <(gh api "repos/$REPO/git/tags/$object" \
 [[ "$verified" == true ]] || fail "GitHub doesn't report its signature as verified"
 [[ "$target_type" == commit && "$target" == "$SHA" ]] || fail "it doesn't point at $SHA"
 
-# compare base...head reports "ahead" when base is an ancestor of head.
-status="$(gh api "repos/$REPO/compare/$SHA...main" --jq .status)"
-[[ "$status" == ahead || "$status" == identical ]] || fail "$SHA is not on main"
+if [[ "$TAG" == v0.0.0-* ]]; then
+	# compare base...head reports "ahead" when base is an ancestor of head.
+	status="$(gh api "repos/$REPO/compare/$SHA...main" --jq .status)"
+	[[ "$status" == ahead || "$status" == identical ]] || fail "$SHA is not on main"
+else
+	# The trial covers only the branch tip, so an ancestor is refused too.
+	tip="$(gh api "repos/$REPO/git/ref/heads/release/v0.1" \
+		--jq 'select(.ref == "refs/heads/release/v0.1" and .object.type == "commit") | .object.sha')" ||
+		fail "can't read release/v0.1"
+	[[ "$tip" == "$SHA" ]] || fail "$SHA is not the tip of release/v0.1"
+fi
 
 if [[ "$TAG" == v0.1.0 ]]; then
 	"$(dirname "$0")/check-stability.sh"
