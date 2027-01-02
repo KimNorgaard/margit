@@ -50,11 +50,14 @@ type Request struct {
 	// Principal sent the push.
 	Principal authn.Principal
 	// AccountID is the account ID that authentication returned with Principal,
-	// or empty. The certificate check and WAL use it. Admission does not.
+	// or empty. The certificate check, admission and WAL use it.
 	AccountID string
 	Org, Repo string
-	RepoID    string
-	Snapshot  manifest.Snapshot
+	// OrgID is the permanent ID of Org from storage's own records, or empty if
+	// the caller doesn't know it. Only admission uses it.
+	OrgID    string
+	RepoID   string
+	Snapshot manifest.Snapshot
 	// GitDir is the cache repository that Snapshot describes, and Quarantine
 	// is empty for a push without objects.
 	GitDir, Quarantine string
@@ -205,10 +208,10 @@ func recheck(req Request, updates, dropped []*margitv1.RefUpdate, signer *sshsig
 }
 
 // Admit asks admission about updates to the repository in req. It reads only the
-// admitter, the principal, the repository and the snapshot of req, so a merge uses it
-// too. The error is that of the admitter.
+// admitter, the principal and its account, the repository and organization, and the
+// snapshot of req, so a merge uses it too. The error is that of the admitter.
 func Admit(ctx context.Context, req Request, updates []*margitv1.RefUpdate) error {
-	return req.Admit.Admit(ctx, admissionRequest(req, updates))
+	return req.Admit.Admit(ctx, admissionRequest(req, updates), req.AccountID, req.OrgID)
 }
 
 func admissionRequest(req Request, updates []*margitv1.RefUpdate) *margitv1.AdmissionRequest {

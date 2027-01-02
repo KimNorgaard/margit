@@ -594,7 +594,10 @@ func TestMergeCopiesBinding(t *testing.T) {
 
 type admitFunc func(*margitv1.AdmissionRequest)
 
-func (f admitFunc) Admit(_ context.Context, r *margitv1.AdmissionRequest) error { f(r); return nil }
+func (f admitFunc) Admit(_ context.Context, r *margitv1.AdmissionRequest, _, _ string) error {
+	f(r)
+	return nil
+}
 
 // changingRefs changes the update after the policy judged it.
 type changingRefs struct{ policy.RefChecker }
