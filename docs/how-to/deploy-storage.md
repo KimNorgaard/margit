@@ -23,6 +23,95 @@ gh attestation verify "oci://ghcr.io/kimnorgaard/margit-store:$tag" -R KimNorgaa
   --source-ref "refs/tags/$tag"
 ```
 
+### Install storage from a private mirror
+
+This example covers the storage image in the 0.1.x series.
+Start in an empty directory.
+Check that the [release](https://github.com/KimNorgaard/margit/releases) is published, verify its signed tag with a trusted maintainer key and set `tag` to that tag and `commit` to its full commit ID.
+Set `digest` to the storage image's **index** digest including `sha256:`.
+On the connected host, authenticate to GHCR and verify that exact digest before copying it.
+
+```sh
+set -e
+image=ghcr.io/kimnorgaard/margit-store
+gh attestation verify "oci://$image@$digest" -R KimNorgaard/margit \
+  --signer-workflow KimNorgaard/margit/.github/workflows/release.yml \
+  --source-ref "refs/tags/$tag" --source-digest "$commit"
+gh attestation download "oci://$image@$digest" -R KimNorgaard/margit
+gh release download "$tag" -R KimNorgaard/margit \
+  -p "margit-store_${tag#v}_linux_amd64_sources.tar.gz" \
+  -p "margit-store_${tag#v}_linux_arm64_sources.tar.gz" \
+  -p "margit_${tag#v}_provenance.sigstore.json"
+skopeo copy --all --preserve-digests "docker://$image@$digest" "oci:storage:$tag"
+```
+
+Transfer the complete `storage` directory, the downloaded `$digest.jsonl` bundle, the signed tag and commit, and the [release sources and provenance](../dependencies.md#verifying-a-release) to the disconnected site.
+Bring the verified digest separately through a trusted channel.
+Keep both architectures and their SBOMs.
+The OCI copy does not carry the GitHub verification result.
+
+On the importing host, verify the signed tag again and set `tag`, `commit` and `digest` as above.
+Set `roots` to a trusted Sigstore root file obtained independently.
+Trust the mirror's CA and authenticate with a registry writer account.
+Check the local index **before** importing and read the digest back from the mirror.
+
+```sh
+set -e
+skopeo inspect --raw "oci:storage:$tag" > index.json
+test "sha256:$(openssl dgst -sha256 -r index.json | cut -d' ' -f1)" = "$digest"
+gh attestation verify index.json -R KimNorgaard/margit \
+  --bundle "$digest.jsonl" --custom-trusted-root "$roots" \
+  --signer-workflow KimNorgaard/margit/.github/workflows/release.yml \
+  --source-ref "refs/tags/$tag" --source-digest "$commit" --format json
+```
+
+Check that the signed subject names `ghcr.io/kimnorgaard/margit-store` and matches the expected index digest.
+Verify the release file provenance against the same commit.
+
+```sh
+set -e
+for arch in amd64 arm64; do
+  archive="margit-store_${tag#v}_linux_${arch}_sources.tar.gz"
+  gh attestation verify "$archive" -R KimNorgaard/margit \
+    --bundle "margit_${tag#v}_provenance.sigstore.json" --custom-trusted-root "$roots" \
+    --signer-workflow KimNorgaard/margit/.github/workflows/release.yml \
+    --source-ref "refs/tags/$tag" --source-digest "$commit" --format json > "$arch.json"
+done
+```
+
+In each JSON result, find the archive by its exact name in `verificationResult.statement.subject` and compare the signed SHA-256 digest with the local file.
+Stop if either name or digest differs.
+Copy the image and fetch all its contents back into a fresh directory.
+
+```sh
+set -e
+mirror=registry.example.org/git/margit-store
+skopeo copy --all --preserve-digests "oci:storage:$tag" "docker://$mirror:$tag"
+skopeo copy --all --preserve-digests "docker://$mirror:$tag" "oci:readback:$tag"
+skopeo inspect --raw "oci:readback:$tag" > mirrored.json
+test "sha256:$(openssl dgst -sha256 -r mirrored.json | cut -d' ' -f1)" = "$digest"
+```
+
+Stop if any referenced manifest or blob is missing, its digest or size differs, or either Linux architecture (`amd64`, `arm64`) or its SBOM is absent.
+Configure the container runtime on **each node** to trust the mirror's CA.
+Provision a pull-only registry Secret named `mirror` in the deployment namespace.
+A pull Secret supplies credentials and cannot establish TLS trust.
+Use the verified digest in the storage pod spec.
+Keep the registry writer credentials off the cluster.
+
+```yaml
+spec:
+  imagePullSecrets:
+    - name: mirror
+  containers:
+    - name: margit-store
+      image: registry.example.org/git/margit-store@sha256:<verified-index-hash>
+```
+
+Before deploying, run a disposable pod with the same image and pull Secret, `imagePullPolicy: Always`, `restartPolicy: Never` and `args: ["version"]`.
+Check for a successful pull and the expected release version on each node architecture.
+A cached image alone cannot confirm that a replacement node can pull every layer.
+
 ### Upgrade storage for SSH signer pins
 
 Deploy [release N](webhooks-and-checks.md#required-ssh-signatures) on every storage pod before N+1 or later can add signer pins.
