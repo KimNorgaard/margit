@@ -48,10 +48,32 @@ website:
     cp docs/brand/png/social/margit-social-light.png dist/website/social.png
     just docs
 
-# Write the sources of the image's Alpine packages to image-sources/. A release build on the same buildx builder then uses the same packages.
-image-sources:
+# Write the sources of an image's Alpine packages to image-sources/<image>/ for each named image, or margit-store's to image-sources/ without arguments. A release build on the same buildx builder then uses the same packages.
+[positional-arguments]
+image-sources *images:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for image in "$@"; do
+        case "$image" in
+            margit-store | margit-forge) ;;
+            *) echo "unknown image $image, expected margit-store or margit-forge" >&2; exit 1 ;;
+        esac
+    done
+
+    sources() {
+        docker buildx build --platform linux/amd64,linux/arm64 --target sources --output "type=local,dest=$2" --file "$1" .
+    }
+
+    # Both layouts share the directory, so remove what an earlier run left.
     rm -rf image-sources
-    docker buildx build --platform linux/amd64,linux/arm64 --target sources --output type=local,dest=image-sources .
+    if (( $# == 0 )); then
+        sources Dockerfile image-sources
+    fi
+    for image in "$@"; do
+        dockerfile=Dockerfile
+        if [[ "$image" == margit-forge ]]; then dockerfile=Dockerfile.forge; fi
+        sources "$dockerfile" "image-sources/$image"
+    done
 
 # Run one binary, for example `just run margit-store`.
 [positional-arguments]

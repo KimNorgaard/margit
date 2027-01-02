@@ -34,6 +34,12 @@ builds:
     binary: margit-store
     goos:
       - linux
+  - <<: *build
+    id: margit-forge
+    main: ./cmd/margit-forge
+    binary: margit-forge
+    goos:
+      - linux
 
 archives:
   - ids:
@@ -60,7 +66,8 @@ sboms:
   - artifacts: archive
 
 dockers_v2:
-  - id: margit-store
+  - &image
+    id: margit-store
     ids:
       - margit-store
     images:
@@ -82,6 +89,16 @@ dockers_v2:
       org.opencontainers.image.revision: "{{ .FullCommit }}"
       org.opencontainers.image.version: "{{ .Version }}"
       org.opencontainers.image.licenses: MIT
+  - <<: *image
+    id: margit-forge
+    ids:
+      - margit-forge
+    dockerfile: Dockerfile.forge
+    images:
+      - ghcr.io/kimnorgaard/margit-forge
+
+    # Keep in step with .github/scripts/release-images.sh. Snapshots always build it.
+    disable: '{{ and (not .IsSnapshot) (ne .Tag "v0.2.0") }}'
 
 changelog:
   disable: true
