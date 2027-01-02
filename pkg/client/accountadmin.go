@@ -22,7 +22,8 @@ import (
 
 var (
 	// ErrAccountRequest reports a subject, an event ID or an access token that
-	// SuspendAccount or ReactivateAccount refuses before it sends anything.
+	// SuspendAccount or ReactivateAccount refuses before it sends anything, or an
+	// account ID that ExplainAccess refuses.
 	ErrAccountRequest = errors.New("client: invalid account request")
 
 	// ErrOutcomeUnknown reports a suspension, a reactivation, a registration, a
