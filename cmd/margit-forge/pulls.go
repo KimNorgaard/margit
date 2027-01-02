@@ -95,9 +95,8 @@ func (c *pullConfig) check(flags *flag.FlagSet, dsnFile, publicURL string) strin
 }
 
 // read returns the secrets of the API, each "" without its flag. They must differ
-// from the sign-in secrets s, and the credential also from the
-// password of store, which is nil only without the flags of the API.
-func (c pullConfig) read(s authSecrets, store *profileStore) (reviewerSecret, forgeCredential string, err error) {
+// from the sign-in secrets s, and the credential also from databasePassword.
+func (c pullConfig) read(s authSecrets, databasePassword string) (reviewerSecret, forgeCredential string, err error) {
 	if c.reviewerSecretFile == "" {
 		return "", "", nil
 	}
@@ -106,7 +105,7 @@ func (c pullConfig) read(s authSecrets, store *profileStore) (reviewerSecret, fo
 		return "", "", err
 	}
 	if c.forgeCredentialFile != "" {
-		if forgeCredential, err = readForgeCredential(c.forgeCredentialFile, reviewer, s, store.password); err != nil {
+		if forgeCredential, err = readForgeCredential(c.forgeCredentialFile, reviewer, s, databasePassword); err != nil {
 			return "", "", err
 		}
 	}

@@ -55,6 +55,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	switch {
 	case len(args) > 0 && args[0] == "serve":
 		return serve(ctx, args[1:], stderr)
+	case len(args) > 0 && args[0] == "config":
+		return configCommand(ctx, args[1:], stdout, stderr)
 	case len(args) > 0 && args[0] == "project":
 		return project(ctx, args[1:], stdout, stderr)
 	case len(args) > 0 && args[0] == "database":
@@ -65,7 +67,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		_, err := fmt.Fprintln(stdout, "margit-forge", version())
 		return err
 	}
-	_, _ = fmt.Fprintln(stderr, "usage: margit-forge serve [flags]\n       margit-forge database bootstrap|migrate|check|bootstrap-projection [flags]\n       margit-forge project [flags] org/repo\n       margit-forge version")
+	_, _ = fmt.Fprintln(stderr, "usage: margit-forge serve [flags]\n       margit-forge config check|show [flags]\n       margit-forge database bootstrap|migrate|check|bootstrap-projection [flags]\n       margit-forge project [flags] org/repo\n       margit-forge version")
 	return errUsage
 }
 
@@ -80,7 +82,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	fs := flag.NewFlagSet("margit-forge serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	c := addServeFlags(fs)
-	ctx, err := parseServe(ctx, fs, args, c)
+	ctx, _, err := parseServe(ctx, fs, args, c)
 	if err != nil {
 		return err
 	}
@@ -99,8 +101,10 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	var databasePassword string
 	if store != nil {
 		defer func() { _ = store.db.Close() }()
+		databasePassword = store.password
 	}
 
 	// The nil token source makes every call without a session anonymous.
@@ -112,7 +116,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if reviewerSecret, forgeCredential, err = prc.read(secrets, store); err != nil {
+		if reviewerSecret, forgeCredential, err = prc.read(secrets, databasePassword); err != nil {
 			return err
 		}
 		ac.handleClaim = pc.claim

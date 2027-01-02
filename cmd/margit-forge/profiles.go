@@ -7,6 +7,7 @@ import (
 	"flag"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/KimNorgaard/margit/internal/forge/profiles"
@@ -74,31 +75,42 @@ type profileStore struct {
 // no connection, so an unavailable database or a schema that needs a migration
 // shows up only when a profile is used.
 func openProfiles(c profileConfig) (*profileStore, error) {
+	handles, cfg, err := readProfiles(c)
+	if err != nil || cfg == nil {
+		return nil, err
+	}
+	db := stdlib.OpenDB(*cfg)
+	db.SetMaxOpenConns(profileMaxConns)
+	return &profileStore{db: db, handles: handles, canAdd: c.assign, password: cfg.Password}, nil
+}
+
+// readProfiles checks the settings and reads the DSN file. It opens no database
+// handle, because even an unused one starts a goroutine. Without an error, the
+// results are nil only if profiles are off.
+func readProfiles(c profileConfig) (*profiles.Handles, *pgx.ConnConfig, error) {
 	hasClaimSettings := c.format != "" || len(c.reserved) > 0
 	switch {
 	case c.dsnFile == "" && (c.claim != "" || hasClaimSettings || c.assign):
-		return nil, errors.New("profile settings need a database DSN file")
+		return nil, nil, errors.New("profile settings need a database DSN file")
 	case c.dsnFile == "":
-		return nil, nil
+		return nil, nil, nil
 	case c.claim == "" && hasClaimSettings:
-		return nil, errors.New("the handle format and reserved handles need a handle claim")
+		return nil, nil, errors.New("the handle format and reserved handles need a handle claim")
 	case c.claim != "" && c.format == "":
-		return nil, errors.New("-profile-handle-claim needs -profile-handle-format")
+		return nil, nil, errors.New("-profile-handle-claim needs -profile-handle-format")
 	}
 
 	// A bad setting fails here even while assignment is off, so that turning it
 	// on again brings no new errors.
 	handles, err := profiles.NewHandles(c.claim, c.format, c.reserved)
 	if err != nil {
-		return nil, &settingError{"profile-reserved-handles", "a name in it can't be a handle", err}
+		return nil, nil, &settingError{"profile-reserved-handles", "a name in it can't be a handle", err}
 	}
 	cfg, err := readDSN(c.dsnFile)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	db := stdlib.OpenDB(*cfg)
-	db.SetMaxOpenConns(profileMaxConns)
-	return &profileStore{db: db, handles: handles, canAdd: c.assign, password: cfg.Password}, nil
+	return handles, cfg, nil
 }
 
 // show turns on the profiles of the web UI.

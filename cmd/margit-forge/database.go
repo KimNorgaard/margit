@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/netip"
 	"net/url"
 	"os"
@@ -185,12 +186,22 @@ func parseDSN(dsn string) (*pgx.ConnConfig, error) {
 	}
 	cfg, err := pgx.ParseConfig(keywordValues(settings))
 	if err != nil {
-		return nil, errors.New("the URL has an invalid port or character, or names a TLS file that can't be used")
+		var file *fs.PathError
+		return nil, &dsnError{unreadable: errors.As(err, &file)}
 	}
 
 	// This drops PGOPTIONS, which can set a role.
 	cfg.RuntimeParams = map[string]string{"application_name": "margit-forge"}
 	return cfg, nil
+}
+
+// dsnError is a refusal by pgx. It drops the cause, which can hold the password.
+// unreadable means that a TLS file can't be read, which config check tells from an
+// invalid setting.
+type dsnError struct{ unreadable bool }
+
+func (e *dsnError) Error() string {
+	return "the URL has an invalid port or character, or names a TLS file that can't be used"
 }
 
 // keywordValues writes settings in PostgreSQL's keyword/value format.

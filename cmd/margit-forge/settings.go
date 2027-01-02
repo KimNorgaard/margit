@@ -79,25 +79,26 @@ func addServeFlags(fs *flag.FlagSet) *serveConfig {
 }
 
 // parseServe sets the flags of c from args and the configuration file. The
-// returned context holds the enrolled repositories.
-func parseServe(ctx context.Context, fs *flag.FlagSet, args []string, c *serveConfig) (context.Context, error) {
-	_, err := serverconfig.Parse(fs, args, "margit-forge", settingsSchema)
+// returned context holds the enrolled repositories, and the map has the source of
+// every setting.
+func parseServe(ctx context.Context, fs *flag.FlagSet, args []string, c *serveConfig) (context.Context, map[string]serverconfig.Source, error) {
+	sources, err := serverconfig.Parse(fs, args, "margit-forge", settingsSchema)
 	switch {
 	case errors.Is(err, flag.ErrHelp):
-		return nil, errUsage
+		return nil, nil, errUsage
 	case errors.Is(err, serverconfig.ErrRead):
-		return nil, err
+		return nil, nil, err
 	case err != nil:
 		_, _ = fmt.Fprintln(fs.Output(), err)
 		fs.Usage()
-		return nil, errUsage
+		return nil, nil, errUsage
 	}
 	ctx, err = collabdb.WithEnrollment(ctx, c.projected)
 	if err != nil {
 		_, _ = fmt.Fprintln(fs.Output(), "-projected-repository needs distinct canonical ULIDs")
-		return nil, errUsage
+		return nil, nil, errUsage
 	}
-	return ctx, nil
+	return ctx, sources, nil
 }
 
 // settingError is a failure of the setting name. Its text leaves out the cause,
