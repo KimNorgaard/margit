@@ -246,7 +246,7 @@ func TestRedirectURLSpelling(t *testing.T) {
 func TestReadKey(t *testing.T) {
 	good := keyText(7)
 	for _, content := range []string{good, good + "\n", good + "\r\n"} {
-		if key, err := readKey(writeFile(t, content)); err != nil || !bytes.Equal(key[:], bytes.Repeat([]byte{7}, 32)) {
+		if key, err := readKey("login-key-file", writeFile(t, content)); err != nil || !bytes.Equal(key[:], bytes.Repeat([]byte{7}, 32)) {
 			t.Errorf("%q: %v, %v", content, key, err)
 		}
 	}
@@ -254,14 +254,14 @@ func TestReadKey(t *testing.T) {
 		"", "\n", good + "\n\n", " " + good, good + "=", good[:42], good[:20] + "\n" + good[20:], good[:42] + "d",
 		b64.EncodeToString(make([]byte, 31)), b64.EncodeToString(make([]byte, 33)), strings.Repeat("+", 43),
 	} {
-		_, err := readKey(writeFile(t, content))
+		_, err := readKey("login-key-file", writeFile(t, content))
 		if err == nil {
 			t.Errorf("%q is accepted", content)
 		} else if len(content) > 40 && strings.Contains(err.Error(), content[:20]) {
 			t.Errorf("the error shows the key: %v", err)
 		}
 	}
-	if _, err := readKey(filepath.Join(t.TempDir(), "missing")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := readKey("login-key-file", filepath.Join(t.TempDir(), "missing")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("missing file: %v", err)
 	}
 }
@@ -271,9 +271,9 @@ func TestNewAuthRefused(t *testing.T) {
 		flag, content, want string
 	}{
 		"blank client secret": {"oidc-client-secret-file", " \n", "is empty"},
-		"bad session secret":  {"session-secret-file", "x", "session secret: "},
-		"bad login key":       {"login-key-file", "x", "login key: "},
-		"bad CSRF key":        {"csrf-key-file", "x", "csrf key: "},
+		"bad session secret":  {"session-secret-file", "x", "-session-secret-file: "},
+		"bad login key":       {"login-key-file", "x", "-login-key-file: "},
+		"bad CSRF key":        {"csrf-key-file", "x", "-csrf-key-file: "},
 		"shared key":          {"csrf-key-file", keyText(2), "must differ"},
 		"shared secret":       {"login-key-file", keyText(1), "must differ"},
 	} {
@@ -720,8 +720,8 @@ func TestServeSignIn(t *testing.T) {
 }
 
 // TestDependencies checks that the forge, with its tests, links no store
-// package (docs/adr/0001-project-layout.md) except internal/metrics (ADR 0129)
-// and internal/tracing (ADR 0130).
+// package (docs/adr/0001-project-layout.md) except internal/metrics (ADR 0129),
+// internal/serverconfig (ADR 0142) and internal/tracing (ADR 0130).
 func TestDependencies(t *testing.T) {
 	out, err := exec.CommandContext(t.Context(), "go", "list", "-deps", "-test", "-f", "{{if not .ForTest}}{{.ImportPath}}{{end}}", ".").Output()
 	if err != nil {
@@ -731,7 +731,7 @@ func TestDependencies(t *testing.T) {
 		"cmd/margit-forge": true, "cmd/margit-forge.test": true, "internal/transport/webui": true,
 		"internal/forge/collabdb": true, "internal/forge/profiles": true, "internal/forge/projector": true,
 		"internal/forge/pulls": true, "internal/forge/reviewers": true,
-		"internal/markup": true, "internal/metrics": true, "internal/tracing": true,
+		"internal/markup": true, "internal/metrics": true, "internal/serverconfig": true, "internal/tracing": true,
 		"pkg/api/margit/v1": true, "pkg/api/reviewdigest": true, "pkg/api/storageapi/v1": true, "pkg/client": true,
 	}
 	linked := map[string]bool{}

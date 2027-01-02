@@ -104,8 +104,9 @@ linters:
             - github.com/KimNorgaard/margit/internal/forge/pulls$
             - github.com/KimNorgaard/margit/internal/forge/reviewers$
             - github.com/KimNorgaard/margit/internal/markup$
-            # Shared by the two servers under ADRs 0129 and 0130.
+            # Shared by the two servers under ADRs 0129, 0130 and 0142.
             - github.com/KimNorgaard/margit/internal/metrics$
+            - github.com/KimNorgaard/margit/internal/serverconfig$
             - github.com/KimNorgaard/margit/internal/tracing$
             - $gostd
             - golang.org/x/oauth2$
@@ -122,6 +123,15 @@ linters:
             - "**/internal/metrics/**"
           allow:
             - $gostd
+        # The store and the forge share it, so it brings in no service code
+        # (docs/adr/0142-server-configuration-files.md).
+        serverconfig:
+          list-mode: strict
+          files:
+            - "!$test"
+            - "**/internal/serverconfig/**"
+          allow:
+            - $gostd
         # The four OTLP packages contain the generated messages only (ADR 0130).
         tracing:
           list-mode: strict
@@ -134,7 +144,7 @@ linters:
             - go.opentelemetry.io/proto/slim/otlp/resource/v1$
             - go.opentelemetry.io/proto/slim/otlp/trace/v1$
             - google.golang.org/protobuf/proto$
-        # On the forge's side, only cmd/margit-forge may import either package.
+        # On the forge's side, only cmd/margit-forge may import these packages.
         forge-shared:
           files:
             - "**/internal/forge/**"
@@ -142,6 +152,8 @@ linters:
           deny:
             - pkg: github.com/KimNorgaard/margit/internal/metrics
               desc: only cmd/margit-forge may import it, see docs/adr/0129-forge-metrics-listener.md
+            - pkg: github.com/KimNorgaard/margit/internal/serverconfig
+              desc: only cmd/margit-forge may import it, see docs/adr/0142-server-configuration-files.md
             - pkg: github.com/KimNorgaard/margit/internal/tracing
               desc: only cmd/margit-forge may import it, see docs/adr/0130-optional-request-tracing.md
         webui:
