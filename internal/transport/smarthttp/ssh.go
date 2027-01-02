@@ -54,8 +54,8 @@ type sshCommand struct {
 var errSSHAccess = errors.New("ssh: repository access denied")
 
 func (s *sshCommand) authorize(ctx context.Context, snap manifest.Snapshot) error {
-	res := authz.Resource{Org: s.Org, Repo: s.Repo, Public: manifest.Public(snap.Manifest.GetVisibility())}
-	allowed, err := s.Authz.Check(ctx, s.Principal, s.Action, res)
+	res := authz.Resource{Org: s.Org, Repo: s.Repo, RepoID: s.repoID, Public: manifest.Public(snap.Manifest.GetVisibility())}
+	allowed, err := s.Authz.Check(ctx, s.Principal, s.AccountID, s.Action, res)
 	if err != nil {
 		return err
 	}

@@ -396,7 +396,7 @@ func TestMergeKeepsApproval(t *testing.T) {
 			}
 
 			m := merger(e.pod(nil))
-			m.Admit = policy.New(authz.Func(func(_ context.Context, p authn.Principal, act authz.Action, _ authz.Resource) (bool, error) {
+			m.Admit = policy.New(authz.Func(func(_ context.Context, p authn.Principal, _ string, act authz.Action, _ authz.Resource) (bool, error) {
 				return act == authz.Write && !l.noWrite[p.Subject], nil
 			}))
 			m.CountApprovals = accounts.NewCredentialChecker(t.Context(), d.repo).CountApprovals

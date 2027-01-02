@@ -26,7 +26,7 @@ import (
 // The store holds acme/app, so a per-item route has an item to check.
 func TestRoutesWrapped(t *testing.T) {
 	var checked []authz.Action
-	deny := authz.Func(func(_ context.Context, _ authn.Principal, act authz.Action, _ authz.Resource) (bool, error) {
+	deny := authz.Func(func(_ context.Context, _ authn.Principal, _ string, act authz.Action, _ authz.Resource) (bool, error) {
 		checked = append(checked, act)
 		return false, nil
 	})

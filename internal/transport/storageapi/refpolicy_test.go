@@ -674,7 +674,7 @@ func TestRefPolicyPermissions(t *testing.T) {
 // An admin who loses access while the body arrives can't set a policy.
 func TestRefPolicyRechecksAccess(t *testing.T) {
 	checks := 0
-	e := newEnv(t, authz.Func(func(_ context.Context, _ authn.Principal, act authz.Action, _ authz.Resource) (bool, error) {
+	e := newEnv(t, authz.Func(func(_ context.Context, _ authn.Principal, _ string, act authz.Action, _ authz.Resource) (bool, error) {
 		checks++
 		return act == authz.Admin && checks == 1, nil
 	}))

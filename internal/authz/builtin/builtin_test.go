@@ -139,9 +139,33 @@ func TestCheck(t *testing.T) {
 		{"invalid repository", alice("acme/*:write"), authz.Read, authz.Resource{Org: "acme", Repo: "a.git"}, false},
 		{"empty organization", alice("/*:write"), authz.Read, authz.Resource{Repo: "app"}, false},
 	} {
-		ok, err := builtin.New().Check(t.Context(), tc.p, tc.act, tc.res)
+		ok, err := builtin.New().Check(t.Context(), tc.p, "", tc.act, tc.res)
 		if ok != tc.want || err != nil {
 			t.Errorf("%s: got %v, %v, want %v", tc.name, ok, err, tc.want)
+		}
+	}
+}
+
+// The account and resource IDs neither grant nor refuse anything.
+func TestCheckIgnoresIDs(t *testing.T) {
+	human := authn.Principal{Subject: authn.HumanSubject("https://idp.example.com", "alice"), Scopes: []string{"acme/app:write", "host:admin"}}
+	for name, tc := range map[string]struct {
+		p    authn.Principal
+		act  authz.Action
+		res  authz.Resource
+		want bool
+	}{
+		"scope grants":           {human, authz.Write, authz.Resource{Org: "acme", Repo: "app"}, true},
+		"scope doesn't grant":    {human, authz.Write, authz.Resource{Org: "acme", Repo: "web"}, false},
+		"host":                   {human, authz.HostAdmin, authz.Resource{}, true},
+		"anonymous reads public": {authn.Principal{}, authz.Read, authz.Resource{Org: "acme", Repo: "app", Public: true}, true},
+		"anonymous writes":       {authn.Principal{}, authz.Write, authz.Resource{Org: "acme", Repo: "app"}, false},
+	} {
+		for _, id := range []string{"", "01JF000000000000000000000A", "not an ID"} {
+			tc.res.OrgID, tc.res.RepoID = id, id
+			if ok, err := builtin.New().Check(t.Context(), tc.p, id, tc.act, tc.res); ok != tc.want || err != nil {
+				t.Errorf("%s with ID %q: got %v, %v, want %v", name, id, ok, err, tc.want)
+			}
 		}
 	}
 }
@@ -185,7 +209,7 @@ func TestCheckReport(t *testing.T) {
 		{"prefix in capitals", "ServiceAccount:ci", []string{"acme/app:check"}, private, false},
 	} {
 		p := authn.Principal{Subject: tc.subject, Scopes: tc.scopes}
-		if ok, err := builtin.New().Check(t.Context(), p, authz.Check, tc.res); ok != tc.want || err != nil {
+		if ok, err := builtin.New().Check(t.Context(), p, "", authz.Check, tc.res); ok != tc.want || err != nil {
 			t.Errorf("%s: got %v, %v, want %v", tc.name, ok, err, tc.want)
 		}
 	}
@@ -204,7 +228,7 @@ func TestCheckReport(t *testing.T) {
 			"HostAdmin":             {authz.HostAdmin, authz.Resource{}},
 			"WriteSelf":             {authz.WriteSelf, authz.Resource{}},
 		} {
-			if ok, err := builtin.New().Check(t.Context(), p, tc.act, tc.res); ok || err != nil {
+			if ok, err := builtin.New().Check(t.Context(), p, "", tc.act, tc.res); ok || err != nil {
 				t.Errorf("%s with only check, %s: got %v, %v, want a denial", subject, name, ok, err)
 			}
 		}
@@ -303,7 +327,7 @@ func FuzzCheckScope(f *testing.F) {
 			p := authn.Principal{Subject: subject, Scopes: []string{s}}
 			for act, matches := range map[authz.Action]bool{authz.Check: check, authz.ReportStatus: status} {
 				want := service && valid && matches
-				if ok, err := builtin.New().Check(t.Context(), p, act, res); ok != want || err != nil {
+				if ok, err := builtin.New().Check(t.Context(), p, "", act, res); ok != want || err != nil {
 					t.Fatalf("%s with %q action %d: got %v, %v, want %v", subject, s, act, ok, err, want)
 				}
 			}

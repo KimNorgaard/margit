@@ -24,7 +24,9 @@ import (
 // packs is a directory with the pack that git received, or an empty one. It may run
 // outside the test's goroutine.
 func pushLine(ctx context.Context, d decide.Decider, a wal.Actor, line, packs string) error {
-	allow := authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) { return true, nil })
+	allow := authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
+		return true, nil
+	})
 	return d.Cache.Write(ctx, repoID, func(gitDir string, snap manifest.Snapshot) error {
 		quarantine := filepath.Join(gitDir, "objects", "tmp_objdir-incoming-test")
 		defer func() { _ = os.RemoveAll(quarantine) }()

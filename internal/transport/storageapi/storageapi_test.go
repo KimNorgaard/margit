@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -478,7 +479,9 @@ func TestCreateRepoRefused(t *testing.T) {
 		t.Errorf("a refused request created acme/app: %v", err)
 	}
 
-	ghost := newEnv(t, authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) { return true, nil }))
+	ghost := newEnv(t, authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
+		return true, nil
+	}))
 	if r := ghost.do("POST", "/-/api/v1/orgs/ghost/repos", "admin", `{"name": "app"}`); r.status != http.StatusNotFound {
 		t.Errorf("missing organization: status %d, want 404: %s", r.status, r.body)
 	}
@@ -598,6 +601,51 @@ func (a accountTokens) Authenticate(r *http.Request) (authn.Principal, string, e
 		return p, "", err
 	}
 	return p, a.accounts[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")], nil
+}
+
+// Every kind of check gets the account ID that authentication returned. The
+// directory binds alice, so a lookup by subject would fill in the empty one.
+func TestCheckedAccount(t *testing.T) {
+	type check struct {
+		accountID string
+		res       authz.Resource
+	}
+	var mu sync.Mutex
+	var checks []check
+	record := authz.Func(func(_ context.Context, _ authn.Principal, accountID string, _ authz.Action, res authz.Resource) (bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		checks = append(checks, check{accountID, res})
+		return true, nil
+	})
+	who := authn.Principal{Subject: alice}
+	e := newEnvWith(t, record, func(c *storageapi.Config) {
+		c.Authn = accountTokens{tokens{"checked": who, "unchecked": who}, map[string]string{"checked": aliceID}}
+		c.Accounts = &directory{}
+	})
+	e.org("acme")
+	app := authz.Resource{Org: "acme", Repo: "app", RepoID: e.repo("acme", "app", false)}
+	for token, accountID := range map[string]string{"checked": aliceID, "unchecked": ""} {
+		for _, tc := range []struct {
+			method, path string
+			want         []check
+		}{
+			{"GET", callerPath, []check{{accountID, authz.Resource{}}}},
+			{"GET", "/-/api/v1/repos/acme/app", []check{{accountID, app}}},
+			{"GET", "/-/api/v1/repos/acme/missing", []check{{accountID, authz.Resource{Org: "acme", Repo: "missing"}}}},
+			{"GET", "/-/api/v1/orgs/acme/repos", []check{{accountID, app}}},
+			{"GET", allReposPath, []check{{accountID, app}}},
+			{"DELETE", keysPath + "/invalid", []check{{accountID, authz.Resource{}}, {accountID, authz.Resource{}}}},
+		} {
+			e.do(tc.method, tc.path, token, "")
+			mu.Lock()
+			if !slices.Equal(checks, tc.want) {
+				t.Errorf("%s, %s %s: checked %+v, want %+v", token, tc.method, tc.path, checks, tc.want)
+			}
+			checks = nil
+			mu.Unlock()
+		}
+	}
 }
 
 // Each repository change signs the account that authenticated the request, and
@@ -794,7 +842,7 @@ func TestListReposFailures(t *testing.T) {
 		t.Errorf("reader: status %d, want 500", r.status)
 	}
 
-	broken := newEnv(t, authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
+	broken := newEnv(t, authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
 		return false, errors.New("no decision")
 	}))
 	broken.org("acme")
@@ -851,7 +899,7 @@ func TestCredentialsNotLogged(t *testing.T) {
 	broken := authnFunc(func(*http.Request) (authn.Principal, error) {
 		return authn.Principal{}, errors.New("revocations unreadable")
 	})
-	fails := authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
+	fails := authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
 		return false, errors.New("openfga unreachable")
 	})
 	for _, tc := range []struct {

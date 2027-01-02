@@ -154,12 +154,12 @@ func (h *handler) addSignerKey(w http.ResponseWriter, r *http.Request, c *call) 
 // removeSignerKey removes the caller's own key, or anyone's for a host
 // administrator. To anyone else, a key of another account doesn't exist.
 func (h *handler) removeSignerKey(w http.ResponseWriter, r *http.Request, c *call) {
-	own, err := h.Authz.Check(r.Context(), c.principal, authz.WriteSelf, authz.Resource{})
+	own, err := h.Authz.Check(r.Context(), c.principal, c.accountID, authz.WriteSelf, authz.Resource{})
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	admin, err := h.Authz.Check(r.Context(), c.principal, authz.HostAdmin, authz.Resource{})
+	admin, err := h.Authz.Check(r.Context(), c.principal, c.accountID, authz.HostAdmin, authz.Resource{})
 	if err != nil {
 		h.fail(w, r, err)
 		return

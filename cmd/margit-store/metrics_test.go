@@ -143,7 +143,9 @@ func newMetricsPod(t *testing.T) *metricsPod {
 	t.Cleanup(func() { _ = hooks.Close() })
 	p.compact = compact.New(p.st, git, run, time.Now).WithMetrics(p.m.cas)
 	repos := cache.New(dir, p.st, guard, cacheOptions(0, p.reg, log))
-	allow := authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) { return true, nil })
+	allow := authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
+		return true, nil
+	})
 	reads := make(chan struct{}, 4)
 	gitHTTP := smarthttp.New(p.m.gitHTTP(smarthttp.Config{
 		Guard: guard, Names: names.NewCache(p.st), Refs: policy.RefChecker{}, Cache: repos, WAL: w, Hooks: hooks, Git: git, SpoolDir: run,

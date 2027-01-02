@@ -70,9 +70,13 @@ func TestSSHAccess(t *testing.T) {
 		var log lockedBuffer
 		a.log = slog.New(slog.NewTextHandler(&log, nil))
 		unavailable := errors.New("authorizer unavailable\nsecret-host")
-		a.authz = authz.Func(func(_ context.Context, p authn.Principal, act authz.Action, r authz.Resource) (bool, error) {
-			if act != action || p.Subject != cmd.Principal.Subject || r.Org != cmd.Org || r.Repo != cmd.Repo {
-				t.Errorf("check %v %v %v", p, act, r)
+		a.authz = authz.Func(func(_ context.Context, p authn.Principal, accountID string, act authz.Action, r authz.Resource) (bool, error) {
+			id := e.id
+			if r.Repo == "missing" {
+				id = ""
+			}
+			if act != action || p.Subject != cmd.Principal.Subject || accountID != cmd.AccountID || r.Org != cmd.Org || r.Repo != cmd.Repo || r.RepoID != id {
+				t.Errorf("check %v %q %v %v", p, accountID, act, r)
 			}
 			if r.Repo == "missing" {
 				return false, unavailable

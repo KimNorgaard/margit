@@ -30,14 +30,15 @@ func request() *margitv1.AdmissionRequest {
 }
 
 type call struct {
-	p   authn.Principal
-	act authz.Action
-	res authz.Resource
+	p         authn.Principal
+	accountID string
+	act       authz.Action
+	res       authz.Resource
 }
 
 func recorder(ok bool, err error, calls *[]call) authz.Func {
-	return func(_ context.Context, p authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
-		*calls = append(*calls, call{p, act, res})
+	return func(_ context.Context, p authn.Principal, accountID string, act authz.Action, res authz.Resource) (bool, error) {
+		*calls = append(*calls, call{p, accountID, act, res})
 		return ok, err
 	}
 }
@@ -50,7 +51,7 @@ func TestAdmitAllows(t *testing.T) {
 	want := []call{{
 		p:   authn.Principal{Subject: "alice", Groups: []string{"dev"}, Scopes: []string{"acme/app:write"}, TokenID: "t1"},
 		act: authz.Write,
-		res: authz.Resource{Org: "acme", Repo: "app"},
+		res: authz.Resource{Org: "acme", Repo: "app", RepoID: "01ARYZ6S41TSV4RRFFQ69G5FAV"},
 	}}
 	if !reflect.DeepEqual(calls, want) {
 		t.Errorf("checked %+v, want %+v", calls, want)

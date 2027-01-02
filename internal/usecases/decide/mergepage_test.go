@@ -288,7 +288,9 @@ func TestMergePageOperationReused(t *testing.T) {
 func TestMergePageAdmission(t *testing.T) {
 	b := newMergeBrowser(t)
 	m := merger(b.decider())
-	m.Admit = policy.New(authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) { return false, nil }))
+	m.Admit = policy.New(authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
+		return false, nil
+	}))
 	if page, err := b.mergePage(m, b.confirmation(b.bobsBinding(nil))); err != nil || !errors.Is(page.Refusal, admission.ErrDenied) {
 		t.Errorf("page %+v, %v, want ErrDenied", page, err)
 	}

@@ -352,11 +352,11 @@ func TestReviewSignInNoAccessSame(t *testing.T) {
 	var lacks authz.Action
 	srv := h.pod(h.b, h.st, func(c *storageapi.Config) {
 		allowed := c.Authz
-		c.Authz = authz.Func(func(ctx context.Context, by authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
+		c.Authz = authz.Func(func(ctx context.Context, by authn.Principal, accountID string, act authz.Action, res authz.Resource) (bool, error) {
 			if lacks != 0 && act == lacks {
 				return false, nil
 			}
-			return allowed.Check(ctx, by, act, res)
+			return allowed.Check(ctx, by, accountID, act, res)
 		})
 	})
 	registered := h.read().Version

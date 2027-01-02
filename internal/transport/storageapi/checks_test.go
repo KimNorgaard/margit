@@ -185,7 +185,9 @@ func TestCheckPermissions(t *testing.T) {
 	r := newRegistrationEnv(t)
 	e := r.checking(nil)
 	allowed := r.checking(func(c *storageapi.Config) {
-		c.Authz = authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) { return true, nil })
+		c.Authz = authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
+			return true, nil
+		})
 	})
 	body := r.report(1, 0, "success")
 	r.unchanged("refused callers", func() {

@@ -93,11 +93,11 @@ func newPodWith(t *testing.T, content string) *pod {
 			Revoked: func(context.Context, *margitv1.AccessToken) (bool, error) { return false, nil },
 			Accepts: func(context.Context, string, time.Time) (string, bool, error) { return accountID, true, nil },
 			Names:   names.NewCache(p.s), Guard: guard, WAL: w,
-			Authz: authz.Func(func(ctx context.Context, by authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
+			Authz: authz.Func(func(ctx context.Context, by authn.Principal, accountID string, act authz.Action, res authz.Resource) (bool, error) {
 				if p.denied[act] {
 					return false, nil
 				}
-				return builtin.New().Check(ctx, by, act, res)
+				return builtin.New().Check(ctx, by, accountID, act, res)
 			}),
 			Lifetime: token.ConfirmationLifetime, Now: time.Now,
 		},

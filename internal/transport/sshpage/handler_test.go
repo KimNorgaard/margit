@@ -75,8 +75,14 @@ func setup(t *testing.T) *fixture {
 		SchemaVersion: 1, Epoch: reg.GetEpoch(), AccountId: account, Subject: authn.HumanSubject("https://idp.example", "alice"),
 		TokenId: ulid.New(now), SignedInAt: timestamppb.New(now.Add(-time.Minute)), Scopes: []string{"acme/app:read"},
 	}
+	checked := authz.Func(func(ctx context.Context, p authn.Principal, accountID string, act authz.Action, res authz.Resource) (bool, error) {
+		if accountID != c.GetAccountId() {
+			t.Errorf("checked account %q, want %q", accountID, c.GetAccountId())
+		}
+		return builtin.New().Check(ctx, p, accountID, act, res)
+	})
 	cfg := Config{
-		Origin: storage, Writer: w, Log: slog.New(slog.DiscardHandler), Authz: builtin.New(),
+		Origin: storage, Writer: w, Log: slog.New(slog.DiscardHandler), Authz: checked,
 		Signatures: []string{"ssh-ed25519", "ssh-mldsa44-ed25519", "rsa-sha2-512"},
 		Start: func(w http.ResponseWriter, r *http.Request) error {
 			http.Redirect(w, r, "https://idp.example/login", http.StatusFound)

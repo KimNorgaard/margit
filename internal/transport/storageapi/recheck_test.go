@@ -43,7 +43,7 @@ func (b *beforeRead) Get(ctx context.Context, key string, v objectstore.Version)
 // turns private and gets a new commit right before that read.
 func TestTurnedPrivate(t *testing.T) {
 	// failing allows a public repository and fails for a private one.
-	failing := authz.Func(func(_ context.Context, _ authn.Principal, _ authz.Action, res authz.Resource) (bool, error) {
+	failing := authz.Func(func(_ context.Context, _ authn.Principal, _ string, _ authz.Action, res authz.Resource) (bool, error) {
 		if res.Public {
 			return true, nil
 		}
@@ -78,6 +78,14 @@ func TestTurnedPrivate(t *testing.T) {
 			var log lockedBuffer
 			e = newEnvWith(t, tc.az, func(cfg *storageapi.Config) {
 				cfg.Log = slog.New(slog.NewTextHandler(&log, nil))
+				bound := map[string]string{"appreader": aliceID}
+				cfg.Authn = accountTokens{principals, bound}
+				cfg.Authz = authz.Func(func(ctx context.Context, p authn.Principal, accountID string, act authz.Action, res authz.Resource) (bool, error) {
+					if accountID != bound[tc.token] || res.RepoID != src.id {
+						t.Errorf("checked account %q on repository %q, want %q on %q", accountID, res.RepoID, bound[tc.token], src.id)
+					}
+					return tc.az.Check(ctx, p, accountID, act, res)
+				})
 				br := &beforeRead{Getter: cfg.Store, fn: func() {
 					snap, err := manifest.Read(t.Context(), e.s, src.id)
 					if err != nil {

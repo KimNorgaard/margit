@@ -46,6 +46,11 @@ const (
 // zero Resource is the host. See docs/adr/0033-storage-api-foundation.md.
 type Resource struct {
 	Org, Repo string
+
+	// OrgID and RepoID are the permanent IDs behind the names, and empty if the
+	// caller doesn't know them. See docs/adr/0147-checked-write-access.md.
+	OrgID, RepoID string
+
 	// Public is true when anyone may read the repository.
 	Public bool
 }
@@ -54,18 +59,22 @@ type Resource struct {
 type Authorizer interface {
 	// Check decides whether p may perform act on res. false is a denial,
 	// and an error is no decision, which callers also treat as a denial.
-	Check(ctx context.Context, p authn.Principal, act Action, res Resource) (bool, error)
+	//
+	// accountID is the account ID that authentication returned with p, and empty
+	// if it returned none. Never resolve p's subject to fill or replace it. See
+	// docs/adr/0147-checked-write-access.md.
+	Check(ctx context.Context, p authn.Principal, accountID string, act Action, res Resource) (bool, error)
 }
 
 // Func is an Authorizer written as a function.
-type Func func(ctx context.Context, p authn.Principal, act Action, res Resource) (bool, error)
+type Func func(ctx context.Context, p authn.Principal, accountID string, act Action, res Resource) (bool, error)
 
 // Check calls f.
-func (f Func) Check(ctx context.Context, p authn.Principal, act Action, res Resource) (bool, error) {
-	return f(ctx, p, act, res)
+func (f Func) Check(ctx context.Context, p authn.Principal, accountID string, act Action, res Resource) (bool, error) {
+	return f(ctx, p, accountID, act, res)
 }
 
 // DenyAll denies every action.
-var DenyAll Authorizer = Func(func(context.Context, authn.Principal, Action, Resource) (bool, error) {
+var DenyAll Authorizer = Func(func(context.Context, authn.Principal, string, Action, Resource) (bool, error) {
 	return false, nil
 })

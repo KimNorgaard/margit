@@ -150,7 +150,7 @@ func TestListAllReposFailures(t *testing.T) {
 		t.Errorf("List error: status %d, want 500", r.status)
 	}
 
-	broken := newEnv(t, authz.Func(func(_ context.Context, _ authn.Principal, _ authz.Action, res authz.Resource) (bool, error) {
+	broken := newEnv(t, authz.Func(func(_ context.Context, _ authn.Principal, _ string, _ authz.Action, res authz.Resource) (bool, error) {
 		if res.Repo == "b" {
 			return false, errors.New("no decision")
 		}
@@ -167,7 +167,7 @@ func TestListAllReposFailures(t *testing.T) {
 func TestListAllReposTurns(t *testing.T) {
 	defer storageapi.SetListWait(20 * time.Millisecond)()
 	started, release := make(chan struct{}), make(chan struct{})
-	e := newEnv(t, authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
+	e := newEnv(t, authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
 		started <- struct{}{}
 		<-release
 		return true, nil
@@ -240,7 +240,7 @@ func (w *stuckWriter) Write(b []byte) (int, error) {
 
 func TestListAllReposLookups(t *testing.T) {
 	var running, most atomic.Int64
-	e := newEnv(t, authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
+	e := newEnv(t, authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
 		n := running.Add(1)
 		defer running.Add(-1)
 		for old := most.Load(); n > old && !most.CompareAndSwap(old, n); old = most.Load() {
