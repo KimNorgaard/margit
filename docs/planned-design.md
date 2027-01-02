@@ -92,7 +92,7 @@ Policy data comes from three places:
 |---|---|---|
 | Ref rules (protected refs, required signatures, approvals and checks) | The repository's manifest ([ADR 0093](adr/0093-ref-policy.md)), plus the host baseline | Locally, against the same manifest snapshot as the CAS |
 | Attestations (approvals, status checks) | Typed WAL entries | Locally, from the [review index](adr/0089-review-index.md) that the manifest snapshot names |
-| Identity relations (members, teams, roles) | OpenFGA | Remote call, with a short-TTL decision cache |
+| Identity relations (members, teams, roles) | OpenFGA | Remote check on each decision, without a cache ([ADR 0144](adr/0144-organization-access.md#authority)) |
 
 - A host baseline policy applies to every repository from the first push.
   Repository policy can add restrictions but never remove the baseline's.
@@ -199,7 +199,6 @@ The Storage API gains rename, transfer, provenance, getting and listing merges, 
 ## Open questions
 
 - The admission contract in detail: inputs, timeouts and webhook payloads.
-- The decision cache TTL for OpenFGA checks, which trades check latency against how fast revocation takes effect.
 - Post-quantum SSH host keys and key exchange.
 - Whether the Storage API can start a compaction or a GC run on demand.
   Both run on a schedule today, and the API has only verify and usage.
