@@ -672,7 +672,8 @@ func (a *Auth) sameOrigin(r *http.Request) bool {
 }
 
 // failAuth returns the status and the page for an error of sign-in, sign-out,
-// a session, a page that needs one or the profile page, and false for any other error.
+// a session, a page that needs one, or the profile or organizations page, and false for any
+// other error.
 func failAuth(err error) (int, *view, bool) {
 	v := &view{Template: errorPage}
 	switch {
@@ -681,7 +682,7 @@ func failAuth(err error) (int, *view, bool) {
 		return http.StatusUnauthorized, v, true
 	case errors.Is(err, errSignIn):
 		// The header of an anonymous visitor's page has the sign-in link.
-		v.Title, v.Message = "Sign-in required", "Sign in to see this page. Pull requests and reviewer listings are shown only to signed-in users, also for public repositories."
+		v.Title, v.Message = signInRequired, "Sign in to see this page. Pull requests and reviewer listings are shown only to signed-in users, also for public repositories."
 		return http.StatusUnauthorized, v, true
 	case errors.Is(err, ErrSignInRefused):
 		v.Title, v.Message, v.OfferSignIn = "Sign-in failed", "You aren't signed in. Start the sign-in again.", true
@@ -710,6 +711,16 @@ func failAuth(err error) (int, *view, bool) {
 		return http.StatusNotFound, v, true
 	case errors.Is(err, errProfileUnavailable):
 		v.Title, v.Message = "Profile unavailable", "Your profile can't be read right now. Try again in a few seconds."
+		return http.StatusServiceUnavailable, v, true
+	case errors.Is(err, errOrganizationsSignIn):
+		// As for errSignIn, the header has the sign-in link.
+		v.Title, v.Message = signInRequired, "Sign in to see your organizations and teams."
+		return http.StatusUnauthorized, v, true
+	case errors.Is(err, errOrganizationsDenied):
+		v.Title, v.Message = "Access denied", "You aren't allowed to read your organization memberships."
+		return http.StatusForbidden, v, true
+	case errors.Is(err, errOrganizationsUnavailable):
+		v.Title, v.Message = "Organizations unavailable", "Your organization memberships can't be read right now. Try again in a few seconds."
 		return http.StatusServiceUnavailable, v, true
 	}
 	return 0, nil, false

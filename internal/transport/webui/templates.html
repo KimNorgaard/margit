@@ -17,8 +17,8 @@
   {{- if .ReturnTo}}
   {{template "theme" .}}
   {{- end}}
-  {{- if or .ProfileLink .SSHLoginURL}}
-  <a class="account" href="{{if .ProfileLink}}/-/profile{{else}}/-/ssh-keys{{end}}"{{if .AccountPage}} aria-current="true"{{end}}>Account settings</a>
+  {{- if or .ProfileLink .SSHLoginURL .OrganizationsLink}}
+  <a class="account" href="{{if .ProfileLink}}/-/profile{{else if .SSHLoginURL}}/-/ssh-keys{{else}}/-/organizations{{end}}"{{if .AccountPage}} aria-current="true"{{end}}>Account settings</a>
   {{- end}}
   {{- if .CSRF}}
   <form class="account" action="/-/logout" method="post"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Sign out</button></form>
@@ -44,9 +44,12 @@
   {{- end}}
   <a href="/{{.Org}}/{{.Repo}}/settings/branch-protection"{{if eq .Template "protection"}} aria-current="page"{{end}}>Settings</a>
 </nav>
-{{else if and .AccountPage (or .ProfileLink .SSHLoginURL)}}<nav class="tabs" aria-label="Account settings">
+{{else if and .AccountPage (or .ProfileLink .SSHLoginURL .OrganizationsLink)}}<nav class="tabs" aria-label="Account settings">
   {{- if .ProfileLink}}
   <a href="/-/profile"{{if eq .AccountPage "/-/profile"}} aria-current="page"{{end}}>Profile</a>
+  {{- end}}
+  {{- if .OrganizationsLink}}
+  <a href="/-/organizations"{{if eq .AccountPage "/-/organizations"}} aria-current="page"{{end}}>Organizations</a>
   {{- end}}
   {{- if .SSHLoginURL}}
   <a href="/-/ssh-keys"{{if eq .AccountPage "/-/ssh-keys"}} aria-current="page"{{end}}>SSH keys</a>
@@ -595,6 +598,18 @@
   <dt>Handle</dt><dd>{{.Handle}}</dd>
 </dl>
 <p class="muted">Your handle is permanent. It proves no identity and grants no access.</p>
+{{template "foot" .}}{{end}}
+
+{{define "organizations"}}{{template "head" .}}
+<div class="bar"><h1>Organizations</h1></div>
+{{if .Organizations}}<table class="files orgs" aria-label="Your organizations">
+<thead><tr><th scope="col">Organization</th><th scope="col">Role</th><th scope="col">Teams</th></tr></thead>
+<tbody>
+{{range .Organizations}}<tr><td><a href="/{{.Name}}">{{.Name}}</a></td><td>{{if eq .Role "owner"}}Owner{{else}}Member{{end}}</td><td>{{range .Teams}}<div>{{.Name}}</div>{{else}}None{{end}}</td></tr>
+{{end}}</tbody>
+</table>
+{{else}}<p>You don't belong to any organization.</p>
+{{end}}<p class="muted">Operators of this server manage all organization roles and team memberships. You can't change them here.</p>
 {{template "foot" .}}{{end}}
 
 {{define "exact"}}<bdi class="path">{{.Text}}</bdi>{{if .Quoted}} <code class="path">{{.Quoted}}</code>{{end}}{{end}}

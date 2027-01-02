@@ -112,6 +112,8 @@ var objectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // errorPage is the template of every page about a failure.
 const errorPage = "error"
 
+const signInRequired = "Sign-in required"
+
 var errNotFound = errors.New("webui: not found")
 
 type handler struct {
@@ -184,6 +186,12 @@ type view struct {
 	// and Handle is the visitor's own handle on that page.
 	ProfileLink bool
 	Handle      string
+
+	// OrganizationsLink shows the link to the organizations page in the account
+	// settings if storage advertises memberships, and Organizations are the
+	// visitor's own on that page.
+	OrganizationsLink bool
+	Organizations     []client.OrganizationMembership
 
 	// PullsLink shows the link to the repository's pull requests. Pulls belongs
 	// to that page, and Pull to the page of one pull request.
@@ -494,6 +502,7 @@ func New(c *client.Client, auth *Auth, format Formatter, cloneOrigin string, log
 		mux.HandleFunc("GET /-/login", h.login)
 		mux.HandleFunc("GET /-/callback", h.callback)
 		mux.HandleFunc("POST /-/logout", h.logout)
+		mux.HandleFunc("GET "+organizationsPath, h.visit((*handler).organizations))
 		if auth.LookupProfile != nil {
 			mux.HandleFunc("GET "+profilePath, h.profile)
 		}
@@ -571,14 +580,23 @@ func (h *handler) repoRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /{org}/{repo}/settings/branch-protection", h.page((*handler).branchProtection))
 }
 
-// page adapts fn, which builds the page of an organization or a repository. It
-// calls fn on a handler whose client has the visitor's access.
+// page adapts fn, which builds the page of an organization or a repository, as visit
+// does.
 func (h *handler) page(fn func(*handler, context.Context, *http.Request) (*view, error)) http.HandlerFunc {
+	visit := h.visit(fn)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !orgName.MatchString(r.PathValue("org")) || r.PathValue("org") == reservedOrg {
 			h.fail(w, r, errNotFound)
 			return
 		}
+		visit(w, r)
+	}
+}
+
+// visit adapts fn, which builds a page. It calls fn on a handler whose client has the
+// visitor's access.
+func (h *handler) visit(fn func(*handler, context.Context, *http.Request) (*view, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		// Hold the slot through the response write. A slow reader can
 		// keep several MiB of escaped HTML alive after storage returns.
 		select {
@@ -1781,7 +1799,7 @@ func (h *handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		v.Title, v.Message = "Write access needed", "Seeing or finding the reviewers of a pull request needs an account with write access to the repository. If you have both, sign out and sign in again."
 	case errors.Is(err, errPinnedPolicy):
 		status = http.StatusUnauthorized
-		v.Title, v.Message, v.Hidden = "Sign-in required", "This branch protection policy names SSH signing keys, so only signed-in users can see it, also in a public repository.", true
+		v.Title, v.Message, v.Hidden = signInRequired, "This branch protection policy names SSH signing keys, so only signed-in users can see it, also in a public repository.", true
 	case errors.Is(err, errHandlePrefix):
 		status = http.StatusUnprocessableEntity
 		v.Title, v.Message = "Search refused", "Enter the start of a handle, with at most 64 characters from a-z, 0-9, _ and -."
@@ -1833,6 +1851,9 @@ func (h *handler) render(w http.ResponseWriter, r *http.Request, status int, v *
 				v.CSRF = h.auth.csrfToken(s)
 			}
 			v.ProfileLink = h.auth.LookupProfile != nil
+
+			// A 404 of the page itself overrides what storage advertised.
+			v.OrganizationsLink = h.auth.Sessions.MembershipsAdvertised() && (v.AccountPage != organizationsPath || status != http.StatusNotFound)
 		} else {
 			v.SignIn = true
 		}

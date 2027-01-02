@@ -90,6 +90,76 @@ func TestSessionFailure(t *testing.T) {
 	}
 }
 
+// Only a successful exchange changes MembershipsAdvertised.
+func TestSessionMembershipsAdvertised(t *testing.T) {
+	const (
+		id = "01J0123456789ABCDEFGHJKMNP"
+		ok = `{"token":"mgt_token"}`
+	)
+	type answer struct {
+		header []string
+		code   int // 0 for no answer
+		body   string
+	}
+	var next answer
+	s := NewSessions("https://git.example", "forge", &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) {
+		if next.code == 0 {
+			return nil, errors.New("down")
+		}
+		return &http.Response{StatusCode: next.code, Header: http.Header{"Margit-Memberships": next.header}, Body: io.NopCloser(strings.NewReader(next.body))}, nil
+	})})
+	if s.MembershipsAdvertised() {
+		t.Error("advertised before the first exchange")
+	}
+
+	one := []string{"1"}
+	for _, before := range []bool{true, false} {
+		for name, tc := range map[string]struct {
+			answer
+			want bool
+		}{
+			"supported":   {answer{one, 200, ok}, true},
+			"missing":     {answer{nil, 200, ok}, false},
+			"empty":       {answer{[]string{""}, 200, ok}, false},
+			"zero":        {answer{[]string{"0"}, 200, ok}, false},
+			"other value": {answer{[]string{"true"}, 200, ok}, false},
+			"list":        {answer{[]string{"1, 1"}, 200, ok}, false},
+			"repeated":    {answer{[]string{"1", "1"}, 200, ok}, false},
+
+			"refused":              {answer{nil, 401, `{"message":"no"}`}, before},
+			"refused, header":      {answer{one, 401, `{"message":"no"}`}, before},
+			"unavailable":          {answer{nil, 503, `{"message":"no"}`}, before},
+			"no answer":            {answer{}, before},
+			"malformed token":      {answer{nil, 200, `{"token":""}`}, before},
+			"bad token, header":    {answer{one, 200, `{"token":""}`}, before},
+			"unknown field":        {answer{one, 200, `{"token":"mgt_token","memberships":true}`}, before},
+			"unexpected 2xx, none": {answer{nil, 202, ok}, before},
+		} {
+			next = answer{nil, 200, ok}
+			if before {
+				next.header = one
+			}
+			if _, err := s.Token(t.Context(), id, "digest"); err != nil || s.MembershipsAdvertised() != before {
+				t.Fatalf("%s: first exchange: %v, advertised %v, want %v", name, err, s.MembershipsAdvertised(), before)
+			}
+			next = tc.answer
+			_, _ = s.Token(t.Context(), id, "digest")
+			if got := s.MembershipsAdvertised(); got != tc.want {
+				t.Errorf("%s after %v: %v, want %v", name, before, got, tc.want)
+			}
+		}
+	}
+
+	next = answer{nil, 200, ok}
+	if _, err := s.Token(t.Context(), id, "digest"); err != nil {
+		t.Fatal(err)
+	}
+	next = answer{one, 200, `{"repository_id":"` + id + `"}`}
+	if _, err := s.WriteAccess(t.Context(), id, "digest", "acme", "widgets"); err != nil || s.MembershipsAdvertised() {
+		t.Errorf("write access: %v, advertised %v, want no change", err, s.MembershipsAdvertised())
+	}
+}
+
 // Only the exact answer to a refused person is ErrSignInRefused, and no error
 // has text from the response.
 func TestSessionSignInRefused(t *testing.T) {

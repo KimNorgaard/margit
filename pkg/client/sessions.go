@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	storageapiv1 "github.com/KimNorgaard/margit/pkg/api/storageapi/v1"
@@ -17,7 +19,12 @@ import (
 
 // Sessions can only call the forge's endpoints under /-/sessions. Its
 // credential must never be attached to a repository request.
-type Sessions struct{ api *Client }
+type Sessions struct {
+	api *Client
+
+	// memberships is the hint of the last successful Token call.
+	memberships atomic.Bool
+}
 
 // NewSessions binds the forge credential to one HTTPS storage origin.
 // An invalid origin or empty credential disables all calls.
@@ -107,7 +114,7 @@ func (s *Sessions) start(ctx context.Context, in map[string]any) (string, time.T
 		ID      string    `json:"id"`
 		Expires time.Time `json:"expires_at"`
 	}
-	if err := s.post(ctx, createPath, in, &result); err != nil {
+	if _, err := s.post(ctx, createPath, in, &result); err != nil {
 		return "", time.Time{}, err
 	}
 	if !ulidForm.MatchString(result.ID) || result.Expires.IsZero() {
@@ -116,19 +123,28 @@ func (s *Sessions) start(ctx context.Context, in map[string]any) (string, time.T
 	return result.ID, result.Expires, nil
 }
 
-// Token obtains a read token for this request only.
+// Token obtains a read token for this request only. A success also updates
+// MembershipsAdvertised.
 func (s *Sessions) Token(ctx context.Context, id, digest string) (string, error) {
 	var result struct {
 		Token string `json:"token"`
 	}
-	if err := s.post(ctx, "/-/sessions/token", map[string]any{idField: id, digestField: digest}, &result); err != nil {
+	header, err := s.post(ctx, "/-/sessions/token", map[string]any{idField: id, digestField: digest}, &result)
+	if err != nil {
 		return "", err
 	}
 	if !validToken(result.Token) {
 		return "", errSession
 	}
+	s.memberships.Store(slices.Equal(header.Values("Margit-Memberships"), []string{"1"}))
 	return result.Token, nil
 }
+
+// MembershipsAdvertised reports whether the last successful Token call, for any
+// session, found that storage serves Client.Memberships. It is false before the
+// first one. It only helps to show or hide links and says nothing about what a
+// person may read.
+func (s *Sessions) MembershipsAdvertised() bool { return s.memberships.Load() }
 
 // WriteAccess returns the ID of the repository org/repo if the session's person
 // may write to it now. It returns ErrWriteDenied if storage denies the person,
@@ -140,7 +156,7 @@ func (s *Sessions) WriteAccess(ctx context.Context, id, digest, org, repo string
 		RepositoryID string `json:"repository_id"`
 	}
 	in := map[string]any{idField: id, digestField: digest, "org": org, "repo": repo}
-	if err := s.post(ctx, writeAccessPath, in, &result); err != nil {
+	if _, err := s.post(ctx, writeAccessPath, in, &result); err != nil {
 		return "", err
 	}
 	if !ulidForm.MatchString(result.RepositoryID) {
@@ -187,7 +203,7 @@ func (s *Sessions) ActiveAccounts(ctx context.Context, q SessionActiveQuery) (*s
 	one.reviewerClient = q.Credential
 	in := map[string]any{idField: q.ID, digestField: q.Digest, "org": q.Org, "repo": q.Repo, "account_ids": ids}
 	var out storageapiv1.ActiveAccounts
-	if err := (&Sessions{api: &one}).post(ctx, sessionActivePath, in, &out); err != nil {
+	if _, err := (&Sessions{api: &one}).post(ctx, sessionActivePath, in, &out); err != nil {
 		return nil, err
 	}
 	if !validActiveAccounts(&out, ids) {
@@ -293,12 +309,14 @@ func (s *Sessions) forRegistration(ctx context.Context, by SessionRegistration) 
 
 // End returns nil only after storage confirms logout.
 func (s *Sessions) End(ctx context.Context, id, digest string) error {
-	return s.post(ctx, "/-/sessions/end", map[string]any{idField: id, digestField: digest}, nil)
+	_, err := s.post(ctx, "/-/sessions/end", map[string]any{idField: id, digestField: digest}, nil)
+	return err
 }
 
-func (s *Sessions) post(ctx context.Context, path string, in map[string]any, out any) error {
+// post decodes the body of a successful answer into out and returns its headers.
+func (s *Sessions) post(ctx context.Context, path string, in map[string]any, out any) (http.Header, error) {
 	if s.api == nil {
-		return errSession
+		return nil, errSession
 	}
 	resp, err := s.api.send(ctx, http.MethodPost, path, "application/json", in)
 	if err != nil {
@@ -308,31 +326,31 @@ func (s *Sessions) post(ctx context.Context, path string, in map[string]any, out
 			safe := &Error{StatusCode: e.StatusCode, Message: http.StatusText(e.StatusCode)}
 			switch {
 			case path == createPath && e.StatusCode == http.StatusForbidden && e.Message == refusedMessage:
-				return fmt.Errorf("%w: %w", ErrSignInRefused, safe)
+				return nil, fmt.Errorf("%w: %w", ErrSignInRefused, safe)
 			case (path == writeAccessPath || path == sessionActivePath) && e.StatusCode == http.StatusForbidden && e.Code == CodeWriteDenied:
-				return fmt.Errorf("%w: %w", ErrWriteDenied, safe)
+				return nil, fmt.Errorf("%w: %w", ErrWriteDenied, safe)
 			case path == sessionActivePath && e.StatusCode == http.StatusForbidden && e.Code == CodeInvalidReviewerClient:
 				safe.Code = CodeInvalidReviewerClient
 			case path == writeAccessPath && e.StatusCode == http.StatusNotFound && e.Message != noRepositoryMessage:
-				return ErrWriteAccessUnavailable
+				return nil, ErrWriteAccessUnavailable
 			case path == sessionActivePath && e.StatusCode == http.StatusNotFound && e.Message != noRepositoryMessage:
-				return ErrActiveAccountsUnavailable
+				return nil, ErrActiveAccountsUnavailable
 			}
-			return safe
+			return nil, safe
 		}
-		return errSession
+		return nil, errSession
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if out == nil && resp.StatusCode == http.StatusNoContent {
-		return nil
+		return resp.Header, nil
 	}
 	if out == nil || resp.StatusCode != http.StatusOK {
-		return errSession
+		return nil, errSession
 	}
 	const limit = 8192
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil || len(data) > limit || json.Unmarshal(data, out, json.RejectUnknownMembers(true)) != nil {
-		return errSession
+		return nil, errSession
 	}
-	return nil
+	return resp.Header, nil
 }
