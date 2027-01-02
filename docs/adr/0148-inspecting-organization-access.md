@@ -1,6 +1,6 @@
 # 0148. Inspect organization membership and repository access
 
-- Status: proposed
+- Status: accepted
 - Date: 2027-01-02
 - Feature: [Memberships and effective access #1525](https://github.com/KimNorgaard/margit/issues/1525), [OpenFGA #31](https://github.com/KimNorgaard/margit/issues/31), [organization members and teams #32](https://github.com/KimNorgaard/margit/issues/32) and [reconciliation #1538](https://github.com/KimNorgaard/margit/issues/1538)
 
