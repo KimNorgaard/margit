@@ -3125,6 +3125,7 @@ message AuditEvent {
     ReviewGrant review_grant = 29;
     SSHLoginKeysChanged ssh_login_keys_changed = 30;
     SSHLoginIssued ssh_login_issued = 31;
+    RefPolicyGrant ref_policy_grant = 32;
   }
 }
 
@@ -3309,6 +3310,24 @@ message SSHLoginIssued {
   repeated string scopes = 3;
   // When the cookie expires, even if it never results in a grant.
   google.protobuf.Timestamp expires = 4;
+}
+
+// RefPolicyGrant records that storage authorized a sign-in to edit the ref
+// policy of one repository, before the account confirmation and the cookie. It
+// never proves that the policy changed. No release writes it yet. See
+// docs/adr/0143-browser-ref-policy.md.
+message RefPolicyGrant {
+  string subject = 1;
+  string account_id = 2;
+  // The token ID in the cookie, which is the ID to revoke.
+  string token_id = 3;
+  // The repository's path at sign-in.
+  string org = 4;
+  string repo = 5;
+  string repo_id = 6;
+  google.protobuf.Timestamp issued_at = 7;
+  // The time from which storage refuses the cookie.
+  google.protobuf.Timestamp expires = 8;
 }
 ```
 

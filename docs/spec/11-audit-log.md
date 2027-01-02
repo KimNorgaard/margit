@@ -1,7 +1,7 @@
 # 11. Audit log
 
 - Status: draft
-- Updated: 2027-01-01
+- Updated: 2027-01-02
 
 ## Abstract
 
@@ -103,6 +103,7 @@ Like `SignedEntry`, it keeps the encoded event as raw bytes and puts the signatu
 | 29 | `review_grant` | `ReviewGrant` | `oneof body` case for a sign-in to confirm one approval or merge. |
 | 30 | `ssh_login_keys_changed` | `SSHLoginKeysChanged` | Proposed write of `auth/ssh-login-keys`. |
 | 31 | `ssh_login_issued` | `SSHLoginIssued` | Sign-in to manage SSH login keys. |
+| 32 | `ref_policy_grant` | `RefPolicyGrant` | Sign-in to edit branch protection. Reader only. |
 
 `id` is inside the signed bytes for the same reason `Entry` carries `repo_id` and `seq`.
 Without it, anyone with bucket write access could copy a validly signed event to a second key and make one action appear twice.
@@ -309,6 +310,21 @@ The event precedes the final account check, so a refused sign-in can leave an ev
 The event cannot prove that the browser received the cookie or that a key received a grant.
 Any [grant](04-formats.md#513-ssh-login-keys) made with the cookie shares its token ID but expires eight hours after sign-in.
 [Revocation](09-auth.md#6-revocations) matches the grant by that ID or by subject and the issue time in the ID, even after the cookie expires.
+
+`RefPolicyGrant` identifies a sign-in to edit one repository's branch protection ([ADR 0143](../adr/0143-browser-ref-policy.md)).
+This release reads the body but never writes it.
+The event precedes final account confirmation and proves neither cookie delivery nor a policy change.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `subject` | `string` | Issuer-qualified subject. |
+| 2 | `account_id` | `string` | Stable human account ID. |
+| 3 | `token_id` | `string` | ID to revoke the grant. |
+| 4 | `org` | `string` | Organization name at sign-in. |
+| 5 | `repo` | `string` | Repository name at sign-in. |
+| 6 | `repo_id` | `string` | Repository ULID. |
+| 7 | `issued_at` | `google.protobuf.Timestamp` | Issue time. |
+| 8 | `expires` | `google.protobuf.Timestamp` | Expiry ten minutes after issue. |
 
 New kinds of host action add body cases.
 A reader that decodes an event whose body carries a field number it does not recognize gets no body, and MUST skip the body rather than fail.

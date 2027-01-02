@@ -224,6 +224,7 @@ type AuditEvent struct {
 	//	*AuditEvent_ReviewGrant
 	//	*AuditEvent_SshLoginKeysChanged
 	//	*AuditEvent_SshLoginIssued
+	//	*AuditEvent_RefPolicyGrant
 	Body          isAuditEvent_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -445,6 +446,15 @@ func (x *AuditEvent) GetSshLoginIssued() *SSHLoginIssued {
 	return nil
 }
 
+func (x *AuditEvent) GetRefPolicyGrant() *RefPolicyGrant {
+	if x != nil {
+		if x, ok := x.Body.(*AuditEvent_RefPolicyGrant); ok {
+			return x.RefPolicyGrant
+		}
+	}
+	return nil
+}
+
 type isAuditEvent_Body interface {
 	isAuditEvent_Body()
 }
@@ -513,6 +523,10 @@ type AuditEvent_SshLoginIssued struct {
 	SshLoginIssued *SSHLoginIssued `protobuf:"bytes,31,opt,name=ssh_login_issued,json=sshLoginIssued,proto3,oneof"`
 }
 
+type AuditEvent_RefPolicyGrant struct {
+	RefPolicyGrant *RefPolicyGrant `protobuf:"bytes,32,opt,name=ref_policy_grant,json=refPolicyGrant,proto3,oneof"`
+}
+
 func (*AuditEvent_TokenIssued) isAuditEvent_Body() {}
 
 func (*AuditEvent_TokenRevoked) isAuditEvent_Body() {}
@@ -544,6 +558,8 @@ func (*AuditEvent_ReviewGrant) isAuditEvent_Body() {}
 func (*AuditEvent_SshLoginKeysChanged) isAuditEvent_Body() {}
 
 func (*AuditEvent_SshLoginIssued) isAuditEvent_Body() {}
+
+func (*AuditEvent_RefPolicyGrant) isAuditEvent_Body() {}
 
 // AccountDirectoryIntent records a proposed write of the account directory,
 // before the write. It never proves that the write succeeded. See
@@ -1685,6 +1701,113 @@ func (x *SSHLoginIssued) GetExpires() *timestamppb.Timestamp {
 	return nil
 }
 
+// RefPolicyGrant records that storage authorized a sign-in to edit the ref
+// policy of one repository, before the account confirmation and the cookie. It
+// never proves that the policy changed. No release writes it yet. See
+// docs/adr/0143-browser-ref-policy.md.
+type RefPolicyGrant struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Subject   string                 `protobuf:"bytes,1,opt,name=subject,proto3" json:"subject,omitempty"`
+	AccountId string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	// The token ID in the cookie, which is the ID to revoke.
+	TokenId string `protobuf:"bytes,3,opt,name=token_id,json=tokenId,proto3" json:"token_id,omitempty"`
+	// The repository's path at sign-in.
+	Org      string                 `protobuf:"bytes,4,opt,name=org,proto3" json:"org,omitempty"`
+	Repo     string                 `protobuf:"bytes,5,opt,name=repo,proto3" json:"repo,omitempty"`
+	RepoId   string                 `protobuf:"bytes,6,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	IssuedAt *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"`
+	// The time from which storage refuses the cookie.
+	Expires       *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=expires,proto3" json:"expires,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RefPolicyGrant) Reset() {
+	*x = RefPolicyGrant{}
+	mi := &file_margit_v1_audit_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefPolicyGrant) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefPolicyGrant) ProtoMessage() {}
+
+func (x *RefPolicyGrant) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_audit_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefPolicyGrant.ProtoReflect.Descriptor instead.
+func (*RefPolicyGrant) Descriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *RefPolicyGrant) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *RefPolicyGrant) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *RefPolicyGrant) GetTokenId() string {
+	if x != nil {
+		return x.TokenId
+	}
+	return ""
+}
+
+func (x *RefPolicyGrant) GetOrg() string {
+	if x != nil {
+		return x.Org
+	}
+	return ""
+}
+
+func (x *RefPolicyGrant) GetRepo() string {
+	if x != nil {
+		return x.Repo
+	}
+	return ""
+}
+
+func (x *RefPolicyGrant) GetRepoId() string {
+	if x != nil {
+		return x.RepoId
+	}
+	return ""
+}
+
+func (x *RefPolicyGrant) GetIssuedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.IssuedAt
+	}
+	return nil
+}
+
+func (x *RefPolicyGrant) GetExpires() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Expires
+	}
+	return nil
+}
+
 var File_margit_v1_audit_proto protoreflect.FileDescriptor
 
 const file_margit_v1_audit_proto_rawDesc = "" +
@@ -1694,8 +1817,7 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"\x05event\x18\x01 \x01(\fR\x05event\x124\n" +
 	"\n" +
 	"signatures\x18\x02 \x03(\v2\x14.margit.v1.SignatureR\n" +
-	"signatures\"\xfb\n" +
-	"\n" +
+	"signatures\"\xc2\v\n" +
 	"\n" +
 	"AuditEvent\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12.\n" +
@@ -1719,7 +1841,8 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"\x14signer_keys_restored\x18\x1c \x01(\v2\x1d.margit.v1.SignerKeysRestoredH\x00R\x12signerKeysRestored\x12;\n" +
 	"\freview_grant\x18\x1d \x01(\v2\x16.margit.v1.ReviewGrantH\x00R\vreviewGrant\x12U\n" +
 	"\x16ssh_login_keys_changed\x18\x1e \x01(\v2\x1e.margit.v1.SSHLoginKeysChangedH\x00R\x13sshLoginKeysChanged\x12E\n" +
-	"\x10ssh_login_issued\x18\x1f \x01(\v2\x19.margit.v1.SSHLoginIssuedH\x00R\x0esshLoginIssuedB\x06\n" +
+	"\x10ssh_login_issued\x18\x1f \x01(\v2\x19.margit.v1.SSHLoginIssuedH\x00R\x0esshLoginIssued\x12E\n" +
+	"\x10ref_policy_grant\x18  \x01(\v2\x19.margit.v1.RefPolicyGrantH\x00R\x0erefPolicyGrantB\x06\n" +
 	"\x04body\"\x9d\x02\n" +
 	"\x16AccountDirectoryIntent\x12!\n" +
 	"\fdirectory_id\x18\x01 \x01(\tR\vdirectoryId\x12\x14\n" +
@@ -1820,7 +1943,17 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"\btoken_id\x18\x01 \x01(\tR\atokenId\x12\x18\n" +
 	"\asubject\x18\x02 \x01(\tR\asubject\x12\x16\n" +
 	"\x06scopes\x18\x03 \x03(\tR\x06scopes\x124\n" +
-	"\aexpires\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\aexpires*}\n" +
+	"\aexpires\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\aexpires\"\x92\x02\n" +
+	"\x0eRefPolicyGrant\x12\x18\n" +
+	"\asubject\x18\x01 \x01(\tR\asubject\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\x12\x19\n" +
+	"\btoken_id\x18\x03 \x01(\tR\atokenId\x12\x10\n" +
+	"\x03org\x18\x04 \x01(\tR\x03org\x12\x12\n" +
+	"\x04repo\x18\x05 \x01(\tR\x04repo\x12\x17\n" +
+	"\arepo_id\x18\x06 \x01(\tR\x06repoId\x127\n" +
+	"\tissued_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\bissuedAt\x124\n" +
+	"\aexpires\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\aexpires*}\n" +
 	"\x12ReviewGrantPurpose\x12$\n" +
 	" REVIEW_GRANT_PURPOSE_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dREVIEW_GRANT_PURPOSE_APPROVAL\x10\x01\x12\x1e\n" +
@@ -1848,7 +1981,7 @@ func file_margit_v1_audit_proto_rawDescGZIP() []byte {
 }
 
 var file_margit_v1_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_margit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_margit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
 var file_margit_v1_audit_proto_goTypes = []any{
 	(ReviewGrantPurpose)(0),        // 0: margit.v1.ReviewGrantPurpose
 	(SSHLoginOperation)(0),         // 1: margit.v1.SSHLoginOperation
@@ -1870,13 +2003,14 @@ var file_margit_v1_audit_proto_goTypes = []any{
 	(*SignerKeysRestored)(nil),     // 17: margit.v1.SignerKeysRestored
 	(*SSHLoginKeysChanged)(nil),    // 18: margit.v1.SSHLoginKeysChanged
 	(*SSHLoginIssued)(nil),         // 19: margit.v1.SSHLoginIssued
-	(*Signature)(nil),              // 20: margit.v1.Signature
-	(*timestamppb.Timestamp)(nil),  // 21: google.protobuf.Timestamp
-	(AccountMutation)(0),           // 22: margit.v1.AccountMutation
+	(*RefPolicyGrant)(nil),         // 20: margit.v1.RefPolicyGrant
+	(*Signature)(nil),              // 21: margit.v1.Signature
+	(*timestamppb.Timestamp)(nil),  // 22: google.protobuf.Timestamp
+	(AccountMutation)(0),           // 23: margit.v1.AccountMutation
 }
 var file_margit_v1_audit_proto_depIdxs = []int32{
-	20, // 0: margit.v1.SignedAuditEvent.signatures:type_name -> margit.v1.Signature
-	21, // 1: margit.v1.AuditEvent.time:type_name -> google.protobuf.Timestamp
+	21, // 0: margit.v1.SignedAuditEvent.signatures:type_name -> margit.v1.Signature
+	22, // 1: margit.v1.AuditEvent.time:type_name -> google.protobuf.Timestamp
 	8,  // 2: margit.v1.AuditEvent.token_issued:type_name -> margit.v1.TokenIssued
 	9,  // 3: margit.v1.AuditEvent.token_revoked:type_name -> margit.v1.TokenRevoked
 	10, // 4: margit.v1.AuditEvent.signing_key_added:type_name -> margit.v1.SigningKeyAdded
@@ -1893,21 +2027,24 @@ var file_margit_v1_audit_proto_depIdxs = []int32{
 	7,  // 15: margit.v1.AuditEvent.review_grant:type_name -> margit.v1.ReviewGrant
 	18, // 16: margit.v1.AuditEvent.ssh_login_keys_changed:type_name -> margit.v1.SSHLoginKeysChanged
 	19, // 17: margit.v1.AuditEvent.ssh_login_issued:type_name -> margit.v1.SSHLoginIssued
-	22, // 18: margit.v1.AccountDirectoryIntent.mutation:type_name -> margit.v1.AccountMutation
-	21, // 19: margit.v1.SessionGrant.expires:type_name -> google.protobuf.Timestamp
-	21, // 20: margit.v1.ReviewGrant.expires:type_name -> google.protobuf.Timestamp
-	0,  // 21: margit.v1.ReviewGrant.purpose:type_name -> margit.v1.ReviewGrantPurpose
-	21, // 22: margit.v1.TokenIssued.expires:type_name -> google.protobuf.Timestamp
-	21, // 23: margit.v1.TokenRevoked.before:type_name -> google.protobuf.Timestamp
-	21, // 24: margit.v1.SigningKeyRevoked.before:type_name -> google.protobuf.Timestamp
-	1,  // 25: margit.v1.SSHLoginKeysChanged.operation:type_name -> margit.v1.SSHLoginOperation
-	21, // 26: margit.v1.SSHLoginKeysChanged.grant_expires:type_name -> google.protobuf.Timestamp
-	21, // 27: margit.v1.SSHLoginIssued.expires:type_name -> google.protobuf.Timestamp
-	28, // [28:28] is the sub-list for method output_type
-	28, // [28:28] is the sub-list for method input_type
-	28, // [28:28] is the sub-list for extension type_name
-	28, // [28:28] is the sub-list for extension extendee
-	0,  // [0:28] is the sub-list for field type_name
+	20, // 18: margit.v1.AuditEvent.ref_policy_grant:type_name -> margit.v1.RefPolicyGrant
+	23, // 19: margit.v1.AccountDirectoryIntent.mutation:type_name -> margit.v1.AccountMutation
+	22, // 20: margit.v1.SessionGrant.expires:type_name -> google.protobuf.Timestamp
+	22, // 21: margit.v1.ReviewGrant.expires:type_name -> google.protobuf.Timestamp
+	0,  // 22: margit.v1.ReviewGrant.purpose:type_name -> margit.v1.ReviewGrantPurpose
+	22, // 23: margit.v1.TokenIssued.expires:type_name -> google.protobuf.Timestamp
+	22, // 24: margit.v1.TokenRevoked.before:type_name -> google.protobuf.Timestamp
+	22, // 25: margit.v1.SigningKeyRevoked.before:type_name -> google.protobuf.Timestamp
+	1,  // 26: margit.v1.SSHLoginKeysChanged.operation:type_name -> margit.v1.SSHLoginOperation
+	22, // 27: margit.v1.SSHLoginKeysChanged.grant_expires:type_name -> google.protobuf.Timestamp
+	22, // 28: margit.v1.SSHLoginIssued.expires:type_name -> google.protobuf.Timestamp
+	22, // 29: margit.v1.RefPolicyGrant.issued_at:type_name -> google.protobuf.Timestamp
+	22, // 30: margit.v1.RefPolicyGrant.expires:type_name -> google.protobuf.Timestamp
+	31, // [31:31] is the sub-list for method output_type
+	31, // [31:31] is the sub-list for method input_type
+	31, // [31:31] is the sub-list for extension type_name
+	31, // [31:31] is the sub-list for extension extendee
+	0,  // [0:31] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_audit_proto_init() }
@@ -1934,6 +2071,7 @@ func file_margit_v1_audit_proto_init() {
 		(*AuditEvent_ReviewGrant)(nil),
 		(*AuditEvent_SshLoginKeysChanged)(nil),
 		(*AuditEvent_SshLoginIssued)(nil),
+		(*AuditEvent_RefPolicyGrant)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1941,7 +2079,7 @@ func file_margit_v1_audit_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_audit_proto_rawDesc), len(file_margit_v1_audit_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   18,
+			NumMessages:   19,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

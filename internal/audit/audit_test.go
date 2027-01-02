@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/KimNorgaard/margit/internal/audit"
 	"github.com/KimNorgaard/margit/internal/createonly"
@@ -301,6 +302,49 @@ func TestReadUnknownBody(t *testing.T) {
 	}
 	if got.GetBody() != nil || got.GetActor() != e.GetActor() {
 		t.Errorf("event = %v, want no body and actor %s", got, e.GetActor())
+	}
+}
+
+// TestReadRefPolicyGrant encodes the body by hand, so a changed field number or
+// type fails before any release writes the event.
+func TestReadRefPolicyGrant(t *testing.T) {
+	const id = "01JF0000000000000000000009"
+	values := []string{"alice", "01JF0000000000000000000001", "01JF0000000000000000000002", "acme", "app", "01JF0000000000000000000003"}
+	var body []byte
+	for i, v := range values {
+		body = protowire.AppendString(protowire.AppendTag(body, protowire.Number(i+1), protowire.BytesType), v)
+	}
+	for i, v := range []time.Time{at, at.Add(10 * time.Minute)} {
+		seconds := protowire.AppendVarint(protowire.AppendTag(nil, 1, protowire.VarintType), uint64(v.Unix()))
+		body = protowire.AppendBytes(protowire.AppendTag(body, protowire.Number(i+7), protowire.BytesType), seconds)
+	}
+	e := event()
+	e.Id, e.Body = id, nil
+	eb, err := proto.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eb = protowire.AppendBytes(protowire.AppendTag(eb, 32, protowire.BytesType), body)
+	sigs, err := signingtest.Signer().Sign(audit.Message(eb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := proto.Marshal(&margitv1.SignedAuditEvent{Event: eb, Signatures: sigs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := fake.New(nil)
+	put(t, s, audit.Prefix+id, b)
+	_, got, err := audit.Read(t.Context(), s, verifier(t), audit.Prefix+id)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	want := &margitv1.RefPolicyGrant{
+		Subject: values[0], AccountId: values[1], TokenId: values[2], Org: values[3], Repo: values[4], RepoId: values[5],
+		IssuedAt: timestamppb.New(at), Expires: timestamppb.New(at.Add(10 * time.Minute)),
+	}
+	if !proto.Equal(got.GetRefPolicyGrant(), want) {
+		t.Errorf("body = %v, want %v", got.GetRefPolicyGrant(), want)
 	}
 }
 

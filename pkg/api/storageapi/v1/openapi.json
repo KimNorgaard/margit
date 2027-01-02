@@ -6783,6 +6783,9 @@
           },
           "ssh_login_issued": {
             "$ref": "#/components/schemas/AuditSSHLoginIssued"
+          },
+          "ref_policy_grant": {
+            "$ref": "#/components/schemas/AuditRefPolicyGrant"
           }
         },
         "required": [
@@ -6963,6 +6966,61 @@
           "token_id",
           "subject",
           "scopes",
+          "expires"
+        ]
+      },
+      "AuditRefPolicyGrant": {
+        "type": "object",
+        "description": "A sign-in to edit the ref policy of one repository, before the account confirmation and the cookie. It doesn't prove that the policy changed. No release writes this event yet.",
+        "properties": {
+          "subject": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string",
+            "description": "The account of the person who signed in."
+          },
+          "token_id": {
+            "type": "string",
+            "description": "The token ID in the cookie, which is the ID to revoke."
+          },
+          "org": {
+            "type": "string",
+            "description": "The organization name at sign-in."
+          },
+          "repo": {
+            "type": "string",
+            "description": "The repository name at sign-in."
+          },
+          "repo_id": {
+            "type": "string",
+            "description": "The ULID of the repository."
+          },
+          "issued_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the sign-in was granted. RFC 3339 in UTC, or null."
+          },
+          "expires": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The time from which storage refuses the cookie. RFC 3339 in UTC, or null."
+          }
+        },
+        "required": [
+          "subject",
+          "account_id",
+          "token_id",
+          "org",
+          "repo",
+          "repo_id",
+          "issued_at",
           "expires"
         ]
       },

@@ -309,7 +309,10 @@ type AuditEvent struct {
 
 	// OrganizationCreated A new organization.
 	OrganizationCreated *AuditOrganizationCreated `json:"organization_created,omitempty"`
-	RequestId           string                    `json:"request_id"`
+
+	// RefPolicyGrant A sign-in to edit the ref policy of one repository, before the account confirmation and the cookie. It doesn't prove that the policy changed. No release writes this event yet.
+	RefPolicyGrant *AuditRefPolicyGrant `json:"ref_policy_grant,omitempty"`
+	RequestId      string               `json:"request_id"`
 
 	// ReviewGrant A sign-in to confirm one approval or merge, before the confirmation cookie is set. It doesn't prove that the person confirmed anything.
 	ReviewGrant *AuditReviewGrant `json:"review_grant,omitempty"`
@@ -366,6 +369,31 @@ type AuditEventList struct {
 type AuditOrganizationCreated struct {
 	Name  string `json:"name"`
 	OrgId string `json:"org_id"`
+}
+
+// AuditRefPolicyGrant A sign-in to edit the ref policy of one repository, before the account confirmation and the cookie. It doesn't prove that the policy changed. No release writes this event yet.
+type AuditRefPolicyGrant struct {
+	// AccountId The account of the person who signed in.
+	AccountId string `json:"account_id"`
+
+	// Expires The time from which storage refuses the cookie. RFC 3339 in UTC, or null.
+	Expires *time.Time `json:"expires"`
+
+	// IssuedAt When the sign-in was granted. RFC 3339 in UTC, or null.
+	IssuedAt *time.Time `json:"issued_at"`
+
+	// Org The organization name at sign-in.
+	Org string `json:"org"`
+
+	// Repo The repository name at sign-in.
+	Repo string `json:"repo"`
+
+	// RepoId The ULID of the repository.
+	RepoId  string `json:"repo_id"`
+	Subject string `json:"subject"`
+
+	// TokenId The token ID in the cookie, which is the ID to revoke.
+	TokenId string `json:"token_id"`
 }
 
 // AuditReviewGrant A sign-in to confirm one approval or merge, before the confirmation cookie is set. It doesn't prove that the person confirmed anything.
