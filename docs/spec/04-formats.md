@@ -3126,6 +3126,7 @@ message AuditEvent {
     SSHLoginKeysChanged ssh_login_keys_changed = 30;
     SSHLoginIssued ssh_login_issued = 31;
     RefPolicyGrant ref_policy_grant = 32;
+    RelationshipChangeAttempted relationship_change_attempted = 33;
   }
 }
 
@@ -3328,6 +3329,94 @@ message RefPolicyGrant {
   google.protobuf.Timestamp issued_at = 7;
   // The time from which storage refuses the cookie.
   google.protobuf.Timestamp expires = 8;
+}
+
+// RelationshipChangeAttempted records one proposed OpenFGA transaction on the
+// relationships of an organization, before the write. It never proves that the
+// write succeeded. The ID of the event is the proposed revision. See
+// docs/adr/0146-openfga-relationship-writes.md.
+message RelationshipChangeAttempted {
+  // The account of the actor, or empty if it has none.
+  string acting_account_id = 1;
+  string store_id = 2;
+  string model_id = 3;
+  string org_id = 4;
+  // The revision that the transaction replaces. Empty only for the
+  // initialization of an organization.
+  string prior_revision = 5;
+  // Every change in the transaction apart from the revision, including
+  // those that follow from the requested one.
+  repeated RelationshipChange changes = 6;
+}
+
+// RelationshipChange adds or removes one relationship. A new role for the same
+// account is a removal and an addition. A change without a relationship is of a
+// kind that the reader doesn't know.
+message RelationshipChange {
+  RelationshipOperation operation = 1;
+  oneof relationship {
+    OrganizationInitialization organization_initialization = 2;
+    OrganizationMember organization_member = 3;
+    Team team = 4;
+    TeamMember team_member = 5;
+    RepositoryGrant repository_grant = 6;
+  }
+}
+
+enum RelationshipOperation {
+  // Never written.
+  RELATIONSHIP_OPERATION_UNSPECIFIED = 0;
+  RELATIONSHIP_OPERATION_ADD = 1;
+  RELATIONSHIP_OPERATION_REMOVE = 2;
+}
+
+// OrganizationInitialization is the permanent marker of an initialized
+// organization. It is only added.
+message OrganizationInitialization {}
+
+// OrganizationMember is the explicit role of an account in the organization.
+message OrganizationMember {
+  string account_id = 1;
+  OrganizationRole role = 2;
+}
+
+enum OrganizationRole {
+  // Never written.
+  ORGANIZATION_ROLE_UNSPECIFIED = 0;
+  ORGANIZATION_ROLE_MEMBER = 1;
+  ORGANIZATION_ROLE_OWNER = 2;
+}
+
+// Team is a team of the organization. Adding it reserves the name, binds the
+// team to the organization and marks it active. Removing it removes only the
+// active marker.
+message Team {
+  string team_id = 1;
+  string name = 2;
+}
+
+// TeamMember is the membership of an account in a team.
+message TeamMember {
+  string team_id = 1;
+  string account_id = 2;
+}
+
+// RepositoryGrant is one role on a repository of the organization.
+message RepositoryGrant {
+  string repo_id = 1;
+  oneof grantee {
+    string account_id = 2;
+    string team_id = 3;
+  }
+  RepositoryRole role = 4;
+}
+
+enum RepositoryRole {
+  // Never written.
+  REPOSITORY_ROLE_UNSPECIFIED = 0;
+  REPOSITORY_ROLE_READER = 1;
+  REPOSITORY_ROLE_WRITER = 2;
+  REPOSITORY_ROLE_ADMIN = 3;
 }
 ```
 

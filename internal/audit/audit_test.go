@@ -348,6 +348,146 @@ func TestReadRefPolicyGrant(t *testing.T) {
 	}
 }
 
+// Readers of this event ship a release before its writer, so the test encodes it
+// by hand. Generated code on both sides would hide a changed field number.
+func TestReadRelationshipChangeAttempted(t *testing.T) {
+	const (
+		id      = "01JF0000000000000000000009"
+		token   = "01JF0000000000000000000001"
+		request = "01JF0000000000000000000002"
+		org     = "01JF0000000000000000000003"
+		store   = "01JF0000000000000000000004"
+		model   = "01JF0000000000000000000005"
+		prior   = "01JF0000000000000000000006"
+		acting  = "01JF0000000000000000000007"
+		account = "01JF0000000000000000000008"
+		team    = "01JF000000000000000000000A"
+		repo    = "01JF000000000000000000000B"
+		actor   = "oidc-0123456789abcdef0123456789abcdef:alice"
+	)
+	str := func(n protowire.Number, v string) []byte {
+		return protowire.AppendString(protowire.AppendTag(nil, n, protowire.BytesType), v)
+	}
+	num := func(n protowire.Number, v uint64) []byte {
+		return protowire.AppendVarint(protowire.AppendTag(nil, n, protowire.VarintType), v)
+	}
+	msg := func(n protowire.Number, fields ...[]byte) []byte {
+		return protowire.AppendBytes(protowire.AppendTag(nil, n, protowire.BytesType), bytes.Join(fields, nil))
+	}
+	const add, remove = margitv1.RelationshipOperation_RELATIONSHIP_OPERATION_ADD, margitv1.RelationshipOperation_RELATIONSHIP_OPERATION_REMOVE
+	member := func(op margitv1.RelationshipOperation, role margitv1.OrganizationRole) *margitv1.RelationshipChange {
+		return &margitv1.RelationshipChange{Operation: op, Relationship: &margitv1.RelationshipChange_OrganizationMember{
+			OrganizationMember: &margitv1.OrganizationMember{AccountId: account, Role: role},
+		}}
+	}
+	grant := func(op margitv1.RelationshipOperation, g *margitv1.RepositoryGrant) *margitv1.RelationshipChange {
+		return &margitv1.RelationshipChange{Operation: op, Relationship: &margitv1.RelationshipChange_RepositoryGrant{RepositoryGrant: g}}
+	}
+
+	for name, tc := range map[string]struct {
+		acting, prior string
+		wire          [][]byte
+		want          []*margitv1.RelationshipChange
+	}{
+		// An operator without an account, and no prior revision.
+		"initialization": {
+			wire: [][]byte{
+				msg(6, num(1, 1), msg(2)),
+				msg(6, num(1, 1), msg(3, str(1, account), num(2, 2))),
+			},
+			want: []*margitv1.RelationshipChange{
+				{Operation: add, Relationship: &margitv1.RelationshipChange_OrganizationInitialization{OrganizationInitialization: &margitv1.OrganizationInitialization{}}},
+				member(add, margitv1.OrganizationRole_ORGANIZATION_ROLE_OWNER),
+			},
+		},
+		"demotion": {
+			acting: acting, prior: prior,
+			wire: [][]byte{
+				msg(6, num(1, 2), msg(3, str(1, account), num(2, 2))),
+				msg(6, num(1, 1), msg(3, str(1, account), num(2, 1))),
+			},
+			want: []*margitv1.RelationshipChange{
+				member(remove, margitv1.OrganizationRole_ORGANIZATION_ROLE_OWNER),
+				member(add, margitv1.OrganizationRole_ORGANIZATION_ROLE_MEMBER),
+			},
+		},
+		"teams": {
+			acting: acting, prior: prior,
+			wire: [][]byte{
+				msg(6, num(1, 1), msg(4, str(1, team), str(2, "core"))),
+				msg(6, num(1, 2), msg(5, str(1, team), str(2, account))),
+			},
+			want: []*margitv1.RelationshipChange{
+				{Operation: add, Relationship: &margitv1.RelationshipChange_Team{Team: &margitv1.Team{TeamId: team, Name: "core"}}},
+				{Operation: remove, Relationship: &margitv1.RelationshipChange_TeamMember{TeamMember: &margitv1.TeamMember{TeamId: team, AccountId: account}}},
+			},
+		},
+		// The same role for an account and a team stays two distinct grants.
+		"grants": {
+			acting: acting, prior: prior,
+			wire: [][]byte{
+				msg(6, num(1, 1), msg(6, str(1, repo), str(2, account), num(4, 1))),
+				msg(6, num(1, 1), msg(6, str(1, repo), str(3, team), num(4, 1))),
+				msg(6, num(1, 2), msg(6, str(1, repo), str(3, team), num(4, 2))),
+				msg(6, num(1, 2), msg(6, str(1, repo), str(2, account), num(4, 3))),
+			},
+			want: []*margitv1.RelationshipChange{
+				grant(add, &margitv1.RepositoryGrant{RepoId: repo, Grantee: &margitv1.RepositoryGrant_AccountId{AccountId: account}, Role: margitv1.RepositoryRole_REPOSITORY_ROLE_READER}),
+				grant(add, &margitv1.RepositoryGrant{RepoId: repo, Grantee: &margitv1.RepositoryGrant_TeamId{TeamId: team}, Role: margitv1.RepositoryRole_REPOSITORY_ROLE_READER}),
+				grant(remove, &margitv1.RepositoryGrant{RepoId: repo, Grantee: &margitv1.RepositoryGrant_TeamId{TeamId: team}, Role: margitv1.RepositoryRole_REPOSITORY_ROLE_WRITER}),
+				grant(remove, &margitv1.RepositoryGrant{RepoId: repo, Grantee: &margitv1.RepositoryGrant_AccountId{AccountId: account}, Role: margitv1.RepositoryRole_REPOSITORY_ROLE_ADMIN}),
+			},
+		},
+		// A kind of a later release keeps its place, so a reader can tell that
+		// it doesn't know every change.
+		"unknown kind": {
+			acting: acting, prior: prior,
+			wire: [][]byte{msg(6, num(1, 1), msg(97))},
+			want: []*margitv1.RelationshipChange{func() *margitv1.RelationshipChange {
+				c := &margitv1.RelationshipChange{Operation: add}
+				c.ProtoReflect().SetUnknown(msg(97))
+				return c
+			}()},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var body [][]byte
+			if tc.acting != "" {
+				body = append(body, str(1, tc.acting))
+			}
+			body = append(body, str(2, store), str(3, model), str(4, org))
+			if tc.prior != "" {
+				body = append(body, str(5, tc.prior))
+			}
+			body = append(body, tc.wire...)
+			eb := bytes.Join([][]byte{str(1, id), str(3, actor), str(4, token), str(5, request), msg(33, body...)}, nil)
+			sigs, err := signingtest.Signer().Sign(audit.Message(eb))
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := proto.Marshal(&margitv1.SignedAuditEvent{Event: eb, Signatures: sigs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := fake.New(nil)
+			put(t, s, audit.Prefix+id, b)
+			_, got, err := audit.Read(t.Context(), s, verifier(t), audit.Prefix+id)
+			if err != nil {
+				t.Fatalf("Read: %v", err)
+			}
+			want := &margitv1.AuditEvent{
+				Id: id, Actor: actor, ActorTokenId: token, RequestId: request,
+				Body: &margitv1.AuditEvent_RelationshipChangeAttempted{RelationshipChangeAttempted: &margitv1.RelationshipChangeAttempted{
+					ActingAccountId: tc.acting, StoreId: store, ModelId: model, OrgId: org, PriorRevision: tc.prior, Changes: tc.want,
+				}},
+			}
+			if !proto.Equal(got, want) {
+				t.Errorf("event = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestReadTooLarge(t *testing.T) {
 	s := fake.New(nil)
 	key := audit.Prefix + "01JF0000000000000000000009"

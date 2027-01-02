@@ -401,6 +401,9 @@ func (g *golden) checkSeen() {
 		"margit.v1.SetRefPolicy":             true,
 		"margit.v1.ReportCheck":              true,
 		"margit.v1.RegisterAutomaticVersion": true,
+
+		// No release writes this event yet. Its readers ship first (ADR 0146).
+		"margit.v1.RelationshipChangeAttempted": true,
 	}
 	for _, m := range []proto.Message{&margitv1.Entry{}, &margitv1.AuditEvent{}} {
 		bodies := m.ProtoReflect().Descriptor().Oneofs().ByName("body").Fields()
