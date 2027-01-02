@@ -118,10 +118,14 @@ sequenceDiagram
 Several properties fall out of committing inside `pre-receive`:
 
 - **Atomic multi-ref pushes:** all ref updates in a push land in one WAL entry and one manifest CAS, so they succeed or fail together whether or not the client passed `--atomic`.
-- **Disjoint conflict retries:** if two writers push to different branches at the same time, the writer whose CAS got HTTP `412` reads the winning manifest, re-evaluates admission and branch rules against the new state, signs a fresh WAL entry at `seq + 1`, and retries up to five times within 10 seconds without forcing the client to push its pack again.
+- **Disjoint conflict retries:** if two writers push to different branches at the same time, the writer whose CAS got HTTP `412` reads the winning manifest, [checks the push against that manifest](../spec/05-wal.md#61-retrying-on-the-newer-manifest), signs a fresh WAL entry at `seq + 1`, and retries up to five times within 10 seconds without forcing the client to push its pack again.
 - **Lost replies:** if a manifest CAS times out or returns `5xx`, the writer cannot tell whether its write landed.
   It reads the manifest back and checks whether the head entry carries the unique ULID key it uploaded, resolving the outcome before replying to the client.
 - **Clean local cache on rejection:** when a push fails, the hook exits `1` and `git receive-pack` deletes its quarantine directory, so unaccepted objects never pollute the pod's cache.
+
+Admission runs once per push.
+The push code can also supply a [final write check](../adr/0147-checked-write-access.md#final-write-check) to the WAL writer.
+Neither Smart HTTP nor SSH supplies it, so the built-in authorizer makes no extra check after upload.
 
 [Spec 5, The write-ahead log and commit protocol](../spec/05-wal.md) defines the commit rules and time bounds in full.
 

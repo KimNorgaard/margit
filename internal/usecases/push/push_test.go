@@ -123,6 +123,10 @@ type env struct {
 	account  string
 	addPacks func(context.Context, *margitv1.Manifest) error
 
+	// org and final are the OrgID and FinalAuthz of pushes through pushOn.
+	org   string
+	final authz.Authorizer
+
 	// git, if set, runs git in place of the sandbox.
 	git *gitexec.Runner
 
@@ -705,6 +709,7 @@ func (e *env) pushOn(snap manifest.Snapshot, lines string, revs []string) error 
 			Org: "acme", Repo: "widgets", RepoID: e.id,
 			Snapshot: snap, GitDir: gitDir, Quarantine: q, Lines: []byte(lines),
 			Retried: e.retried, AccountID: e.account, AddPacks: e.addPacks,
+			OrgID: e.org, FinalAuthz: e.final,
 		})
 	})
 }
