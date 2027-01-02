@@ -238,8 +238,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if service == receivePack {
 		act = authz.Write
 	}
-	res := authz.Resource{Org: org, Repo: repo, Public: manifest.Public(snap.Manifest.GetVisibility())}
-	if !h.authorize(w, r, p, act, res, repoID) {
+	res := authz.Resource{Org: org, Repo: repo, RepoID: repoID, Public: manifest.Public(snap.Manifest.GetVisibility())}
+	if !h.authorize(w, r, p, accountID, act, res) {
 		return
 	}
 	if missing {
@@ -257,9 +257,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if service == receivePack && h.certificates(p, accountID) && h.SignersReady(r.Context()) {
 			signingAccount = accountID
 		}
-		h.advertise(w, r, h.recheck(r, p, act, res, repoID), service, repoID, snap, signingAccount)
+		h.advertise(w, r, h.recheck(r, p, accountID, act, res), service, repoID, snap, signingAccount)
 	case service == uploadPack:
-		h.uploadPack(w, r, h.recheck(r, p, act, res, repoID), repoID)
+		h.uploadPack(w, r, h.recheck(r, p, accountID, act, res), repoID)
 	default:
 		h.receivePack(w, r, p, accountID, org, repo, repoID)
 	}
@@ -308,9 +308,9 @@ func (h *handler) lookup(ctx context.Context, org, repo string) (repoID string, 
 }
 
 // authorize checks p's access to res. It answers the request and returns
-// false when the request may not go on. repoID is only logged.
-func (h *handler) authorize(w http.ResponseWriter, r *http.Request, p authn.Principal, act authz.Action, res authz.Resource, repoID string) bool { //nolint:revive // argument-limit: the request plus the check and the repository's ID for the log
-	allowed, err := h.Authz.Check(r.Context(), p, act, res)
+// false when the request may not go on.
+func (h *handler) authorize(w http.ResponseWriter, r *http.Request, p authn.Principal, accountID string, act authz.Action, res authz.Resource) bool { //nolint:revive // argument-limit: the request plus the check
+	allowed, err := h.Authz.Check(r.Context(), p, accountID, act, res)
 	switch {
 	case err != nil:
 		h.fail(w, r, err)
@@ -319,7 +319,7 @@ func (h *handler) authorize(w http.ResponseWriter, r *http.Request, p authn.Prin
 	case p.Anonymous():
 		unauthorized(w)
 	default:
-		h.refusals.Denied(r.Context(), r.Pattern, repoID, p)
+		h.refusals.Denied(r.Context(), r.Pattern, res.RepoID, p)
 		forbidden(w)
 	}
 	return false
@@ -336,13 +336,13 @@ var (
 // that turned private after authorize read it as public is authorized again,
 // so a client can't be served private state on the authorization of the
 // public state.
-func (h *handler) recheck(r *http.Request, p authn.Principal, act authz.Action, res authz.Resource, repoID string) func(manifest.Snapshot) error {
+func (h *handler) recheck(r *http.Request, p authn.Principal, accountID string, act authz.Action, res authz.Resource) func(manifest.Snapshot) error {
 	return func(snap manifest.Snapshot) error {
 		if !res.Public || manifest.Public(snap.Manifest.GetVisibility()) {
 			return nil
 		}
 		res.Public = false
-		allowed, err := h.Authz.Check(r.Context(), p, act, res)
+		allowed, err := h.Authz.Check(r.Context(), p, accountID, act, res)
 		switch {
 		case err != nil:
 			return fmt.Errorf("%w: %w", errRecheck, err)
@@ -351,7 +351,7 @@ func (h *handler) recheck(r *http.Request, p authn.Principal, act authz.Action, 
 		case p.Anonymous():
 			return errUnauthorized
 		default:
-			h.refusals.Denied(r.Context(), r.Pattern, repoID, p)
+			h.refusals.Denied(r.Context(), r.Pattern, res.RepoID, p)
 			return errForbidden
 		}
 	}

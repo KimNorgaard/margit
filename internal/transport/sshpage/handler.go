@@ -184,7 +184,7 @@ func (h *handler) checkAccess(ctx context.Context, c *margitv1.SSHLoginConfirmat
 	if id == "" || id != c.GetAccountId() {
 		return errDenied
 	}
-	allowed, err := h.Authz.Check(ctx, p, authz.ManageSSHKeys, authz.Resource{})
+	allowed, err := h.Authz.Check(ctx, p, id, authz.ManageSSHKeys, authz.Resource{})
 	if err != nil {
 		return unavailable("authorization")
 	}

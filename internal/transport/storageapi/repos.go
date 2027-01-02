@@ -167,8 +167,8 @@ func (h *handler) listRepos(w http.ResponseWriter, r *http.Request, c *call) {
 // is an error, as it is for a single repository.
 func (h *handler) readable(r *http.Request, c *call, name string) (*storageapiv1.Repository, error) {
 	id, snap, missing, lookupErr := h.lookup(r, c.org, name)
-	res := authz.Resource{Org: c.org, Repo: name, Public: manifest.Public(snap.Manifest.GetVisibility())}
-	ok, err := h.Authz.Check(r.Context(), c.principal, authz.Read, res)
+	res := authz.Resource{Org: c.org, Repo: name, RepoID: id, Public: manifest.Public(snap.Manifest.GetVisibility())}
+	ok, err := h.Authz.Check(r.Context(), c.principal, c.accountID, authz.Read, res)
 	switch {
 	case err != nil:
 		return nil, err

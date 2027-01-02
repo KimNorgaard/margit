@@ -396,7 +396,7 @@ func TestWithdrawActions(t *testing.T) {
 	var checkErr error
 	left := 0
 	e := d.registering(func(c *storageapi.Config) {
-		c.Authz = authz.Func(func(_ context.Context, _ authn.Principal, act authz.Action, _ authz.Resource) (bool, error) {
+		c.Authz = authz.Func(func(_ context.Context, _ authn.Principal, _ string, act authz.Action, _ authz.Resource) (bool, error) {
 			acts = append(acts, act)
 			if checkErr != nil {
 				return false, checkErr

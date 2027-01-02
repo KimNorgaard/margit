@@ -102,7 +102,7 @@ func newBrowser(t *testing.T) *browser {
 		Names: names.NewCache(gets),
 		Guard: guard,
 		WAL:   wal.NewWriter(b.s, guard, signingtest.Signer(), time.Now).WithReviewMarkers(map[string]string{repoID: marker}),
-		Authz: authz.Func(func(ctx context.Context, p authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
+		Authz: authz.Func(func(ctx context.Context, p authn.Principal, accountID string, act authz.Action, res authz.Resource) (bool, error) {
 			b.step(actionNames[act])
 			if b.authzErr != nil {
 				return true, b.authzErr
@@ -110,7 +110,7 @@ func newBrowser(t *testing.T) *browser {
 			if b.denied[act] {
 				return false, nil
 			}
-			return builtin.New().Check(ctx, p, act, res)
+			return builtin.New().Check(ctx, p, accountID, act, res)
 		}),
 		Lifetime: token.ConfirmationLifetime,
 		Now:      func() time.Time { return time.Now().Add(b.late) },
@@ -161,6 +161,32 @@ func (g stepGets) Get(ctx context.Context, key string, v objectstore.Version) (*
 		g.step("index")
 	}
 	return g.Getter.Get(ctx, key, v)
+}
+
+// The authorizer gets the account that Accepts returned, at the callback and after it.
+func TestBrowserAccessChecksAccount(t *testing.T) {
+	b := newBrowser(t)
+	checks := 0
+	b.Authz = authz.Func(func(_ context.Context, _ authn.Principal, accountID string, act authz.Action, res authz.Resource) (bool, error) {
+		checks++
+		want := authz.Resource{Org: "acme", Repo: "app", RepoID: repoID}
+		if act == authz.ReadSelf {
+			want = authz.Resource{}
+		}
+		if accountID != b.bob.AccountID || accountID == "" || res != want {
+			t.Errorf("action %d checked for account %q on %+v, want %q on %+v", act, accountID, res, b.bob.AccountID, want)
+		}
+		return true, nil
+	})
+	if _, _, err := b.Check(t.Context(), principal(b.bob), b.version); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.CheckSignIn(t.Context(), signedIn(b.bob), b.iat, b.version); err != nil {
+		t.Fatal(err)
+	}
+	if checks != 6 {
+		t.Errorf("%d checks, want 6", checks)
+	}
 }
 
 // The callback has no token ID yet. The index is read last, and a second call makes

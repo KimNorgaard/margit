@@ -32,8 +32,10 @@ func New() *Authorizer {
 // Check allows public reads, a named principal's read of its own identity,
 // a human's management of their SSH login keys and actions granted by scope.
 // WriteSelf requires a human with repository write access. Only service
-// accounts may report checks or statuses. Check never returns an error.
-func (*Authorizer) Check(_ context.Context, p authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
+// accounts may report checks or statuses. It decides from names and scopes and
+// uses neither the account ID nor the IDs in res. Check never returns an error.
+func (*Authorizer) Check(_ context.Context, p authn.Principal, _ string, act authz.Action, res authz.Resource) (bool, error) {
+	res.OrgID, res.RepoID = "", ""
 	if !applies(act, res) {
 		return false, nil
 	}

@@ -535,7 +535,7 @@ func (h *handler) check(w http.ResponseWriter, r *http.Request, rt route, c *cal
 		// answer depends on what the principal may do with the name.
 		c.repoID, c.snap, missing, lookupErr = h.lookup(r, c.org, c.repo)
 		// A failed lookup leaves no manifest, which reads as private.
-		res = authz.Resource{Org: c.org, Repo: c.repo, Public: manifest.Public(c.snap.Manifest.GetVisibility())}
+		res = authz.Resource{Org: c.org, Repo: c.repo, RepoID: c.repoID, Public: manifest.Public(c.snap.Manifest.GetVisibility())}
 	}
 	acts := []authz.Action{rt.act}
 	if rt.kind == repositoryOrAdmin {
@@ -577,7 +577,7 @@ func (h *handler) authorize(w http.ResponseWriter, r *http.Request, c *call, res
 	var allowed bool
 	var err error
 	for _, act := range acts {
-		if allowed, err = h.Authz.Check(r.Context(), c.principal, act, res); allowed || err != nil {
+		if allowed, err = h.Authz.Check(r.Context(), c.principal, c.accountID, act, res); allowed || err != nil {
 			break
 		}
 	}

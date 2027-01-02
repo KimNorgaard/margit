@@ -77,11 +77,11 @@ func (*sessionPerson) CountApprovals(context.Context, reviewindex.MergeReview) (
 	return 0, errors.New("no session route counts approvals")
 }
 
-func (p *sessionPerson) Check(ctx context.Context, sub authn.Principal, act authz.Action, res authz.Resource) (bool, error) {
+func (p *sessionPerson) Check(ctx context.Context, sub authn.Principal, accountID string, act authz.Action, res authz.Resource) (bool, error) {
 	if p.denied || p.lacks != 0 && act == p.lacks {
 		return false, nil
 	}
-	return builtin.New().Check(ctx, sub, act, res)
+	return builtin.New().Check(ctx, sub, accountID, act, res)
 }
 
 // casStore calls before ahead of each manifest CAS of a pod.

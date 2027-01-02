@@ -34,8 +34,11 @@ func (p *Policy) Admit(ctx context.Context, req *margitv1.AdmissionRequest) erro
 		Scopes:  pr.GetScopes(),
 		TokenID: pr.GetTokenId(),
 	}
-	res := authz.Resource{Org: req.GetOrg(), Repo: req.GetRepo(), Public: manifest.Public(req.GetVisibility())}
-	ok, err := p.authz.Check(ctx, who, authz.Write, res)
+	res := authz.Resource{Org: req.GetOrg(), Repo: req.GetRepo(), RepoID: req.GetRepoId(), Public: manifest.Public(req.GetVisibility())}
+
+	// Admit doesn't receive the checked account or organization ID, so an
+	// authorizer that needs them must refuse.
+	ok, err := p.authz.Check(ctx, who, "", authz.Write, res)
 	if err != nil {
 		return fmt.Errorf("policy: authorize: %w", err)
 	}

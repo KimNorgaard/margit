@@ -172,7 +172,7 @@ func (b BrowserAccess) access(ctx context.Context, p authn.Principal, issued tim
 	case accountID == "":
 		return "", manifest.Snapshot{}, ErrNoAccount
 	}
-	snap, err := b.repository(ctx, p, v)
+	snap, err := b.repository(ctx, p, accountID, v)
 	if err == nil {
 		// Caches can answer after ctx has ended.
 		err = ctx.Err()
@@ -195,7 +195,7 @@ func refused(kind error, p authn.Principal, reason string) error {
 // The authorizer decides before any answer about the repository, and a repository that
 // is missing, has another ID or can't be read is private to it. So no failure tells
 // someone without access that the repository exists.
-func (b BrowserAccess) repository(ctx context.Context, p authn.Principal, v BrowserVersion) (manifest.Snapshot, error) {
+func (b BrowserAccess) repository(ctx context.Context, p authn.Principal, accountID string, v BrowserVersion) (manifest.Snapshot, error) {
 	var snap manifest.Snapshot
 	id, lookupErr := b.Names.Resolve(ctx, v.Org, v.Repo)
 	missing := errors.Is(lookupErr, objectstore.ErrNotFound) || lookupErr == nil && id != v.RepositoryID
@@ -203,12 +203,12 @@ func (b BrowserAccess) repository(ctx context.Context, p authn.Principal, v Brow
 		snap, lookupErr = b.Guard.Read(ctx, id)
 	}
 
-	res := authz.Resource{Org: v.Org, Repo: v.Repo, Public: manifest.Public(snap.Manifest.GetVisibility())}
+	res := authz.Resource{Org: v.Org, Repo: v.Repo, RepoID: id, Public: manifest.Public(snap.Manifest.GetVisibility())}
 	for _, c := range []struct {
 		act authz.Action
 		res authz.Resource
 	}{{authz.Read, res}, {authz.Write, res}, {authz.ReadSelf, authz.Resource{}}} {
-		allowed, err := b.Authz.Check(ctx, p, c.act, c.res)
+		allowed, err := b.Authz.Check(ctx, p, accountID, c.act, c.res)
 		if err != nil {
 			return manifest.Snapshot{}, fmt.Errorf("decide: check access: %w", err)
 		}

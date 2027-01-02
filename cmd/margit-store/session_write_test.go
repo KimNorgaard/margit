@@ -138,7 +138,7 @@ func TestSessionWriteAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := authn.Principal{Subject: at.GetSubject(), Scopes: at.GetScopes()}
-	if ok, err := builtin.New().Check(t.Context(), p, authz.Write, authz.Resource{Org: "acme", Repo: "app"}); ok || err != nil {
+	if ok, err := builtin.New().Check(t.Context(), p, "", authz.Write, authz.Resource{Org: "acme", Repo: "app"}); ok || err != nil {
 		t.Errorf("the token %v can write: %v, %v", at, ok, err)
 	}
 
@@ -160,7 +160,9 @@ func TestRepoAccessWritable(t *testing.T) {
 	writer := authn.Principal{Subject: "s", Scopes: []string{"acme/*:write"}, TokenID: "T1"}
 	reader := authn.Principal{Subject: "s", Scopes: []string{"acme/*:read"}, TokenID: "T1"}
 	boom := errors.New("boom")
-	failing := authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) { return true, boom })
+	failing := authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
+		return true, boom
+	})
 	for name, tc := range map[string]struct {
 		p     authn.Principal
 		authz authz.Authorizer
@@ -182,11 +184,21 @@ func TestRepoAccessWritable(t *testing.T) {
 			if tc.authz == nil {
 				tc.authz = builtin.New()
 			}
-			a := repoAccess{names.NewCache(st), wal.NewGuard(st, signingtest.Verifier(t, fake.New(nil))), tc.authz}
+			wantID := repo
+			if tc.repo == "gone" || tc.fault == names.Key("acme", "app") {
+				wantID = ""
+			}
+			checked := authz.Func(func(ctx context.Context, p authn.Principal, accountID string, act authz.Action, res authz.Resource) (bool, error) {
+				if accountID != "A1" || res.RepoID != wantID {
+					t.Errorf("checked account %q on repository %q, want A1 on %q", accountID, res.RepoID, wantID)
+				}
+				return tc.authz.Check(ctx, p, accountID, act, res)
+			})
+			a := repoAccess{names.NewCache(st), wal.NewGuard(st, signingtest.Verifier(t, fake.New(nil))), checked}
 			if tc.fault != "" {
 				st.Add(fake.Rule{Op: fake.OpGet, Key: tc.fault, Times: 1, Fault: fake.Fail(boom)})
 			}
-			got, err := a.writable(t.Context(), tc.p, "acme", tc.repo)
+			got, err := a.writable(t.Context(), tc.p, "A1", "acme", tc.repo)
 			if !errors.Is(err, tc.want) || (err == nil) != (got == repo) {
 				t.Errorf("%q, %v, want %v", got, err, tc.want)
 			}

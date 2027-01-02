@@ -277,7 +277,7 @@ func TestGiteaPrivacy(t *testing.T) {
 						return authn.Principal{}, errors.New(secret)
 					})
 				case "authz":
-					c.Authz = authz.Func(func(context.Context, authn.Principal, authz.Action, authz.Resource) (bool, error) {
+					c.Authz = authz.Func(func(context.Context, authn.Principal, string, authz.Action, authz.Resource) (bool, error) {
 						return false, errors.New(secret)
 					})
 				}

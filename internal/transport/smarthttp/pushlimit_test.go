@@ -186,7 +186,7 @@ func TestPushSpoolsAfterSlot(t *testing.T) {
 	})
 	arrived := make(chan struct{})
 	var once sync.Once
-	signal := authz.Func(func(_ context.Context, p authn.Principal, _ authz.Action, res authz.Resource) (bool, error) {
+	signal := authz.Func(func(_ context.Context, p authn.Principal, _ string, _ authz.Action, res authz.Resource) (bool, error) {
 		if p.Subject == http.MethodPost && res.Repo == "gadgets" {
 			once.Do(func() { close(arrived) })
 		}
@@ -251,7 +251,7 @@ func TestPushSlotNotTaken(t *testing.T) {
 		}
 		return authn.Principal{}, nil
 	})
-	writers := authz.Func(func(_ context.Context, p authn.Principal, act authz.Action, _ authz.Resource) (bool, error) {
+	writers := authz.Func(func(_ context.Context, p authn.Principal, _ string, act authz.Action, _ authz.Resource) (bool, error) {
 		return act == authz.Read || p.Subject == "alice", nil
 	})
 	e := newEnv(t, access{authn: who, authz: writers, admit: policy.New(writers)})
