@@ -18,7 +18,12 @@ const SchemaVersion = 1
 type Admitter interface {
 	// Admit decides on a push. An error that wraps ErrDenied is a denial
 	// whose text is safe to show the client. Any other error is no decision.
-	Admit(ctx context.Context, req *margitv1.AdmissionRequest) error
+	//
+	// accountID is the account ID that authentication returned with the
+	// principal, and orgID the permanent ID of the repository's organization.
+	// Each is empty if the caller doesn't know it. Never take either from a
+	// client or the forge. See docs/adr/0147-checked-write-access.md.
+	Admit(ctx context.Context, req *margitv1.AdmissionRequest, accountID, orgID string) error
 }
 
 // RefChecker is the seam for the rules that protect branches. See

@@ -296,6 +296,47 @@ func TestMergePageAdmission(t *testing.T) {
 	}
 }
 
+// Admission checks the account of the person who acts, on every way to merge. Only Merge
+// takes an organization ID.
+func TestMergeAdmissionIDs(t *testing.T) {
+	const orgID = "01ARYZ6S41TSV4RRFFQ69G5FR6"
+	for name, tc := range map[string]struct {
+		orgID string
+		send  func(*browser, decide.Merger) error
+	}{
+		"merge": {orgID, func(b *browser, m decide.Merger) error {
+			r := mergeBy(b.bob, b.bobsBinding(nil))
+			r.OrgID = orgID
+			_, err := m.Merge(b.t.Context(), r)
+			return err
+		}},
+		"page": {"", func(b *browser, m decide.Merger) error {
+			page, err := b.mergePage(m, b.confirmation(b.bobsBinding(nil)))
+			return errors.Join(err, page.Refusal)
+		}},
+		"confirm": {"", func(b *browser, m decide.Merger) error {
+			_, err := b.confirm(m, b.confirmation(b.bobsBinding(nil)))
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newMergeBrowser(t)
+			m, checks := merger(b.decider()), 0
+			m.Admit = policy.New(authz.Func(func(_ context.Context, _ authn.Principal, accountID string, act authz.Action, res authz.Resource) (bool, error) {
+				checks++
+				want := authz.Resource{Org: "acme", Repo: "app", OrgID: tc.orgID, RepoID: repoID}
+				if accountID != b.bob.AccountID || act != authz.Write || res != want {
+					t.Errorf("checked account %q, action %d on %+v, want %q and Write on %+v", accountID, act, res, b.bob.AccountID, want)
+				}
+				return false, nil
+			}))
+			if err := tc.send(b, m); !errors.Is(err, admission.ErrDenied) || checks != 1 {
+				t.Errorf("got %v after %d checks, want ErrDenied after 1", err, checks)
+			}
+		})
+	}
+}
+
 // Nobody can confirm a patch that the page can't show. A rule that refuses the merge
 // comes first.
 func TestMergePagePatchNotShown(t *testing.T) {

@@ -74,6 +74,10 @@ type MergeRequest struct {
 	// Org, Repo and RepoID are the repository in the request's path.
 	Org, Repo, RepoID string
 
+	// OrgID is the permanent ID of Org from storage's own records, or empty if the
+	// caller doesn't know it. Only admission reads it.
+	OrgID string
+
 	// Binding is what the forge asked for, with its digest.
 	Binding *margitv1.MergeBinding
 }
@@ -151,7 +155,8 @@ func (m Merger) check(ctx context.Context, r MergeRequest, snap manifest.Snapsho
 	return m.checkRules(ctx, r, snap, reads)
 }
 
-// checkRules is check for a merge without a receipt.
+// checkRules is check for a merge without a receipt. Of r.By it reads only the account,
+// which admission gets.
 func (m Merger) checkRules(ctx context.Context, r MergeRequest, snap manifest.Snapshot, reads *wal.ReviewReads) error {
 	d, b := m.Decider, r.Binding
 
@@ -161,7 +166,8 @@ func (m Merger) checkRules(ctx context.Context, r MergeRequest, snap manifest.Sn
 		return &margitv1.RefUpdate{Ref: bytes.Clone(b.GetTargetRef()), OldOid: b.GetTargetOid(), NewOid: b.GetSourceOid()}
 	}
 	if err := push.Admit(ctx, push.Request{
-		Admit: m.Admit, Principal: r.Principal, Org: r.Org, Repo: r.Repo, RepoID: r.RepoID, Snapshot: snap,
+		Admit: m.Admit, Principal: r.Principal, AccountID: r.By.Actor.AccountID,
+		Org: r.Org, Repo: r.Repo, OrgID: r.OrgID, RepoID: r.RepoID, Snapshot: snap,
 	}, []*margitv1.RefUpdate{update()}); err != nil {
 		return fmt.Errorf("decide: %w", err)
 	}

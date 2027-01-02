@@ -343,9 +343,13 @@ func TestPushAccess(t *testing.T) {
 	var mu sync.Mutex
 	var seen []authz.Action
 	var checked []authz.Resource
-	record := authz.Func(func(_ context.Context, _ authn.Principal, _ string, act authz.Action, res authz.Resource) (bool, error) {
+	const account = "01JF000000000000000000000B"
+	record := authz.Func(func(_ context.Context, _ authn.Principal, accountID string, act authz.Action, res authz.Resource) (bool, error) {
 		mu.Lock()
 		defer mu.Unlock()
+		if accountID != account {
+			t.Errorf("action %d checked account %q, want %q", act, accountID, account)
+		}
 		seen = append(seen, act)
 		checked = append(checked, res)
 		return true, nil
@@ -357,7 +361,7 @@ func TestPushAccess(t *testing.T) {
 		seen = nil
 		return a
 	}
-	e := newEnv(t, access{authn: authn.Anonymous, authz: record, admit: policy.New(record)})
+	e := newEnv(t, access{authn: accountAuthn(account), authz: record, admit: policy.New(record)})
 	w := work(t, e.url+"/acme/widgets")
 	git(t, w, "checkout", "-q", "-b", "main")
 	commitFile(t, w, "a", []byte("a"))

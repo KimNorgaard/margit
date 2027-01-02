@@ -83,7 +83,7 @@ func (m Merger) MergePage(ctx context.Context, access BrowserAccess, r BrowserMe
 		if page.Binding, err = m.Decider.mergeBinding(ctx, snap, page.By, r, reads); err != nil {
 			return nil, err
 		}
-		ended, err := m.checkMerge(ctx, r, snap, page.Binding, reads)
+		ended, err := m.checkMerge(ctx, page.By, r, snap, page.Binding, reads)
 		if ended {
 			page.Refusal = ErrMergeEnded
 		}
@@ -162,11 +162,12 @@ func (d Decider) mergeBinding(ctx context.Context, snap manifest.Snapshot, by wa
 
 // checkMerge returns false and nil if the merge b may commit on snap, and true and nil if
 // the index has the receipt of b already. A refusal is one that MergePage.Refusal can
-// hold, and any other error means that nothing was decided. reads are the request's.
+// hold, and any other error means that nothing was decided. by is the person that
+// r.authorize returned, and reads are the request's.
 //
 // No error means that b has a receipt, because the checks wrap the errors of admission,
 // the ref policy and the accounts, which can match any sentinel.
-func (m Merger) checkMerge(ctx context.Context, r BrowserMerge, snap manifest.Snapshot, b *margitv1.MergeBinding, reads *wal.ReviewReads) (ended bool, err error) {
+func (m Merger) checkMerge(ctx context.Context, by wal.Actor, r BrowserMerge, snap manifest.Snapshot, b *margitv1.MergeBinding, reads *wal.ReviewReads) (ended bool, err error) { //nolint:revive // argument-limit: the checked person, their merge, and the snapshot and reads of the attempt.
 	t := r.Ticket
 	if err := CheckBinding(b, t.GetForgeClientId(), t.GetRepoId()); errors.Is(err, ErrInvalid) {
 		return false, ErrOtherMerge
@@ -189,7 +190,7 @@ func (m Merger) checkMerge(ctx context.Context, r BrowserMerge, snap manifest.Sn
 		return true, nil
 	}
 	if err := m.checkRules(ctx, MergeRequest{
-		Principal: r.Principal, Org: t.GetOrg(), Repo: t.GetRepo(), RepoID: t.GetRepoId(), Binding: b,
+		By: Caller{Actor: by}, Principal: r.Principal, Org: t.GetOrg(), Repo: t.GetRepo(), RepoID: t.GetRepoId(), Binding: b,
 	}, snap, reads); err != nil {
 		return false, err
 	}

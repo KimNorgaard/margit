@@ -23,7 +23,7 @@ func New(a authz.Authorizer) *Policy {
 }
 
 // Admit runs the admission steps in order. Phase 1 has only authorization.
-func (p *Policy) Admit(ctx context.Context, req *margitv1.AdmissionRequest) error {
+func (p *Policy) Admit(ctx context.Context, req *margitv1.AdmissionRequest, accountID, orgID string) error {
 	if v := req.GetSchemaVersion(); v != admission.SchemaVersion {
 		return fmt.Errorf("policy: admission request schema version %d", v)
 	}
@@ -34,11 +34,13 @@ func (p *Policy) Admit(ctx context.Context, req *margitv1.AdmissionRequest) erro
 		Scopes:  pr.GetScopes(),
 		TokenID: pr.GetTokenId(),
 	}
-	res := authz.Resource{Org: req.GetOrg(), Repo: req.GetRepo(), RepoID: req.GetRepoId(), Public: manifest.Public(req.GetVisibility())}
+	res := authz.Resource{
+		Org: req.GetOrg(), Repo: req.GetRepo(),
+		OrgID: orgID, RepoID: req.GetRepoId(),
+		Public: manifest.Public(req.GetVisibility()),
+	}
 
-	// Admit doesn't receive the checked account or organization ID, so an
-	// authorizer that needs them must refuse.
-	ok, err := p.authz.Check(ctx, who, "", authz.Write, res)
+	ok, err := p.authz.Check(ctx, who, accountID, authz.Write, res)
 	if err != nil {
 		return fmt.Errorf("policy: authorize: %w", err)
 	}
