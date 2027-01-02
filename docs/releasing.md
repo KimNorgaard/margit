@@ -84,6 +84,8 @@ For a candidate only, follow these steps.
 
 ## Watch the run
 
+The 0.1.x workflow publishes only the storage image.
+
 | Job | Does |
 |---|---|
 | `verify` | Checks the tag's name, signature and commit, and that no image exists for it |
@@ -91,10 +93,34 @@ For a candidate only, follow these steps.
 | `attest-files`, `attest-image` | Sign the provenance of the files and of the image |
 | `publish` | Adds the provenance and the image's sources to the draft, and publishes it |
 
+### Planned v0.2.0 publication
+
+[ADR 0145](adr/0145-forge-release-image.md) covers both images.
+The tag check still refuses `v0.2.0` pending a separate decision.
+Snapshots build both images without publishing.
+
+1. Both `verify` and `release` require GHCR to return 404 for both image tags before the build.
+   The signed tag and draft checks still apply.
+1. `release` collects Alpine sources for both images before pushing either one.
+   GoReleaser builds `margit-store` and `margit-forge` from the same signed commit.
+   The job reads one index digest per image by name and checks each platform manifest by digest against its own `packages.txt`.
+1. `attest-files` signs one provenance bundle for all files in the immutable `release-files` artifact, including all four source archives.
+   Two separate `attest-image` jobs each push provenance for one index to GHCR.
+1. After the first push, an admin links the `margit-forge` package to `KimNorgaard/margit` and makes it public in the package settings.
+   If the visibility check failed, rerun the failed job.
+1. Only `publish` makes the draft public.
+   It waits for all three attestations and checks the original tag object and draft ID before uploading and again before publication.
+   Every uploaded name and SHA-256 digest must match the files from the build and the provenance bundle.
+   Anonymous reads of both tags must return indexes matching the recorded digests.
+
+Keep the draft, its assets and both image tags unchanged while the job runs.
+GitHub checks and publishes in separate requests.
+If the tag or draft changed, stop and investigate before retrying.
+
 ## After the release
 
-1. Verify an archive and the image as [Verifying a release](dependencies.md#verifying-a-release) describes.
-   Those commands also check the workflow and the tag.
+1. Verify an archive and each published image as [Verifying a release](dependencies.md#verifying-a-release) describes.
+   For both images, follow the [connected verification steps](dependencies.md#verifying-both-images-for-an-air-gapped-installation).
 1. Read the notes on the release page.
 1. If the release becomes the [previous release](#previous-release), set `previousRelease` in `internal/compat/golden_test.go` to it.
    Then replace the golden files.
@@ -179,21 +205,25 @@ Before you tag `v0.2.1`, set `previousRelease` to the latest `v0.1.x` locally an
 
 ## When a run fails
 
-| Failed | Do |
-|---|---|
-| `verify` | Nothing was published. Delete the tag, fix the cause and tag again. |
-| `release` | Delete the draft release, the image and the tag, then push the tag again. If the fix needs a commit, cut a new candidate. For `v0.1.0`, repeat the trial and supersede the old stability ADR before signing again. |
-| `attest-files`, `attest-image` or `publish` | Choose "Re-run failed jobs". Nothing needs to be deleted. |
-| None, but the published release is broken | Release the next version. A published release and its tag can't be replaced. |
-
-Check that the release is still a draft.
-If this prints `false`, it is published, so delete nothing:
+Check publication before deleting anything or retrying a job.
+An image can be public even if the draft is missing.
 
 ```sh
 gh release view "$tag" --json isDraft --jq .isDraft
 ```
 
-Then delete the draft and the tag, and [the image](#delete-an-image) if it was pushed:
+If it prints `false`, the release is published and must stay intact.
+Fix a broken published release in the next version.
+If the lookup fails, stop until an admin confirms whether a release or draft exists.
+
+| Failed before publication | Do |
+|---|---|
+| `verify` | Investigate any existing image or draft. If only this attempt's Git tag exists, delete it, fix the cause and tag again. |
+| `release` | Clean up only the unpublished attempt as described below. If the fix needs a commit, cut a new candidate. For `v0.1.0`, repeat the trial and supersede the old stability ADR before signing again. |
+| `attest-files`, any `attest-image` job or `publish` while still a draft | Choose "Re-run failed jobs" to reuse the same build outputs. Delete nothing. |
+
+For an unpublished build failure, [check each package](#delete-an-image) even if only one push finished.
+Remove the failed attempt's unshared versions first, then its draft if present and its Git tag before pushing again:
 
 ```sh
 gh release delete "$tag"
@@ -206,13 +236,18 @@ To create the tag again on another commit, also run `git tag -d "$tag"`.
 
 An image is several package versions in GHCR, and most of them have no tag.
 They are the index, the two platform images and their SBOMs, and the provenance attestation with its own index.
-An untagged version can still be pulled by digest, so delete all of them.
+An untagged version can still be pulled by digest.
+Repeat the inventory for `margit-store` and, for a two-image build, `margit-forge`.
+If a push stopped before the tag appeared, match partial uploads by digest against the build log.
+Keep any version shared with another release or whose ownership is uncertain.
 
-1. List the digests that belong to the image.
-   Skip the attestation lines if the run failed before `attest-image`:
+1. Set `package` to the package under review.
+   For a tagged image, list the digests that belong to it.
+   Skip the attestation lines if the run failed before `attest-image`.
 
    ```sh
-   image=ghcr.io/kimnorgaard/margit-store
+   package=margit-store
+   image=ghcr.io/kimnorgaard/$package
    index="$(docker buildx imagetools inspect "$image:$tag" --format '{{.Manifest.Digest}}')"
    echo "$index"
    docker buildx imagetools inspect --raw "$image@$index" | jq -r '.manifests[].digest'
@@ -227,11 +262,11 @@ An untagged version can still be pulled by digest, so delete all of them.
    Other releases have untagged versions in the same list, so match by digest and never by a missing tag:
 
    ```sh
-   versions=/users/KimNorgaard/packages/container/margit-store/versions
+   versions=/users/KimNorgaard/packages/container/$package/versions
    gh api --paginate "$versions" --jq '.[] | [.id, .name, (.metadata.container.tags | join(","))] | @tsv'
    ```
 
-1. Delete each one with `gh api -X DELETE "$versions/<id>"`.
+1. Delete only confirmed unshared versions of the failed attempt with `gh api -X DELETE "$versions/<id>"`.
    It needs a token with the `delete:packages` scope.
 
 Never delete the image of a published release, except as [ADR 0058](adr/0058-image-package-sources.md) decides for `v0.0.0-alpha.1`.

@@ -338,6 +338,10 @@ The base has 16 packages, including `busybox`, `musl`, `libssl3` and `apk-tools`
 The other packages get the version Alpine has on the day of the build.
 A daily workflow compares the newest release with a fresh build and fails when `git`, `pcre2`, `zlib`, `musl` or `ca-certificates-bundle` differ ([ADR 0055](adr/0055-image-package-check.md)).
 
+For the planned [v0.2.0 forge image](adr/0145-forge-release-image.md), `Dockerfile.forge` pins Alpine separately by digest.
+It installs `ca-certificates-bundle` for outbound TLS and `tini` to forward signals and reap render children.
+The runtime excludes Git and `margit-store`.
+
 ### Container images in tests and builds
 
 Only `alpine` ships in a release, but `binfmt` and `buildkit` run in the release job.
@@ -380,10 +384,10 @@ These jobs have more than read access:
 
 | Workflow and job | Write permissions | Use |
 |---|---|---|
-| `release.yml`, `release` | `contents`, `packages` | Creates the draft release and pushes the image |
+| `release.yml`, `release` | `contents`, `packages` | Creates the draft release and pushes each image |
 | `release.yml`, `attest-files` | `id-token`, `attestations` | Signs the provenance of the files and stores it on GitHub |
-| `release.yml`, `attest-image` | `id-token`, `attestations`, `packages` | Signs the provenance of the image, stores it on GitHub and pushes it to GHCR |
-| `release.yml`, `publish` | `contents` | Adds the provenance and the image's sources to the draft and publishes it |
+| `release.yml`, `attest-image` | `id-token`, `attestations`, `packages` | Runs once per image, signs its index provenance, stores it on GitHub and pushes it to GHCR |
+| `release.yml`, `publish` | `contents` | Adds the provenance and source archives to the draft and publishes it |
 | `scorecard.yml`, `scorecard` | `id-token`, `security-events` | Publishes the Scorecard result |
 | `website.yml`, `deploy` | `pages`, `id-token` | Publishes the website and documentation site to GitHub Pages |
 
@@ -406,7 +410,7 @@ The target is [SLSA](https://slsa.dev/spec/v1.0/levels) Build Level 2, as [ADR 0
 
 | Level | Requirement | How |
 |---|---|---|
-| 1 | Provenance exists and names the source, the builder and how it was built | `actions/attest` writes SLSA v1 provenance for every release file and for the image |
+| 1 | Provenance exists and names the source, the builder and how it was built | `actions/attest` writes SLSA v1 provenance for every release file and each image index |
 | 2 | A hosted platform builds the release and signs the provenance | GitHub-hosted runners build it. Sigstore certificates issued to the workflow's identity sign the provenance |
 | 3 | The build is isolated, and its steps can't reach the signing identity | Not a target. The build job has no `id-token` permission, but the attest jobs sign whatever files and digest it hands them |
 
@@ -431,21 +435,23 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '-s -w' -o mar
 ### SBOM
 
 - Each archive has an SPDX file next to it, which lists the Go modules.
-- The image has an SPDX document for each architecture, attached to its index.
+- Each image has an SPDX document for each architecture, attached to its index.
   In `v0.1.0-rc.1` it lists `git` and the other Alpine packages.
 
 ### Licences and sources
 
-Each archive holds margit's `LICENSE` and a `THIRD_PARTY_LICENSES.txt`, and the image has both in `/usr/share/licenses/margit/`.
+Each CLI archive holds margit's `LICENSE` and `THIRD_PARTY_LICENSES.txt`, and each image has both in `/usr/share/licenses/margit/`.
 `third-party-licences.sh` writes the second file during the release build.
 It collects the licence, notice and patent files of Go and of every module linked into a binary, and it fails if a module has no licence.
 
-The image also holds the licence texts of its Alpine packages, in `/usr/share/licenses/<source package>/`.
-Each release has their sources, in `margit-store_<version>_linux_<arch>_sources.tar.gz` ([ADR 0058](adr/0058-image-package-sources.md)).
+Each image also holds its own Alpine licence texts in `/usr/share/licenses/<source package>/`.
+Alpine sources for storage ship as `margit-store_<version>_linux_<arch>_sources.tar.gz` ([ADR 0058](adr/0058-image-package-sources.md)).
+The [v0.2.0 plan](releasing.md#planned-v020-publication) adds `margit-forge_<version>_linux_<arch>_sources.tar.gz` for `amd64` and `arm64`.
+Use the version without the leading `v`.
 The build fails if a package has no licence file.
 Then read the package's licence, and add it to the exceptions in `fetch-image-sources.sh`.
 
-Never delete the source files of a release while its image is public, because GPL-2.0 requires both.
+Keep each image's source archives available while that image is public, as GPL-2.0 requires.
 
 ### Verifying a release
 
@@ -461,4 +467,58 @@ gh attestation verify "oci://ghcr.io/kimnorgaard/margit-store:$tag" -R KimNorgaa
 ```
 
 It works for the archives, their SBOM files, the source files and `checksums.txt`.
-The image's provenance covers its SBOMs, because they are part of the index.
+Each image's provenance covers its SBOMs, because they are part of the index.
+
+### Verifying both images for an air-gapped installation
+
+This procedure applies only to the planned two-image release under [ADR 0145](adr/0145-forge-release-image.md).
+The 0.1.x releases have only the storage image.
+
+1. On a connected host, confirm the release is published and verify its signed Git tag with a trusted maintainer key.
+   Set `$tag` to the published tag name and `$commit` to the full commit ID it names.
+   An unpublished attempt can reuse a tag name.
+1. Authenticate to GHCR and repeat the following for `ghcr.io/kimnorgaard/margit-store` and `ghcr.io/kimnorgaard/margit-forge`.
+   Set `$image` to the original name and `$digest` to the SHA-256 index digest of its release tag, including `sha256:`.
+   There is no `latest` tag.
+
+   ```sh
+   gh attestation verify "oci://$image@$digest" -R KimNorgaard/margit \
+     --signer-workflow KimNorgaard/margit/.github/workflows/release.yml \
+     --source-ref "refs/tags/$tag" --source-digest "$commit" --format json
+   gh attestation download "oci://$image@$digest" -R KimNorgaard/margit
+   skopeo copy --all --preserve-digests "docker://$image@$digest" "oci:${image##*/}:$tag"
+   ```
+
+   Check `verificationResult.statement.subject` for the original image name and index digest.
+   Keep both downloaded bundles separately because copying an index omits its provenance.
+1. Transfer the signed tag and commit, both complete indexes, all referenced manifests and blobs, both image bundles, the four source archives and `margit_<version>_provenance.sigstore.json`.
+   Use a copy tool that preserves every digest and platform, such as `skopeo copy --all --preserve-digests`.
+1. Offline, verify the tag again and use independently trusted Sigstore roots.
+   Verify each source archive with `gh attestation verify` using `--bundle` for the file bundle and `--custom-trusted-root` for the roots.
+   For each expected archive name, find the subject with that name in the verified statement and match its SHA-256 digest to the local file.
+   Verify each image bundle against the exact index bytes from the copy.
+   An `oci://` reference to GHCR still needs registry access even with a local bundle.
+   For each original `$image` and `$digest`, set `$roots` to the independently trusted root file and run the following commands in the transfer directory.
+
+   ```sh
+   skopeo inspect --raw "oci:${image##*/}:$tag" > index.json
+   gh attestation verify index.json -R KimNorgaard/margit \
+     --bundle "$digest.jsonl" --custom-trusted-root "$roots" \
+     --signer-workflow KimNorgaard/margit/.github/workflows/release.yml \
+     --source-ref "refs/tags/$tag" --source-digest "$commit" --format json
+   ```
+
+   Require the same repository, workflow, tag ref and exact signed commit for all three bundles.
+   Check both original subject names even if the mirror uses different names.
+1. For each verified layout, set `$mirror` to the destination registry and namespace, for example `registry.example.org/git`.
+   Import the image and read the index back.
+
+   ```sh
+   skopeo copy --all --preserve-digests "oci:${image##*/}:$tag" "docker://$mirror/${image##*/}:$tag"
+   skopeo inspect --raw "docker://$mirror/${image##*/}:$tag" > mirrored-index.json
+   ```
+
+   Compare the SHA-256 digest of `mirrored-index.json` with the verified subject.
+   Check the digest and size of every referenced manifest and blob recursively.
+   Reject a rewritten index, a missing `linux/amd64` or `linux/arm64` manifest, a missing SBOM or any failed check.
+   Deploy each mirrored image by its verified index digest.

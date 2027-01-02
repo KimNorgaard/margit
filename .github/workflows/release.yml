@@ -13,6 +13,7 @@ on:
       - .github/tools/**
       - .goreleaser.yaml
       - Dockerfile
+      - Dockerfile.forge
       - go.mod
       - justfile
 permissions: {}
@@ -22,6 +23,7 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 env:
+  # For verify-tag.sh. release-images.sh says which images a tag ships.
   IMAGE: kimnorgaard/margit-store
 jobs:
   # Builds every artifact and image without publishing, see docs/adr/0015-release-pipeline.md.
@@ -37,14 +39,22 @@ jobs:
           persist-credentials: false
       - run: .github/scripts/check-tag-name_test.sh
       - run: .github/scripts/check-stability_test.sh
+      - run: .github/scripts/release-images_test.sh
       - uses: ./.github/actions/setup-release
       - run: .github/scripts/release-tags_test.sh
-      - run: just image-sources
+      - run: just image-sources margit-store margit-forge
       - run: just release --snapshot
       - run: |
           tag="$(jq -r .tag dist/metadata.json)"
+          for image in margit-store margit-forge; do
+            for arch in amd64 arm64; do
+              .github/scripts/check-image-sources.sh "ghcr.io/kimnorgaard/$image:$tag-$arch" "linux/$arch" "image-sources/$image/linux_$arch/packages.txt"
+            done
+          done
+      - run: |
+          tag="$(jq -r .tag dist/metadata.json)"
           for arch in amd64 arm64; do
-            .github/scripts/check-image-sources.sh "ghcr.io/$IMAGE:$tag-$arch" "linux/$arch" "image-sources/linux_$arch/packages.txt"
+            .github/scripts/check-forge-image.sh "ghcr.io/kimnorgaard/margit-forge:$tag-$arch" "linux/$arch"
           done
 
   verify:
@@ -67,6 +77,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           object="$(.github/scripts/verify-tag.sh)"
+          images="$(.github/scripts/release-images.sh "$TAG")"
+          for image in $images; do
+            IMAGE="kimnorgaard/$image" .github/scripts/check-image-absent.sh
+          done
           echo "tag-object=$object" >> "$GITHUB_OUTPUT"
 
   release:
@@ -77,7 +91,11 @@ jobs:
       packages: write
     outputs:
       version: ${{ steps.check.outputs.version }}
-      digest: ${{ steps.image.outputs.digest }}
+      # A JSON list of {image, digest}.
+      images: ${{ steps.image.outputs.images }}
+      # What publish has to find unchanged.
+      tag-object: ${{ needs.verify.outputs.tag-object }}
+      draft-id: ${{ steps.draft.outputs.id }}
     env:
       TAG: ${{ github.ref_name }}
       GH_TOKEN: ${{ github.token }}
@@ -105,50 +123,69 @@ jobs:
           if [[ "$TAG" == v0.1.0 ]]; then
             REPO="$GITHUB_REPOSITORY" SHA="$GITHUB_SHA" .github/scripts/check-stability.sh
           fi
-          .github/scripts/check-image-absent.sh
+          images="$(.github/scripts/release-images.sh "$TAG")"
+          for image in $images; do
+            IMAGE="kimnorgaard/$image" .github/scripts/check-image-absent.sh
+          done
+          echo "images=$images" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/setup-release
       - run: docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
       # Before the release, so a failed download stops it while nothing is public.
-      - run: just image-sources
+      - env:
+          IMAGES: ${{ steps.check.outputs.images }}
+        run: |
+          read -ra images <<<"$IMAGES"
+          just image-sources "${images[@]}"
 
       # Without GORELEASER_CURRENT_TAG, GoReleaser picks the highest of all tags on HEAD.
       - run: just release
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
-      - id: image
+      - id: draft
+        env:
+          REPO: ${{ github.repository }}
+          TAG_OBJECT: ${{ needs.verify.outputs.tag-object }}
         run: |
-          digest="$(jq -r '.[] | select(.type == "Docker Image") | .extra.Digest' dist/artifacts.json)"
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          id="$(bash .github/scripts/check-draft.sh)"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - id: image
+        env:
+          IMAGES: ${{ steps.check.outputs.images }}
+        run: |
+          images='[]'
+          for image in $IMAGES; do
+            digest="$(.github/scripts/image-digest.sh dist/artifacts.json "ghcr.io/kimnorgaard/$image:$TAG")"
+            images="$(jq -c --arg image "$image" --arg digest "$digest" '. + [{image: $image, digest: $digest}]' <<<"$images")"
+          done
+          echo "images=$images" >> "$GITHUB_OUTPUT"
       - env:
-          DIGEST: ${{ steps.image.outputs.digest }}
+          IMAGES: ${{ steps.check.outputs.images }}
+          DIGESTS: ${{ steps.image.outputs.images }}
           VERSION: ${{ steps.check.outputs.version }}
         # Docker refuses to pull the index digest a second time for another
         # platform ("cannot overwrite digest"), so check each platform's manifest.
         run: |
-          for arch in amd64 arm64; do
-            manifest="$(docker buildx imagetools inspect --raw "ghcr.io/$IMAGE@$DIGEST" |
-              jq -r --arg arch "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest')"
-            [[ "$manifest" =~ ^sha256:[0-9a-f]{64}$ ]]
-            .github/scripts/check-image-sources.sh "ghcr.io/$IMAGE@$manifest" "linux/$arch" "image-sources/linux_$arch/packages.txt"
-            tar -czf "dist/margit-store_${VERSION}_linux_${arch}_sources.tar.gz" --owner=0 --group=0 -C "image-sources/linux_$arch" .
+          for image in $IMAGES; do
+            digest="$(jq -er --arg image "$image" '.[] | select(.image == $image) | .digest' <<<"$DIGESTS")"
+            for arch in amd64 arm64; do
+              manifest="$(docker buildx imagetools inspect --raw "ghcr.io/kimnorgaard/$image@$digest" |
+                jq -r --arg arch "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest')"
+              [[ "$manifest" =~ ^sha256:[0-9a-f]{64}$ ]]
+              .github/scripts/check-image-sources.sh "ghcr.io/kimnorgaard/$image@$manifest" "linux/$arch" "image-sources/$image/linux_$arch/packages.txt"
+              tar -czf "dist/${image}_${VERSION}_linux_${arch}_sources.tar.gz" --owner=0 --group=0 -C "image-sources/$image/linux_$arch" .
+            done
           done
 
       # if-no-files-found only fails when no pattern matches, so check every expected file.
       - env:
+          IMAGES: ${{ steps.check.outputs.images }}
           VERSION: ${{ steps.check.outputs.version }}
         run: |
-          for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do
-            archive="dist/margit_${VERSION}_${target}.tar.gz"
-            [[ -f "$archive" && -f "$archive.sbom.json" ]] || { echo "missing $archive or its SBOM" >&2; exit 1; }
-          done
-          for arch in amd64 arm64; do
-            sources="dist/margit-store_${VERSION}_linux_${arch}_sources.tar.gz"
-            [[ -f "$sources" ]] || { echo "missing $sources" >&2; exit 1; }
-          done
-          [[ -f dist/checksums.txt ]] || { echo "missing dist/checksums.txt" >&2; exit 1; }
+          read -ra images <<<"$IMAGES"
+          (cd dist && ls -d -- *.tar.gz *.sbom.json checksums.txt) |
+            .github/scripts/check-release-files.sh built "$VERSION" "${images[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-files
@@ -183,8 +220,13 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  # The matrix gives each image its own job, so a failed one can be rerun alone.
   attest-image:
     needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.release.outputs.images) }}
     runs-on: ubuntu-24.04
     permissions:
       packages: write
@@ -196,12 +238,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: ghcr.io/${{ env.IMAGE }}
-          subject-digest: ${{ needs.release.outputs.digest }}
+          subject-name: ghcr.io/kimnorgaard/${{ matrix.image }}
+          subject-digest: ${{ matrix.digest }}
           push-to-registry: true
           create-storage-record: false
 
-  # The release stays a draft until its provenance bundle and the image's sources are attached.
+  # The release stays a draft until its provenance bundle and the images' sources are attached.
   publish:
     needs:
       - release
@@ -214,7 +256,15 @@ jobs:
       TAG: ${{ github.ref_name }}
       VERSION: ${{ needs.release.outputs.version }}
       GH_TOKEN: ${{ github.token }}
+
+      # For check-draft.sh.
+      REPO: ${{ github.repository }}
+      TAG_OBJECT: ${{ needs.release.outputs.tag-object }}
+      DRAFT_ID: ${{ needs.release.outputs.draft-id }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: provenance-bundle
@@ -227,5 +277,24 @@ jobs:
           bundles=(bundle/*)
           [[ ${#bundles[@]} == 1 ]]
           mv "${bundles[0]}" "margit_${VERSION}_provenance.sigstore.json"
-          gh release upload -R "$GITHUB_REPOSITORY" --clobber "$TAG" "margit_${VERSION}_provenance.sigstore.json" files/margit-store_*_sources.tar.gz
+          bash .github/scripts/check-draft.sh
+          gh release upload -R "$GITHUB_REPOSITORY" --clobber "$TAG" "margit_${VERSION}_provenance.sigstore.json" files/*_sources.tar.gz
+
+      # An incomplete pair stays a draft, see docs/adr/0145-forge-release-image.md.
+      # This fails until an admin makes a new package public. Then rerun the job.
+      - if: contains(needs.release.outputs.images, 'margit-forge')
+        env:
+          DIGESTS: ${{ needs.release.outputs.images }}
+        run: |
+          mapfile -t images < <(jq -r '.[].image' <<<"$DIGESTS")
+          gh release view -R "$GITHUB_REPOSITORY" "$TAG" --json assets --jq '.assets[] | select(.state == "uploaded") | .name' |
+            .github/scripts/check-release-files.sh draft "$VERSION" "${images[@]}"
+          for image in "${images[@]}"; do
+            digest="$(jq -er --arg image "$image" '.[] | select(.image == $image) | .digest' <<<"$DIGESTS")"
+            IMAGE="kimnorgaard/$image" DIGEST="$digest" .github/scripts/check-image-public.sh
+          done
+
+      # GitHub can't publish on a condition, so a change between these two commands goes unnoticed.
+      - run: |
+          bash .github/scripts/check-draft.sh files/* "margit_${VERSION}_provenance.sigstore.json"
           gh release edit -R "$GITHUB_REPOSITORY" "$TAG" --draft=false
