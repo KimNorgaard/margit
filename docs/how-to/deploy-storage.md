@@ -23,6 +23,95 @@ gh attestation verify "oci://ghcr.io/kimnorgaard/margit-store:$tag" -R KimNorgaa
   --source-ref "refs/tags/$tag"
 ```
 
+### Install storage from a private mirror
+
+This example covers the storage image in the 0.1.x series.
+Start in an empty directory.
+Check that the [release](https://github.com/KimNorgaard/margit/releases) is published, verify its signed tag with a trusted maintainer key and set `tag` to that tag and `commit` to its full commit ID.
+Set `digest` to the storage image's **index** digest including `sha256:`.
+On the connected host, authenticate to GHCR and verify that exact digest before copying it.
+
+```sh
+set -e
+image=ghcr.io/kimnorgaard/margit-store
+gh attestation verify "oci://$image@$digest" -R KimNorgaard/margit \
+  --signer-workflow KimNorgaard/margit/.github/workflows/release.yml \
+  --source-ref "refs/tags/$tag" --source-digest "$commit"
+gh attestation download "oci://$image@$digest" -R KimNorgaard/margit
+gh release download "$tag" -R KimNorgaard/margit \
+  -p "margit-store_${tag#v}_linux_amd64_sources.tar.gz" \
+  -p "margit-store_${tag#v}_linux_arm64_sources.tar.gz" \
+  -p "margit_${tag#v}_provenance.sigstore.json"
+skopeo copy --all --preserve-digests "docker://$image@$digest" "oci:storage:$tag"
+```
+
+Transfer the complete `storage` directory, the downloaded `$digest.jsonl` bundle, the signed tag and commit, and the [release sources and provenance](../dependencies.md#verifying-a-release) to the disconnected site.
+Bring the verified digest separately through a trusted channel.
+Keep both architectures and their SBOMs.
+The OCI copy does not carry the GitHub verification result.
+
+On the importing host, verify the signed tag again and set `tag`, `commit` and `digest` as above.
+Set `roots` to a trusted Sigstore root file obtained independently.
+Trust the mirror's CA and authenticate with a registry writer account.
+Check the local index **before** importing and read the digest back from the mirror.
+
+```sh
+set -e
+skopeo inspect --raw "oci:storage:$tag" > index.json
+test "sha256:$(openssl dgst -sha256 -r index.json | cut -d' ' -f1)" = "$digest"
+gh attestation verify index.json -R KimNorgaard/margit \
+  --bundle "$digest.jsonl" --custom-trusted-root "$roots" \
+  --signer-workflow KimNorgaard/margit/.github/workflows/release.yml \
+  --source-ref "refs/tags/$tag" --source-digest "$commit" --format json
+```
+
+Check that the signed subject names `ghcr.io/kimnorgaard/margit-store` and matches the expected index digest.
+Verify the release file provenance against the same commit.
+
+```sh
+set -e
+for arch in amd64 arm64; do
+  archive="margit-store_${tag#v}_linux_${arch}_sources.tar.gz"
+  gh attestation verify "$archive" -R KimNorgaard/margit \
+    --bundle "margit_${tag#v}_provenance.sigstore.json" --custom-trusted-root "$roots" \
+    --signer-workflow KimNorgaard/margit/.github/workflows/release.yml \
+    --source-ref "refs/tags/$tag" --source-digest "$commit" --format json > "$arch.json"
+done
+```
+
+In each JSON result, find the archive by its exact name in `verificationResult.statement.subject` and compare the signed SHA-256 digest with the local file.
+Stop if either name or digest differs.
+Copy the image and fetch all its contents back into a fresh directory.
+
+```sh
+set -e
+mirror=registry.example.org/git/margit-store
+skopeo copy --all --preserve-digests "oci:storage:$tag" "docker://$mirror:$tag"
+skopeo copy --all --preserve-digests "docker://$mirror:$tag" "oci:readback:$tag"
+skopeo inspect --raw "oci:readback:$tag" > mirrored.json
+test "sha256:$(openssl dgst -sha256 -r mirrored.json | cut -d' ' -f1)" = "$digest"
+```
+
+Stop if any referenced manifest or blob is missing, its digest or size differs, or either Linux architecture (`amd64`, `arm64`) or its SBOM is absent.
+Configure the container runtime on **each node** to trust the mirror's CA.
+Provision a pull-only registry Secret named `mirror` in the deployment namespace.
+A pull Secret supplies credentials and cannot establish TLS trust.
+Use the verified digest in the storage pod spec.
+Keep the registry writer credentials off the cluster.
+
+```yaml
+spec:
+  imagePullSecrets:
+    - name: mirror
+  containers:
+    - name: margit-store
+      image: registry.example.org/git/margit-store@sha256:<verified-index-hash>
+```
+
+Before deploying, run a disposable pod with the same image and pull Secret, `imagePullPolicy: Always`, `restartPolicy: Never` and `args: ["version"]`.
+Check for a successful pull and the expected release version on each node architecture.
+A cached image alone cannot confirm that a replacement node can pull every layer.
+
 ### Upgrade storage for SSH signer pins
 
 Deploy [release N](webhooks-and-checks.md#required-ssh-signatures) on every storage pod before N+1 or later can add signer pins.
@@ -96,7 +185,8 @@ margit-store serve \
   -s3-path-style \
   -signing-key-dir=/run/secrets/signing \
   -trusted-key-ids="$TRUSTED_KEY_IDS" \
-  -token-key-dir=/run/secrets/tokens
+  -token-key-dir=/run/secrets/tokens \
+  -token-issue-key-id="${TOKEN_KEY_ID:?Set the token key ID first}"
 ```
 
 ### Conditional writes and tested stores
@@ -125,6 +215,8 @@ On stores other than Ceph RGW, enable bucket versioning for disaster recovery an
 ## Local cache volume and sizing
 
 Mount a per-pod `emptyDir` (with `sizeLimit`) or a StatefulSet `ReadWriteOnce` PVC at `-cache-dir` (default `/var/lib/margit/repos`).
+The release image runs as UID and GID `65532` and cannot create `/var/lib/margit` on its own.
+If startup reports `cache: mkdir /var/lib/margit: permission denied`, check the volume mount and [pod security context](#pod-security-context-and-git-sandbox).
 
 - **Never share a cache volume (`ReadWriteMany`) across pods:** pods wipe `-cache-dir` on startup and coordinate `git` access with in-memory per-pod locks.
 - **Keep `exec` mount permissions:** Git executes margit's `pre-receive` hook from the cache volume; on a `noexec` filesystem (such as Docker `--tmpfs` without `:exec`), `margit-store` refuses to start because Git would silently skip `pre-receive`.
@@ -255,54 +347,65 @@ Set `-token-issue-key-id` on every storage pod to the [token key ID](keys-and-se
 Without it, the Storage API returns HTTP 501 when you request the organization token.
 
 A fresh bucket has no organizations, and the HTTP Storage API never issues `host:admin` tokens.
-Set `TOKEN_KEY_ID` to the same key ID on your workstation.
-Run the following command once in a storage pod to issue the initial `host:admin` service-account token.
+Open a fresh shell on a trusted workstation with shell tracing off.
+Set `TOKEN_KEY_ID` to the same key ID as the storage pods.
+The pod prints the bootstrap token ID on standard error.
+The shell captures the token itself.
+All four tokens expire after 15 minutes.
 
 ```sh
-kubectl exec deploy/margit-store -- margit-store token issue \
+set -e
+MARGIT_TOKEN=$(kubectl exec deploy/margit-store -- margit-store token issue \
   -store=s3 -bucket=margit-prod -s3-endpoint=https://s3.example.internal -s3-path-style \
   -signing-key-dir=/run/secrets/signing \
   -token-key-dir=/run/secrets/tokens \
   -key-id="${TOKEN_KEY_ID:?Set the token key ID first}" \
   -name=bootstrap-admin \
   -scope=host:admin \
-  -ttl=24h
+  -ttl=15m)
+export MARGIT_TOKEN
 ```
 
-Load the bootstrap token into `MARGIT_TOKEN` from your secret manager on your workstation.
-Create the organization, issue its admin token and create a private repository.
+Create the organization and a private repository.
+Use the host token to issue [service-account tokens](authentication.md#service-account-tokens) and the organization token to create the repository.
 
 ```sh
 export MARGIT_HOST=https://git.example.com
-: "${MARGIT_TOKEN:?Load the bootstrap token first}"
-export MARGIT_TOKEN
-
 margit org create acme
-
-ORG_TOKEN=$(margit admin token issue --name acme-admin --scope 'acme/*:admin' --ttl 720h)
+ORG_TOKEN=$(margit admin token issue --name acme-admin --scope 'acme/*:admin' --ttl 15m)
 MARGIT_TOKEN="$ORG_TOKEN" margit repo create acme/cluster-config
-```
-
-For the push test, [issue a short-lived service-account token](authentication.md#service-account-tokens) scoped to `acme/cluster-config:write` before clearing the admin tokens.
-
-```sh
+WRITE_TOKEN=$(margit admin token issue --name trial-writer --scope acme/cluster-config:write --ttl 15m)
+READ_TOKEN=$(margit admin token issue --name trial-reader --scope acme/cluster-config:read --ttl 15m)
 unset MARGIT_TOKEN ORG_TOKEN
 ```
 
 ### Verify a private push
 
-Run these commands in a new directory.
-At each prompt, enter `margit` as the username and the short-lived write token as the password.
-The empty helper setting keeps Git from saving the token through a configured credential helper.
+In the same shell, change to an empty directory.
+Check that an anonymous request for Git refs returns HTTP 401.
+The temporary Git helper supplies the token only to the configured host and saves nothing.
 
 ```sh
-set -e
-url=https://git.example.com/acme/cluster-config.git
-git -c credential.helper= clone "$url" first
-git -C first commit --allow-empty -m 'Verify private push'
-git -C first -c credential.helper= push origin HEAD:refs/heads/main
-git -c credential.helper= clone "$url" second
+url="$MARGIT_HOST/acme/cluster-config.git"
+status_code=$(curl -q -sS -o /dev/null -w '%{http_code}' "$url/info/refs?service=git-upload-pack")
+test "$status_code" = 401
+
+trial_git() {
+  git -c credential.helper= \
+    -c "credential.$MARGIT_HOST.helper="'!f() { if test "$1" = get; then printf "username=margit\npassword=%s\n" "$TRIAL_TOKEN"; fi; }; f' \
+    "$@"
+}
+TRIAL_TOKEN="$WRITE_TOKEN" trial_git clone "$url" first
+git -C first -c user.name=Trial -c user.email=trial@example.invalid \
+  commit --allow-empty -m 'Verify private push'
+TRIAL_TOKEN="$WRITE_TOKEN" trial_git -C first push origin HEAD:refs/heads/main
+unset WRITE_TOKEN
+TRIAL_TOKEN="$READ_TOKEN" trial_git clone "$url" second
 pushed=$(git -C first rev-parse HEAD)
 cloned=$(git -C second rev-parse HEAD)
 test "$pushed" = "$cloned"
 ```
+
+On a disposable installation, restart the deployment with the same bucket and Secrets.
+After all replacement pods are ready, repeat the read-only clone in a new directory and compare its commit with `$pushed`.
+Run `unset READ_TOKEN` when finished.

@@ -154,6 +154,9 @@ In the default `restricted` provisioning mode, users cannot sign in until an ope
 
 ### Enable, close, or change provisioning mode on pods
 
+If the pin includes a forge client ID, configure [the shared session secret](deploy-forge.md#browser-oidc-sign-in) and pass both `-oidc-forge-client-id` and `-session-secret-file` on every storage pod from the first start with `-account-pin-file`.
+Omitting the pinned client ID closes accounts even if the pod reports ready.
+
 Do not enable accounts or switch `-account-provisioning` (`restricted`, `automatic`, `disabled`) with a rolling update while traffic flows, because old and new pods would enforce different rules:
 
 1. Drain sign-ins and stop old pods (or close accounts on them as below).

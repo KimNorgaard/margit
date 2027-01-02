@@ -17,38 +17,80 @@ The tag message becomes the release notes.
   Follow [the stable release procedure](#v010-and-later) for the changelog and tag.
 - `.github/scripts/check-tag-name.sh <tag>` checks a name.
 
+## v0.1.0 release branch
+
+[ADR 0150](adr/0150-release-branch.md) moves the trial to `release/v0.1` at `v0.1.0-rc.6` (`ce592472af225a66924be7ef8cbf62f01f228381`).
+Before any v0.2.0 contract change on `main`, verify the tip and CodeQL coverage.
+Check that the branch has the same protections and required checks as `main`.
+Record the last `main` commit before the switch and review every merge since rc.6 through that commit.
+A bucket format, Storage API or configuration change in that interval requires a new candidate.
+After the switch, only changes to `release/v0.1` count toward the trial.
+
+Keep an active GitHub ruleset blocking all updates to `release/v0.1` without bypass or expiry from branch creation through stable publication, including failed runs and reruns.
+Before signing either tag or rerunning any job, verify the lock and compare the intended commit with the live branch tip.
+Stop if either check fails or the branch is unavailable.
+Any interruption of the lock invalidates the trial, even if the tip stays the same.
+Any advance requires a new candidate and trial.
+
+A tag runs the workflow and scripts from its own commit.
+On `main`, `.github/scripts/verify-tag.sh` requires the exact release tip for both candidate and stable tags.
+At rc.6 the verifier still checks ancestry against `main` and reads stability approval there.
+Before pushing the stable tag at rc.6, the admin must compare the signed tag's target with the locked tip.
+
+To change the branch, [abandon the release](#abandon-a-release) before unlocking it.
+Accept only release fixes through reviewed pull requests.
+The first change must enable push CI and applicable backend checks on that branch.
+Before cutting another candidate, install the same exact-tip verifier there, retaining the signature, approval and publication checks.
+Port applicable fixes to `main` separately and never merge development work into the release branch.
+
 ## Before the tag
-
-1. Check that the latest runs on `main` passed.
-   The second command shows the scheduled ones, such as `fuzz`, `vuln` and `image-packages`:
-
-   ```sh
-   gh run list --branch main
-   gh run list --branch main --event schedule
-   ```
 
 1. Check that no open issue blocks the release.
 1. Read every commit since the last release, and check that each breaking change has an entry in [CHANGELOG.md](../CHANGELOG.md):
 
    ```sh
-   prev=v0.0.0-alpha.1
-   git log --format='- %s' "$prev..origin/main" | grep -E '^- [a-z]+(\([^)]*\))?!:'
+   git fetch origin
+   prev=v0.1.0-rc.6
+   git log --format='- %s' "$prev..origin/release/v0.1" | grep -E '^- [a-z]+(\([^)]*\))?!:'
    ```
 
 1. Check the Buckets entry against the code.
    It says whether a bucket from the last release works or must be recreated.
-   Start the last release and then `main` on one bucket, and push to a repository that the last release created.
-   `v0.0.0-alpha.1` can't create repositories, so after it, only check that `main` starts on its bucket and serves a new repository.
-1. For a candidate, open a pull request that prepares `CHANGELOG.md`:
+   Start the last release and then the release branch on one bucket, and push to a repository that the last release created.
+1. For a new candidate, prepare `CHANGELOG.md` in a pull request against `release/v0.1`:
     - Rename Unreleased to `## <tag> (<date>)`, and add an empty Unreleased section above it.
     - Add a Changes section that summarizes the other changes users notice.
       This lists the candidates:
 
       ```sh
-      git log --format='- %s' "$prev..origin/main" | grep -E '^- (feat|fix|perf)' | sort
+      git log --format='- %s' "$prev..origin/release/v0.1" | grep -E '^- (feat|fix|perf)' | sort
       ```
 
-1. Merge it, and wait until the checks on the merge commit pass.
+   Merge it and restore the lock at the new tip before testing the new candidate.
+1. Check that the candidate commit matches the locked tip.
+   Require successful push CI, CodeQL and applicable backend checks on that commit.
+   For rc.6, use the push results from `main` at the same commit.
+   Record the full commit ID with each result.
+1. Check the latest scheduled runs of `fuzz`, `vuln` and `image-packages`.
+   Dispatch each workflow whose scheduled run is missing or covers a different commit.
+   Verify each run's `headSha` against the locked tip and require successful results.
+   Only a corrective candidate qualifies for the package exception below.
+
+   ```sh
+   gh run list --event schedule --json workflowName,headSha,conclusion
+   gh workflow run fuzz.yml --ref release/v0.1
+   gh workflow run vuln.yml --ref release/v0.1
+   gh workflow run image-packages.yml --ref release/v0.1
+   gh run list --branch release/v0.1 --event workflow_dispatch --json workflowName,headSha,conclusion
+   ```
+
+   `image-packages` compares a fresh build with the latest *published* image.
+   If only that comparison fails because the published packages are outdated, [ADR 0055](adr/0055-image-package-check.md) calls for a new release candidate.
+   A failed build, missing package or unexplained difference still blocks publication.
+   For a corrective candidate, run `.github/scripts/check-image-packages.sh <fresh-os-image> <candidate-store-image>` on amd64 and arm64 using fresh builds from the locked commit.
+   Require both comparisons to pass and record the results alongside the failed run.
+   These two passes allow publication of that corrective candidate while the comparison against the old image still fails.
+   After publishing the candidate, dispatch `image-packages` again on the locked branch and require success before stable approval.
 
 ### Review performance gate
 
@@ -65,10 +107,10 @@ No rerun on the release commit is required for R2.
 For a candidate only, follow these steps.
 
 1. Write the notes to a file and create a signed, annotated tag on the merge commit of the changelog pull request.
-   Name the commit, because `main` can have moved since:
+   Use the full commit ID of the locked tip:
 
    ```sh
-   tag=v0.1.0-rc.1
+   tag=v0.1.0-rc.N
    commit=<merge commit SHA>
    git fetch origin
    notes="$(mktemp)"
@@ -112,6 +154,8 @@ Snapshots build both images without publishing.
    It waits for all three attestations and checks the original tag object and draft ID before uploading and again before publication.
    Every uploaded name and SHA-256 digest must match the files from the build and the provenance bundle.
    Anonymous reads of both tags must return indexes matching the recorded digests.
+   For each index, the job checks that the amd64 and arm64 manifests each have a downloadable SPDX document for the matching platform digest.
+   Each document must name at least one package.
 
 Keep the draft, its assets and both image tags unchanged while the job runs.
 GitHub checks and publishes in separate requests.
@@ -205,6 +249,10 @@ Before you tag `v0.2.1`, set `previousRelease` to the latest `v0.1.x` locally an
 
 ## When a run fails
 
+Keep the v0.1 release branch locked.
+Before retrying, recheck the lock and tip because rerunning failed jobs can skip `verify`.
+If the trial is invalid or a fix needs a commit, [abandon the release](#abandon-a-release) instead.
+
 Check publication before deleting anything or retrying a job.
 An image can be public even if the draft is missing.
 
@@ -219,7 +267,7 @@ If the lookup fails, stop until an admin confirms whether a release or draft exi
 | Failed before publication | Do |
 |---|---|
 | `verify` | Investigate any existing image or draft. If only this attempt's Git tag exists, delete it, fix the cause and tag again. |
-| `release` | Clean up only the unpublished attempt as described below. If the fix needs a commit, cut a new candidate. For `v0.1.0`, repeat the trial and supersede the old stability ADR before signing again. |
+| `release` | Clean up only the unpublished attempt as described below. If the fix needs a commit, follow the abandonment procedure and start a new trial. |
 | `attest-files`, any `attest-image` job or `publish` while still a draft | Choose "Re-run failed jobs" to reuse the same build outputs. Delete nothing. |
 
 For an unpublished build failure, [check each package](#delete-an-image) even if only one push finished.
@@ -231,6 +279,14 @@ git push origin ":refs/tags/$tag"
 ```
 
 To create the tag again on another commit, also run `git tag -d "$tag"`.
+
+### Abandon a release
+
+Before unlocking for a fix, cancel all outstanding publication jobs and wait for them to stop.
+Remove any unpublished tag, draft and image as above.
+Leave published candidates intact.
+Supersede any stability approval for the abandoned candidate on `main`.
+Never rerun an abandoned release.
 
 ### Delete an image
 
@@ -279,14 +335,14 @@ The second test builds a small program twice in a temporary Git repository with 
 
 1. Run the final candidate and record the duration.
    Check the [usual release conditions](#before-the-tag).
-   Check every merge to `main` since the candidate for bucket format, Storage API or configuration changes.
-   Any such change or any fix that must ship requires a new candidate and trial.
+   Verify that the [release branch](#v010-release-branch) has stayed locked at the candidate commit throughout the trial.
    Resolve all critical and high findings before approval.
 1. Prepare the `## v0.1.0 (<date>)` entry in `CHANGELOG.md` on `main`.
    Keep the candidate entry intact and exclude changes since the candidate.
    Merge the reviewed notes before recording acceptance of the stability ADR.
 1. Follow the ADR process for `docs/adr/NNNN-v0.1.0-stability.md`.
-   Record the trial, checks and unresolved findings.
+   Record the trial duration, checks and unresolved findings on `main`.
+   The maintainer may accept the ADR only while the branch remains locked at the tested commit.
    Declare the bucket formats and Storage API stable.
    After maintainer acceptance, the first four lines must have this form, with the actual number, candidate and full commit ID:
 
@@ -313,9 +369,10 @@ The second test builds a small program twice in a temporary Git repository with 
    Check that the printed revision of `main` contains the reviewed approval and notes.
    Rebuild with `just image-sources` and `just release --snapshot`.
    Alpine packages can change since the trial.
-   Recheck the trial conditions and CI before pushing.
+   Recheck the lock and tip before signing.
 1. Sign the candidate commit with the stable notes from the printed revision.
-   Check the notes are complete and the target matches the approval before pushing the one tag.
+   Before pushing, recheck the trial conditions and CI.
+   Check that the notes are complete and the signed tag points to both the approved commit and the locked tip.
 
    ```sh
    approval=<printed revision>

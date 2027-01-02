@@ -132,7 +132,45 @@ esac
 STUB
 chmod +x "$tmp/curl"
 export PATH="$tmp:$PATH" TAG=v0.2.0 IMAGE=kimnorgaard/margit-forge GH_TOKEN=test
-export PUBLIC=yes CODE=404 INDEX='{"schemaVersion":2}'
+
+# An index like BuildKit's, with two images and an attestation manifest for each.
+registry="$tmp/registry"
+mkdir -p "$registry/manifests" "$registry/blobs"
+sha256() {
+	echo "sha256:$(shasum -a 256 | cut -d' ' -f1)"
+}
+# Usage: put <manifests|blobs> <content>. Prints the digest.
+put() {
+	local digest
+	digest="$(printf '%s' "$2" | sha256)"
+	printf '%s' "$2" > "$registry/$1/$digest"
+	echo "$digest"
+}
+spdx() {
+	jq -nc --arg hex "${1#sha256:}" '{predicateType: "https://spdx.dev/Document",
+		subject: [{digest: {sha256: $hex}}],
+		predicate: {spdxVersion: "SPDX-2.3", packages: [{name: "git"}]}}'
+}
+# Usage: sbom <SPDX statement>. Prints the digest of its attestation manifest.
+sbom() {
+	put manifests "$(jq -nc --arg slsa "$a" --arg spdx "$(put blobs "$1")" '{layers: [
+		{digest: $slsa, annotations: {"in-toto.io/predicate-type": "https://slsa.dev/provenance/v1"}},
+		{digest: $spdx, annotations: {"in-toto.io/predicate-type": "https://spdx.dev/Document"}}]}')"
+}
+# Usage: buildkit <amd64 attestation manifest> <arm64 attestation manifest>. Prints the index.
+buildkit() {
+	jq -nc --arg a "$a" --arg b "$b" --arg amd64 "$1" --arg arm64 "$2" '
+		def image($arch; $digest): {digest: $digest, platform: {os: "linux", architecture: $arch}};
+		def attestation($image; $digest): {digest: $digest, platform: {os: "unknown", architecture: "unknown"},
+			annotations: {"vnd.docker.reference.type": "attestation-manifest", "vnd.docker.reference.digest": $image}};
+		{schemaVersion: 2, manifests: [image("amd64"; $a), image("arm64"; $b),
+			attestation($a; $amd64), attestation($b; $arm64)]}'
+}
+amd64="$(sbom "$(spdx "$a")")"
+arm64_spdx="$(spdx "$b")"
+arm64="$(sbom "$arm64_spdx")"
+INDEX="$(buildkit "$amd64" "$arm64")"
+export PUBLIC=yes CODE=404 INDEX
 
 "$dir/check-image-absent.sh"
 for code in 200 401 403 500 000; do
@@ -145,12 +183,7 @@ refuse "$dir/check-image-public.sh"
 export CODE=200
 
 # Provenance in GHCR. Each attestation is a manifest that names the image and its bundle.
-registry="$tmp/registry"
-mkdir -p "$registry/manifests" "$registry/blobs"
 sigstore=application/vnd.dev.sigstore.bundle.v0.3+json
-sha256() {
-	echo "sha256:$(shasum -a 256 | cut -d' ' -f1)"
-}
 attest() {
 	local blob manifest digest
 	blob="$(printf '%s' "$1" | sha256)"
@@ -225,6 +258,53 @@ printf second > "$registry/blobs/$(printf second | sha256)"
 PUBLIC=no refuse "$dir/check-image-public.sh"
 INDEX=other refuse "$dir/check-image-public.sh"
 DIGEST="$a" refuse "$dir/check-image-public.sh"
+
+# SBOMs in GHCR. Each index has valid provenance, and the message shows that the SBOM was refused.
+refuse_sbom() {
+	local arch="$1" output
+	local -x INDEX="$2" DIGEST
+	DIGEST="$(printf '%s' "$INDEX" | sha256)"
+	attestations "$(attest first)"
+	if output="$("$dir/check-image-public.sh" 2>&1)" ||
+		[[ "$output" != *"no usable SPDX SBOM for linux/$arch in $DIGEST" ]]; then
+		echo "expected a refused SBOM for linux/$arch, got '$output': $INDEX" >&2
+		exit 1
+	fi
+}
+for edit in 'del(.manifests[0])' '.manifests[0].platform.os = "other"' '.manifests += [.manifests[0]]' \
+	'.manifests[0].digest = "unsafe" | .manifests[2].annotations["vnd.docker.reference.digest"] = "unsafe"' \
+	'del(.manifests[2])' '.manifests += [.manifests[2]]' '.manifests[2].digest = "unsafe"'; do
+	refuse_sbom amd64 "$(jq -c "$edit" <<<"$INDEX")"
+done
+for edit in 'del(.manifests[1])' 'del(.manifests[3])' 'del(.manifests[3].annotations)' \
+	'.manifests[3].annotations["vnd.docker.reference.type"] = "other"'; do
+	refuse_sbom arm64 "$(jq -c "$edit" <<<"$INDEX")"
+done
+
+# The arm64 attestation holds the SBOM of the amd64 image, or a statement that isn't SPDX 2.3 or names
+# no package.
+refuse_sbom arm64 "$(buildkit "$amd64" "$amd64")"
+for edit in '.subject = []' 'del(.subject)' '.predicateType = "other"' \
+	'.predicate.spdxVersion = "other"' 'del(.predicate)' \
+	'.predicate.packages = []' 'del(.predicate.packages)' '.predicate.packages = {git: {name: "git"}}' \
+	'.predicate.packages = [{}]' '.predicate.packages[0].name = ""' '.predicate.packages[0].name = 1'; do
+	changed="$(sbom "$(jq -c "$edit" <<<"$arm64_spdx")")"
+	refuse_sbom arm64 "$(buildkit "$amd64" "$changed")"
+done
+for edit in 'del(.layers[1])' '.layers += [.layers[1]]' '.layers[1].digest = "unsafe"' 'del(.layers)'; do
+	changed="$(put manifests "$(jq -c "$edit" "$registry/manifests/$arm64")")"
+	refuse_sbom arm64 "$(buildkit "$amd64" "$changed")"
+done
+
+# A missing or altered attestation manifest or SBOM.
+for object in "manifests/$arm64" "blobs/$(printf '%s' "$arm64_spdx" | sha256)"; do
+	mv "$registry/$object" "$tmp/object"
+	refuse_sbom arm64 "$INDEX"
+	{ cat "$tmp/object"; echo; } > "$registry/$object"
+	refuse_sbom arm64 "$INDEX"
+	mv "$tmp/object" "$registry/$object"
+done
+"$dir/check-image-public.sh"
 
 # The draft, its tag and its assets, with gh printing saved answers.
 gh() {

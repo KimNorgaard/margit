@@ -1,6 +1,6 @@
 # 0015. Release pipeline
 
-- Status: accepted, attestations superseded by [0018](0018-release-attestations.md), the tag name rule in `verify` superseded by [0070](0070-release-candidates-for-v0.1.0.md)
+- Status: accepted, attestations superseded by [0018](0018-release-attestations.md), the tag name rule in `verify` superseded by [0070](0070-release-candidates-for-v0.1.0.md), the ancestry check in new v0.1.0 verifiers superseded by [0150](0150-release-branch.md)
 - Date: 2026-12-11
 - Feature: Release pipeline (phase 1)
 
