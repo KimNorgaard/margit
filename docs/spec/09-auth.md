@@ -2290,8 +2290,8 @@ That covers a rollback to an earlier public state, a losing writer's entry whose
 Operators MUST limit bucket write permissions to margit pods and authorized administrative hosts.
 
 Read access to any file in the token-key directory lets an attacker forge valid `AccessToken`, `BrowserSession` and `LoginState` payloads for any subject and any scope.
-It also lets an attacker forge `ReviewObservation` payloads ([Spec 4, Data formats](04-formats.md), section 3.5.7), `ReviewConfirmation` payloads (Appendix A), `MergeTicket` payloads (Appendix B), `MergeConfirmation` payloads (Appendix C), `SSHLoginConfirmation` payloads and SSH login form tokens (Appendix D).
-Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.BrowserSession"`, `"margit.v1.LoginState"`, `"margit.v1.MergeConfirmation"`, `"margit.v1.MergeTicket"`, `"margit.v1.ReviewConfirmation"`, `"margit.v1.ReviewObservation"`, `"margit.v1.SSHLoginConfirmation"`, `"margit.v1.SSHLoginForm"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
+It also lets an attacker forge `ReviewObservation` payloads ([Spec 4, Data formats](04-formats.md), section 3.5.7), `ReviewConfirmation` payloads (Appendix A), `MergeTicket` payloads (Appendix B), `MergeConfirmation` payloads (Appendix C), `SSHLoginConfirmation` payloads and SSH login form tokens (Appendix D), and `RefPolicyConfirmation` payloads (Appendix E).
+Domain separation between `"margit.v1.AccessToken"`, `"margit.v1.BrowserSession"`, `"margit.v1.LoginState"`, `"margit.v1.MergeConfirmation"`, `"margit.v1.MergeTicket"`, `"margit.v1.RefPolicyConfirmation"`, `"margit.v1.ReviewConfirmation"`, `"margit.v1.ReviewObservation"`, `"margit.v1.SSHLoginConfirmation"`, `"margit.v1.SSHLoginForm"`, and `"margit.v1.TokenKeyID"` stops MACs created for one purpose from verifying in another, and bounding key length to 32 through 128 bytes keeps keys within one SHA-384 block.
 
 Clock skew affects both token acceptance and revocation cutoffs.
 Access token verification permits up to 1 minute of forward skew on the ULID issue time, and OIDC ID token verification accepts `iat` between 10 minutes in the past and 1 minute in the future while enforcing `exp` and `nbf` strictly with no leeway.
@@ -2624,6 +2624,32 @@ The cookie and form can name different keys during rotation.
 
 A valid MAC does not establish that the account still has access or that the key still has the same owner and event.
 Section 8.14 describes the checks that still apply on submission.
+
+## Appendix E. RefPolicyConfirmation
+
+The `__Host-margit-ref-policy` cookie identifies one sign-in for editing branch protection on one repository ([ADR 0143](../adr/0143-browser-ref-policy.md)).
+This release can read the cookie but never issues it or accepts it on a route.
+A valid cookie alone does not establish current access, account status or repository identity.
+
+The value uses the encoding and MAC verification of Section 7.4.
+The MAC covers `"margit.v1.RefPolicyConfirmation" || 0x00 || SignedToken.token`.
+The reader checks the 2048-byte limit on the encoded value before decoding and refuses line breaks.
+It checks the MAC before decoding `SignedToken.token` as `RefPolicyConfirmation`.
+No message in the cookie may contain unknown fields.
+
+| Field | Name | Type | Check |
+| --- | --- | --- | --- |
+| 1 | `schema_version` | `uint32` | Version 1, within the unsigned 32-bit range. |
+| 2 | `org` | `string` | Organization name under [Spec 6](06-names.md). |
+| 3 | `repo` | `string` | Repository name under Spec 6. |
+| 4 | `repo_id` | `string` | Repository ULID. |
+| 5 | `subject` | `string` | Human subject in the form `oidc-<issuer key>:<sub>`, at most 293 bytes. |
+| 6 | `account_id` | `string` | Account ULID. |
+| 7 | `token_id` | `string` | Revocable grant ULID. |
+| 8 | `issued_at` | `google.protobuf.Timestamp` | Valid timestamp equal to the time in `token_id`, at most one minute ahead of the reader's clock. |
+| 9 | `expires_at` | `google.protobuf.Timestamp` | Valid timestamp exactly ten minutes after issue and strictly later than the reader's clock. |
+
+A reader MUST refuse a branch protection confirmation that fails any check in Appendix E.
 
 ## References
 
