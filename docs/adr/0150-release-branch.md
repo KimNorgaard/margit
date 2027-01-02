@@ -1,6 +1,6 @@
 # 0150. Keep the v0.1.0 trial on a release branch
 
-- Status: proposed
+- Status: accepted
 - Date: 2027-01-02
 - Feature: none, release policy [#8](https://github.com/KimNorgaard/margit/issues/8) and tag verification [#1513](https://github.com/KimNorgaard/margit/issues/1513)
 
