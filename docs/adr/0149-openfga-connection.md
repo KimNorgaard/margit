@@ -1,6 +1,6 @@
 # 0149. Connect storage to OpenFGA over HTTPS
 
-- Status: proposed
+- Status: accepted
 - Date: 2027-01-02
 - Feature: [ReBAC via OpenFGA #31](https://github.com/KimNorgaard/margit/issues/31) and [Organization members and teams #32](https://github.com/KimNorgaard/margit/issues/32)
 
