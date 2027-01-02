@@ -137,6 +137,159 @@ func (SSHLoginOperation) EnumDescriptor() ([]byte, []int) {
 	return file_margit_v1_audit_proto_rawDescGZIP(), []int{1}
 }
 
+type RelationshipOperation int32
+
+const (
+	// Never written.
+	RelationshipOperation_RELATIONSHIP_OPERATION_UNSPECIFIED RelationshipOperation = 0
+	RelationshipOperation_RELATIONSHIP_OPERATION_ADD         RelationshipOperation = 1
+	RelationshipOperation_RELATIONSHIP_OPERATION_REMOVE      RelationshipOperation = 2
+)
+
+// Enum value maps for RelationshipOperation.
+var (
+	RelationshipOperation_name = map[int32]string{
+		0: "RELATIONSHIP_OPERATION_UNSPECIFIED",
+		1: "RELATIONSHIP_OPERATION_ADD",
+		2: "RELATIONSHIP_OPERATION_REMOVE",
+	}
+	RelationshipOperation_value = map[string]int32{
+		"RELATIONSHIP_OPERATION_UNSPECIFIED": 0,
+		"RELATIONSHIP_OPERATION_ADD":         1,
+		"RELATIONSHIP_OPERATION_REMOVE":      2,
+	}
+)
+
+func (x RelationshipOperation) Enum() *RelationshipOperation {
+	p := new(RelationshipOperation)
+	*p = x
+	return p
+}
+
+func (x RelationshipOperation) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (RelationshipOperation) Descriptor() protoreflect.EnumDescriptor {
+	return file_margit_v1_audit_proto_enumTypes[2].Descriptor()
+}
+
+func (RelationshipOperation) Type() protoreflect.EnumType {
+	return &file_margit_v1_audit_proto_enumTypes[2]
+}
+
+func (x RelationshipOperation) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use RelationshipOperation.Descriptor instead.
+func (RelationshipOperation) EnumDescriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{2}
+}
+
+type OrganizationRole int32
+
+const (
+	// Never written.
+	OrganizationRole_ORGANIZATION_ROLE_UNSPECIFIED OrganizationRole = 0
+	OrganizationRole_ORGANIZATION_ROLE_MEMBER      OrganizationRole = 1
+	OrganizationRole_ORGANIZATION_ROLE_OWNER       OrganizationRole = 2
+)
+
+// Enum value maps for OrganizationRole.
+var (
+	OrganizationRole_name = map[int32]string{
+		0: "ORGANIZATION_ROLE_UNSPECIFIED",
+		1: "ORGANIZATION_ROLE_MEMBER",
+		2: "ORGANIZATION_ROLE_OWNER",
+	}
+	OrganizationRole_value = map[string]int32{
+		"ORGANIZATION_ROLE_UNSPECIFIED": 0,
+		"ORGANIZATION_ROLE_MEMBER":      1,
+		"ORGANIZATION_ROLE_OWNER":       2,
+	}
+)
+
+func (x OrganizationRole) Enum() *OrganizationRole {
+	p := new(OrganizationRole)
+	*p = x
+	return p
+}
+
+func (x OrganizationRole) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (OrganizationRole) Descriptor() protoreflect.EnumDescriptor {
+	return file_margit_v1_audit_proto_enumTypes[3].Descriptor()
+}
+
+func (OrganizationRole) Type() protoreflect.EnumType {
+	return &file_margit_v1_audit_proto_enumTypes[3]
+}
+
+func (x OrganizationRole) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use OrganizationRole.Descriptor instead.
+func (OrganizationRole) EnumDescriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{3}
+}
+
+type RepositoryRole int32
+
+const (
+	// Never written.
+	RepositoryRole_REPOSITORY_ROLE_UNSPECIFIED RepositoryRole = 0
+	RepositoryRole_REPOSITORY_ROLE_READER      RepositoryRole = 1
+	RepositoryRole_REPOSITORY_ROLE_WRITER      RepositoryRole = 2
+	RepositoryRole_REPOSITORY_ROLE_ADMIN       RepositoryRole = 3
+)
+
+// Enum value maps for RepositoryRole.
+var (
+	RepositoryRole_name = map[int32]string{
+		0: "REPOSITORY_ROLE_UNSPECIFIED",
+		1: "REPOSITORY_ROLE_READER",
+		2: "REPOSITORY_ROLE_WRITER",
+		3: "REPOSITORY_ROLE_ADMIN",
+	}
+	RepositoryRole_value = map[string]int32{
+		"REPOSITORY_ROLE_UNSPECIFIED": 0,
+		"REPOSITORY_ROLE_READER":      1,
+		"REPOSITORY_ROLE_WRITER":      2,
+		"REPOSITORY_ROLE_ADMIN":       3,
+	}
+)
+
+func (x RepositoryRole) Enum() *RepositoryRole {
+	p := new(RepositoryRole)
+	*p = x
+	return p
+}
+
+func (x RepositoryRole) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (RepositoryRole) Descriptor() protoreflect.EnumDescriptor {
+	return file_margit_v1_audit_proto_enumTypes[4].Descriptor()
+}
+
+func (RepositoryRole) Type() protoreflect.EnumType {
+	return &file_margit_v1_audit_proto_enumTypes[4]
+}
+
+func (x RepositoryRole) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use RepositoryRole.Descriptor instead.
+func (RepositoryRole) EnumDescriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{4}
+}
+
 // SignedAuditEvent is the content of one audit/<ulid> object.
 type SignedAuditEvent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -225,6 +378,7 @@ type AuditEvent struct {
 	//	*AuditEvent_SshLoginKeysChanged
 	//	*AuditEvent_SshLoginIssued
 	//	*AuditEvent_RefPolicyGrant
+	//	*AuditEvent_RelationshipChangeAttempted
 	Body          isAuditEvent_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -455,6 +609,15 @@ func (x *AuditEvent) GetRefPolicyGrant() *RefPolicyGrant {
 	return nil
 }
 
+func (x *AuditEvent) GetRelationshipChangeAttempted() *RelationshipChangeAttempted {
+	if x != nil {
+		if x, ok := x.Body.(*AuditEvent_RelationshipChangeAttempted); ok {
+			return x.RelationshipChangeAttempted
+		}
+	}
+	return nil
+}
+
 type isAuditEvent_Body interface {
 	isAuditEvent_Body()
 }
@@ -527,6 +690,10 @@ type AuditEvent_RefPolicyGrant struct {
 	RefPolicyGrant *RefPolicyGrant `protobuf:"bytes,32,opt,name=ref_policy_grant,json=refPolicyGrant,proto3,oneof"`
 }
 
+type AuditEvent_RelationshipChangeAttempted struct {
+	RelationshipChangeAttempted *RelationshipChangeAttempted `protobuf:"bytes,33,opt,name=relationship_change_attempted,json=relationshipChangeAttempted,proto3,oneof"`
+}
+
 func (*AuditEvent_TokenIssued) isAuditEvent_Body() {}
 
 func (*AuditEvent_TokenRevoked) isAuditEvent_Body() {}
@@ -560,6 +727,8 @@ func (*AuditEvent_SshLoginKeysChanged) isAuditEvent_Body() {}
 func (*AuditEvent_SshLoginIssued) isAuditEvent_Body() {}
 
 func (*AuditEvent_RefPolicyGrant) isAuditEvent_Body() {}
+
+func (*AuditEvent_RelationshipChangeAttempted) isAuditEvent_Body() {}
 
 // AccountDirectoryIntent records a proposed write of the account directory,
 // before the write. It never proves that the write succeeded. See
@@ -1808,6 +1977,538 @@ func (x *RefPolicyGrant) GetExpires() *timestamppb.Timestamp {
 	return nil
 }
 
+// RelationshipChangeAttempted records one proposed OpenFGA transaction on the
+// relationships of an organization, before the write. It never proves that the
+// write succeeded. The ID of the event is the proposed revision. See
+// docs/adr/0146-openfga-relationship-writes.md.
+type RelationshipChangeAttempted struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The account of the actor, or empty if it has none.
+	ActingAccountId string `protobuf:"bytes,1,opt,name=acting_account_id,json=actingAccountId,proto3" json:"acting_account_id,omitempty"`
+	StoreId         string `protobuf:"bytes,2,opt,name=store_id,json=storeId,proto3" json:"store_id,omitempty"`
+	ModelId         string `protobuf:"bytes,3,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
+	OrgId           string `protobuf:"bytes,4,opt,name=org_id,json=orgId,proto3" json:"org_id,omitempty"`
+	// The revision that the transaction replaces. Empty only for the
+	// initialization of an organization.
+	PriorRevision string `protobuf:"bytes,5,opt,name=prior_revision,json=priorRevision,proto3" json:"prior_revision,omitempty"`
+	// Every change in the transaction apart from the revision, including
+	// those that follow from the requested one.
+	Changes       []*RelationshipChange `protobuf:"bytes,6,rep,name=changes,proto3" json:"changes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RelationshipChangeAttempted) Reset() {
+	*x = RelationshipChangeAttempted{}
+	mi := &file_margit_v1_audit_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RelationshipChangeAttempted) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RelationshipChangeAttempted) ProtoMessage() {}
+
+func (x *RelationshipChangeAttempted) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_audit_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RelationshipChangeAttempted.ProtoReflect.Descriptor instead.
+func (*RelationshipChangeAttempted) Descriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *RelationshipChangeAttempted) GetActingAccountId() string {
+	if x != nil {
+		return x.ActingAccountId
+	}
+	return ""
+}
+
+func (x *RelationshipChangeAttempted) GetStoreId() string {
+	if x != nil {
+		return x.StoreId
+	}
+	return ""
+}
+
+func (x *RelationshipChangeAttempted) GetModelId() string {
+	if x != nil {
+		return x.ModelId
+	}
+	return ""
+}
+
+func (x *RelationshipChangeAttempted) GetOrgId() string {
+	if x != nil {
+		return x.OrgId
+	}
+	return ""
+}
+
+func (x *RelationshipChangeAttempted) GetPriorRevision() string {
+	if x != nil {
+		return x.PriorRevision
+	}
+	return ""
+}
+
+func (x *RelationshipChangeAttempted) GetChanges() []*RelationshipChange {
+	if x != nil {
+		return x.Changes
+	}
+	return nil
+}
+
+// RelationshipChange adds or removes one relationship. A new role for the same
+// account is a removal and an addition. A change without a relationship is of a
+// kind that the reader doesn't know.
+type RelationshipChange struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Operation RelationshipOperation  `protobuf:"varint,1,opt,name=operation,proto3,enum=margit.v1.RelationshipOperation" json:"operation,omitempty"`
+	// Types that are valid to be assigned to Relationship:
+	//
+	//	*RelationshipChange_OrganizationInitialization
+	//	*RelationshipChange_OrganizationMember
+	//	*RelationshipChange_Team
+	//	*RelationshipChange_TeamMember
+	//	*RelationshipChange_RepositoryGrant
+	Relationship  isRelationshipChange_Relationship `protobuf_oneof:"relationship"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RelationshipChange) Reset() {
+	*x = RelationshipChange{}
+	mi := &file_margit_v1_audit_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RelationshipChange) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RelationshipChange) ProtoMessage() {}
+
+func (x *RelationshipChange) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_audit_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RelationshipChange.ProtoReflect.Descriptor instead.
+func (*RelationshipChange) Descriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *RelationshipChange) GetOperation() RelationshipOperation {
+	if x != nil {
+		return x.Operation
+	}
+	return RelationshipOperation_RELATIONSHIP_OPERATION_UNSPECIFIED
+}
+
+func (x *RelationshipChange) GetRelationship() isRelationshipChange_Relationship {
+	if x != nil {
+		return x.Relationship
+	}
+	return nil
+}
+
+func (x *RelationshipChange) GetOrganizationInitialization() *OrganizationInitialization {
+	if x != nil {
+		if x, ok := x.Relationship.(*RelationshipChange_OrganizationInitialization); ok {
+			return x.OrganizationInitialization
+		}
+	}
+	return nil
+}
+
+func (x *RelationshipChange) GetOrganizationMember() *OrganizationMember {
+	if x != nil {
+		if x, ok := x.Relationship.(*RelationshipChange_OrganizationMember); ok {
+			return x.OrganizationMember
+		}
+	}
+	return nil
+}
+
+func (x *RelationshipChange) GetTeam() *Team {
+	if x != nil {
+		if x, ok := x.Relationship.(*RelationshipChange_Team); ok {
+			return x.Team
+		}
+	}
+	return nil
+}
+
+func (x *RelationshipChange) GetTeamMember() *TeamMember {
+	if x != nil {
+		if x, ok := x.Relationship.(*RelationshipChange_TeamMember); ok {
+			return x.TeamMember
+		}
+	}
+	return nil
+}
+
+func (x *RelationshipChange) GetRepositoryGrant() *RepositoryGrant {
+	if x != nil {
+		if x, ok := x.Relationship.(*RelationshipChange_RepositoryGrant); ok {
+			return x.RepositoryGrant
+		}
+	}
+	return nil
+}
+
+type isRelationshipChange_Relationship interface {
+	isRelationshipChange_Relationship()
+}
+
+type RelationshipChange_OrganizationInitialization struct {
+	OrganizationInitialization *OrganizationInitialization `protobuf:"bytes,2,opt,name=organization_initialization,json=organizationInitialization,proto3,oneof"`
+}
+
+type RelationshipChange_OrganizationMember struct {
+	OrganizationMember *OrganizationMember `protobuf:"bytes,3,opt,name=organization_member,json=organizationMember,proto3,oneof"`
+}
+
+type RelationshipChange_Team struct {
+	Team *Team `protobuf:"bytes,4,opt,name=team,proto3,oneof"`
+}
+
+type RelationshipChange_TeamMember struct {
+	TeamMember *TeamMember `protobuf:"bytes,5,opt,name=team_member,json=teamMember,proto3,oneof"`
+}
+
+type RelationshipChange_RepositoryGrant struct {
+	RepositoryGrant *RepositoryGrant `protobuf:"bytes,6,opt,name=repository_grant,json=repositoryGrant,proto3,oneof"`
+}
+
+func (*RelationshipChange_OrganizationInitialization) isRelationshipChange_Relationship() {}
+
+func (*RelationshipChange_OrganizationMember) isRelationshipChange_Relationship() {}
+
+func (*RelationshipChange_Team) isRelationshipChange_Relationship() {}
+
+func (*RelationshipChange_TeamMember) isRelationshipChange_Relationship() {}
+
+func (*RelationshipChange_RepositoryGrant) isRelationshipChange_Relationship() {}
+
+// OrganizationInitialization is the permanent marker of an initialized
+// organization. It is only added.
+type OrganizationInitialization struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OrganizationInitialization) Reset() {
+	*x = OrganizationInitialization{}
+	mi := &file_margit_v1_audit_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OrganizationInitialization) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OrganizationInitialization) ProtoMessage() {}
+
+func (x *OrganizationInitialization) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_audit_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OrganizationInitialization.ProtoReflect.Descriptor instead.
+func (*OrganizationInitialization) Descriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{21}
+}
+
+// OrganizationMember is the explicit role of an account in the organization.
+type OrganizationMember struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	Role          OrganizationRole       `protobuf:"varint,2,opt,name=role,proto3,enum=margit.v1.OrganizationRole" json:"role,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OrganizationMember) Reset() {
+	*x = OrganizationMember{}
+	mi := &file_margit_v1_audit_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OrganizationMember) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OrganizationMember) ProtoMessage() {}
+
+func (x *OrganizationMember) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_audit_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OrganizationMember.ProtoReflect.Descriptor instead.
+func (*OrganizationMember) Descriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *OrganizationMember) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *OrganizationMember) GetRole() OrganizationRole {
+	if x != nil {
+		return x.Role
+	}
+	return OrganizationRole_ORGANIZATION_ROLE_UNSPECIFIED
+}
+
+// Team is a team of the organization. Adding it reserves the name, binds the
+// team to the organization and marks it active. Removing it removes only the
+// active marker.
+type Team struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TeamId        string                 `protobuf:"bytes,1,opt,name=team_id,json=teamId,proto3" json:"team_id,omitempty"`
+	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Team) Reset() {
+	*x = Team{}
+	mi := &file_margit_v1_audit_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Team) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Team) ProtoMessage() {}
+
+func (x *Team) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_audit_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Team.ProtoReflect.Descriptor instead.
+func (*Team) Descriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *Team) GetTeamId() string {
+	if x != nil {
+		return x.TeamId
+	}
+	return ""
+}
+
+func (x *Team) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+// TeamMember is the membership of an account in a team.
+type TeamMember struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TeamId        string                 `protobuf:"bytes,1,opt,name=team_id,json=teamId,proto3" json:"team_id,omitempty"`
+	AccountId     string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TeamMember) Reset() {
+	*x = TeamMember{}
+	mi := &file_margit_v1_audit_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TeamMember) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TeamMember) ProtoMessage() {}
+
+func (x *TeamMember) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_audit_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TeamMember.ProtoReflect.Descriptor instead.
+func (*TeamMember) Descriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *TeamMember) GetTeamId() string {
+	if x != nil {
+		return x.TeamId
+	}
+	return ""
+}
+
+func (x *TeamMember) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+// RepositoryGrant is one role on a repository of the organization.
+type RepositoryGrant struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	RepoId string                 `protobuf:"bytes,1,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	// Types that are valid to be assigned to Grantee:
+	//
+	//	*RepositoryGrant_AccountId
+	//	*RepositoryGrant_TeamId
+	Grantee       isRepositoryGrant_Grantee `protobuf_oneof:"grantee"`
+	Role          RepositoryRole            `protobuf:"varint,4,opt,name=role,proto3,enum=margit.v1.RepositoryRole" json:"role,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RepositoryGrant) Reset() {
+	*x = RepositoryGrant{}
+	mi := &file_margit_v1_audit_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RepositoryGrant) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RepositoryGrant) ProtoMessage() {}
+
+func (x *RepositoryGrant) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_audit_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RepositoryGrant.ProtoReflect.Descriptor instead.
+func (*RepositoryGrant) Descriptor() ([]byte, []int) {
+	return file_margit_v1_audit_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *RepositoryGrant) GetRepoId() string {
+	if x != nil {
+		return x.RepoId
+	}
+	return ""
+}
+
+func (x *RepositoryGrant) GetGrantee() isRepositoryGrant_Grantee {
+	if x != nil {
+		return x.Grantee
+	}
+	return nil
+}
+
+func (x *RepositoryGrant) GetAccountId() string {
+	if x != nil {
+		if x, ok := x.Grantee.(*RepositoryGrant_AccountId); ok {
+			return x.AccountId
+		}
+	}
+	return ""
+}
+
+func (x *RepositoryGrant) GetTeamId() string {
+	if x != nil {
+		if x, ok := x.Grantee.(*RepositoryGrant_TeamId); ok {
+			return x.TeamId
+		}
+	}
+	return ""
+}
+
+func (x *RepositoryGrant) GetRole() RepositoryRole {
+	if x != nil {
+		return x.Role
+	}
+	return RepositoryRole_REPOSITORY_ROLE_UNSPECIFIED
+}
+
+type isRepositoryGrant_Grantee interface {
+	isRepositoryGrant_Grantee()
+}
+
+type RepositoryGrant_AccountId struct {
+	AccountId string `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3,oneof"`
+}
+
+type RepositoryGrant_TeamId struct {
+	TeamId string `protobuf:"bytes,3,opt,name=team_id,json=teamId,proto3,oneof"`
+}
+
+func (*RepositoryGrant_AccountId) isRepositoryGrant_Grantee() {}
+
+func (*RepositoryGrant_TeamId) isRepositoryGrant_Grantee() {}
+
 var File_margit_v1_audit_proto protoreflect.FileDescriptor
 
 const file_margit_v1_audit_proto_rawDesc = "" +
@@ -1817,7 +2518,7 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"\x05event\x18\x01 \x01(\fR\x05event\x124\n" +
 	"\n" +
 	"signatures\x18\x02 \x03(\v2\x14.margit.v1.SignatureR\n" +
-	"signatures\"\xc2\v\n" +
+	"signatures\"\xb0\f\n" +
 	"\n" +
 	"AuditEvent\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12.\n" +
@@ -1842,7 +2543,8 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"\freview_grant\x18\x1d \x01(\v2\x16.margit.v1.ReviewGrantH\x00R\vreviewGrant\x12U\n" +
 	"\x16ssh_login_keys_changed\x18\x1e \x01(\v2\x1e.margit.v1.SSHLoginKeysChangedH\x00R\x13sshLoginKeysChanged\x12E\n" +
 	"\x10ssh_login_issued\x18\x1f \x01(\v2\x19.margit.v1.SSHLoginIssuedH\x00R\x0esshLoginIssued\x12E\n" +
-	"\x10ref_policy_grant\x18  \x01(\v2\x19.margit.v1.RefPolicyGrantH\x00R\x0erefPolicyGrantB\x06\n" +
+	"\x10ref_policy_grant\x18  \x01(\v2\x19.margit.v1.RefPolicyGrantH\x00R\x0erefPolicyGrant\x12l\n" +
+	"\x1drelationship_change_attempted\x18! \x01(\v2&.margit.v1.RelationshipChangeAttemptedH\x00R\x1brelationshipChangeAttemptedB\x06\n" +
 	"\x04body\"\x9d\x02\n" +
 	"\x16AccountDirectoryIntent\x12!\n" +
 	"\fdirectory_id\x18\x01 \x01(\tR\vdirectoryId\x12\x14\n" +
@@ -1953,7 +2655,43 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"\x04repo\x18\x05 \x01(\tR\x04repo\x12\x17\n" +
 	"\arepo_id\x18\x06 \x01(\tR\x06repoId\x127\n" +
 	"\tissued_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\bissuedAt\x124\n" +
-	"\aexpires\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\aexpires*}\n" +
+	"\aexpires\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\aexpires\"\xf6\x01\n" +
+	"\x1bRelationshipChangeAttempted\x12*\n" +
+	"\x11acting_account_id\x18\x01 \x01(\tR\x0factingAccountId\x12\x19\n" +
+	"\bstore_id\x18\x02 \x01(\tR\astoreId\x12\x19\n" +
+	"\bmodel_id\x18\x03 \x01(\tR\amodelId\x12\x15\n" +
+	"\x06org_id\x18\x04 \x01(\tR\x05orgId\x12%\n" +
+	"\x0eprior_revision\x18\x05 \x01(\tR\rpriorRevision\x127\n" +
+	"\achanges\x18\x06 \x03(\v2\x1d.margit.v1.RelationshipChangeR\achanges\"\xca\x03\n" +
+	"\x12RelationshipChange\x12>\n" +
+	"\toperation\x18\x01 \x01(\x0e2 .margit.v1.RelationshipOperationR\toperation\x12h\n" +
+	"\x1borganization_initialization\x18\x02 \x01(\v2%.margit.v1.OrganizationInitializationH\x00R\x1aorganizationInitialization\x12P\n" +
+	"\x13organization_member\x18\x03 \x01(\v2\x1d.margit.v1.OrganizationMemberH\x00R\x12organizationMember\x12%\n" +
+	"\x04team\x18\x04 \x01(\v2\x0f.margit.v1.TeamH\x00R\x04team\x128\n" +
+	"\vteam_member\x18\x05 \x01(\v2\x15.margit.v1.TeamMemberH\x00R\n" +
+	"teamMember\x12G\n" +
+	"\x10repository_grant\x18\x06 \x01(\v2\x1a.margit.v1.RepositoryGrantH\x00R\x0frepositoryGrantB\x0e\n" +
+	"\frelationship\"\x1c\n" +
+	"\x1aOrganizationInitialization\"d\n" +
+	"\x12OrganizationMember\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\x12/\n" +
+	"\x04role\x18\x02 \x01(\x0e2\x1b.margit.v1.OrganizationRoleR\x04role\"3\n" +
+	"\x04Team\x12\x17\n" +
+	"\ateam_id\x18\x01 \x01(\tR\x06teamId\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"D\n" +
+	"\n" +
+	"TeamMember\x12\x17\n" +
+	"\ateam_id\x18\x01 \x01(\tR\x06teamId\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\"\xa0\x01\n" +
+	"\x0fRepositoryGrant\x12\x17\n" +
+	"\arepo_id\x18\x01 \x01(\tR\x06repoId\x12\x1f\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tH\x00R\taccountId\x12\x19\n" +
+	"\ateam_id\x18\x03 \x01(\tH\x00R\x06teamId\x12-\n" +
+	"\x04role\x18\x04 \x01(\x0e2\x19.margit.v1.RepositoryRoleR\x04roleB\t\n" +
+	"\agrantee*}\n" +
 	"\x12ReviewGrantPurpose\x12$\n" +
 	" REVIEW_GRANT_PURPOSE_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dREVIEW_GRANT_PURPOSE_APPROVAL\x10\x01\x12\x1e\n" +
@@ -1966,7 +2704,20 @@ const file_margit_v1_audit_proto_rawDesc = "" +
 	"\x19SSH_LOGIN_OPERATION_RENEW\x10\x04\x12\x1e\n" +
 	"\x1aSSH_LOGIN_OPERATION_REVOKE\x10\x05\x12\x1e\n" +
 	"\x1aSSH_LOGIN_OPERATION_EXEMPT\x10\x06\x12\x1f\n" +
-	"\x1bSSH_LOGIN_OPERATION_RESTORE\x10\aB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\x1bSSH_LOGIN_OPERATION_RESTORE\x10\a*\x82\x01\n" +
+	"\x15RelationshipOperation\x12&\n" +
+	"\"RELATIONSHIP_OPERATION_UNSPECIFIED\x10\x00\x12\x1e\n" +
+	"\x1aRELATIONSHIP_OPERATION_ADD\x10\x01\x12!\n" +
+	"\x1dRELATIONSHIP_OPERATION_REMOVE\x10\x02*p\n" +
+	"\x10OrganizationRole\x12!\n" +
+	"\x1dORGANIZATION_ROLE_UNSPECIFIED\x10\x00\x12\x1c\n" +
+	"\x18ORGANIZATION_ROLE_MEMBER\x10\x01\x12\x1b\n" +
+	"\x17ORGANIZATION_ROLE_OWNER\x10\x02*\x84\x01\n" +
+	"\x0eRepositoryRole\x12\x1f\n" +
+	"\x1bREPOSITORY_ROLE_UNSPECIFIED\x10\x00\x12\x1a\n" +
+	"\x16REPOSITORY_ROLE_READER\x10\x01\x12\x1a\n" +
+	"\x16REPOSITORY_ROLE_WRITER\x10\x02\x12\x19\n" +
+	"\x15REPOSITORY_ROLE_ADMIN\x10\x03B:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_audit_proto_rawDescOnce sync.Once
@@ -1980,71 +2731,91 @@ func file_margit_v1_audit_proto_rawDescGZIP() []byte {
 	return file_margit_v1_audit_proto_rawDescData
 }
 
-var file_margit_v1_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_margit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
+var file_margit_v1_audit_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
+var file_margit_v1_audit_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
 var file_margit_v1_audit_proto_goTypes = []any{
-	(ReviewGrantPurpose)(0),        // 0: margit.v1.ReviewGrantPurpose
-	(SSHLoginOperation)(0),         // 1: margit.v1.SSHLoginOperation
-	(*SignedAuditEvent)(nil),       // 2: margit.v1.SignedAuditEvent
-	(*AuditEvent)(nil),             // 3: margit.v1.AuditEvent
-	(*AccountDirectoryIntent)(nil), // 4: margit.v1.AccountDirectoryIntent
-	(*SessionGrant)(nil),           // 5: margit.v1.SessionGrant
-	(*SessionEndRequested)(nil),    // 6: margit.v1.SessionEndRequested
-	(*ReviewGrant)(nil),            // 7: margit.v1.ReviewGrant
-	(*TokenIssued)(nil),            // 8: margit.v1.TokenIssued
-	(*TokenRevoked)(nil),           // 9: margit.v1.TokenRevoked
-	(*SigningKeyAdded)(nil),        // 10: margit.v1.SigningKeyAdded
-	(*OrganizationCreated)(nil),    // 11: margit.v1.OrganizationCreated
-	(*SigningKeyRevoked)(nil),      // 12: margit.v1.SigningKeyRevoked
-	(*SignerKeyAdded)(nil),         // 13: margit.v1.SignerKeyAdded
-	(*SignerKeyRemoved)(nil),       // 14: margit.v1.SignerKeyRemoved
-	(*SignerKeysInitialized)(nil),  // 15: margit.v1.SignerKeysInitialized
-	(*SignerKeysSigned)(nil),       // 16: margit.v1.SignerKeysSigned
-	(*SignerKeysRestored)(nil),     // 17: margit.v1.SignerKeysRestored
-	(*SSHLoginKeysChanged)(nil),    // 18: margit.v1.SSHLoginKeysChanged
-	(*SSHLoginIssued)(nil),         // 19: margit.v1.SSHLoginIssued
-	(*RefPolicyGrant)(nil),         // 20: margit.v1.RefPolicyGrant
-	(*Signature)(nil),              // 21: margit.v1.Signature
-	(*timestamppb.Timestamp)(nil),  // 22: google.protobuf.Timestamp
-	(AccountMutation)(0),           // 23: margit.v1.AccountMutation
+	(ReviewGrantPurpose)(0),             // 0: margit.v1.ReviewGrantPurpose
+	(SSHLoginOperation)(0),              // 1: margit.v1.SSHLoginOperation
+	(RelationshipOperation)(0),          // 2: margit.v1.RelationshipOperation
+	(OrganizationRole)(0),               // 3: margit.v1.OrganizationRole
+	(RepositoryRole)(0),                 // 4: margit.v1.RepositoryRole
+	(*SignedAuditEvent)(nil),            // 5: margit.v1.SignedAuditEvent
+	(*AuditEvent)(nil),                  // 6: margit.v1.AuditEvent
+	(*AccountDirectoryIntent)(nil),      // 7: margit.v1.AccountDirectoryIntent
+	(*SessionGrant)(nil),                // 8: margit.v1.SessionGrant
+	(*SessionEndRequested)(nil),         // 9: margit.v1.SessionEndRequested
+	(*ReviewGrant)(nil),                 // 10: margit.v1.ReviewGrant
+	(*TokenIssued)(nil),                 // 11: margit.v1.TokenIssued
+	(*TokenRevoked)(nil),                // 12: margit.v1.TokenRevoked
+	(*SigningKeyAdded)(nil),             // 13: margit.v1.SigningKeyAdded
+	(*OrganizationCreated)(nil),         // 14: margit.v1.OrganizationCreated
+	(*SigningKeyRevoked)(nil),           // 15: margit.v1.SigningKeyRevoked
+	(*SignerKeyAdded)(nil),              // 16: margit.v1.SignerKeyAdded
+	(*SignerKeyRemoved)(nil),            // 17: margit.v1.SignerKeyRemoved
+	(*SignerKeysInitialized)(nil),       // 18: margit.v1.SignerKeysInitialized
+	(*SignerKeysSigned)(nil),            // 19: margit.v1.SignerKeysSigned
+	(*SignerKeysRestored)(nil),          // 20: margit.v1.SignerKeysRestored
+	(*SSHLoginKeysChanged)(nil),         // 21: margit.v1.SSHLoginKeysChanged
+	(*SSHLoginIssued)(nil),              // 22: margit.v1.SSHLoginIssued
+	(*RefPolicyGrant)(nil),              // 23: margit.v1.RefPolicyGrant
+	(*RelationshipChangeAttempted)(nil), // 24: margit.v1.RelationshipChangeAttempted
+	(*RelationshipChange)(nil),          // 25: margit.v1.RelationshipChange
+	(*OrganizationInitialization)(nil),  // 26: margit.v1.OrganizationInitialization
+	(*OrganizationMember)(nil),          // 27: margit.v1.OrganizationMember
+	(*Team)(nil),                        // 28: margit.v1.Team
+	(*TeamMember)(nil),                  // 29: margit.v1.TeamMember
+	(*RepositoryGrant)(nil),             // 30: margit.v1.RepositoryGrant
+	(*Signature)(nil),                   // 31: margit.v1.Signature
+	(*timestamppb.Timestamp)(nil),       // 32: google.protobuf.Timestamp
+	(AccountMutation)(0),                // 33: margit.v1.AccountMutation
 }
 var file_margit_v1_audit_proto_depIdxs = []int32{
-	21, // 0: margit.v1.SignedAuditEvent.signatures:type_name -> margit.v1.Signature
-	22, // 1: margit.v1.AuditEvent.time:type_name -> google.protobuf.Timestamp
-	8,  // 2: margit.v1.AuditEvent.token_issued:type_name -> margit.v1.TokenIssued
-	9,  // 3: margit.v1.AuditEvent.token_revoked:type_name -> margit.v1.TokenRevoked
-	10, // 4: margit.v1.AuditEvent.signing_key_added:type_name -> margit.v1.SigningKeyAdded
-	11, // 5: margit.v1.AuditEvent.organization_created:type_name -> margit.v1.OrganizationCreated
-	12, // 6: margit.v1.AuditEvent.signing_key_revoked:type_name -> margit.v1.SigningKeyRevoked
-	5,  // 7: margit.v1.AuditEvent.session_grant:type_name -> margit.v1.SessionGrant
-	6,  // 8: margit.v1.AuditEvent.session_end_requested:type_name -> margit.v1.SessionEndRequested
-	4,  // 9: margit.v1.AuditEvent.account_directory_intent:type_name -> margit.v1.AccountDirectoryIntent
-	13, // 10: margit.v1.AuditEvent.signer_key_added:type_name -> margit.v1.SignerKeyAdded
-	14, // 11: margit.v1.AuditEvent.signer_key_removed:type_name -> margit.v1.SignerKeyRemoved
-	15, // 12: margit.v1.AuditEvent.signer_keys_initialized:type_name -> margit.v1.SignerKeysInitialized
-	16, // 13: margit.v1.AuditEvent.signer_keys_signed:type_name -> margit.v1.SignerKeysSigned
-	17, // 14: margit.v1.AuditEvent.signer_keys_restored:type_name -> margit.v1.SignerKeysRestored
-	7,  // 15: margit.v1.AuditEvent.review_grant:type_name -> margit.v1.ReviewGrant
-	18, // 16: margit.v1.AuditEvent.ssh_login_keys_changed:type_name -> margit.v1.SSHLoginKeysChanged
-	19, // 17: margit.v1.AuditEvent.ssh_login_issued:type_name -> margit.v1.SSHLoginIssued
-	20, // 18: margit.v1.AuditEvent.ref_policy_grant:type_name -> margit.v1.RefPolicyGrant
-	23, // 19: margit.v1.AccountDirectoryIntent.mutation:type_name -> margit.v1.AccountMutation
-	22, // 20: margit.v1.SessionGrant.expires:type_name -> google.protobuf.Timestamp
-	22, // 21: margit.v1.ReviewGrant.expires:type_name -> google.protobuf.Timestamp
-	0,  // 22: margit.v1.ReviewGrant.purpose:type_name -> margit.v1.ReviewGrantPurpose
-	22, // 23: margit.v1.TokenIssued.expires:type_name -> google.protobuf.Timestamp
-	22, // 24: margit.v1.TokenRevoked.before:type_name -> google.protobuf.Timestamp
-	22, // 25: margit.v1.SigningKeyRevoked.before:type_name -> google.protobuf.Timestamp
-	1,  // 26: margit.v1.SSHLoginKeysChanged.operation:type_name -> margit.v1.SSHLoginOperation
-	22, // 27: margit.v1.SSHLoginKeysChanged.grant_expires:type_name -> google.protobuf.Timestamp
-	22, // 28: margit.v1.SSHLoginIssued.expires:type_name -> google.protobuf.Timestamp
-	22, // 29: margit.v1.RefPolicyGrant.issued_at:type_name -> google.protobuf.Timestamp
-	22, // 30: margit.v1.RefPolicyGrant.expires:type_name -> google.protobuf.Timestamp
-	31, // [31:31] is the sub-list for method output_type
-	31, // [31:31] is the sub-list for method input_type
-	31, // [31:31] is the sub-list for extension type_name
-	31, // [31:31] is the sub-list for extension extendee
-	0,  // [0:31] is the sub-list for field type_name
+	31, // 0: margit.v1.SignedAuditEvent.signatures:type_name -> margit.v1.Signature
+	32, // 1: margit.v1.AuditEvent.time:type_name -> google.protobuf.Timestamp
+	11, // 2: margit.v1.AuditEvent.token_issued:type_name -> margit.v1.TokenIssued
+	12, // 3: margit.v1.AuditEvent.token_revoked:type_name -> margit.v1.TokenRevoked
+	13, // 4: margit.v1.AuditEvent.signing_key_added:type_name -> margit.v1.SigningKeyAdded
+	14, // 5: margit.v1.AuditEvent.organization_created:type_name -> margit.v1.OrganizationCreated
+	15, // 6: margit.v1.AuditEvent.signing_key_revoked:type_name -> margit.v1.SigningKeyRevoked
+	8,  // 7: margit.v1.AuditEvent.session_grant:type_name -> margit.v1.SessionGrant
+	9,  // 8: margit.v1.AuditEvent.session_end_requested:type_name -> margit.v1.SessionEndRequested
+	7,  // 9: margit.v1.AuditEvent.account_directory_intent:type_name -> margit.v1.AccountDirectoryIntent
+	16, // 10: margit.v1.AuditEvent.signer_key_added:type_name -> margit.v1.SignerKeyAdded
+	17, // 11: margit.v1.AuditEvent.signer_key_removed:type_name -> margit.v1.SignerKeyRemoved
+	18, // 12: margit.v1.AuditEvent.signer_keys_initialized:type_name -> margit.v1.SignerKeysInitialized
+	19, // 13: margit.v1.AuditEvent.signer_keys_signed:type_name -> margit.v1.SignerKeysSigned
+	20, // 14: margit.v1.AuditEvent.signer_keys_restored:type_name -> margit.v1.SignerKeysRestored
+	10, // 15: margit.v1.AuditEvent.review_grant:type_name -> margit.v1.ReviewGrant
+	21, // 16: margit.v1.AuditEvent.ssh_login_keys_changed:type_name -> margit.v1.SSHLoginKeysChanged
+	22, // 17: margit.v1.AuditEvent.ssh_login_issued:type_name -> margit.v1.SSHLoginIssued
+	23, // 18: margit.v1.AuditEvent.ref_policy_grant:type_name -> margit.v1.RefPolicyGrant
+	24, // 19: margit.v1.AuditEvent.relationship_change_attempted:type_name -> margit.v1.RelationshipChangeAttempted
+	33, // 20: margit.v1.AccountDirectoryIntent.mutation:type_name -> margit.v1.AccountMutation
+	32, // 21: margit.v1.SessionGrant.expires:type_name -> google.protobuf.Timestamp
+	32, // 22: margit.v1.ReviewGrant.expires:type_name -> google.protobuf.Timestamp
+	0,  // 23: margit.v1.ReviewGrant.purpose:type_name -> margit.v1.ReviewGrantPurpose
+	32, // 24: margit.v1.TokenIssued.expires:type_name -> google.protobuf.Timestamp
+	32, // 25: margit.v1.TokenRevoked.before:type_name -> google.protobuf.Timestamp
+	32, // 26: margit.v1.SigningKeyRevoked.before:type_name -> google.protobuf.Timestamp
+	1,  // 27: margit.v1.SSHLoginKeysChanged.operation:type_name -> margit.v1.SSHLoginOperation
+	32, // 28: margit.v1.SSHLoginKeysChanged.grant_expires:type_name -> google.protobuf.Timestamp
+	32, // 29: margit.v1.SSHLoginIssued.expires:type_name -> google.protobuf.Timestamp
+	32, // 30: margit.v1.RefPolicyGrant.issued_at:type_name -> google.protobuf.Timestamp
+	32, // 31: margit.v1.RefPolicyGrant.expires:type_name -> google.protobuf.Timestamp
+	25, // 32: margit.v1.RelationshipChangeAttempted.changes:type_name -> margit.v1.RelationshipChange
+	2,  // 33: margit.v1.RelationshipChange.operation:type_name -> margit.v1.RelationshipOperation
+	26, // 34: margit.v1.RelationshipChange.organization_initialization:type_name -> margit.v1.OrganizationInitialization
+	27, // 35: margit.v1.RelationshipChange.organization_member:type_name -> margit.v1.OrganizationMember
+	28, // 36: margit.v1.RelationshipChange.team:type_name -> margit.v1.Team
+	29, // 37: margit.v1.RelationshipChange.team_member:type_name -> margit.v1.TeamMember
+	30, // 38: margit.v1.RelationshipChange.repository_grant:type_name -> margit.v1.RepositoryGrant
+	3,  // 39: margit.v1.OrganizationMember.role:type_name -> margit.v1.OrganizationRole
+	4,  // 40: margit.v1.RepositoryGrant.role:type_name -> margit.v1.RepositoryRole
+	41, // [41:41] is the sub-list for method output_type
+	41, // [41:41] is the sub-list for method input_type
+	41, // [41:41] is the sub-list for extension type_name
+	41, // [41:41] is the sub-list for extension extendee
+	0,  // [0:41] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_audit_proto_init() }
@@ -2072,14 +2843,26 @@ func file_margit_v1_audit_proto_init() {
 		(*AuditEvent_SshLoginKeysChanged)(nil),
 		(*AuditEvent_SshLoginIssued)(nil),
 		(*AuditEvent_RefPolicyGrant)(nil),
+		(*AuditEvent_RelationshipChangeAttempted)(nil),
+	}
+	file_margit_v1_audit_proto_msgTypes[20].OneofWrappers = []any{
+		(*RelationshipChange_OrganizationInitialization)(nil),
+		(*RelationshipChange_OrganizationMember)(nil),
+		(*RelationshipChange_Team)(nil),
+		(*RelationshipChange_TeamMember)(nil),
+		(*RelationshipChange_RepositoryGrant)(nil),
+	}
+	file_margit_v1_audit_proto_msgTypes[25].OneofWrappers = []any{
+		(*RepositoryGrant_AccountId)(nil),
+		(*RepositoryGrant_TeamId)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_audit_proto_rawDesc), len(file_margit_v1_audit_proto_rawDesc)),
-			NumEnums:      2,
-			NumMessages:   19,
+			NumEnums:      5,
+			NumMessages:   26,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

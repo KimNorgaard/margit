@@ -104,6 +104,7 @@ Like `SignedEntry`, it keeps the encoded event as raw bytes and puts the signatu
 | 30 | `ssh_login_keys_changed` | `SSHLoginKeysChanged` | Proposed write of `auth/ssh-login-keys`. |
 | 31 | `ssh_login_issued` | `SSHLoginIssued` | Sign-in to manage SSH login keys. |
 | 32 | `ref_policy_grant` | `RefPolicyGrant` | Sign-in to edit branch protection. Reader only. |
+| 33 | `relationship_change_attempted` | `RelationshipChangeAttempted` | Proposed changes to one organization in OpenFGA. |
 
 `id` is inside the signed bytes for the same reason `Entry` carries `repo_id` and `seq`.
 Without it, anyone with bucket write access could copy a validly signed event to a second key and make one action appear twice.
@@ -326,6 +327,35 @@ The event precedes final account confirmation and proves neither cookie delivery
 | 7 | `issued_at` | `google.protobuf.Timestamp` | Issue time. |
 | 8 | `expires` | `google.protobuf.Timestamp` | Expiry ten minutes after issue. |
 
+`RelationshipChangeAttempted` describes one proposed OpenFGA transaction for an organization ([ADR 0146](../adr/0146-openfga-relationship-writes.md)).
+The event's `id` is the proposed revision.
+The event alone cannot establish that OpenFGA committed the transaction.
+
+This release can read the body but has no writer for it ([Spec 4, Data formats](04-formats.md#62-release-compatibility-policy)).
+The [Storage API audit routes](13-storage-api.md#10-audit-log) return the event header and signing key IDs without this body.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 1 | `acting_account_id` | `string` | Account ID of the header's `actor`, empty if the actor has no account. |
+| 2 | `store_id` | `string` | OpenFGA store ID. |
+| 3 | `model_id` | `string` | OpenFGA authorization model ID. |
+| 4 | `org_id` | `string` | Organization ID. |
+| 5 | `prior_revision` | `string` | Revision the transaction would replace, empty only on initialization. |
+| 6 | `changes` | `repeated RelationshipChange` | All proposed changes except the revision, including changes required by the requested one. |
+
+Each `RelationshipChange` has an `operation` in field 1 and a `oneof relationship` in fields 2 through 6.
+`RelationshipOperation` is 1 for an addition and 2 for a removal.
+A role change takes two entries, one to remove the old role and one to add the new one.
+If the reader does not recognize the relationship, the entry keeps its place in `changes` with `relationship` unset.
+
+| Field | Name | Type | Description |
+| --- | --- | --- | --- |
+| 2 | `organization_initialization` | `OrganizationInitialization` | Addition of the permanent initialization marker. The message has no fields. |
+| 3 | `organization_member` | `OrganizationMember` | An account's explicit organization role, member or owner. |
+| 4 | `team` | `Team` | A team ID and name. Addition reserves the name, binds the team to the organization and marks it active. Removal clears only the active marker. |
+| 5 | `team_member` | `TeamMember` | Membership of one account in one team. |
+| 6 | `repository_grant` | `RepositoryGrant` | One repository role, reader, writer or admin. The `grantee` selects either `account_id` or `team_id`, so direct and team grants remain distinct. |
+
 New kinds of host action add body cases.
 A reader that decodes an event whose body carries a field number it does not recognize gets no body, and MUST skip the body rather than fail.
 The event's other fields still hold, so the Storage API lists such an event without a body ([Spec 13, Storage API](13-storage-api.md)).
@@ -460,3 +490,4 @@ This specification relies on the BCP 14 requirement keywords and the companion s
 - [ADR 0109, Audit event for a review sign-in](../adr/0109-review-grant-event.md).
 - [ADR 0131, Gitea commit statuses for display](../adr/0131-gitea-commit-statuses.md).
 - [ADR 0135, SSH login keys and eight-hour grants](../adr/0135-ssh-login-grants.md).
+- [ADR 0146, Organization changes and revocation in OpenFGA](../adr/0146-openfga-relationship-writes.md).
