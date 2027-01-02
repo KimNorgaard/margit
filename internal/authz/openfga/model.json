@@ -1,0 +1,206 @@
+{
+  "schema_version": "1.1",
+  "type_definitions": [
+    {"type": "user"},
+    {"type": "revision"},
+    {
+      "type": "organization",
+      "relations": {
+        "initialized": {"this": {}},
+        "revision": {"this": {}},
+        "owner": {"this": {}},
+        "ordinary_member": {"this": {}},
+        "member": {
+          "union": {
+            "child": [
+              {"computedUserset": {"relation": "owner"}},
+              {"computedUserset": {"relation": "ordinary_member"}}
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "initialized": {"directly_related_user_types": [{"type": "user", "wildcard": {}}]},
+          "revision": {"directly_related_user_types": [{"type": "revision"}]},
+          "owner": {"directly_related_user_types": [{"type": "user"}]},
+          "ordinary_member": {"directly_related_user_types": [{"type": "user"}]},
+          "member": {"directly_related_user_types": []}
+        }
+      }
+    },
+    {
+      "type": "team_name",
+      "relations": {
+        "organization": {"this": {}}
+      },
+      "metadata": {
+        "relations": {
+          "organization": {"directly_related_user_types": [{"type": "organization"}]}
+        }
+      }
+    },
+    {
+      "type": "team",
+      "relations": {
+        "organization": {"this": {}},
+        "name": {"this": {}},
+        "active": {"this": {}},
+        "assigned_member": {"this": {}},
+        "member": {
+          "intersection": {
+            "child": [
+              {"computedUserset": {"relation": "assigned_member"}},
+              {"computedUserset": {"relation": "active"}},
+              {
+                "tupleToUserset": {
+                  "tupleset": {"relation": "organization"},
+                  "computedUserset": {"relation": "member"}
+                }
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "organization": {"directly_related_user_types": [{"type": "organization"}]},
+          "name": {"directly_related_user_types": [{"type": "team_name"}]},
+          "active": {"directly_related_user_types": [{"type": "user", "wildcard": {}}]},
+          "assigned_member": {"directly_related_user_types": [{"type": "user"}]},
+          "member": {"directly_related_user_types": []}
+        }
+      }
+    },
+    {
+      "type": "repository",
+      "relations": {
+        "organization": {"this": {}},
+        "direct_reader": {"this": {}},
+        "direct_writer": {"this": {}},
+        "direct_admin": {"this": {}},
+        "team_reader": {"this": {}},
+        "team_writer": {"this": {}},
+        "team_admin": {"this": {}},
+        "granted_admin": {
+          "union": {
+            "child": [
+              {"computedUserset": {"relation": "direct_admin"}},
+              {
+                "intersection": {
+                  "child": [
+                    {"computedUserset": {"relation": "team_admin"}},
+                    {
+                      "tupleToUserset": {
+                        "tupleset": {"relation": "organization"},
+                        "computedUserset": {"relation": "member"}
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "granted_writer": {
+          "union": {
+            "child": [
+              {"computedUserset": {"relation": "direct_writer"}},
+              {
+                "intersection": {
+                  "child": [
+                    {"computedUserset": {"relation": "team_writer"}},
+                    {
+                      "tupleToUserset": {
+                        "tupleset": {"relation": "organization"},
+                        "computedUserset": {"relation": "member"}
+                      }
+                    }
+                  ]
+                }
+              },
+              {"computedUserset": {"relation": "granted_admin"}}
+            ]
+          }
+        },
+        "granted_reader": {
+          "union": {
+            "child": [
+              {"computedUserset": {"relation": "direct_reader"}},
+              {
+                "intersection": {
+                  "child": [
+                    {"computedUserset": {"relation": "team_reader"}},
+                    {
+                      "tupleToUserset": {
+                        "tupleset": {"relation": "organization"},
+                        "computedUserset": {"relation": "member"}
+                      }
+                    }
+                  ]
+                }
+              },
+              {"computedUserset": {"relation": "granted_writer"}}
+            ]
+          }
+        },
+        "can_read": {
+          "intersection": {
+            "child": [
+              {"computedUserset": {"relation": "granted_reader"}},
+              {
+                "tupleToUserset": {
+                  "tupleset": {"relation": "organization"},
+                  "computedUserset": {"relation": "initialized"}
+                }
+              }
+            ]
+          }
+        },
+        "can_write": {
+          "intersection": {
+            "child": [
+              {"computedUserset": {"relation": "granted_writer"}},
+              {
+                "tupleToUserset": {
+                  "tupleset": {"relation": "organization"},
+                  "computedUserset": {"relation": "initialized"}
+                }
+              }
+            ]
+          }
+        },
+        "can_admin": {
+          "intersection": {
+            "child": [
+              {"computedUserset": {"relation": "granted_admin"}},
+              {
+                "tupleToUserset": {
+                  "tupleset": {"relation": "organization"},
+                  "computedUserset": {"relation": "initialized"}
+                }
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "relations": {
+          "organization": {"directly_related_user_types": [{"type": "organization"}]},
+          "direct_reader": {"directly_related_user_types": [{"type": "user"}]},
+          "direct_writer": {"directly_related_user_types": [{"type": "user"}]},
+          "direct_admin": {"directly_related_user_types": [{"type": "user"}]},
+          "team_reader": {"directly_related_user_types": [{"type": "team", "relation": "member"}]},
+          "team_writer": {"directly_related_user_types": [{"type": "team", "relation": "member"}]},
+          "team_admin": {"directly_related_user_types": [{"type": "team", "relation": "member"}]},
+          "granted_admin": {"directly_related_user_types": []},
+          "granted_writer": {"directly_related_user_types": []},
+          "granted_reader": {"directly_related_user_types": []},
+          "can_read": {"directly_related_user_types": []},
+          "can_write": {"directly_related_user_types": []},
+          "can_admin": {"directly_related_user_types": []}
+        }
+      }
+    }
+  ]
+}
