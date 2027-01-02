@@ -135,6 +135,7 @@ func TestApprovalLink(t *testing.T) {
 		label   = ">Approve</a>"
 		note    = `id="approve-note"`
 		blocked = `id="approve-blocked"`
+		signIn  = "Sign in again on storage to confirm."
 		path    = "/acme/secret/pulls/" + pullID
 	)
 	e, s := newAuthEnv(t), newPullStore()
@@ -161,7 +162,8 @@ func TestApprovalLink(t *testing.T) {
 			t.Errorf("query %q, want %q", u.RawQuery, want.Encode())
 		}
 		// The script finds the link next to the note, which stays hidden without it.
-		contains(t, body, label+` <span class="muted" `+note+` hidden>(opens in a new window)</span>`)
+		// The sign-in text is visible either way.
+		contains(t, body, label+` <span class="muted" `+note+` hidden>(opens in a new window)</span> <span class="muted">`+signIn+`</span>`)
 
 		// If the browser blocks the window, the script shows a plain link to the same page.
 		contains(t, body, `<div role="status"><p class="notice" `+blocked+` hidden>`, "haven't sent can be lost")
@@ -182,7 +184,7 @@ func TestApprovalLink(t *testing.T) {
 		details := eligible
 		change(&details)
 		s.details = &details
-		if w, body := b.get(t, pod, path); w.Code != http.StatusOK || strings.Contains(body, label) || strings.Contains(body, note) || strings.Contains(body, blocked) {
+		if w, body := b.get(t, pod, path); w.Code != http.StatusOK || strings.Contains(body, label) || strings.Contains(body, note) || strings.Contains(body, blocked) || strings.Contains(body, signIn) {
 			t.Errorf("%s: status %d, want 200 and no link:\n%s", name, w.Code, body)
 		}
 	}

@@ -231,7 +231,8 @@ Storage serves the page, and the forge links to it ([how the links work](deploym
 
 - The page of an open pull request has an Approve link when its current version is registered in storage and both branches now point at its commits.
   Storage can still refuse the version, because it also refuses one whose branch moved after the registration and then moved back.
-- The link opens a small window, so the diff and a comment that isn't sent stay on the page.
+- The Approve link explains that the reviewer signs in again on storage.
+  The link opens a small window, so the diff and a comment that isn't sent stay on the page.
   A note beside the link says that it opens a new window, and is also the accessible description of the link.
   The new window gets no reference to the page it came from, and no referrer.
   If the browser blocks the window, the page stays, and a message warns that unsent text can be lost and has a link that opens the approval page in the same tab.
@@ -252,6 +253,7 @@ Leave it off until all storage pods support merge confirmation.
   There is no button if the target has commits that the source lacks, or if both branches are at the same commit, because storage merges only a fast-forward.
   It is in the place of the Refresh button, which needs a moved branch.
 - After that the visitor returns to the page, which shows the pull request as Merging and has a Confirm merge link to storage.
+  The page explains the separate sign-in and reminds the visitor to save any unsent comment before leaving.
   Only the login that reserved the merge gets the link, and only until the deadline.
   Everyone else sees only the state, also for a merge that the API reserved.
   The page shows the link only next to the version that the merge is for.
