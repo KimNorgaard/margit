@@ -23,6 +23,7 @@ import (
 	"github.com/KimNorgaard/margit/internal/authn/token"
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/authz/builtin"
+	"github.com/KimNorgaard/margit/internal/objectstore"
 	"github.com/KimNorgaard/margit/internal/objectstore/fake"
 	"github.com/KimNorgaard/margit/internal/requestid"
 	"github.com/KimNorgaard/margit/internal/signing/signingtest"
@@ -178,7 +179,7 @@ func TestSSHPage(t *testing.T) {
 	}
 	confirm := f.page(t, upload(), 200)
 	addForm := fields(confirm)
-	for _, s := range []string{account, f.login.GetSubject(), addForm.Get("fingerprint"), "acme/app:read", grant(f.login).GetExpiresAt().AsTime().UTC().Format(time.RFC3339Nano)} {
+	for _, s := range []string{account, f.login.GetSubject(), addForm.Get("fingerprint"), "acme/app:read", until(grant(f.login))} {
 		if !strings.Contains(confirm, s) {
 			t.Errorf("missing confirmation field %q", s)
 		}
@@ -238,6 +239,64 @@ func TestSSHPage(t *testing.T) {
 	f.login.Scopes = []string{"acme/app:read"}
 	f.cfg.Signatures = []string{"ssh-ed25519"}
 	f.page(t, upload(), 409)
+}
+
+func TestSSHPageExpiredGrant(t *testing.T) {
+	f := setup(t)
+	confirm := fields(f.page(t, upload(), 200))
+	f.page(t, confirm, 303)
+	fingerprint := "<code>" + confirm.Get("fingerprint") + "</code>"
+	old := f.backdate(t, time.Now().Add(-9*time.Hour))
+
+	list := f.page(t, nil, 200)
+	for _, s := range []string{fingerprint, `<p><span class="tag">Expired</span> <time datetime="` + until(old) + `">`, "Renew</button>"} {
+		if !strings.Contains(list, s) {
+			t.Errorf("expired grant: missing %q", s)
+		}
+	}
+
+	edit := fields(list)
+	edit.Set("action", renew)
+	f.page(t, fields(f.page(t, edit, 200)), 303)
+	if !proto.Equal(f.registry(t).GetKeys()[0].GetGrant(), grant(f.login)) {
+		t.Error("grant not renewed")
+	}
+	list = f.page(t, nil, 200)
+	for _, s := range []string{fingerprint, `<p>Expires <time datetime="` + until(grant(f.login)) + `">`} {
+		if !strings.Contains(list, s) {
+			t.Errorf("renewed grant: missing %q", s)
+		}
+	}
+	if strings.Contains(list, ">Expired<") {
+		t.Error("renewed grant shown as expired")
+	}
+}
+
+// until formats a grant's expiry as the page shows it.
+func until(g *margitv1.SSHGrant) string {
+	return g.GetExpiresAt().AsTime().UTC().Format(time.RFC3339Nano)
+}
+
+// backdate moves the only key's grant to an earlier sign-in. It signs the
+// registry directly because the writer refuses to store an expired grant.
+func (f *fixture) backdate(t *testing.T, signedIn time.Time) *margitv1.SSHGrant {
+	t.Helper()
+	reg, version, err := f.cfg.Writer.Reader().Read(t.Context(), sshlogin.Browser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.Generation++
+	g := reg.GetKeys()[0].GetGrant()
+	g.TokenId = ulid.New(signedIn)
+	g.SignedInAt, g.ExpiresAt = timestamppb.New(signedIn), timestamppb.New(signedIn.Add(8*time.Hour))
+	b, err := sshlogin.Encode(t.Context(), signingtest.Signer(), signingtest.Verifier(t, fake.New(nil)), reg.GetDirectoryId(), reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Put(t.Context(), sshlogin.Key, bytes.NewReader(b), int64(len(b)), objectstore.IfMatch(version)); err != nil {
+		t.Fatal(err)
+	}
+	return g
 }
 
 func TestSSHPageAuthority(t *testing.T) {
