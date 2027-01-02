@@ -225,6 +225,50 @@ If a request also changed visibility, reread both fields.
 The branch may have committed while visibility stayed private.
 Reconcile the remaining field separately.
 
+### Reconcile a team and its grants (planned)
+
+The existing ref policy PUT replaces every rule.
+The planned [Storage API operations](adr/0148-inspecting-organization-access.md#management-and-inspection) for [#1538](https://github.com/KimNorgaard/margit/issues/1538) manage one team or one explicit assignment at a time.
+An assignment is an organization role, a team membership or a repository grant.
+
+Suppose an operator manages the `release` team in `netic` and its writer grant on `netic/gitops`.
+Management reads and writes require `HostAdmin`, including for controllers.
+Use a separate identity per controller and keep credentials out of configuration, observations and logs.
+
+1. Bind the controller to the storage instance and verify the owning organization and repository IDs.
+   Supply the organization ID on every mutation and the repository ID on grant changes.
+   Stop on any ID mismatch.
+1. Look up `release` by exact name within `netic`.
+   Every management read returns the organization revision, even for explicit absence.
+   Use the revision just read for each change, including creation and deletion.
+   If absent, request creation and repeat the lookup if the reply is lost.
+   Require explicit adoption of any matching team ID before managing it.
+   Adoption alone writes nothing.
+1. Read the team membership by stable account and team IDs for an existing organization member.
+   Add the member if absent.
+   Separately read the writer grant for the active team and add it if absent.
+   Identify each grant by subject kind (account or team), permanent subject ID and role within the repository.
+   Skip each write when the assignment already matches.
+1. Suppose the member also has a direct reader grant.
+   A repository administrator with `Admin` can [inspect both sources](https://github.com/KimNorgaard/margit/issues/1525) but needs `HostAdmin` to change them.
+   Revoking only the team grant leaves the direct reader grant and team membership intact.
+   Starting with both grants, revoking only the direct grant leaves inherited writer access.
+   Never copy inherited access into a direct grant.
+
+Even an unrelated edit in the organization can cause a 409.
+Reread the team or assignment and check for competing changes before retrying.
+After a lost reply, reconcile from a fresh read and report any unresolved outcome.
+A match confirms current state only.
+The [signed audit record](adr/0146-openfga-relationship-writes.md#one-transaction-per-change) identifies the actor and attempted change.
+Storage can confirm commit if the revision matches the audit event ID.
+While the original revision remains, storage may retry only the identical transaction within the request deadline.
+A later revision can obscure the outcome.
+
+Administration works without the forge or its PostgreSQL database.
+Stop on denial, incomplete data or unavailable OpenFGA.
+With OpenFGA disabled, the management routes are absent.
+None of these cases establishes that an assignment is absent.
+
 ## Several managers
 
 Keep three questions separate.
@@ -305,7 +349,7 @@ The decision for [#35](https://github.com/KimNorgaard/margit/issues/35) must spe
   A future personal repository would have no organization defaults or team grants.
   Host restrictions would still apply.
 - Follow the [roles and grants](organization-access-plan.md#roles-and-grants) proposal.
-  Leave open whether an organization owner inherits repository administration.
+  Under [ADR 0144](adr/0144-organization-access.md#authority), organization ownership alone grants no repository access.
   A team maintainer managing membership gets no implicit permission to change branch protection.
   Keep the permission to report checks separate from Git write access.
 - Follow the [sign-in plan](organization-access-plan.md#sign-in-and-organization-sso) for provider restrictions, including their effect on existing credentials.
