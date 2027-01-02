@@ -2167,6 +2167,10 @@ Storage never sees the secret itself.
   Any other value is 400, `null` included, because a client that sends it has a fault and would get a session that can't write.
   An older pod refuses the field with 400, so an operator upgrades every storage pod before the forge sends it.
 - `POST /-/sessions/token` returns an access token with the session's read scopes that lasts at most 5 minutes.
+  The forge recognizes a single `Margit-Memberships: 1` response header as an indication that this deployment serves the [membership route](../adr/0148-inspecting-organization-access.md#management-and-inspection).
+  Current storage omits it.
+  The hint controls navigation only and grants no access.
+  Keeping it out of the JSON body lets older clients continue to reject unknown fields.
 - `POST /-/sessions/end` ends the session, and is safe to send again.
   A session that is absent or already ended is a success.
 - `POST /-/sessions/write-access` says whether the session's person may write to a repository, and returns the ID of the repository it checked.

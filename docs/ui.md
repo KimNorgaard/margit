@@ -14,8 +14,14 @@ Users who [sign in](deployment.md#sign-in) can also browse the private repositor
   Its link opens storage in a separate tab so the account page stays open if sign-in fails or you cancel.
   [Storage](how-to/authentication.md#register-and-use-a-login-key) asks for a fresh sign-in and lets each person add, renew and revoke their own keys.
 - With [profiles](deployment.md#profiles) on, signed-in users can find their handle under **Account settings → Profile**.
+- **Account settings → Organizations** is a [read-only page](spec/09-auth.md#768-organizations-page) for signed-in visitors, even without profiles or SSH login.
+  The tab stays hidden until storage advertises membership support.
+  With a complete reply, it shows your role and teams in each organization, identifies the operator as their source and links each organization to its repository list.
+  Only a successful empty reply means you belong to no organizations.
+  The page reports denied access and temporary unavailability separately.
 - After sign-in the user returns to the page with the link that they used ([ADR 0121](adr/0121-return-after-sign-in.md)), also when it said "Not found" or "Session ended".
-  They land on the front page if that page has a very long address, was the answer to a form or was the SSH keys guide at `/-/ssh-keys`.
+  They land on the front page if the address was too long or the page answered a form submission.
+  Sign-in from SSH keys (`/-/ssh-keys`) or Organizations (`/-/organizations`) also ends on the front page.
   Marked lines are lost, because the server never sees that part of an address.
 - The front page lists the repositories that the visitor may read, grouped by organization ([ADR 0118](adr/0118-repository-list.md)).
   Visitors who aren't signed in see the public ones.

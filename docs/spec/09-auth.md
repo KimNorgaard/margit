@@ -1165,6 +1165,26 @@ The 404 page is the same for a caller without an account and one without a profi
 The page exists only when profiles are on, and only then does the header of a page with a session cookie link to it.
 There is no page for another person's profile and no list of profiles.
 
+#### 7.6.8. Organizations page
+
+With sign-in enabled, the forge serves `GET /-/organizations` without requiring profiles or SSH login.
+It uses only the existing session's read token to request `GET /-/api/v1/caller/memberships`.
+The URL cannot select another account and the forge never retries anonymously.
+The forge hides the tab unless storage advertises membership support on the [session token exchange](13-storage-api.md#14-browser-sessions).
+Each forge pod remembers only the deployment hint from its last successful exchange, initially absent.
+A successful exchange without the hint clears it.
+Current storage omits it.
+A direct visit still checks the visitor's session and requests the memberships even without the hint.
+If storage returns 404, the forge hides the tab on that page regardless of the hint.
+
+| Outcome | Forge page |
+| --- | --- |
+| Complete, valid list | 200 with the visitor's memberships or an explicit empty list |
+| Missing or invalid session, or 401 from the exchange or membership request | 401, offers sign-in |
+| Membership request returns 403 | 403, access denied |
+| Membership request returns 404 | 404, no memberships shown |
+| Any other failure, including a failed exchange, timeout or invalid reply | 503, unavailable, with no partial list |
+
 ### 7.7. Account checks at sign-in
 
 The identity provider says who a person is.

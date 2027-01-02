@@ -54,9 +54,14 @@ type sessionStore struct {
 	badToken, tokenRevoked bool
 
 	// exchangeStatus, when set, answers every exchange, and caller answers the
-	// caller route for a session's token.
-	exchangeStatus int
-	caller         http.HandlerFunc
+	// caller route for a session's token. memberships, when set, answers the
+	// memberships route, which an older server doesn't have.
+	exchangeStatus      int
+	caller, memberships http.HandlerFunc
+
+	// advertised has the Margit-Memberships headers of a successful exchange, which
+	// an older server doesn't send.
+	advertised []string
 
 	// writable has the IDs of sessions created with write. writeAccess, when set,
 	// answers the write access route, and active the active accounts route.
@@ -79,6 +84,10 @@ func (s *sessionStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case ok && s.digests[id] != "" && !s.tokenRevoked:
 		if s.caller != nil && r.Method == http.MethodGet && r.URL.Path == "/-/api/v1/caller" {
 			s.caller(w, r)
+			return
+		}
+		if s.memberships != nil && r.Method == http.MethodGet && r.URL.Path == "/-/api/v1/caller/memberships" {
+			s.memberships(w, r)
 			return
 		}
 		s.private.ServeHTTP(w, r)
@@ -149,6 +158,7 @@ func (s *sessionStore) session(w http.ResponseWriter, r *http.Request) {
 		if s.badToken {
 			tok = ""
 		}
+		w.Header()["Margit-Memberships"] = s.advertised
 		s.public.write(w, map[string]string{"token": tok})
 	case "/-/sessions/write-access":
 		switch {

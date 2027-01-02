@@ -139,6 +139,9 @@ button:hover{background:var(--soft)}
 .files td:not(:first-child){color:var(--muted)}
 .files td svg{margin-right:8px;color:var(--muted)}
 .files tbody tr:hover{background:var(--soft)}
+.files[class~=orgs] th:nth-child(2){width:80px}
+.files[class~=orgs] th:last-child{width:40%}
+.files[class~=orgs] :is(th,td):last-child{text-align:left}
 
 code:where(:not(.md *)){font:12px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 h1 code:where(:not(.md *)){font-size:16px;font-weight:500}

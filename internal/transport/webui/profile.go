@@ -20,11 +20,14 @@ const profileTimeout = 2 * time.Second
 
 // The pages of the account settings.
 const (
-	profilePath = "/-/profile"
-	sshKeysPath = "/-/ssh-keys"
+	profilePath       = "/-/profile"
+	organizationsPath = "/-/organizations"
+	sshKeysPath       = "/-/ssh-keys"
 )
 
-func isAccountPage(path string) bool { return path == profilePath || path == sshKeysPath }
+func isAccountPage(path string) bool {
+	return path == profilePath || path == organizationsPath || path == sshKeysPath
+}
 
 var (
 	errProfileDenied      = errors.New("webui: storage denied the caller request")
