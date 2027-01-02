@@ -27,8 +27,9 @@ const (
 // docs/adr/0023-oidc-login.md.
 type LoginState struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// 1 for an ordinary login, 2 for an approval, 3 for a merge and 4 for
-	// managing SSH login keys. A reader refuses versions it doesn't know.
+	// 1 for an ordinary login, 2 for an approval, 3 for a merge, 4 for managing
+	// SSH login keys and 5 for editing branch protection (reader only).
+	// A reader refuses versions it doesn't know.
 	SchemaVersion uint32 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	// 32 random bytes each, unpadded base64url.
 	State        string `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
@@ -36,12 +37,13 @@ type LoginState struct {
 	CodeVerifier string `protobuf:"bytes,4,opt,name=code_verifier,json=codeVerifier,proto3" json:"code_verifier,omitempty"`
 	// 10 minutes after the login started.
 	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
-	// The version to approve, as the link named it. Set only in version 2. See
-	// docs/adr/0091-browser-approval.md.
+	// Versions 2 and 5 name a repository. See docs/adr/0091-browser-approval.md
+	// and docs/adr/0143-browser-ref-policy.md.
 	Org  string `protobuf:"bytes,6,opt,name=org,proto3" json:"org,omitempty"`
 	Repo string `protobuf:"bytes,7,opt,name=repo,proto3" json:"repo,omitempty"`
 	// ULIDs.
-	RepoId        string `protobuf:"bytes,8,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	RepoId string `protobuf:"bytes,8,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	// Only version 2 names a pull request version to approve.
 	PullRequestId string `protobuf:"bytes,9,opt,name=pull_request_id,json=pullRequestId,proto3" json:"pull_request_id,omitempty"`
 	VersionId     string `protobuf:"bytes,10,opt,name=version_id,json=versionId,proto3" json:"version_id,omitempty"`
 	// The ticket for the merge, without its own MAC. Set only in version 3. See

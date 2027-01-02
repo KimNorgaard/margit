@@ -3,6 +3,7 @@ package token
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +137,125 @@ func TestSSHLogin(t *testing.T) {
 		_, open := OpenSSHLogin(keys, loginCookie(t, k, bad), now)
 		if !errors.Is(seal, ErrInvalid) || !errors.Is(open, ErrInvalid) {
 			t.Errorf("%s: sealed with %v, opened with %v", name, seal, open)
+		}
+	}
+}
+
+// refPolicyLogin returns the state of a sign-in to edit branch protection, with
+// the longest names and random values.
+func refPolicyLogin(expires time.Time) *margitv1.LoginState {
+	ls := approvalLogin(expires)
+	ls.SchemaVersion, ls.PullRequestId, ls.VersionId = 5, "", ""
+	return ls
+}
+
+func TestRefPolicyLogin(t *testing.T) {
+	old, next := key(t, 1), key(t, 2)
+	keys := Keys{old.ID: old, next.ID: next}
+	want := refPolicyLogin(now.Add(LoginLifetime))
+	s := loginCookie(t, old, want)
+	for name, tc := range map[string]struct {
+		at   time.Time
+		want string
+	}{
+		"over clock skew": {now.Add(-MaxSkew - 1), "login expires too late"},
+		"clock skew":      {now.Add(-MaxSkew), ""},
+		"last moment":     {now.Add(LoginLifetime - 1), ""},
+		"expired":         {now.Add(LoginLifetime), "login expired"},
+	} {
+		got, err := OpenRefPolicyLogin(keys, s, tc.at)
+		if tc.want == "" && (err != nil || !proto.Equal(got, want)) {
+			t.Errorf("%s: got %v, %v, want %v", name, got, err, want)
+		}
+		if tc.want != "" && (got != nil || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: got %v, %v, want ErrInvalid with %q", name, got, err, tc.want)
+		}
+	}
+
+	body := marshal(t, want)
+	envelope := func(change func(*margitv1.SignedToken)) string {
+		signed := &margitv1.SignedToken{Token: body, Mac: &margitv1.Signature{Algorithm: Algorithm, KeyId: old.ID, Value: old.macWith(loginPrefix, body)}}
+		change(signed)
+		return encoding.EncodeToString(marshal(t, signed))
+	}
+	for name, s := range map[string]string{
+		"unknown key":               loginCookie(t, key(t, 3), want),
+		"other MAC domain":          sign(t, old, body, old.macWith(confirmationPrefix, body)),
+		"flipped MAC":               envelope(func(s *margitv1.SignedToken) { s.GetMac().GetValue()[0] ^= 1 }),
+		"algorithm":                 envelope(func(s *margitv1.SignedToken) { s.GetMac().Algorithm = "HMAC-SHA-256" }),
+		"unknown field in envelope": envelope(func(s *margitv1.SignedToken) { s.ProtoReflect().SetUnknown(unknown()) }),
+		"unknown field in MAC":      envelope(func(s *margitv1.SignedToken) { s.GetMac().ProtoReflect().SetUnknown(unknown()) }),
+		"line break":                s[:10] + "\n" + s[10:],
+		"empty":                     "",
+	} {
+		if got, err := OpenRefPolicyLogin(keys, s, now); got != nil || !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: got %v, %v, want ErrInvalid", name, got, err)
+		}
+	}
+}
+
+// A cookie of exactly maxLogin bytes opens, and a longer one doesn't.
+func TestRefPolicyLoginSize(t *testing.T) {
+	k := key(t, 1)
+	longest := 0
+	for n := 43; ; n++ {
+		ls := refPolicyLogin(now.Add(LoginLifetime))
+		ls.State = strings.Repeat("s", n)
+		s := loginCookie(t, k, ls)
+		_, err := OpenRefPolicyLogin(Keys{k.ID: k}, s, now)
+		if len(s) > maxLogin {
+			if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "cookie length") {
+				t.Errorf("%d bytes: %v, want ErrInvalid", len(s), err)
+			}
+			break
+		}
+		if err != nil {
+			t.Fatalf("%d bytes: %v", len(s), err)
+		}
+		longest = len(s)
+	}
+	if longest != maxLogin {
+		t.Errorf("longest login state has %d bytes, want %d", longest, maxLogin)
+	}
+}
+
+func TestRefPolicyLoginFields(t *testing.T) {
+	k := key(t, 1)
+	for name, tc := range map[string]struct {
+		change func(*margitv1.LoginState)
+		want   string
+	}{
+		"no schema version":       {func(ls *margitv1.LoginState) { ls.SchemaVersion = 0 }, "login schema version 0"},
+		"next schema version":     {func(ls *margitv1.LoginState) { ls.SchemaVersion = 6 }, "login schema version 6"},
+		"unknown field":           {func(ls *margitv1.LoginState) { ls.ProtoReflect().SetUnknown(unknown()) }, "unknown field"},
+		"unknown field in expiry": {func(ls *margitv1.LoginState) { ls.GetExpiresAt().ProtoReflect().SetUnknown(unknown()) }, "unknown field"},
+		"no state":                {func(ls *margitv1.LoginState) { ls.State = "" }, "empty login state field"},
+		"no nonce":                {func(ls *margitv1.LoginState) { ls.Nonce = "" }, "empty login state field"},
+		"no verifier":             {func(ls *margitv1.LoginState) { ls.CodeVerifier = "" }, "empty login state field"},
+		"no expiry":               {func(ls *margitv1.LoginState) { ls.ExpiresAt = nil }, "invalid expiry"},
+		"invalid expiry":          {func(ls *margitv1.LoginState) { ls.GetExpiresAt().Nanos = 1e9 }, "invalid expiry"},
+		"no org":                  {func(ls *margitv1.LoginState) { ls.Org = "" }, "organization"},
+		"invalid org":             {func(ls *margitv1.LoginState) { ls.Org = "Acme" }, "organization"},
+		"reserved org":            {func(ls *margitv1.LoginState) { ls.Org = "api" }, "organization"},
+		"no repo":                 {func(ls *margitv1.LoginState) { ls.Repo = "" }, `repository ""`},
+		"every repo":              {func(ls *margitv1.LoginState) { ls.Repo = "*" }, `repository "*"`},
+		"repo with .git":          {func(ls *margitv1.LoginState) { ls.Repo = "app.git" }, `repository "app.git"`},
+		"no repository ID":        {func(ls *margitv1.LoginState) { ls.RepoId = "" }, "repository ID"},
+		"lowercase repository ID": {func(ls *margitv1.LoginState) { ls.RepoId = strings.ToLower(ls.GetRepoId()) }, "repository ID"},
+		"pull request ID":         {func(ls *margitv1.LoginState) { ls.PullRequestId = otherULID }, "names a version"},
+		"version ID":              {func(ls *margitv1.LoginState) { ls.VersionId = otherULID }, "names a version"},
+		"empty merge ticket":      {func(ls *margitv1.LoginState) { ls.MergeTicket = &margitv1.MergeTicket{} }, "holds a merge ticket"},
+		"merge ticket":            {func(ls *margitv1.LoginState) { ls.MergeTicket = mergeTicket(now.Add(15 * time.Minute)) }, "holds a merge ticket"},
+		"SSH epoch":               {func(ls *margitv1.LoginState) { ls.SshEpoch = otherULID }, "SSH login epoch"},
+	} {
+		ls := refPolicyLogin(now.Add(LoginLifetime))
+
+		// Short names leave room for a whole merge ticket within maxLogin.
+		ls.Org, ls.Repo = "acme", "app"
+		tc.change(ls)
+		got, err := OpenRefPolicyLogin(Keys{k.ID: k}, loginCookie(t, k, ls), now)
+		if got != nil || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: opened %v, %v, want ErrInvalid with %q", name, got, err, tc.want)
 		}
 	}
 }
@@ -296,6 +416,10 @@ func TestLoginFormat(t *testing.T) {
 		"approval": {names(common(2), 6), OpenApprovalLogin, approval},
 		"merge":    {str(common(3), 11, string(mt)), OpenMergeLogin, merge},
 		"SSH":      {str(common(4), 12, ssh.GetSshEpoch()), OpenSSHLogin, ssh},
+		"ref policy": {
+			str(str(str(common(5), 6, strings.Repeat("o", 39)), 7, strings.Repeat("r", 100)), 8, "01JF0000000000000000000001"),
+			OpenRefPolicyLogin, refPolicyLogin(now.Add(LoginLifetime - 1)),
+		},
 	} {
 		cookie := sign(t, k, tc.body, k.macWith("margit.v1.LoginState\x00", tc.body))
 		if got, err := tc.open(keys, cookie, now); err != nil || !proto.Equal(got, tc.want) {
@@ -304,8 +428,8 @@ func TestLoginFormat(t *testing.T) {
 	}
 }
 
-// The four kinds of sign-in share a cookie and a MAC domain, so only the schema
-// version keeps them apart.
+// The five kinds of sign-in share a cookie and a MAC domain, so only the schema
+// version keeps them apart. A sign-in to edit branch protection has no writer yet.
 func TestLoginKindsNotInterchangeable(t *testing.T) {
 	k := key(t, 1)
 	keys := Keys{k.ID: k}
@@ -324,6 +448,7 @@ func TestLoginKindsNotInterchangeable(t *testing.T) {
 		{"SSH", sshLogin(now.Add(LoginLifetime)), func(k Key, ls *margitv1.LoginState) (string, error) {
 			return SealSSHLogin(k, ls, now)
 		}, OpenSSHLogin},
+		{"ref policy", refPolicyLogin(now.Add(LoginLifetime)), nil, OpenRefPolicyLogin},
 	}
 	for i, reader := range kinds {
 		mixed := proto.CloneOf(reader.state)
@@ -332,21 +457,85 @@ func TestLoginKindsNotInterchangeable(t *testing.T) {
 		} else {
 			mixed.SshEpoch = ""
 		}
-		_, seal := reader.seal(k, mixed)
-		_, open := reader.open(keys, loginCookie(t, k, mixed), now)
-		if !errors.Is(seal, ErrInvalid) || !errors.Is(open, ErrInvalid) {
-			t.Errorf("%s with wrong epoch: sealed with %v, opened with %v", reader.name, seal, open)
+		if reader.seal != nil {
+			if _, err := reader.seal(k, mixed); !errors.Is(err, ErrInvalid) {
+				t.Errorf("%s with wrong epoch: sealed with %v", reader.name, err)
+			}
+		}
+		if _, err := reader.open(keys, loginCookie(t, k, mixed), now); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s with wrong epoch: opened with %v", reader.name, err)
 		}
 		for j, other := range kinds {
 			if i == j {
 				continue
 			}
 			want := fmt.Sprintf("login schema version %d", j+1)
-			if s, err := reader.seal(k, other.state); s != "" || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), want) {
-				t.Errorf("%s sealed as %s: %q, %v, want %q", other.name, reader.name, s, err, want)
+			if reader.seal != nil {
+				if s, err := reader.seal(k, other.state); s != "" || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s sealed as %s: %q, %v, want %q", other.name, reader.name, s, err, want)
+				}
 			}
 			if ls, err := reader.open(keys, loginCookie(t, k, other.state), now); ls != nil || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), want) {
 				t.Errorf("%s opened as %s: %v, %v, want %q", other.name, reader.name, ls, err, want)
+			}
+		}
+	}
+}
+
+// The low 32 bits of the stored version are a version that a reader knows. No
+// reader opens it, even if the state also holds a version in range.
+func TestLoginVersionOver32Bits(t *testing.T) {
+	k := key(t, 1)
+	keys := Keys{k.ID: k}
+	version := func(v uint64) []byte {
+		return protowire.AppendVarint(protowire.AppendTag(nil, 1, protowire.VarintType), v)
+	}
+	cookie := func(parts ...[]byte) string {
+		body := slices.Concat(parts...)
+		return sign(t, k, body, k.macWith(loginPrefix, body))
+	}
+	expires := now.Add(LoginLifetime)
+	kinds := []struct {
+		name  string
+		state *margitv1.LoginState
+		open  func(Keys, string, time.Time) (*margitv1.LoginState, error)
+	}{
+		{"ordinary", login(expires), OpenLogin},
+		{"approval", approvalLogin(expires), OpenApprovalLogin},
+		{"merge", mergeLogin(expires, now.Add(15*time.Minute)), OpenMergeLogin},
+		{"SSH", sshLogin(expires), OpenSSHLogin},
+		{"ref policy", refPolicyLogin(expires), OpenRefPolicyLogin},
+	}
+	for _, kind := range kinds {
+		v := uint64(kind.state.GetSchemaVersion())
+		kind.state.SchemaVersion = 0
+		rest, err := proto.Marshal(kind.state)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// The same state opens with its version in range, even if that occurs twice.
+		for name, s := range map[string]string{
+			"once":  cookie(version(v), rest),
+			"twice": cookie(version(v), rest, version(v)),
+		} {
+			if ls, err := kind.open(keys, s, now); err != nil || uint64(ls.GetSchemaVersion()) != v {
+				t.Errorf("%s, version in range %s: %v, %v", kind.name, name, ls, err)
+			}
+		}
+
+		for _, over := range []uint64{1<<32 + v, 1<<63 + v} {
+			want := fmt.Sprintf("login schema version %d", over)
+			for name, s := range map[string]string{
+				"only":   cookie(version(over), rest),
+				"first":  cookie(version(over), version(v), rest),
+				"second": cookie(version(v), rest, version(over)),
+			} {
+				for _, reader := range kinds {
+					if ls, err := reader.open(keys, s, now); ls != nil || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), want) {
+						t.Errorf("%s, %s, opened as %s: %v, %v, want %q", kind.name, name, reader.name, ls, err, want)
+					}
+				}
 			}
 		}
 	}
@@ -551,7 +740,7 @@ func FuzzOpenLogin(f *testing.F) {
 	f.Add(s)
 	f.Add("")
 	for _, ls := range []*margitv1.LoginState{
-		sshLogin(now.Add(time.Minute)),
+		sshLogin(now.Add(time.Minute)), refPolicyLogin(now.Add(time.Minute)),
 		mergeLogin(now.Add(time.Minute), now.Add(time.Minute)), mergeLogin(now.Add(LoginLifetime+MaxSkew), now.Add(15*time.Minute)), approvalLogin(now.Add(time.Minute)), login(now.Add(time.Minute)), login(now), login(now.Add(2 * LoginLifetime)),
 		{SchemaVersion: LoginSchemaVersion},
 		{SchemaVersion: LoginSchemaVersion + 1},
@@ -572,6 +761,11 @@ func FuzzOpenLogin(f *testing.F) {
 			ssh, sshErr := OpenSSHLogin(Keys{k.ID: k}, cookie, now)
 			if sshErr == nil && (err == nil || ssh.GetSchemaVersion() != 4) {
 				t.Fatalf("opened as SSH: %v", ssh)
+			}
+
+			refPolicy, refPolicyErr := OpenRefPolicyLogin(Keys{k.ID: k}, cookie, now)
+			if refPolicyErr == nil && (err == nil || sshErr == nil || refPolicy.GetSchemaVersion() != 5) {
+				t.Fatalf("opened as ref policy: %v", refPolicy)
 			}
 
 			// The same holds for a sign-in for a merge as for an approval below, except

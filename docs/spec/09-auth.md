@@ -1,7 +1,7 @@
 # 9. Authentication and authorization
 
 - Status: draft
-- Updated: 2027-01-01
+- Updated: 2027-01-02
 
 ## Abstract
 
@@ -654,7 +654,7 @@ message LoginState {
 ```
 
 Fields 6 to 10 name the pull request version that a person signs in to approve ([ADR 0091](../adr/0091-browser-approval.md)).
-They belong to schema version 2, and an ordinary login leaves them empty.
+Version 2 uses all five fields, version 5 uses fields 6 to 8, and an ordinary login leaves all five empty.
 The new version number makes a pod that knows only ordinary logins refuse such a sign-in.
 Otherwise it would show the person an access token that they never asked for.
 Section 8.8 specifies the route that starts such a sign-in, and Section 7.4.1 the callback that completes it.
@@ -727,13 +727,21 @@ An SSH login state follows the ordinary login rules with `schema_version` set to
 Its expiry follows the same rules as for a merge.
 No message in the cookie has an unknown field.
 
-These requirements keep the four kinds of sign-in apart.
+Version 5 names a repository for a [branch protection edit](../adr/0143-browser-ref-policy.md).
+It follows the ordinary login rules with `schema_version` set to `5` and `org`, `repo` and `repo_id` set as for version 2.
+Fields 9, 10 and 12 are empty and field 11 is absent.
+The expiry must be a valid timestamp and no message in the cookie may have unknown fields.
+The reader checks the names and ID without looking up the repository or granting access.
+This release has no writer for version 5 and the callback refuses it.
+
+These requirements keep the five kinds of sign-in apart.
 
 - A pod MUST NOT seal or accept a version 1 login state that sets any of the five values or `merge_ticket`, because an ordinary login approves and merges nothing.
 - A pod MUST NOT seal or accept a version 2 login state whose five values break these rules or that sets `merge_ticket`, because the approval takes its version from the five values.
 - A pod MUST NOT seal or accept a version 3 login state that breaks the rules for a merge, because the merge takes its values from the ticket there.
 - A pod MUST NOT seal or accept a version 4 login state that breaks the SSH login rules, or a login state of any other version with a nonempty `ssh_epoch`.
-- A pod MUST NOT issue an access token for a version 2, 3 or 4 login state.
+- A version 5 reader MUST reject a login state that breaks the branch protection rules above.
+- A pod MUST NOT issue an access token for a version 2, 3, 4 or 5 login state.
   A token would give the person every scope they have for 8 hours.
 
 On `GET /-/auth/callback`, the pod runs the following steps in order.
