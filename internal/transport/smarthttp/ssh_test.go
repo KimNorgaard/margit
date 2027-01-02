@@ -10,10 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
 
+	"github.com/KimNorgaard/margit/internal/admission/policy"
 	"github.com/KimNorgaard/margit/internal/authn"
 	"github.com/KimNorgaard/margit/internal/authz"
 	"github.com/KimNorgaard/margit/internal/manifest"
@@ -122,8 +124,20 @@ func TestSSHPush(t *testing.T) {
 	oid := e.commit()
 	var out bytes.Buffer
 	cmd := sshGit(authz.Write, sshCreate(oid), &out)
-	if err := e.ssh(t.Context(), cmd); err != nil || !strings.Contains(out.String(), "ok "+sshTopic) || e.refs()[sshTopic] != oid {
-		t.Fatalf("push = %v, %q, refs %v", err, out.Bytes(), e.refs())
+
+	// Only admission uses this authorizer.
+	var admitted atomic.Int32
+	a.admit = policy.New(authz.Func(func(_ context.Context, _ authn.Principal, accountID string, act authz.Action, res authz.Resource) (bool, error) {
+		admitted.Add(1)
+		want := authz.Resource{Org: "acme", Repo: "widgets", RepoID: e.id}
+		if accountID != cmd.AccountID || act != authz.Write || res != want {
+			t.Errorf("admission checked account %q, action %d on %+v, want %q and Write on %+v", accountID, act, res, cmd.AccountID, want)
+		}
+		return true, nil
+	}))
+	e.serve(a)
+	if err := e.ssh(t.Context(), cmd); err != nil || !strings.Contains(out.String(), "ok "+sshTopic) || e.refs()[sshTopic] != oid || admitted.Load() != 1 {
+		t.Fatalf("push = %v, %q, refs %v after %d checks by admission", err, out.Bytes(), e.refs(), admitted.Load())
 	}
 	snap, err := manifest.Read(t.Context(), e.s, e.id)
 	if err != nil {

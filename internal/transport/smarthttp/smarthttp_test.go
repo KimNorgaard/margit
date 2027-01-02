@@ -157,7 +157,7 @@ func (f authnFunc) Authenticate(r *http.Request) (authn.Principal, string, error
 
 type admitFunc func(context.Context, *margitv1.AdmissionRequest) error
 
-func (f admitFunc) Admit(ctx context.Context, req *margitv1.AdmissionRequest) error {
+func (f admitFunc) Admit(ctx context.Context, req *margitv1.AdmissionRequest, _, _ string) error {
 	return f(ctx, req)
 }
 
