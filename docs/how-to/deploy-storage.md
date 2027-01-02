@@ -96,7 +96,8 @@ margit-store serve \
   -s3-path-style \
   -signing-key-dir=/run/secrets/signing \
   -trusted-key-ids="$TRUSTED_KEY_IDS" \
-  -token-key-dir=/run/secrets/tokens
+  -token-key-dir=/run/secrets/tokens \
+  -token-issue-key-id="${TOKEN_KEY_ID:?Set the token key ID first}"
 ```
 
 ### Conditional writes and tested stores
@@ -255,54 +256,65 @@ Set `-token-issue-key-id` on every storage pod to the [token key ID](keys-and-se
 Without it, the Storage API returns HTTP 501 when you request the organization token.
 
 A fresh bucket has no organizations, and the HTTP Storage API never issues `host:admin` tokens.
-Set `TOKEN_KEY_ID` to the same key ID on your workstation.
-Run the following command once in a storage pod to issue the initial `host:admin` service-account token.
+Open a fresh shell on a trusted workstation with shell tracing off.
+Set `TOKEN_KEY_ID` to the same key ID as the storage pods.
+The pod prints the bootstrap token ID on standard error.
+The shell captures the token itself.
+All four tokens expire after 15 minutes.
 
 ```sh
-kubectl exec deploy/margit-store -- margit-store token issue \
+set -e
+MARGIT_TOKEN=$(kubectl exec deploy/margit-store -- margit-store token issue \
   -store=s3 -bucket=margit-prod -s3-endpoint=https://s3.example.internal -s3-path-style \
   -signing-key-dir=/run/secrets/signing \
   -token-key-dir=/run/secrets/tokens \
   -key-id="${TOKEN_KEY_ID:?Set the token key ID first}" \
   -name=bootstrap-admin \
   -scope=host:admin \
-  -ttl=24h
+  -ttl=15m)
+export MARGIT_TOKEN
 ```
 
-Load the bootstrap token into `MARGIT_TOKEN` from your secret manager on your workstation.
-Create the organization, issue its admin token and create a private repository.
+Create the organization and a private repository.
+Use the host token to issue [service-account tokens](authentication.md#service-account-tokens) and the organization token to create the repository.
 
 ```sh
 export MARGIT_HOST=https://git.example.com
-: "${MARGIT_TOKEN:?Load the bootstrap token first}"
-export MARGIT_TOKEN
-
 margit org create acme
-
-ORG_TOKEN=$(margit admin token issue --name acme-admin --scope 'acme/*:admin' --ttl 720h)
+ORG_TOKEN=$(margit admin token issue --name acme-admin --scope 'acme/*:admin' --ttl 15m)
 MARGIT_TOKEN="$ORG_TOKEN" margit repo create acme/cluster-config
-```
-
-For the push test, [issue a short-lived service-account token](authentication.md#service-account-tokens) scoped to `acme/cluster-config:write` before clearing the admin tokens.
-
-```sh
+WRITE_TOKEN=$(margit admin token issue --name trial-writer --scope acme/cluster-config:write --ttl 15m)
+READ_TOKEN=$(margit admin token issue --name trial-reader --scope acme/cluster-config:read --ttl 15m)
 unset MARGIT_TOKEN ORG_TOKEN
 ```
 
 ### Verify a private push
 
-Run these commands in a new directory.
-At each prompt, enter `margit` as the username and the short-lived write token as the password.
-The empty helper setting keeps Git from saving the token through a configured credential helper.
+In the same shell, change to an empty directory.
+Check that an anonymous request for Git refs returns HTTP 401.
+The temporary Git helper supplies the token only to the configured host and saves nothing.
 
 ```sh
-set -e
-url=https://git.example.com/acme/cluster-config.git
-git -c credential.helper= clone "$url" first
-git -C first commit --allow-empty -m 'Verify private push'
-git -C first -c credential.helper= push origin HEAD:refs/heads/main
-git -c credential.helper= clone "$url" second
+url="$MARGIT_HOST/acme/cluster-config.git"
+status_code=$(curl -q -sS -o /dev/null -w '%{http_code}' "$url/info/refs?service=git-upload-pack")
+test "$status_code" = 401
+
+trial_git() {
+  git -c credential.helper= \
+    -c "credential.$MARGIT_HOST.helper="'!f() { if test "$1" = get; then printf "username=margit\npassword=%s\n" "$TRIAL_TOKEN"; fi; }; f' \
+    "$@"
+}
+TRIAL_TOKEN="$WRITE_TOKEN" trial_git clone "$url" first
+git -C first -c user.name=Trial -c user.email=trial@example.invalid \
+  commit --allow-empty -m 'Verify private push'
+TRIAL_TOKEN="$WRITE_TOKEN" trial_git -C first push origin HEAD:refs/heads/main
+unset WRITE_TOKEN
+TRIAL_TOKEN="$READ_TOKEN" trial_git clone "$url" second
 pushed=$(git -C first rev-parse HEAD)
 cloned=$(git -C second rev-parse HEAD)
 test "$pushed" = "$cloned"
 ```
+
+On a disposable installation, restart the deployment with the same bucket and Secrets.
+After all replacement pods are ready, repeat the read-only clone in a new directory and compare its commit with `$pushed`.
+Run `unset READ_TOKEN` when finished.
