@@ -384,6 +384,54 @@ func TestSSHLoginIssuedAudit(t *testing.T) {
 	}
 }
 
+func TestRefPolicyGrantAudit(t *testing.T) {
+	e := newAuditEnv(t)
+	w := audit.NewWriter(e.s, signingtest.Signer(), func() time.Time { return auditBase })
+	const (
+		id      = "01JF0000000000000000000003"
+		request = "01JF0000000000000000000004"
+		repoID  = "01JF0000000000000000000005"
+	)
+	full := &margitv1.RefPolicyGrant{
+		Subject: alice, AccountId: aliceID, TokenId: id, Org: "acme", Repo: "app", RepoId: repoID,
+		IssuedAt: timestamppb.New(auditBase), Expires: timestamppb.New(auditBase.Add(10 * time.Minute)),
+	}
+	for name, tc := range map[string]struct {
+		grant *margitv1.RefPolicyGrant
+		want  map[string]any
+	}{
+		"full": {full, map[string]any{
+			"subject": alice, "account_id": aliceID, "token_id": id, "org": "acme", "repo": "app", "repo_id": repoID,
+			"issued_at": "2026-01-01T00:00:00Z", "expires": "2026-01-01T00:10:00Z",
+		}},
+		"empty": {&margitv1.RefPolicyGrant{}, map[string]any{
+			"subject": "", "account_id": "", "token_id": "", "org": "", "repo": "", "repo_id": "", "issued_at": nil, "expires": nil,
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ev := &margitv1.AuditEvent{Actor: alice, RequestId: request, Body: &margitv1.AuditEvent_RefPolicyGrant{RefPolicyGrant: tc.grant}}
+			if err := w.Write(t.Context(), ev); err != nil {
+				t.Fatal(err)
+			}
+			r := e.do("GET", "/-/api/v1/audit/"+ev.GetId(), "admin", "")
+			var body map[string]any
+			r.decode(t, http.StatusOK, &body)
+			if !reflect.DeepEqual(body["ref_policy_grant"], any(tc.want)) {
+				t.Errorf("ref_policy_grant = %v, want %v", body["ref_policy_grant"], tc.want)
+			}
+			var got storageapiv1.AuditEvent
+			r.decode(t, http.StatusOK, &got)
+			if got.Corrupt || got.Actor != alice || got.ActorTokenId != "" || got.RequestId != request || len(got.KeyIds) != 2 {
+				t.Errorf("header %+v", got)
+			}
+			list, _ := e.list("/-/api/v1/audit")
+			if i := slices.Index(ids(list), ev.GetId()); i < 0 || !reflect.DeepEqual(list[i], got) {
+				t.Errorf("list disagrees with get for %s", ev.GetId())
+			}
+		})
+	}
+}
+
 func TestSSHLoginKeysAudit(t *testing.T) {
 	e := newAuditEnv(t)
 	w := audit.NewWriter(e.s, signingtest.Signer(), func() time.Time { return auditBase })

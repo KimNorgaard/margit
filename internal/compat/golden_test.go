@@ -386,6 +386,9 @@ func (g *golden) checkSeen() {
 		"margit.v1.SSHLoginKeysChanged": previousRelease == beforeSSHLoginKeys,
 		"margit.v1.SSHLoginIssued":      previousRelease == beforeSSHLoginKeys,
 
+		// No release writes this event yet (ADR 0143).
+		"margit.v1.RefPolicyGrant": true,
+
 		// rc.4 writes these records, but TestWriteGolden does not yet
 		// exercise the review workflow (#1519).
 		"margit.v1.ReviewGrant":              true,

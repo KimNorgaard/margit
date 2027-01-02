@@ -1,7 +1,7 @@
 # 13. Storage API
 
 - Status: draft
-- Updated: 2027-01-01
+- Updated: 2027-01-02
 
 ## Abstract
 
@@ -1943,6 +1943,7 @@ A corrupt object at a key that isn't a ULID shows only in the list.
 | `signer_keys_restored` | `directory_id`, `generation`, `copy_sha256` in lowercase hexadecimal and `removed_fingerprints` |
 | `ssh_login_keys_changed` | `operation` as the protobuf enum name or the decimal string of an unknown value, `directory_id`, `epoch`, `generation`, `grant_expires` and `scopes`. A change to one key also gives its `fingerprint` as in a `SignerKey`, `algorithm` and owner's `account_id`. |
 | `ssh_login_issued` | `token_id`, `subject`, `scopes` and the confirmation cookie's `expires` |
+| `ref_policy_grant` | `subject`, `account_id`, `token_id`, `org`, `repo`, `repo_id`, `issued_at` and `expires` |
 
 At most one of the bodies is set, and none is set for a corrupt object or a body this server doesn't know.
 
@@ -1952,6 +1953,10 @@ The array `scopes` gives the proposed Git scopes on add or renewal and is empty 
 
 A server MUST report the cookie's expiry and exact reduced Git scopes in `ssh_login_issued`, with `[]` for listing and revocation only.
 The cookie and a grant made with it share the same token ID for revocation, but the grant can outlive the cookie.
+
+A server MUST report all eight fields of a recognized `ref_policy_grant` body, including the revocable `token_id`.
+The reader returns absent timestamps as null.
+This release does not issue the grant.
 
 The scopes in `session_grant` all say `read`, so `writable` shows an administrator which of them the person could also write.
 It holds the stored event's ascending zero-based positions in `scopes` ([Spec 11, Audit log](11-audit-log.md)).
