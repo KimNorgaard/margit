@@ -1,7 +1,7 @@
 # 9. Authentication and authorization
 
 - Status: draft
-- Updated: 2027-01-01
+- Updated: 2027-01-02
 
 ## Abstract
 
@@ -1934,6 +1934,39 @@ The [registry writer](03-bucket-layout.md#411-ssh-login-keys) checks ownership, 
 A grant ends eight hours after `signed_in_at` and renewal needs a later sign-in.
 An owner can revoke permanently even without Git scopes or room for another key.
 
+### 8.15. OpenFGA model
+
+margit includes an OpenFGA schema 1.1 model as a JSON request body for `WriteAuthorizationModel`.
+The server does not use it to authorize requests.
+
+The table lists the stored tuple forms.
+`<account>`, `<org>`, `<team>`, `<repo>` and `<event>` are ULIDs for a human account, organization, team, repository and audit event, respectively.
+`<name>` is the team name and `<role>` is `reader`, `writer` or `admin`.
+
+| User | Relation | Object |
+|---|---|---|
+| `user:*` | `initialized` | `organization:<org>` |
+| `revision:<event>` | `revision` | `organization:<org>` |
+| `user:<account>` | `owner` or `ordinary_member` | `organization:<org>` |
+| `organization:<org>` | `organization` | `team_name:<org>/<name>` |
+| `organization:<org>` | `organization` | `team:<team>` |
+| `team_name:<org>/<name>` | `name` | `team:<team>` |
+| `user:*` | `active` | `team:<team>` |
+| `user:<account>` | `assigned_member` | `team:<team>` |
+| `user:<account>` | `direct_<role>` | `repository:<org>/<repo>` |
+| `team:<team>#member` | `team_<role>` | `repository:<org>/<repo>` |
+
+The name reservation omits the team ID so two teams claiming the same name in one organization produce the same tuple.
+Both organization roles imply membership.
+A team member needs an assignment, an active team and membership in the team's organization.
+
+The repository owner tuple `(organization:<org>, organization, repository:<org>/<repo>)` is contextual, never stored.
+The model cannot compare the team's organization ID with the repository owner's ID.
+An account inherits a team grant only if it also belongs to the repository's organization.
+A direct grant needs no membership.
+The `granted_<role>` relations combine both sources, with admin implying writer and writer implying reader.
+The relations `can_read`, `can_write` and `can_admin` each require the corresponding grant and the `initialized` marker on the contextual owner.
+
 ## 9. Admission
 
 Repository authorization checks whether a principal may invoke `git-receive-pack` on a repository, while push admission inspects the push itself before any object is uploaded to the bucket.
@@ -2275,8 +2308,7 @@ A compromised forge can read whatever its visitors can read while they use it, a
 This document specifies token authentication, revocations, OIDC login and token exchange, browser sessions, visibility and scope authorization, and write-access push admission as they are built today.
 The items below are left for later specifications.
 
-- Organization members and teams are not specified yet.
-  They will define how principals belong to organizations and inherit repository permissions.
+- Management of organization members, teams and repository grants is not specified yet.
 - An OpenFGA authorizer is not specified yet.
   Groups are carried on principals and passed to admission, while the built-in authorizer grants nothing from groups.
 - Additional admission steps are not specified yet.
