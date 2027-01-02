@@ -1,6 +1,6 @@
 # 0143. Edit branch protection on storage
 
-- Status: proposed
+- Status: accepted
 - Date: 2027-01-01
 - Feature: [Branch protection in settings #1536](https://github.com/KimNorgaard/margit/issues/1536) and [Web navigation and settings #1515](https://github.com/KimNorgaard/margit/issues/1515)
 - Supersedes only for this editor the login state and callback result in [0023](0023-oidc-login.md#endpoints) and the restriction of `ReadSelf` to the caller route in [0081](0081-caller-identity.md#decision).
