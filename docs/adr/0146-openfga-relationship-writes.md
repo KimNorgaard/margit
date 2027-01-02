@@ -1,6 +1,6 @@
 # 0146. Organization changes and revocation in OpenFGA
 
-- Status: proposed
+- Status: accepted
 - Date: 2027-01-02
 - Feature: [OpenFGA #31](https://github.com/KimNorgaard/margit/issues/31), [organization members and teams #32](https://github.com/KimNorgaard/margit/issues/32) and [reconciliation #1538](https://github.com/KimNorgaard/margit/issues/1538)
 
