@@ -26,24 +26,26 @@ import (
 
 // ErrName reports an organization, repository or file name that would change
 // the request path, such as "", "." or a name with a "/". The registration methods,
-// GetMovedVersions, ApproveVersion, SubmitMerge, ReportCheck and the methods of Forge also
+// GetMovedVersions, ApproveVersion, SubmitMerge, ReportCheck, ExplainAccess and the methods of Forge also
 // return it for every other name that storage refuses.
 var ErrName = errors.New("client: invalid name")
 
 // ErrLink reports a Link header whose next URI isn't path-absolute, or isn't
-// the next page of the commit, ref, check result, merge receipt or pull request list.
-// ListChecks and ListPullRequests also refuse a Link header without a next link.
+// the next page of the commit, ref, check result, merge receipt, membership or pull request list.
+// ListChecks, ListPullRequests and Memberships also refuse a Link header without a next link.
+// Memberships also refuses more than 8 KiB of Link headers on one page.
 var ErrLink = errors.New("client: invalid next link")
 
 // ErrTooLarge reports a response with commits, tags or paths that is over commitsLimit, a list
 // of refs over refsLimit, a page of check results over checksLimit, a WAL entry over
-// walEntryLimit, a patch over PreviewLimit, a ref policy over refPolicyLimit or a pull
-// request response over the limit of ListPullRequests or GetPullRequest.
+// walEntryLimit, a patch over PreviewLimit, a ref policy over refPolicyLimit, memberships
+// over membershipsLimit or membershipsMaxPages, an access explanation over accessLimit, or
+// a pull request response over the limit of ListPullRequests or GetPullRequest.
 var ErrTooLarge = errors.New("client: response too large")
 
 // Error is a non-2xx response, with the body of Spec 13 section 3.2. From
 // VerifiedCaller, GetWALPosition, GetWALHead, ListChecks, ListPullRequests, GetPullRequest,
-// CheckedWriteIntent and the patch methods it can also be a 2xx response other than 200.
+// CheckedWriteIntent, Memberships, ExplainAccess and the patch methods it can also be a 2xx response other than 200.
 // From SuspendAccount and ReactivateAccount it can be any response, together with
 // ErrOutcomeUnknown when the response doesn't settle the outcome, and so it can
 // from RegisterPullRequest, RegisterVersion, RegisterAutomaticVersion, SubmitMerge, ApproveVersion,
