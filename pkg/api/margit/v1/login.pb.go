@@ -647,6 +647,124 @@ func (x *SSHLoginConfirmation) GetScopes() []string {
 	return nil
 }
 
+// RefPolicyConfirmation lets one signed-in person edit the branch protection of
+// one repository on storage's page. It lives in a MACed cookie of its own. This
+// release only reads it. See docs/adr/0143-browser-ref-policy.md.
+type RefPolicyConfirmation struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 1 in this release. A reader refuses versions it doesn't know.
+	SchemaVersion uint32 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
+	// The repository from the LoginState.
+	Org  string `protobuf:"bytes,2,opt,name=org,proto3" json:"org,omitempty"`
+	Repo string `protobuf:"bytes,3,opt,name=repo,proto3" json:"repo,omitempty"`
+	// A ULID.
+	RepoId string `protobuf:"bytes,4,opt,name=repo_id,json=repoId,proto3" json:"repo_id,omitempty"`
+	// The person who signed in.
+	Subject string `protobuf:"bytes,5,opt,name=subject,proto3" json:"subject,omitempty"`
+	// ULIDs. token_id is the ID to revoke.
+	AccountId string `protobuf:"bytes,6,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	TokenId   string `protobuf:"bytes,7,opt,name=token_id,json=tokenId,proto3" json:"token_id,omitempty"`
+	// The time in token_id.
+	IssuedAt *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"`
+	// Exactly ten minutes after issued_at.
+	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RefPolicyConfirmation) Reset() {
+	*x = RefPolicyConfirmation{}
+	mi := &file_margit_v1_login_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefPolicyConfirmation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefPolicyConfirmation) ProtoMessage() {}
+
+func (x *RefPolicyConfirmation) ProtoReflect() protoreflect.Message {
+	mi := &file_margit_v1_login_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefPolicyConfirmation.ProtoReflect.Descriptor instead.
+func (*RefPolicyConfirmation) Descriptor() ([]byte, []int) {
+	return file_margit_v1_login_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *RefPolicyConfirmation) GetSchemaVersion() uint32 {
+	if x != nil {
+		return x.SchemaVersion
+	}
+	return 0
+}
+
+func (x *RefPolicyConfirmation) GetOrg() string {
+	if x != nil {
+		return x.Org
+	}
+	return ""
+}
+
+func (x *RefPolicyConfirmation) GetRepo() string {
+	if x != nil {
+		return x.Repo
+	}
+	return ""
+}
+
+func (x *RefPolicyConfirmation) GetRepoId() string {
+	if x != nil {
+		return x.RepoId
+	}
+	return ""
+}
+
+func (x *RefPolicyConfirmation) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *RefPolicyConfirmation) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *RefPolicyConfirmation) GetTokenId() string {
+	if x != nil {
+		return x.TokenId
+	}
+	return ""
+}
+
+func (x *RefPolicyConfirmation) GetIssuedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.IssuedAt
+	}
+	return nil
+}
+
+func (x *RefPolicyConfirmation) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
 var File_margit_v1_login_proto protoreflect.FileDescriptor
 
 const file_margit_v1_login_proto_rawDesc = "" +
@@ -717,7 +835,19 @@ const file_margit_v1_login_proto_rawDesc = "" +
 	"\btoken_id\x18\x05 \x01(\tR\atokenId\x12<\n" +
 	"\fsigned_in_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"signedInAt\x12\x16\n" +
-	"\x06scopes\x18\a \x03(\tR\x06scopesB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
+	"\x06scopes\x18\a \x03(\tR\x06scopes\"\xc5\x02\n" +
+	"\x15RefPolicyConfirmation\x12%\n" +
+	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x10\n" +
+	"\x03org\x18\x02 \x01(\tR\x03org\x12\x12\n" +
+	"\x04repo\x18\x03 \x01(\tR\x04repo\x12\x17\n" +
+	"\arepo_id\x18\x04 \x01(\tR\x06repoId\x12\x18\n" +
+	"\asubject\x18\x05 \x01(\tR\asubject\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x06 \x01(\tR\taccountId\x12\x19\n" +
+	"\btoken_id\x18\a \x01(\tR\atokenId\x127\n" +
+	"\tissued_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\bissuedAt\x129\n" +
+	"\n" +
+	"expires_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAtB:Z8github.com/KimNorgaard/margit/pkg/api/margit/v1;margitv1b\x06proto3"
 
 var (
 	file_margit_v1_login_proto_rawDescOnce sync.Once
@@ -731,28 +861,31 @@ func file_margit_v1_login_proto_rawDescGZIP() []byte {
 	return file_margit_v1_login_proto_rawDescData
 }
 
-var file_margit_v1_login_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_margit_v1_login_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_margit_v1_login_proto_goTypes = []any{
 	(*LoginState)(nil),            // 0: margit.v1.LoginState
 	(*ReviewConfirmation)(nil),    // 1: margit.v1.ReviewConfirmation
 	(*MergeTicket)(nil),           // 2: margit.v1.MergeTicket
 	(*MergeConfirmation)(nil),     // 3: margit.v1.MergeConfirmation
 	(*SSHLoginConfirmation)(nil),  // 4: margit.v1.SSHLoginConfirmation
-	(*timestamppb.Timestamp)(nil), // 5: google.protobuf.Timestamp
+	(*RefPolicyConfirmation)(nil), // 5: margit.v1.RefPolicyConfirmation
+	(*timestamppb.Timestamp)(nil), // 6: google.protobuf.Timestamp
 }
 var file_margit_v1_login_proto_depIdxs = []int32{
-	5, // 0: margit.v1.LoginState.expires_at:type_name -> google.protobuf.Timestamp
+	6, // 0: margit.v1.LoginState.expires_at:type_name -> google.protobuf.Timestamp
 	2, // 1: margit.v1.LoginState.merge_ticket:type_name -> margit.v1.MergeTicket
-	5, // 2: margit.v1.ReviewConfirmation.issued_at:type_name -> google.protobuf.Timestamp
-	5, // 3: margit.v1.MergeTicket.deadline:type_name -> google.protobuf.Timestamp
+	6, // 2: margit.v1.ReviewConfirmation.issued_at:type_name -> google.protobuf.Timestamp
+	6, // 3: margit.v1.MergeTicket.deadline:type_name -> google.protobuf.Timestamp
 	2, // 4: margit.v1.MergeConfirmation.merge_ticket:type_name -> margit.v1.MergeTicket
-	5, // 5: margit.v1.MergeConfirmation.issued_at:type_name -> google.protobuf.Timestamp
-	5, // 6: margit.v1.SSHLoginConfirmation.signed_in_at:type_name -> google.protobuf.Timestamp
-	7, // [7:7] is the sub-list for method output_type
-	7, // [7:7] is the sub-list for method input_type
-	7, // [7:7] is the sub-list for extension type_name
-	7, // [7:7] is the sub-list for extension extendee
-	0, // [0:7] is the sub-list for field type_name
+	6, // 5: margit.v1.MergeConfirmation.issued_at:type_name -> google.protobuf.Timestamp
+	6, // 6: margit.v1.SSHLoginConfirmation.signed_in_at:type_name -> google.protobuf.Timestamp
+	6, // 7: margit.v1.RefPolicyConfirmation.issued_at:type_name -> google.protobuf.Timestamp
+	6, // 8: margit.v1.RefPolicyConfirmation.expires_at:type_name -> google.protobuf.Timestamp
+	9, // [9:9] is the sub-list for method output_type
+	9, // [9:9] is the sub-list for method input_type
+	9, // [9:9] is the sub-list for extension type_name
+	9, // [9:9] is the sub-list for extension extendee
+	0, // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_margit_v1_login_proto_init() }
@@ -766,7 +899,7 @@ func file_margit_v1_login_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_margit_v1_login_proto_rawDesc), len(file_margit_v1_login_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -122,3 +122,25 @@ message SSHLoginConfirmation {
   google.protobuf.Timestamp signed_in_at = 6;
   repeated string scopes = 7;
 }
+
+// RefPolicyConfirmation lets one signed-in person edit the branch protection of
+// one repository on storage's page. It lives in a MACed cookie of its own. This
+// release only reads it. See docs/adr/0143-browser-ref-policy.md.
+message RefPolicyConfirmation {
+  // 1 in this release. A reader refuses versions it doesn't know.
+  uint32 schema_version = 1;
+  // The repository from the LoginState.
+  string org = 2;
+  string repo = 3;
+  // A ULID.
+  string repo_id = 4;
+  // The person who signed in.
+  string subject = 5;
+  // ULIDs. token_id is the ID to revoke.
+  string account_id = 6;
+  string token_id = 7;
+  // The time in token_id.
+  google.protobuf.Timestamp issued_at = 8;
+  // Exactly ten minutes after issued_at.
+  google.protobuf.Timestamp expires_at = 9;
+}
