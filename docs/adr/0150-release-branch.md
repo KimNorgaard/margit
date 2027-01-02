@@ -13,7 +13,9 @@ A v0.2.0 API change there would require another candidate even if the release co
 ## Decision
 
 - Protect `release/v0.1` with the same rules as `main` and create it at the verified rc.6 commit `ce592472af225a66924be7ef8cbf62f01f228381`.
-  Verify the branch tip, required checks and CodeQL coverage before opening `main` to v0.2.0 contract changes.
+  Before any v0.2.0 contract change on `main`, verify the branch tip, required checks and CodeQL coverage.
+  In the same window, change `verify-tag.sh` on `main` to require the exact release tip for every v0.1.0 candidate and stable tag.
+  A tag runs the verifier from its own commit.
   Record the last `main` commit before the switch and review all merges since rc.6 through that commit under ADR 0070.
   A disqualifying change still requires a new candidate.
 - After the switch, apply the trial to `release/v0.1` alone.
@@ -25,7 +27,8 @@ A v0.2.0 API change there would require another candidate even if the release co
   Any advance requires a new candidate and trial.
   Keep the maintainer's stability decision, trial duration, findings review and release notes on `main` under ADR 0140.
   An active GitHub ruleset blocks all branch updates without bypass or expiry from branch creation through publication, including failed runs.
-  To admit a fix, first abandon the candidate, cancel outstanding publication jobs and remove any unpublished tag and draft under the release procedure.
+  Accept a stability ADR only under this lock.
+  Before unlocking for a fix, cancel outstanding publication jobs, remove any unpublished tag and draft under the release procedure and supersede any approval of the abandoned candidate on `main`.
   Never rerun an abandoned release.
   Restore the lock at the new tip before testing a new candidate.
   Before signing or rerunning a job, verify the lock and tip again.
@@ -34,9 +37,9 @@ A v0.2.0 API change there would require another candidate even if the release co
   Require push CI and CodeQL on that commit, and dispatch fuzz, vulnerability and image package checks on the release branch when scheduled runs cover a different commit.
   Repeat the rebuild in [the release procedure](../releasing.md) before signing.
 - rc.6 remains an ancestor of `main` and uses its original scripts.
-  Before cutting any later v0.1.0 candidate, change its tag verifier on the release branch to require the exact tip of `release/v0.1` for that candidate and its stable tag.
+  Historical scripts cannot enforce the branch check, so the administrator must compare the tag target with the locked tip before pushing.
+  Before cutting any later v0.1.0 candidate, install the same exact-tip verifier on the release branch.
   Keep the signature, approval and publication checks.
-  This replaces only the ancestry rule in [ADR 0015](0015-release-pipeline.md) for those tags.
 
 ## Alternatives
 
@@ -44,11 +47,11 @@ A v0.2.0 API change there would require another candidate even if the release co
 
 ## Consequences
 
-- This supersedes the branch used for the trial in ADRs 0070 and 0140.
-  It changes no bucket format, API or configuration.
+- This supersedes the ancestry rule of [ADR 0015](0015-release-pipeline.md) for new v0.1.0 verifiers and the trial branch in ADRs 0070 and 0140.
+  It restricts publication without breaking the bucket format, Storage API or configuration contract.
 - For the transition, configuration covers deployment inputs, their defaults and validation.
   The new CLI options and rejection of a flag as a host value ([#1580](https://github.com/KimNorgaard/margit/pull/1580)) affect command invocation.
   Moving the SSH link ([#1576](https://github.com/KimNorgaard/margit/pull/1576)) preserves the setting, default and destination.
   Neither changes how operators configure a server.
 - Test the release procedure against the published candidate without pushing a tag.
-  Before a later candidate, test that the verifier rejects a development commit, a stale tip and an unavailable branch.
+  Test that both new verifiers reject a development commit, a stale tip and an unavailable branch.
