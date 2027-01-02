@@ -1,6 +1,6 @@
 # 0147. Checked identities and write access on each attempt
 
-- Status: proposed
+- Status: accepted
 - Date: 2027-01-02
 - Feature: [ReBAC via OpenFGA #31](https://github.com/KimNorgaard/margit/issues/31)
 - Supersedes: the internal `Check`, `Func` and `Admit` signatures in [0020](0020-authn-authz-admission.md), and the reuse of write authorization on [disjoint push retries](0043-disjoint-cas-retry.md#what-the-recheck-covers) that require OpenFGA.
