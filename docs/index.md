@@ -45,8 +45,17 @@ See [Limitations and scale](concepts/limitations.md) for architectural bounds an
 | Goal | What you need | Steps |
 |---|---|---|
 | Disposable local trial | [Local tools](tutorials/quickstart.md#prerequisites) including Docker Compose | Try a [private push](tutorials/quickstart.md) or [review a pull request](tutorials/full-stack.md) with development credentials |
-| Git and the Storage API on Kubernetes | [Linux sandbox](how-to/deploy-storage.md#git-sandbox-requirements), a dedicated [bucket with conditional writes](how-to/deploy-storage.md#object-store-backend), per-pod cache and HTTPS ingress | [Prepare keys](how-to/keys-and-secrets.md), [deploy storage](how-to/deploy-storage.md), [check readiness](how-to/deploy-storage.md#health-probes-shutdown-and-resource-sizing) and [push to a private repository](how-to/deploy-storage.md#bootstrap-the-first-organization-and-repository) |
-| Full forge on Kubernetes | Storage plus a separate HTTPS hostname, OIDC, an S3 Object Lock archive for accounts and PostgreSQL | [Build the forge](how-to/deploy-forge.md) from the same release tag as storage, [initialize accounts](how-to/authentication.md#canonical-account-directory), [enable sign-in](how-to/deploy-forge.md#browser-oidc-sign-in), [prepare PostgreSQL](how-to/deploy-forge.md#forge-postgresql-database) and [enable pull requests](how-to/deploy-forge.md#pull-request-api) |
+| Storage · HTTPS Git and the Storage API | [Linux sandbox](how-to/deploy-storage.md#git-sandbox-requirements), a dedicated [bucket with conditional writes](how-to/deploy-storage.md#object-store-backend), per-pod cache and HTTPS ingress | [Prepare keys](how-to/keys-and-secrets.md), [deploy storage](how-to/deploy-storage.md), [check readiness](how-to/deploy-storage.md#health-probes-shutdown-and-resource-sizing) and [push to a private repository](how-to/deploy-storage.md#bootstrap-the-first-organization-and-repository) |
+| Standard · Private browsing and Git over SSH | Storage plus a separate HTTPS hostname for the forge, OIDC, an S3 Object Lock archive for accounts and a TCP listener for SSH | [Build the forge](how-to/deploy-forge.md) from the storage release tag, [configure OIDC](how-to/authentication.md#human-oidc-login-and-scope-mapping), [initialize accounts](how-to/authentication.md#canonical-account-directory), [enable browser sign-in](how-to/deploy-forge.md#browser-oidc-sign-in) and [set up SSH login keys](how-to/authentication.md#ssh-login-registry) |
+| Full · Profiles and pull requests | Standard plus PostgreSQL, a forge credential and review enabled for each participating repository | [Prepare PostgreSQL](how-to/deploy-forge.md#forge-postgresql-database), [configure handles](how-to/deploy-forge.md#user-profiles-and-handles), [enable pull requests](how-to/deploy-forge.md#pull-request-api), [register them in storage](how-to/deploy-forge.md#register-pull-requests-in-storage) and [enable browser forms](how-to/deploy-forge.md#browser-forms-approval-links-and-reviewers) |
+
+Storage, Standard and Full describe Kubernetes setups you assemble from the guides.
+The binaries have no profile switch.
+For Standard and Full, register the forge OIDC client and prepare the shared session secret **before** creating the account pin.
+On the first start with the pin, pass the matching `-oidc-forge-client-id` and `-session-secret-file` to every storage pod.
+Wait for each pod to log `account directory confirmed` before enabling forge sign-in.
+[Verify SSH access](how-to/authentication.md#register-and-use-a-login-key) separately because storage can report ready while SSH is unavailable.
+For Full, [automatic versions](how-to/deploy-forge.md#automatic-pull-request-versions) require a grant for each repository and additional database permissions.
 
 For private browsing alone, [enable browser sign-in](how-to/deploy-forge.md#browser-oidc-sign-in) without setting up accounts or PostgreSQL.
 Git works without the forge or PostgreSQL.

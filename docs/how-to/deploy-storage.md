@@ -126,6 +126,8 @@ On stores other than Ceph RGW, enable bucket versioning for disaster recovery an
 ## Local cache volume and sizing
 
 Mount a per-pod `emptyDir` (with `sizeLimit`) or a StatefulSet `ReadWriteOnce` PVC at `-cache-dir` (default `/var/lib/margit/repos`).
+The release image runs as UID and GID `65532` and cannot create `/var/lib/margit` on its own.
+If startup reports `cache: mkdir /var/lib/margit: permission denied`, check the volume mount and [pod security context](#pod-security-context-and-git-sandbox).
 
 - **Never share a cache volume (`ReadWriteMany`) across pods:** pods wipe `-cache-dir` on startup and coordinate `git` access with in-memory per-pod locks.
 - **Keep `exec` mount permissions:** Git executes margit's `pre-receive` hook from the cache volume; on a `noexec` filesystem (such as Docker `--tmpfs` without `:exec`), `margit-store` refuses to start because Git would silently skip `pre-receive`.
