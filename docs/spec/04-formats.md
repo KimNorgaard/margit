@@ -1,7 +1,7 @@
 # 4. Data formats
 
 - Status: draft
-- Updated: 2027-01-01
+- Updated: 2027-01-02
 
 ## Abstract
 
@@ -52,12 +52,14 @@ Contended objects share `schema_version` and `writer_token`, and every pointer t
 `Manifest`, `NameClaim`, `Organization`, `KeySet`, and `Revocations` each carry `uint32 schema_version` as field `1`.
 `CommitStatuses` and `SSHLoginKeys` carry `uint64 schema_version` as field `1` so that a version above 32 bits cannot narrow to `1`.
 The non-bucket wire messages `AccessToken`, `LoginState`, `ReviewConfirmation`, `MergeTicket`, `MergeConfirmation`, `SSHLoginConfirmation`, and `AdmissionRequest` also carry `uint32 schema_version` as field `1` ([Spec 9, Authentication and authorization](09-auth.md)).
-In this specification, `schema_version` is `2`, `3`, `4` or `5` for `Manifest` (Sections 3.4 to 3.7), `1`, `2`, `3` or `4` for `LoginState`, and `1` for every other message.
+In this specification, `schema_version` is `2`, `3`, `4` or `5` for `Manifest` (Sections 3.4 to 3.7), `1`, `2`, `3`, `4` or `5` for `LoginState`, and `1` for every other message.
 Version `2` of `LoginState` is for a sign-in that ends in an approval ([Spec 9, Authentication and authorization](09-auth.md), section 7.4).
 The routes that write and accept it are off by default.
 Version `3` is for a sign-in that ends in a merge.
 The routes that write and accept it require browser merges on storage ([Spec 9](09-auth.md), Section 8.9).
 Version `4` carries the SSH login registry epoch for a sign-in to manage login keys.
+Version `5` names the repository for a branch protection edit.
+Only the reader is available in this release (Section 6.2).
 
 A writer MUST set `schema_version` to `5` when registering an automatic version or replacing a `Manifest` of version `5` (Section 3.7), to `4` when encoding any other `Manifest` with `ref_policy` or the `LoginState` of a sign-in for SSH login keys, to `3` when encoding any other one with only `review` or the `LoginState` of a sign-in that ends in a merge, to `2` when encoding any other `Manifest` or the `LoginState` of a sign-in that ends in an approval, and to `1` when encoding any other of these messages.
 A reader MUST refuse a message whose `schema_version` is `0` or any value it does not recognize.

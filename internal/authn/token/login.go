@@ -2,12 +2,16 @@ package token
 
 import (
 	"crypto/hmac"
+	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/KimNorgaard/margit/internal/names"
 	"github.com/KimNorgaard/margit/internal/ulid"
 	margitv1 "github.com/KimNorgaard/margit/pkg/api/margit/v1"
 )
@@ -23,6 +27,8 @@ const (
 	MergeLoginSchemaVersion = 3
 	// SSHLoginSchemaVersion is that of a sign-in to manage SSH login keys.
 	SSHLoginSchemaVersion = 4
+	// RefPolicyLoginSchemaVersion is that of a sign-in to edit branch protection.
+	RefPolicyLoginSchemaVersion = 5
 
 	loginPrefix = "margit.v1.LoginState\x00"
 
@@ -122,16 +128,27 @@ func OpenSSHLogin(keys Keys, s string, now time.Time) (*margitv1.LoginState, err
 	return openState(keys, s, now, checkSSHLogin)
 }
 
+// OpenRefPolicyLogin opens only a sign-in to edit the branch protection of one
+// repository. It doesn't look up the repository or check access to it, and its
+// caller must never issue an access token. Nothing seals this state yet, because
+// every pod must be able to read it first. See docs/adr/0143-browser-ref-policy.md.
+func OpenRefPolicyLogin(keys Keys, s string, now time.Time) (*margitv1.LoginState, error) {
+	return openState(keys, s, now, checkRefPolicyLogin)
+}
+
 func openState(keys Keys, s string, now time.Time, check func(*margitv1.LoginState) error) (*margitv1.LoginState, error) {
 	signed, err := verifyCookie(keys, loginPrefix, s, maxLogin)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkVersionRange(signed.GetToken()); err != nil {
 		return nil, err
 	}
 	var ls margitv1.LoginState
 	if err := proto.Unmarshal(signed.GetToken(), &ls); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
-	if ls.GetSchemaVersion() == SSHLoginSchemaVersion && unknownEnvelope(signed) {
+	if v := ls.GetSchemaVersion(); (v == SSHLoginSchemaVersion || v == RefPolicyLoginSchemaVersion) && unknownEnvelope(signed) {
 		return nil, fmt.Errorf("%w: login state: unknown field", ErrInvalid)
 	}
 	if err := check(&ls); err != nil {
@@ -143,6 +160,29 @@ func openState(keys Keys, s string, now time.Time, check func(*margitv1.LoginSta
 		return nil, err
 	}
 	return &ls, nil
+}
+
+// checkVersionRange refuses an encoded login state if any schema_version in it is
+// over 32 bits. A decoder would keep only the low 32 bits, which could be a known
+// version.
+func checkVersionRange(b []byte) error {
+	for len(b) > 0 {
+		num, typ, tag := protowire.ConsumeTag(b)
+		if tag < 0 {
+			return fmt.Errorf("%w: login state: %w", ErrInvalid, protowire.ParseError(tag))
+		}
+		n := protowire.ConsumeFieldValue(num, typ, b[tag:])
+		if n < 0 {
+			return fmt.Errorf("%w: login state: %w", ErrInvalid, protowire.ParseError(n))
+		}
+		if num == 1 && typ == protowire.VarintType {
+			if v, _ := protowire.ConsumeVarint(b[tag:]); v > math.MaxUint32 {
+				return fmt.Errorf("%w: login schema version %d", ErrInvalid, v)
+			}
+		}
+		b = b[tag+n:]
+	}
+	return nil
 }
 
 func verifyCookie(keys Keys, prefix, s string, limit int) (*margitv1.SignedToken, error) {
@@ -241,6 +281,30 @@ func checkSSHLogin(ls *margitv1.LoginState) error {
 	if namesApproval(ls) || ls.GetMergeTicket() != nil || !ulid.Valid(ls.GetSshEpoch()) || !expires.IsValid() ||
 		len(ls.ProtoReflect().GetUnknown())+len(expires.ProtoReflect().GetUnknown()) > 0 {
 		return fmt.Errorf("%w: SSH login state", ErrInvalid)
+	}
+	return nil
+}
+
+func checkRefPolicyLogin(ls *margitv1.LoginState) error {
+	if err := checkLogin(ls, RefPolicyLoginSchemaVersion); err != nil {
+		return err
+	}
+	expires := ls.GetExpiresAt()
+	err := errors.Join(names.CheckOrg(ls.GetOrg()), names.CheckRepo(ls.GetRepo()))
+	switch {
+	case len(ls.ProtoReflect().GetUnknown())+len(expires.ProtoReflect().GetUnknown()) > 0:
+		err = errors.New("unknown field")
+	case !expires.IsValid():
+		err = errors.New("invalid expiry")
+	case ls.GetPullRequestId() != "" || ls.GetVersionId() != "":
+		err = errors.New("names a version to approve")
+	case ls.GetMergeTicket() != nil:
+		err = errors.New("holds a merge ticket")
+	case err == nil && !ulid.Valid(ls.GetRepoId()):
+		err = errors.New("invalid repository ID")
+	}
+	if err != nil {
+		return fmt.Errorf("%w: ref policy login state: %w", ErrInvalid, err)
 	}
 	return nil
 }
