@@ -1,11 +1,12 @@
 # Plan for repository ownership and access
 
-This is a proposal for discussion.
+[ADR 0144](adr/0144-organization-access.md) defines the first OpenFGA roles and grants.
+Personal repositories and delegated administration remain proposals.
 The [feature list](features.md) tracks approved work, and the [architecture](concepts/storage.md#names-organizations-and-repository-ids) describes current behavior.
 This plan adds no features to the roadmap and changes no accepted decisions.
 
 Start with organization repositories, teams and explicit grants for people and automation.
-Decide how to identify an owner before defining the OpenFGA model.
+Use stable IDs for organizations, repositories, teams and human accounts.
 Personal repositories can wait until a deployment needs them.
 
 ## What works today
@@ -29,7 +30,7 @@ Never infer ownership from a matching username.
 
 | Example | Owner | Who can receive a repository grant |
 |---|---|---|
-| `netic/gitops` | Organization `netic` | Individuals and teams belonging to `netic` |
+| `netic/gitops` | Organization `netic` | Individual accounts, including nonmembers, and teams belonging to `netic` |
 | `kim/experiments` | Account with the personal namespace `kim` | Individual collaborators only |
 
 An organization can have several owners.
@@ -62,23 +63,22 @@ It would introduce teams, ownership transfers and organization settings where th
 
 ## Roles and grants
 
-Start with a small set of predefined roles.
-The following table proposes responsibilities, subject to an authorization decision before implementation.
+OpenFGA is optional in the design.
+The built-in authorizer remains the default.
+With OpenFGA enabled, a human needs both a current grant and a matching credential scope for repository actions beyond public reads.
 
 | Scope | Role | Responsibility |
 |---|---|---|
-| Instance | Administrator | Create organizations, assign initial owners, manage trusted identity providers and perform host administration |
-| Organization | Owner | Manage membership, teams, repository creation and organization settings |
-| Organization | Member | Belong to the organization without automatically gaining access to private repositories |
-| Team | Maintainer | Manage team membership within the organization |
+| Instance | Administrator | Manage roles, teams, memberships and grants with `HostAdmin` |
+| Organization | Owner | Count as a member and create repositories with `<org>/*:admin` |
+| Organization | Member | Participate in teams within the organization |
 | Team | Member | Receive the team's repository grants |
-| Repository | Admin | Manage access, settings and branch protection |
-| Repository | Maintainer | Manage proposed changes and merge eligible pull requests |
-| Repository | Writer | Push permitted changes and contribute pull requests |
-| Repository | Reader | Read, comment and participate in review |
+| Repository | Reader | Permit `Read` |
+| Repository | Writer | Add `Write` to reader access |
+| Repository | Admin | Add repository `Admin` to writer access |
 
+Neither organization ownership nor host administration grants repository access.
 Keep permission to comment separate from eligibility to supply a required approval.
-Define the exact actions for each role, including whether organization owners inherit repository administration and which roles may assign other roles.
 Protect the last organization owner against accidental removal.
 Treat team membership changes as access changes and audit them accordingly.
 
@@ -90,9 +90,15 @@ It need not be allowed to push.
 ### Example with OpenFGA
 
 Kim belongs to the `platform` team in `netic`.
-The team has the maintainer role on `netic/gitops`, and Kim separately has a direct reader grant.
-Removing Kim from the team removes the inherited ability to merge but preserves the direct reader grant.
+The team has the writer role on `netic/gitops`, and Kim separately has a direct reader grant.
+Removing Kim from the team removes the inherited write grant but preserves the direct reader grant.
 The same team name in another organization grants nothing here.
+
+**Offboarding requires a separate check for direct grants.**
+Removing Kim from `netic` ends all team memberships there but leaves the direct reader grant on `netic/gitops` intact.
+To end access through direct grants, an instance administrator must revoke each one.
+Check every repository in the organization, including public ones where a direct grant may still permit writes or administration.
+Rejoining the organization does not restore former team memberships.
 
 Follow the existing [policy design](planned-design.md#policy).
 
@@ -101,7 +107,8 @@ Follow the existing [policy design](planned-design.md#policy).
 - Storage supplies the repository's owner as a contextual fact.
   OpenFGA owns memberships, team relationships and grants.
   Manage those relationships through the Storage API.
-- Decide how credential scopes constrain relationship grants and how quickly revocations take effect across pods.
+- Every pod must apply a confirmed revocation to checks that start after confirmation.
+  Operations past their final check may finish.
   Deny requests that require an authorization decision when that decision cannot be obtained.
 - Enforce ref rules against the repository state being changed, even when OpenFGA permits the action.
   For example, Kim cannot merge while a required pipeline check is missing.
@@ -131,8 +138,10 @@ Prompt for the required sign-in before granting that access.
 
 Expose administrative operations through the Storage API and CLI, then add browser forms for the same operations.
 Instance administrators create organizations and assign their initial owners.
-Organization owners manage teams and members, and repository administrators grant access to users and teams.
-Show whether a grant is direct or inherited and which team supplied it.
+Delegating membership or grant changes to organization owners or repository administrators requires a further decision.
+Only a caller with repository `Admin` may inspect another account’s effective grants and their sources.
+Return no grants for unknown, suspended and ungranted accounts alike.
+For offboarding, host administrators must check explicit assignments through the management API even when the explanation shows no access.
 
 Before adding instance administration to the web UI, decide how a person explicitly elevates privileges, authenticates again and returns to an ordinary session.
 Keep elevation short-lived and audit privileged actions.
@@ -144,8 +153,8 @@ These are priorities for this plan, independent of the project's milestones.
 
 | Priority | Work | Evidence that it works |
 |---|---|---|
-| P0 | Decide owner identity and implement [OpenFGA](https://github.com/KimNorgaard/margit/issues/31), [organization owners, members and teams](https://github.com/KimNorgaard/margit/issues/32), direct grants and predefined roles | A team can maintain one private repository, a member without a grant cannot read it, and revocation removes only the affected access |
-| P1 | Complete administration through the API, CLI and web UI, map [external groups](https://github.com/KimNorgaard/margit/issues/726) and enforce [provider restrictions](https://github.com/KimNorgaard/margit/issues/722) | An owner can delegate access and inspect its source, and an ordinary browser session cannot administer the instance |
+| P0 | Implement [OpenFGA](https://github.com/KimNorgaard/margit/issues/31), [organization owners, members and teams](https://github.com/KimNorgaard/margit/issues/32), direct grants and predefined roles | A team can maintain one private repository, a member without a grant cannot read it, and revocation removes only the affected access |
+| P1 | Complete administration through the API, CLI and web UI, map [external groups](https://github.com/KimNorgaard/margit/issues/726) and enforce [provider restrictions](https://github.com/KimNorgaard/margit/issues/722) | A caller with repository `Admin` can inspect one account’s grants on that repository, and an ordinary browser session cannot administer the instance |
 | P2 | Support [multiple OIDC issuers](https://github.com/KimNorgaard/margit/issues/723), [audited identity links](https://github.com/KimNorgaard/margit/issues/724) and optional personal repositories | Linked identities retain one history without pooling privileges, and personal paths cannot shadow organization paths |
 | Later | Consider custom roles and nested teams when a deployment needs them | A concrete access policy cannot be expressed with the predefined roles and flat teams |
 
